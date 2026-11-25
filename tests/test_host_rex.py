@@ -51,7 +51,9 @@ class HostCase(IsolatedCase):
         self.write(runs.runtime_path(self.bus, "workers.json"), json.dumps(entries))
 
     def ctx(self):
-        return {"host": "rex", "session_id": SESSION, "window_id": WINDOW, "block_id": OWN, "bus_dir": self.bus}
+        """The context of the default environment: the run is named by BUS_DIR, not found by a binding."""
+        return {"host": "rex", "session_id": SESSION, "window_id": WINDOW, "block_id": OWN, "bus_dir": self.bus,
+                "bus_from_binding": False, "bound_bus_dir": None}
 
 
 class ContextTest(HostCase):
@@ -172,6 +174,46 @@ class ContextTest(HostCase):
         ctx = host.context()
         host.session(ctx)
         self.assertEqual((ctx["window_id"], ctx["bus_dir"]), ("window:7", None))
+
+    def test_relocate_goes_by_where_the_run_came_from_not_by_what_the_old_binding_says_now(self):
+        # The case of the recheck: after the context was resolved, the binding of the old window was
+        # given to a third run. relocate() compared with that file and kept the run of the old window.
+        gone = Completed("", returncode=1, stderr="session not found")
+        host = self.moved_host(gone, env=self.bound_env())
+        ctx = host.context()
+        self.assertEqual((ctx["bus_dir"], ctx["bus_from_binding"], ctx["bound_bus_dir"]), (self.bus, True, self.bus))
+        third = os.path.join(self.state, "runs", "20260104-0700-third-0c0d")
+        runs.write_binding(self.state, WINDOW, "20260104-0700-third-0c0d", third, SESSION)
+        self.assertTrue(host.relocate(ctx))
+        self.assertEqual((ctx["session_id"], ctx["window_id"], ctx["bus_dir"]), ("sess-2", "window:7", self.other))
+        self.assertEqual((ctx["bus_from_binding"], ctx["bound_bus_dir"]), (True, self.other))
+        self.assertEqual(ctx, host.context())
+        # The same when the old binding is gone altogether, and through session() instead of relocate().
+        host = self.moved_host(gone, env=self.bound_env())
+        ctx = host.context()
+        os.unlink(runs.binding_path(self.state, WINDOW))
+        host.session(ctx)
+        self.assertEqual((ctx["window_id"], ctx["bus_dir"]), ("window:7", self.other))
+        # An old window without a run: the context found none through the binding, and gets the one of today.
+        env = self.bound_env()
+        os.unlink(runs.binding_path(self.state, WINDOW))
+        host = self.moved_host(gone, env=env)
+        ctx = host.context()
+        self.assertEqual((ctx["bus_dir"], ctx["bus_from_binding"]), (None, True))
+        runs.write_binding(self.state, WINDOW, "20260104-0700-third-0c0d", third, SESSION)
+        host.session(ctx)
+        self.assertEqual(ctx["bus_dir"], self.other)
+        # The flag says where the run came from: with BUS_DIR it is explicit, whatever the bindings hold.
+        host = self.moved_host(gone, env=self.bound_env(BUS_DIR=third))
+        ctx = host.context()
+        self.assertEqual((ctx["bus_dir"], ctx["bus_from_binding"], ctx["bound_bus_dir"]), (third, False, None))
+        self.assertTrue(host.relocate(ctx))
+        self.assertEqual((ctx["window_id"], ctx["bus_dir"]), ("window:7", third))
+        # A context somebody built by hand carries no such note and keeps its run.
+        host = self.moved_host(gone, env=self.bound_env())
+        manual = {"session_id": SESSION, "window_id": WINDOW, "block_id": OWN, "bus_dir": self.bus}
+        self.assertTrue(host.relocate(manual))
+        self.assertEqual((manual["window_id"], manual["bus_dir"]), ("window:7", self.bus))
 
     def test_relocate_never_touches_a_run_that_was_named_explicitly(self):
         gone = Completed("", returncode=1, stderr="session not found")

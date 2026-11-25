@@ -276,8 +276,14 @@ class RexHost:
             if not block_id and window_id:
                 block_id = next((w.get("focused_block_id") or "" for w in windows
                                  if w.get("window_id") == window_id), "")
+        # Where the run comes from is noted with it: named explicitly (an inherited BUS_DIR), or found
+        # through the binding of the window. Only the second kind follows the block to another window
+        # (relocate), and only as long as nobody put another run into the context since.
+        bus_dir = core.resolve_bus_dir(env, window_id or "default")
+        from_binding = not env.get("BUS_DIR")
         return {"host": self.NAME, "session_id": session_id, "window_id": window_id, "block_id": block_id,
-                "bus_dir": core.resolve_bus_dir(env, window_id or "default")}
+                "bus_dir": bus_dir, "bus_from_binding": from_binding,
+                "bound_bus_dir": bus_dir if from_binding else None}
 
     def relocate(self, ctx):
         """Brings a context of this process up to date after its tab moved to another session: asks Rex
@@ -286,8 +292,11 @@ class RexHost:
 
         The run goes with the window where it was found through the window: a bus directory that came
         from the binding of the old window (bindings/<window>.json) is replaced by the binding of the
-        window the block is in today, the same answer a fresh context() gives there. A run that was
-        named explicitly (an inherited BUS_DIR, a --bus the caller put into ctx) is never touched.
+        window the block is in today, the same answer a fresh context() gives there. Whether it came
+        from a binding is what context() noted in ctx (bus_from_binding, bound_bus_dir), not what the
+        old binding says now: that file may have been given to another run in the meantime. A run that
+        was named explicitly (an inherited BUS_DIR, a bus the caller put into ctx itself) is never
+        touched.
 
         Only the own context is ever touched, recognised by the stable block id of this process
         (REX_BLOCK). A context that names another session on purpose (the explicit targets of --park
@@ -301,14 +310,14 @@ class RexHost:
             return False
         if (session_id, window_id) == (ctx.get("session_id"), ctx.get("window_id") or ""):
             return False  # Rex still names the same place: the failure has another cause
-        bound = not self.env.get("BUS_DIR") and ctx.get("bus_dir") == core.resolve_bus_dir(
-            self.env, ctx.get("window_id") or "default")
+        bound = (ctx.get("bus_from_binding") is True and not self.env.get("BUS_DIR")
+                 and ctx.get("bus_dir") == ctx.get("bound_bus_dir"))
         ctx["session_id"], ctx["window_id"] = session_id, window_id
         self.env["REX_SESSION"] = session_id
         if window_id:
             self.env["REX_WINDOW_ID"] = window_id
         if bound:
-            ctx["bus_dir"] = core.resolve_bus_dir(self.env, window_id or "default")
+            ctx["bus_dir"] = ctx["bound_bus_dir"] = core.resolve_bus_dir(self.env, window_id or "default")
         return True
 
     def _inspect(self, session_id):

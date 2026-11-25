@@ -460,6 +460,8 @@ def claude_usage(cfg=None, fetch=True):
     week, sessionObservedAt for the 5 hour window). A week that has reset therefore never takes a
     5 hour value with it that is still open, a request that fails or is skipped leaves both as they
     were, and an answer of the endpoint that is usable for only one of the windows renews that one.
+    A caller that finds the cache locked by another poller still reads what is in it, without
+    writing, so two callers at the same moment come to the same answer.
 
     A 5 hour value counts while its window is open: sessionResetAt lies in the future and the window
     had already begun when the value was seen. Claude names no reset as long as nothing of the window
@@ -557,18 +559,28 @@ def claude_usage(cfg=None, fetch=True):
         cache_name = "claude-usage.json" if default_config else "claude-usage-" + config_hash + ".json"
         with os.fdopen(os.open(os.path.join(cache_dir, cache_name), os.O_RDWR | os.O_CREAT, 0o600),
                        "r+", encoding="utf-8") as cache:
+            def stored():
+                cache.seek(0)
+                try:
+                    state = json.load(cache)
+                except ValueError:
+                    return {}
+                return state if isinstance(state, dict) else {}
+
             # Share both samples and the retry deadline across all status pollers.
             try:
                 fcntl.flock(cache, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
+                # Another poller holds the cache and may be at the request. What was measured so far is
+                # in the file: it is read without the lock and never written, so two readers at the
+                # same moment judge the same values and come to the same decision.
+                state = stored()
+                if not state:  # caught in the middle of a write of the holder: one more look
+                    time.sleep(0.02)
+                    state = stored()
+                sources.append(state)
                 return usage()
-            cache.seek(0)
-            try:
-                state = json.load(cache)
-                if not isinstance(state, dict):
-                    state = {}
-            except ValueError:
-                state = {}
+            state = stored()
             sources.append(state)
             week = newest(weekly, "observedAt")
             if week is not None and now - week[0] < 120:
@@ -1336,13 +1348,14 @@ def tui_dialog_line(lines, index):
 
 # A fence of tildes is a line of its own, with at most the name of a language behind it. A row of
 # tildes inside other text is none: compilers underline code that way ("    ~~~~^~~~").
-CODE_FENCE = re.compile(r"\s*(?:(`{3,})|(~{3,})[ \t]*[\w+#.-]*[ \t]*$)")
+CODE_FENCE = re.compile(r"\s*(?:(`{3,})|(~{3,})(?=[ \t]*[\w+#.-]*[ \t]*$))")
 
 
 def code_block_rows(lines):
     """Rows inside Markdown code blocks over all lines read, tracked from top to bottom. A block is
-    fenced with backticks (```) or with tildes (~~~) and ends at a fence of the same kind: the other
-    kind inside it is code.
+    fenced with backticks (```) or with tildes (~~~). It ends at a line that holds nothing but a
+    fence of the same kind that is at least as long as the opening one: the other kind, a shorter
+    fence (a block inside a ````markdown block) and a fence with text behind it are code.
 
     Closed blocks are code including their fences. A fence still open at the end (a long or streaming
     block) turns everything below it into code, up to the first real TUI dialog line: a dialog is drawn
@@ -1352,10 +1365,10 @@ def code_block_rows(lines):
         mark = CODE_FENCE.match(line)
         if mark is None:
             continue
-        kind = "`" if mark.group(1) else "~"
+        run = mark.group(1) or mark.group(2)
         if start is None:
-            start, fence = index, kind
-        elif kind == fence:
+            start, fence = index, run
+        elif run[0] == fence[0] and len(run) >= len(fence) and not line[mark.end():].strip():
             rows.update(range(start, index + 1))
             start = None
     if start is not None:
@@ -1417,11 +1430,17 @@ _LIMIT_NAMED = (r"(?:\brate[ _-]?limit|\busage limit\b|\bquota (?:exceeded|exhau
                 r"|\bexceeded your (?:current )?quota\b|\bRESOURCE_EXHAUSTED\b"
                 r"|\bexhausted your (?:capacity|quota)\b|\btoo many requests\b"
                 r"|\b(?:HTTP|status)(?: code)?:?\s*429\b)")
+# What follows the status code of an API error of the client: nothing, the JSON of the error, a
+# separator, or the reason ("Too Many Requests", "rate_limit_error") and then one of those. A sentence
+# that goes on behind it ("API Error: 429 Too Many Requests is now covered by the retry test") is prose.
+_LIMIT_API_TAIL = (r"(?=\s*(?:[.!)\]]*\s*$|[{·∙•|]"
+                   r"|(?:too many requests|rate[ _-]?limit\w*)[\s.!)\]]*(?:$|[{·∙•|])))")
 CLIENT_LIMIT_PATTERNS = tuple(re.compile(_LIMIT_LEAD + body, re.I) for body in (
     r"you(?:'|’)ve (?:hit|reached) your (?:[\w-]+ ){0,2}limit\b" + _LIMIT_END,
     r"(?:claude )?(?:usage|session|weekly|5-hour) limit reached\b" + _LIMIT_END,
     r"you have exhausted your (?:capacity|quota)\b",
-    r"\[?API Error\b[^a-z]*?\b429\b(?=\s*(?:$|[^\w\s]|too many requests\b|rate[ _-]?limit))",
+    r"\[?API Error\b[^a-z]*?\b429\b" + _LIMIT_API_TAIL,
+    r"\[?API Error\b[^a-z{]*\{[^a-z]*?\b429\b",  # the code inside the JSON of the error ({"code":429,...})
 ))
 RATE_LIMIT_PATTERNS = CLIENT_LIMIT_PATTERNS + tuple(re.compile(_LIMIT_LEAD + body, re.I) for body in (
     r"rate limit (?:exceeded|reached)\b(?:" + _LIMIT_TAIL + r"|(?=\s+(?:for|on)\b))",
@@ -1946,12 +1965,12 @@ def with_context(bus_dir, workers, cache=None):
 
 def cmd_list(adapter):
     ctx = adapter.context()
-    bus_dir = ctx.get("bus_dir")
-    out = {"window_id": ctx.get("window_id"), "bus_dir": bus_dir, "host": adapter.NAME}
     try:
         workers = adapter.list_workers(ctx)
     except HostError as exc:
         # Query error: registered workers stay visible, but as "error" and never as "idle".
+        bus_dir = ctx.get("bus_dir")
+        out = {"window_id": ctx.get("window_id"), "bus_dir": bus_dir, "host": adapter.NAME}
         reg = registry_load(bus_dir) if bus_dir else {}
         workers = [{"block_id": block, "window_id": ctx.get("window_id"), "name": entry.get("name"),
                     "agent": entry.get("agent") or "unknown", "agent_status": "error", "query_error": str(exc),
@@ -1962,6 +1981,10 @@ def cmd_list(adapter):
         print(json.dumps({"result": dict(out, agents=workers), "query_error": str(exc)}, ensure_ascii=False, indent=2))
         print(t("Error: rex session inspect failed: {error}", error=exc), file=sys.stderr)
         return 1
+    # Read after the query: it may have corrected window and run of the context after the tab moved
+    # (see RexHost.relocate), and the list names the place the workers were really read from.
+    bus_dir = ctx.get("bus_dir")
+    out = {"window_id": ctx.get("window_id"), "bus_dir": bus_dir, "host": adapter.NAME}
     with_context(bus_dir, workers)
     print(json.dumps({"result": dict(out, agents=workers)}, ensure_ascii=False, indent=2))
     return 0
@@ -2020,7 +2043,9 @@ def cmd_spawn(adapter, prog, argv):
                            "for workers.", name=name), 2)
     effort = normalize_effort(effort)
     effective = effective_effort(kind, effort, model)
-    ctx = adapter.context()
+    # Asked fresh: the run has to be known before the first look at the window (lock, registry), so a
+    # place that is out of date after a tab move cannot be corrected on the way.
+    ctx = adapter.context(fresh=True)
     if not ctx.get("window_id"):
         raise HostError(adapter.no_context())
     bus_dir = ctx["bus_dir"]
@@ -2350,7 +2375,7 @@ def handover_check(adapter, ctx, previous=None):
 def cmd_handover_check(adapter, prog, argv):
     if argv not in ([], ["--json"]):
         raise UsageError(t("Usage: {prog} --handover-check [--json]", prog=prog), 2)
-    out = handover_check(adapter, adapter.context())
+    out = handover_check(adapter, adapter.context(fresh=True))  # the predecessor is read from the run first
     if "--json" in argv:
         print(json.dumps(out, ensure_ascii=False, indent=2))
     else:
@@ -2368,9 +2393,9 @@ def cmd_close(adapter, prog, argv):
         raise UsageError(t("Usage: {prog} --close <name|{target_id}...> [--force]", prog=prog,
                            target_id=adapter.TARGET_ID), 2)
     ctx = adapter.context()
-    bus_dir = ctx["bus_dir"]
     workers = adapter.list_workers(ctx)
     live = adapter.live_ids(ctx)
+    bus_dir = ctx["bus_dir"]  # after the query: it may have corrected window and run after a tab move
     reg = registry_load(bus_dir)
     previous = load_state(runtime(bus_dir, "previous-conductor.json")) if bus_dir else {}
     closed, already, failed = [], [], []
@@ -3206,7 +3231,7 @@ def cmd_archive(adapter, prog, argv):
             target = arg
     state = runs.state_dir()
     try:
-        ctx = adapter.context()
+        ctx = adapter.context(fresh=True)  # no query follows that could correct the run of the window
     except HostError:
         ctx = {}
     if target:

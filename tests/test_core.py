@@ -39,6 +39,7 @@ class FakeAdapter:
         self.observed = 0
         self.on_observe = None
         self.fresh = []          # the fresh flag of every context() call
+        self.on_list = None      # called with the context of a list_workers() call
 
     def no_context(self):
         return "No active Rex session found."
@@ -51,6 +52,8 @@ class FakeAdapter:
         return dict(self.ctx)
 
     def list_workers(self, ctx):
+        if self.on_list:
+            self.on_list(ctx)  # what RexHost.session does after a tab move: it corrects the context
         return [dict(w) for w in self.workers]
 
     def observe(self, ctx):
@@ -1096,6 +1099,49 @@ class SessionQuota(CoreCase):
         self.assertAlmostEqual(state["sessionObservedAt"], self.now - 600, places=3)
         self.assertEqual((state["weeklyUsage"], state["observedAt"]), (None, None), "the old week is not kept")
 
+    def test_reader_that_finds_the_cache_locked_still_reads_what_is_in_it(self):
+        # The case of the recheck: two `--quota` at the same moment. The second one found the cache
+        # locked and answered without it: session_percent None, although 96 percent stood in the file.
+        import fcntl
+        reset = self.now + 3600
+        path = self.own_cache(weeklyUsage=55, weeklyResetAt=self.stamp(self.now - 120), observedAt=self.now - 600,
+                              sessionUsage=96, sessionResetAt=self.stamp(reset))
+        with open(path, encoding="utf-8") as handle:
+            before = handle.read()
+        spare = f"SPARE (5h 96% >= 90%, resets {self.clock(reset)})"
+        for limits in ('[quota_limits]\nclaude = "none"\n', ""):          # no weekly limit, and the default one
+            self.configure('enabled_agents = ["claude"]\n' + limits)
+            with self.no_request(), mock.patch("subprocess.run", side_effect=AssertionError("no keychain")):
+                with open(path, "r+", encoding="utf-8") as holder:        # the other poller, mid-request
+                    fcntl.flock(holder, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    busy = core.quota_report()["claude"]
+                    self.assertEqual(core.claude_usage()["session_percent"], 96)
+                    self.assertEqual(core.claude_session(), (96, float(int(reset))))
+                    with open(path, encoding="utf-8") as handle:
+                        self.assertEqual(handle.read(), before, "a reader without the lock never writes")
+                free = core.quota_report()["claude"]                      # the same reader once the lock is free
+            for report in (busy, free):
+                self.assertEqual((report["weekly_percent"], report["session_percent"]), (None, 96), limits)
+                self.assertEqual((report["allow_normal_use"], report["recommendation"]), (False, spare), limits)
+            self.assertEqual(busy, free, "both readers come to the same decision")
+            self.own_cache(weeklyUsage=55, weeklyResetAt=self.stamp(self.now - 120), observedAt=self.now - 600,
+                           sessionUsage=96, sessionResetAt=self.stamp(reset))
+        # A locked cache that holds nothing readable (the holder is just writing it) is no error.
+        self.write(path, '{"sessionUsage": 9')
+        with self.no_request(), open(path, "r+", encoding="utf-8") as holder:
+            fcntl.flock(holder, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            self.assertEqual(core.claude_usage(), {"weekly_percent": None, "weekly_reset_at": None,
+                                                   "session_percent": None, "session_reset_at": None})
+        # The status line cache still counts next to it, and the newer of the two wins per window.
+        self.local_only()
+        self.cc_usage(age=30)
+        self.own_cache(weeklyUsage=10, weeklyResetAt=self.stamp(self.now + 3 * 86400), observedAt=self.now - 900,
+                       sessionUsage=92, sessionResetAt=self.stamp(reset), sessionObservedAt=self.now - 300)
+        with self.no_request(), open(path, "r+", encoding="utf-8") as holder:
+            fcntl.flock(holder, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            usage = core.claude_usage()
+        self.assertEqual((usage["weekly_percent"], usage["session_percent"]), (37, 92))
+
     def test_request_that_fails_never_empties_the_five_hour_value(self):
         self.configure('enabled_agents = ["claude"]\n')
         self.credentials()
@@ -1578,6 +1624,12 @@ class Watch(CoreCase):
                 ["⏺ Quota exceeded: covered by the new test."],
                 ["⏺ Error: status 429 was the cause, it is fixed now."],
                 ["⏺ API Error 429 is now handled by the retry."],
+                # The case of the recheck: the status line of the error, and a sentence that goes on.
+                ["⏺ API Error: 429 Too Many Requests is now covered by the passing retry test."],
+                ["● API Error: 429 Too Many Requests, which the new retry test covers."],
+                ["⏺ API Error: 429 rate_limit_error was the cause of the red run."],
+                ["⏺ API Error (429) is what the mock answers in the test."],
+                ["⏺ Fixed it:", "  API Error: 429 Too Many Requests is now covered by the passing retry test."],
                 ["⏺ You've hit your limit is the sentence the watch looks for."],
                 ["• HTTP 429: the upstream test passed after the retry."],        # Codex
                 ["✦ Rate limit exceeded, so I added a backoff."],                  # Antigravity
@@ -1631,6 +1683,48 @@ class Watch(CoreCase):
         self.assertEqual(core.code_block_rows(tail), set())
         self.assertEqual(core.find_rate_limit(tail)[1], "You've hit your limit · resets 3pm")
         self.assertEqual(core.code_block_rows(["  ~~~python", "x = 1", "  ~~~  "]), {0, 1, 2})
+
+    def test_api_error_of_the_client_is_still_recognised_in_every_real_form(self):
+        # The counterpart to the prose above: the error as the client prints it, also behind the
+        # marker Claude Code puts in front of it.
+        for line in ("API Error: 429 Too Many Requests", "⏺ API Error: 429 Too Many Requests",
+                     "● API Error: 429 Too Many Requests.", "  ⎿  API Error: 429 Too Many Requests",
+                     "⏺ API Error: 429", "API Error (429 Too Many Requests)",
+                     '⏺ API Error: 429 {"type":"error","error":{"type":"rate_limit_error","message":"Too much."}}',
+                     "⏺ API Error: 429 rate_limit_error", "⏺ API Error: 429 Too Many Requests · try again later",
+                     '⏺ [API Error: {"error":{"code":429,"message":"Resource has been exhausted."}}]'):
+            for tail in ([line], ["⏺ I will now run the test suite.", "", line, "", "❯ "]):
+                self.assertEqual(core.find_rate_limit(tail)[1], " ".join(line.split()), tail)
+        self.forget_watch()
+        self.stopped(["⏺ I will now run the test suite.", "", "⏺ API Error: 429 Too Many Requests", "", "❯ "])
+        self.assertEqual(self.watch_types("3")[0], ["rate_limit"])
+
+    def test_code_block_only_ends_at_a_fence_as_long_as_the_one_that_opened_it(self):
+        # The case of the recheck: a ~~~ block inside a ~~~~markdown block. The inner fences are code.
+        review = ["~~~~markdown", "~~~", "HTTP 429", "~~~", "~~~~"]
+        self.assertEqual(core.code_block_rows(review), {0, 1, 2, 3, 4})
+        self.assertEqual(core.find_rate_limit(review), (None, ""))
+        self.assertEqual(core.find_rate_limit(review + ["", "❯ "]), (None, ""))
+        for tail in (["````markdown", "```", "HTTP 429", "```", "````"],                  # the same with backticks
+                     ["`````", "````", "```", "Rate limit exceeded", "```", "````", "`````"],
+                     ["~~~~", "~~~", "You've hit your limit · resets 3pm", "~~~"],        # the outer one still open
+                     ["```", "```python", "HTTP 429", "```"]):                            # text behind it: no end
+            self.assertEqual(core.code_block_rows(tail), set(range(len(tail))), tail)
+            self.assertEqual(core.find_rate_limit(tail), (None, ""), tail)
+        self.assertEqual(core.code_block_rows(["~~~", "~~~ ", "HTTP 429"]), {0, 1}, "blanks behind a fence are fine")
+        self.assertEqual(core.code_block_rows(["```", "x", "`````", "HTTP 429"]), {0, 1, 2}, "a longer fence closes")
+        self.assertEqual(core.code_block_rows(["````", "x", "```", "y", "````", "z"]), {0, 1, 2, 3, 4})
+        self.forget_watch()
+        self.stopped(review + ["", "❯ "], status="done")
+        code, out, _ = self.run_json(core.cmd_watch, self.adapter, "ah01", ["--timeout", "0.3"])
+        self.assertNotIn("rate_limit", [trig["type"] for trig in out["triggers"]])
+        self.assertNotIn("rate_limit", out["workers"][0])
+        # Below the block that is really closed the screen counts again.
+        wall = "You've hit your limit · resets 3pm"
+        self.assertEqual(core.find_rate_limit(review + ["", wall, "❯ "])[1], wall)
+        # The same masking keeps a quoted question quiet.
+        self.assertEqual(core.find_question(["~~~~", "~~~", "Do you want to overwrite config.toml?", "~~~", "~~~~"]),
+                         (None, []))
 
     def test_quoted_spinner_text_does_not_hide_a_real_message(self):
         # The case of the review: "esc to interrupt" inside a closed code block, a real message below it.
@@ -2103,6 +2197,56 @@ class Spawn(CoreCase):
         self.assertEqual(code, 1)
         self.assertEqual(out["result"]["agents"][0]["agent_status"], "error")
         self.assertIn("rex is down", err)
+
+
+    def moved(self):
+        """The run of the window of today, and an adapter whose context still names the old window and
+        its run until the first look at the window corrects it (RexHost.relocate after a tab move)."""
+        _, today = self.make_run("today")
+        adapter = FakeAdapter(self.bus, [worker("builder", status="idle")], window="window:before")
+        adapter.on_list = lambda ctx: ctx.update(session_id="session:today", window_id="window:today",
+                                                 bus_dir=today)
+        return adapter, today
+
+    def test_list_names_window_and_run_the_workers_were_read_from(self):
+        # The case of the recheck: --list copied window id and bus before the query that corrects them.
+        adapter, today = self.moved()
+        core.registry_update(today, lambda reg: reg.update({"block:builder": {"name": "builder", "model": "opus"}}))
+        entry = runs.ctx_entry("claude", "worker", "builder", "block:builder", "sess-1", percent=41,
+                               source="claude_statusline")
+        self.assertTrue(runs.write_ctx(today, runs.ctx_key("worker", "builder", "block:builder"), entry))
+        code, out, _ = self.run_json(core.cmd_list, adapter)
+        self.assertEqual(code, 0)
+        self.assertEqual((out["result"]["window_id"], out["result"]["bus_dir"]), ("window:today", today))
+        self.assertEqual(out["result"]["agents"][0]["context_percent"], 41.0,
+                         "the context level is read from the run of today as well")
+        # A query that fails before it could correct anything reports the place as it was known.
+        adapter.list_workers = mock.Mock(side_effect=core.HostError("rex is down"))
+        code, out, _ = self.run_json(core.cmd_list, adapter)
+        self.assertEqual((code, out["result"]["window_id"], out["result"]["bus_dir"]), (1, "window:before", self.bus))
+
+    def test_close_reads_the_registry_of_the_run_the_workers_were_read_from(self):
+        adapter, today = self.moved()
+        core.registry_update(self.bus, lambda reg: reg.update({"block:old": {"name": "builder"}}))
+        core.registry_update(today, lambda reg: reg.update({"block:builder": {"name": "builder"}}))
+        code, out, _ = self.run_json(core.cmd_close, adapter, "ah01", ["builder"])
+        self.assertEqual((code, out["closed"]), (0, ["block:builder"]))
+        self.assertEqual(core.registry_load(today), {}, "the registry of the run of today is cleaned")
+        self.assertEqual(core.registry_load(self.bus), {"block:old": {"name": "builder"}}, "the old run is left alone")
+
+    def test_verbs_that_need_the_run_before_any_query_ask_for_their_place_fresh(self):
+        # No query follows in these that could correct a place that is out of date: they ask Rex first.
+        self.fake_bin("claude")
+        os.environ["AH01_DRY_RUN"] = "1"
+        adapter = FakeAdapter(self.bus)
+        self.run_json(core.cmd_spawn, adapter, "ah01", ["scout", "--kind", "claude"])
+        self.assertEqual(adapter.fresh, [True])
+        adapter = FakeAdapter(self.bus)
+        self.run_json(core.cmd_handover_check, adapter, "ah01", ["--json"])
+        self.assertEqual(adapter.fresh, [True])
+        adapter = FakeAdapter(self.bus)
+        self.run_json(core.cmd_archive, adapter, "ah01", [])
+        self.assertEqual(adapter.fresh, [True])
 
 
 class Start(CoreCase):

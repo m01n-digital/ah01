@@ -410,6 +410,31 @@ class WorkerVerbTest(FlowCase):
         command = argv[argv.index("--") + 1:]
         self.assertEqual((argv[argv.index("-s") + 1], command[command.index("--bus") + 1]), ("session:before", old))
 
+    def test_list_after_a_tab_move_names_the_window_and_the_run_of_today(self):
+        # The case of the recheck: two bindings, left-over REX_SESSION and REX_WINDOW_ID, no BUS_DIR.
+        # `--list` answered with exit 0 and named the old window and the old run.
+        today = self.make_run()                                           # bound to WINDOW
+        old_id, old = runs.create_run(self.state, "before")
+        runs.write_binding(self.state, "window:before", old_id, old, "session:before")
+        self.write(runs.runtime_path(today, "workers.json"), json.dumps(
+            {WORKER: {"name": "builder", "agent": "codex", "block_id": WORKER, "window_id": WINDOW}}))
+        self.set_blocks([{"block_id": CONDUCTOR, "label": "ah01 · demo"}, {"block_id": WORKER, "label": "builder"}],
+                        {"split": {"before": layout(CONDUCTOR, [0, 0, 0.6, 1]), "after": layout(WORKER, [0.6, 0, 0.4, 1])}})
+        env = self.rex_env(REX_SESSION="session:before", REX_WINDOW_ID="window:before")
+        result = self.cli("--list", env=env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        listed = json.loads(result.stdout)["result"]
+        self.assertEqual((listed["window_id"], listed["bus_dir"]), (WINDOW, today))
+        self.assertEqual([(agent["name"], agent["block_id"], agent["window_id"]) for agent in listed["agents"]],
+                         [("builder", WORKER, WINDOW)])
+        self.assertNotIn("before", result.stdout)
+        # With an inherited BUS_DIR the run stays the one that was named, the window is still corrected.
+        listed = json.loads(self.cli("--list", env=dict(env, BUS_DIR=old)).stdout)["result"]
+        self.assertEqual((listed["window_id"], listed["bus_dir"]), (WINDOW, old))
+        # Without a move nothing changes: the place of the environment, the run of its window.
+        listed = json.loads(self.cli("--list", env=self.rex_env()).stdout)["result"]
+        self.assertEqual((listed["window_id"], listed["bus_dir"]), (WINDOW, today))
+
     def test_handover_check_aliases_answer_without_a_predecessor(self):
         self.make_run()
         for verb in ("--handover-check", "--handoff-check"):
