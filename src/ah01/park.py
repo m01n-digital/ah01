@@ -1378,6 +1378,7 @@ class Resume:
         self.instance = ""
         self.server_new = False
         self.new_count = 0
+        self._own_session = None  # session of the calling block, asked once (own_session)
 
     # -- Rex ---------------------------------------------------------------
 
@@ -1793,10 +1794,25 @@ class Resume:
             return "replace"
         return "hint"
 
+    def own_session(self):
+        """The session of the block from which --resume-all runs, or "" outside of Rex.
+
+        With REX_BLOCK set Rex is asked once where that block is today (`rex --autostart=false whoami`):
+        the block id stays the same when a tab moves to another session, an inherited REX_SESSION does
+        not, and it may be missing altogether. Without an answer for this block REX_SESSION counts."""
+        if self._own_session is None:
+            session, block = (self.situation.env.get("REX_SESSION") or "").strip(), self.situation.own_block()
+            if block:
+                who = self.host.whoami()
+                if who.get("block_id") == block and who.get("session_id"):
+                    session = who["session_id"]
+            self._own_session = session
+        return self._own_session
+
     def focus(self, session, sid, window_map):
         """Restores the active window and the focused blocks as far as they differ. Errors do not count.
         The session from which --resume-all itself runs keeps its focus: the user is reading the report there."""
-        if self.dry or sid == (self.situation.env.get("REX_SESSION") or "").strip():
+        if self.dry or sid == self.own_session():
             return
         try:
             info = rex_inspect(self.situation, sid)

@@ -1076,6 +1076,60 @@ class ResumeTests(ParkCase):
         self.assertFalse(fake.sent("send"))
         self.assertFalse(fake.sent("send-key"))
 
+    def focus_calls(self, whoami=None, **env):
+        """A real --resume-all of two parked shells whose parked focus (block:2) differs from today's
+        (block:1). Returns (focus calls, whoami calls)."""
+        for name in ("REX_SESSION", "REX_BLOCK", "REX_WINDOW_ID"):
+            os.environ.pop(name, None)
+        os.environ.update(env)
+        manifest = self.parked("", [
+            {"block_id": "block:1", "label": "", "kind": "shell", "cwd": self.tmp,
+             "rect": {"x": 0, "y": 0, "w": 0.5, "h": 1}},
+            {"block_id": "block:2", "label": "", "kind": "shell", "cwd": self.tmp,
+             "rect": {"x": 0.5, "y": 0, "w": 0.5, "h": 1}}])
+        manifest["sessions"][0]["windows"][0]["focused_block_id"] = "block:2"
+        self.write(park.park_file(self.state), json.dumps(manifest))
+        extra = {("api", "call", "session.focus_block"): "{}", ("api", "call", "session.focus_window"): "{}"}
+        if whoami is not None:
+            extra[("whoami",)] = whoami
+        fake = self.rex(["block:1", "block:2"], {"block:1": self.SHELL, "block:2": self.SHELL}, extra=extra)
+        code, _ = self.run_resume(fake, "--json")
+        self.assertEqual(code, 0)
+        return fake.sent("api", "call", "session.focus_block"), fake.sent("whoami")
+
+    def test_focus_is_restored_in_a_session_the_call_does_not_run_in(self):
+        focus, asked = self.focus_calls()
+        self.assertEqual(len(focus), 1)
+        self.assertEqual((focus[0][focus[0].index("-s") + 1], json.loads(focus[0][-1])),
+                         ("session:1", {"block_id": "block:2"}))
+        self.assertEqual(asked, [], "outside of Rex nobody is asked")
+        focus, _ = self.focus_calls(REX_SESSION="session:other")
+        self.assertEqual(len(focus), 1)
+
+    def test_own_session_keeps_its_focus_with_the_inherited_session_alone(self):
+        focus, asked = self.focus_calls(REX_SESSION="session:1")
+        self.assertEqual((focus, asked), ([], []))
+
+    def test_own_session_is_found_through_the_block_when_the_tab_has_moved(self):
+        here = {"session_id": "session:1", "window_id": "window:1", "block_id": "block:1"}
+        # Only REX_BLOCK is set: the session of the calling block comes from Rex, asked without autostart.
+        focus, asked = self.focus_calls(here, REX_BLOCK="block:1")
+        self.assertEqual(focus, [], "the user reads the report in this session: its focus stays")
+        self.assertEqual(asked, [["rex", "--autostart=false", "whoami", "--json"]], "asked exactly once")
+        # REX_SESSION is left over from the session the tab came from.
+        focus, asked = self.focus_calls(here, REX_SESSION="session:before", REX_BLOCK="block:1")
+        self.assertEqual((focus, len(asked)), ([], 1))
+        # The other way round: the inherited value names the parked session, but the block is elsewhere today.
+        elsewhere = dict(here, session_id="session:9")
+        focus, _ = self.focus_calls(elsewhere, REX_SESSION="session:1", REX_BLOCK="block:1")
+        self.assertEqual(len(focus), 1)
+
+    def test_own_session_falls_back_to_the_inherited_one_without_an_answer_for_the_block(self):
+        for answer in (Completed("", returncode=1, stderr="no server"), {},
+                       {"session_id": "session:9", "window_id": "window:9", "block_id": "block:other"}):
+            focus, asked = self.focus_calls(answer, REX_SESSION="session:1", REX_BLOCK="block:1")
+            self.assertEqual((focus, len(asked)), ([], 1), answer)
+
     def test_real_resume_does_not_carry_the_dry_run_switch_into_its_block_calls(self):
         self.parked("", [{"block_id": "block:3", "label": "", "kind": "shell", "cwd": self.home, "rect": None}])
         fake = self.rex(["block:3"], {"block:3": self.SHELL})

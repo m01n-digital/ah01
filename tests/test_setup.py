@@ -125,11 +125,15 @@ class InitTest(NoSystemAgents):
             self.fake_bin(name)
         result = self.cli("--init", "--lang", "en", "--agents", "claude,codex", "--conductor", "claude",
                           "--quota-limit", "claude=75", "--quota-limit", "codex=85", "--handover-threshold", "65",
+                          "--session-limit", "claude=80", "--session-limit=codex=none",
                           "--worker-rotation", "60", "--install-skill", "--install-hooks", stdin="")
         self.assertEqual(result.returncode, 0, result.stderr)
         cfg = config.load()
         self.assertEqual((cfg.enabled_agents, cfg.conductor, cfg.quota_limit("claude"), cfg.handover_percent),
                          (("claude", "codex"), "claude", 75, 65))
+        self.assertEqual((cfg.session_limit("claude"), cfg.session_limit("codex"), cfg.session_limit("agy")),
+                         (80, None, None))
+        self.assertIn("5h session limits (%):   claude 80, codex none", result.stdout)
         for kind in ("claude", "codex"):
             self.assertTrue(os.path.isfile(os.path.join(installer.skill_dir(kind), "SKILL.md")))
             self.assertTrue(installer.hook_registered(kind))
@@ -198,6 +202,8 @@ class InitTest(NoSystemAgents):
 
     def test_bad_values_exit_2_and_write_nothing(self):
         for args in (["--agents", "gpt"], ["--conductor", "nobody"], ["--quota-limit", "claude"],
+                     ["--session-limit", "claude"], ["--session-limit", "claude=soon"],
+                     ["--session-limit", "claude=140"], ["--session-limit", "gpt=50"],
                      ["--handover-threshold", "abc"], ["--handover-threshold", "140"], ["--bogus"]):
             result = self.cli("--init", *args)
             self.assertEqual(result.returncode, 2, args)
@@ -211,6 +217,21 @@ class InitTest(NoSystemAgents):
                          (["claude"], None, 70))
         self.assertEqual(self.cli("--config", "--path").stdout.strip(), self.config_file)
         self.assertIn("claude", self.cli("--config").stdout)
+        # The 5 hour limits: defaults in a config that was written without the option, shown in text
+        # and JSON, kept by a later --init and changed by --session-limit.
+        self.assertEqual(shown["session_limits"], {"claude": 90, "codex": 90, "agy": None})
+        self.assertIn("  5h session limits (%):   claude 90\n", self.cli("--config").stdout)
+        self.assertIn("  5h-Grenzen (%):          claude 90\n", self.cli("--lang", "de", "--config").stdout)
+        changed = json.loads(self.cli("--init", "--session-limit", "claude=85", "--session-limit", "agy=none",
+                                      "--json").stdout)
+        self.assertEqual(changed["config"]["session_limits"], {"claude": 85, "codex": 90, "agy": None})
+        self.assertEqual(changed["config"]["quota_limits"]["claude"], None, "the weekly limit is untouched")
+        self.cli("--init", "--handover-threshold", "66")
+        shown = json.loads(self.cli("--config", "--json").stdout)
+        self.assertEqual((shown["session_limits"]["claude"], shown["handover_percent"]), (85, 66))
+        wrong = self.cli("--init", "--session-limit", "claude")
+        self.assertEqual(wrong.returncode, 2)
+        self.assertIn("--session-limit expects AGENT=PERCENT or AGENT=none", wrong.stderr)
 
     def test_config_shows_the_default_roles(self):
         shown = json.loads(self.cli("--config", "--json").stdout)

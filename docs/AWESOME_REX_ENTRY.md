@@ -38,7 +38,7 @@ What it does with Rex:
   run in up to three columns, reloading on every change, with items ticked off by key or mouse
   and questions for the user highlighted
 - reads worker status from program status records and the event stream, and wakes the conductor
-  on a question, a result or a low context level
+  on a question, a result, a low context level or a worker that ran into its rate limit
 - `ah01 --park` records every session, window and block, plus the conversation id of each agent
   it can attribute unambiguously, and stops the server; `ah01 --resume-all` rebuilds missing
   blocks and resumes every identified conversation in its own block. Where the id is ambiguous
@@ -51,9 +51,11 @@ What it does with Rex:
 
 It uses only the public `rex` CLI. Python 3.10+, no dependencies, MIT. English and German.
 
-Meant for people who run at least two of Claude Code, Codex and Antigravity on large plans:
-it is built for agentic engineering with real build paths and independent review, not for
-one-shot prompting.
+Meant for people who run at least two of Claude Code, Codex and Antigravity on paid plans.
+Regular Pro and Plus subscriptions carry everyday projects, because ah01 watches the weekly and
+the 5-hour quota of each client and routes work around one that is at its limit; the large Max,
+Pro and Ultra plans pay off for heavy all-day use. It is built for agentic engineering with real
+build paths and independent review, not for one-shot prompting.
 ```
 
 ## Before opening the pull request

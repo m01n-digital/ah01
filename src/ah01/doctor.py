@@ -7,6 +7,7 @@ import json
 import os
 import platform
 import shutil
+import subprocess
 import sys
 
 from . import __version__, agents, config, i18n, installer, runs
@@ -32,6 +33,20 @@ def _writable(folder):
     return os.access(probe, os.W_OK)
 
 
+def _rex_knows_block(rex_path, env):
+    """Whether the running Rex server knows the block this process sits in: True or False, None when
+    Rex gives no usable answer. `--autostart=false`: the doctor never starts a Rex server."""
+    try:
+        proc = subprocess.run([rex_path, "--autostart=false", "whoami", "--json"], env=dict(env),
+                              capture_output=True, text=True, timeout=3.0, stdin=subprocess.DEVNULL)
+        who = json.loads(proc.stdout) if proc.returncode == 0 else None
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+    if not isinstance(who, dict):
+        return None
+    return bool(who.get("block_id") or who.get("session_id"))
+
+
 def collect(env=None):
     """All facts as one dict. `checks` is the ordered list the text report prints."""
     env = os.environ if env is None else env
@@ -46,16 +61,25 @@ def collect(env=None):
                          "" if python_ok else t("ah01 needs Python 3.10 or newer.")))
 
     rex_path = shutil.which("rex", path=env.get("PATH"))
-    in_session = bool(env.get("REX_SESSION"))
-    rex = {"path": rex_path, "in_session": in_session}
+    # Rex names the place of a block through REX_BLOCK, the stable id, and through REX_SESSION. Either
+    # one says that this is a Rex terminal (the board reads it the same way).
+    in_session = bool((env.get("REX_SESSION") or "").strip() or (env.get("REX_BLOCK") or "").strip())
+    verified = _rex_knows_block(rex_path, env) if rex_path and in_session else None
+    rex = {"path": rex_path, "in_session": in_session, "verified": verified}
     if rex_path:
         checks.append(_check("rex", OK, t("rex found: {path}", path=rex_path)))
     else:
         checks.append(_check("rex", FAIL, t("rex is not on PATH."),
                              t("Install Rex and make sure `rex` is on PATH. ah01 only runs inside a Rex terminal.")))
-    checks.append(_check("rex_session", OK if in_session else INFO,
-                         t("Running inside a Rex session.") if in_session
-                         else t("Not inside a Rex session (start ah01 from a Rex terminal to conduct).")))
+    if in_session and verified is False:
+        checks.append(_check("rex_session", INFO,
+                             t("The Rex variables of this terminal are set, but the running Rex server does not "
+                               "know its block."),
+                             t("Start ah01 from a pane of the running Rex terminal to conduct.")))
+    else:
+        checks.append(_check("rex_session", OK if in_session else INFO,
+                             t("Running inside a Rex session.") if in_session
+                             else t("Not inside a Rex session (start ah01 from a Rex terminal to conduct).")))
 
     found = agents.installed_agents(env)
     agent_info = {}
@@ -63,7 +87,8 @@ def collect(env=None):
     for kind in agents.VALID_AGENTS:
         enabled = cfg.is_enabled(kind)
         agent_info[kind] = {"title": agents.AGENT_TITLES[kind], "installed": bool(found[kind]),
-                            "path": found[kind], "enabled": enabled, "quota_limit": cfg.quota_limit(kind)}
+                            "path": found[kind], "enabled": enabled, "quota_limit": cfg.quota_limit(kind),
+                            "session_limit": cfg.session_limit(kind)}
         if found[kind] and enabled:
             usable.append(kind)
             checks.append(_check(f"agent_{kind}", OK, t("{kind} found: {path}", kind=kind, path=found[kind])))
@@ -133,9 +158,9 @@ def collect(env=None):
                                                        path=hooks[kind]["file"])))
         else:
             checks.append(_check(f"hook_{kind}", WARN, t("Hook for {kind}: not registered.", kind=kind),
-                                 t("Without the hook {kind} gets its role card with the first prompt, but no "
-                                   "context warnings and no handover instruction. Register it with "
-                                   "`ah01 --install-hooks --target {kind}`.", kind=kind)))
+                                 t("Without the hook {kind} still gets its role card from the launcher at its "
+                                   "start, but no context warnings and no handover instruction. Register it "
+                                   "with `ah01 --install-hooks --target {kind}`.", kind=kind)))
     if "claude" in hooks:
         state = installer.statusline_state(env)
         hooks["claude"]["statusline"] = state

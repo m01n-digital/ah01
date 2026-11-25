@@ -55,6 +55,8 @@ class LoadTest(IsolatedCase):
         self.assertEqual(cfg.enabled_agents, agents.VALID_AGENTS)
         self.assertEqual(cfg.conductor, "auto")
         self.assertEqual(cfg.quota_limits, {"claude": 70, "codex": 85, "agy": None})
+        self.assertEqual(cfg.session_limits, {"claude": 90, "codex": 90, "agy": None})
+        self.assertEqual((cfg.session_limit("claude"), cfg.session_limit("agy")), (90, None))
         self.assertEqual((cfg.handover_percent, cfg.worker_rotation_percent), (64, 60))
         self.assertEqual((cfg.board_auto_open, cfg.board_editor, cfg.board_viewer), (True, (), ()))
         self.assertEqual(cfg.roles, config.DEFAULT_ROLES)
@@ -70,6 +72,8 @@ class LoadTest(IsolatedCase):
         self.assertEqual(cfg.conductor, "claude")
         self.assertEqual(cfg.quota_limit("claude"), 75)
         self.assertIsNone(cfg.quota_limit("codex"))
+        # SAMPLE is a file from before [session_limits] existed: the defaults apply, without a warning.
+        self.assertEqual(cfg.session_limits, config.DEFAULT_SESSION_LIMITS)
         self.assertEqual((cfg.handover_percent, cfg.worker_rotation_percent), (66, 55))
         self.assertFalse(cfg.fetch_claude_usage)
         self.assertFalse(cfg.board_auto_open)
@@ -165,6 +169,9 @@ class BrokenFileTest(IsolatedCase):
         "[context]\nhandover_percent = [64]\n": "context.handover_percent = [64] is not a percentage",
         "[context]\nagy_window_tokens = true\n": "context.agy_window_tokens = True is not a token count",
         "[quota_limits]\nclaude = true\ncodex = [1]\n": "quota_limits.claude = True is not a percentage",
+        "session_limits = true\n": "session_limits = True is not a table",
+        "[session_limits]\nclaude = true\ncodex = 500\nagy = \"soon\"\n":
+            "session_limits.codex = 500 is not a percentage between 1 and 100, using 90.",
         "[quota]\nfetch_claude_usage = 1\n": "quota.fetch_claude_usage = 1 is not true or false",
         "[board]\nauto_open = \"no\"\neditor_command = true\n": "board.auto_open = 'no' is not true or false",
     }
@@ -176,6 +183,9 @@ class BrokenFileTest(IsolatedCase):
         '[roles]\ncode = "claude"\n[roles]\ndocs = "agy"\n',
         'quota_limits = { claude = 70, claude = 80 }\n',              # inside an inline table
         '[quota_limits]\nclaude = 70\n\n[quota_limits]\ncodex = 80\n',
+        '[session_limits]\nclaude = 90\nclaude = 95\n',             # the 5 hour limits: a key twice,
+        '[session_limits]\nclaude = 90\n\n[session_limits]\ncodex = 80\n',   # the table twice,
+        'session_limits = { codex = 70, codex = 80 }\n',             # and inside an inline table
     )
 
     def parsers(self):
@@ -206,9 +216,30 @@ class BrokenFileTest(IsolatedCase):
                                   defaults.agy_window_tokens, defaults.fetch_claude_usage,
                                   defaults.board_auto_open, defaults.board_editor, defaults.roles), (name, text))
                 self.assertEqual(cfg.quota_limits, defaults.quota_limits, (name, text))
+                self.assertEqual(cfg.session_limits, defaults.session_limits, (name, text))
                 json.dumps(cfg.as_dict())
                 seen.append((cfg.as_dict(), cfg.warnings))
             self.assertTrue(all(entry == seen[0] for entry in seen), f"the parsers disagree on {text!r}")
+
+    def test_session_limits_read_the_same_with_both_parsers(self):
+        for text, expected in (
+                ('[session_limits]\nclaude = 80\ncodex = "none"\nagy = 95\n', {"claude": 80, "codex": None, "agy": 95}),
+                ('session_limits = { claude = 100, codex = 0 }\n', {"claude": 100, "codex": None, "agy": None}),
+                ('[session_limits]\ncodex = false\n', {"claude": 90, "codex": None, "agy": None}),
+                # A config.toml written before the table existed: the defaults, and nothing to report.
+                ('language = "de"\n[quota_limits]\nclaude = 75\n', {"claude": 90, "codex": 90, "agy": None})):
+            for name, switch in self.parsers():
+                cfg = self.load_with(switch, text)
+                self.assertEqual(cfg.session_limits, expected, (name, text))
+                self.assertEqual(cfg.as_dict()["session_limits"], expected, (name, text))
+                self.assertEqual(cfg.warnings, (), (name, text))
+        # A bad value only costs that one value, and the warning names table and default.
+        for name, switch in self.parsers():
+            cfg = self.load_with(switch, '[session_limits]\nclaude = 0.5\nagy = 101\ncodex = 77\n')
+            self.assertEqual(cfg.session_limits, {"claude": 90, "codex": 77, "agy": None}, name)
+            self.assertEqual(cfg.warnings, (
+                "session_limits.agy = 101 is not a percentage between 1 and 100, using none.",
+                "session_limits.claude = 0.5 is not a percentage between 1 and 100, using 90."), name)
 
     def test_wrong_type_does_not_stop_the_commands(self):
         for text in ("enabled_agents = true\n", "[context]\nhandover_percent = true\n"):
@@ -392,6 +423,32 @@ class InitTest(IsolatedCase):
         self.assertFalse(again["changed"])
         self.assertIsNone(again["backup"])
 
+    def test_session_limits_are_written_kept_and_changed_one_by_one(self):
+        first = config.init(session_limits={"claude": 80, "codex": None})
+        self.assertEqual(first["config"].session_limits, {"claude": 80, "codex": None, "agy": None})
+        with open(self.config_file, encoding="utf-8") as handle:
+            written = handle.read()
+        self.assertIn('[session_limits]\nagy = "none"\nclaude = 80\ncodex = "none"\n', written)
+        self.assertEqual(config.parse_minimal_toml(written)["session_limits"],
+                         {"claude": 80, "codex": "none", "agy": "none"}, "the Python 3.10 parser reads it back")
+        # Other options leave the 5 hour limits alone, and one agent can be changed without the others.
+        kept = config.init(quota_limits={"claude": 60}, rotation=50)["config"]
+        self.assertEqual((kept.session_limits, kept.quota_limit("claude")),
+                         ({"claude": 80, "codex": None, "agy": None}, 60))
+        changed = config.init(session_limits={"agy": 100})["config"]
+        self.assertEqual(changed.session_limits, {"claude": 80, "codex": None, "agy": 100})
+        self.assertEqual(changed.quota_limit("claude"), 60)
+        self.assertFalse(config.init()["changed"])
+
+    def test_a_file_without_session_limits_gets_the_defaults_on_the_next_init(self):
+        self.write(self.config_file, 'language = "de"\n[quota_limits]\nclaude = 75\ncodex = "none"\n')
+        result = config.init()
+        self.assertTrue(result["changed"])
+        cfg = result["config"]
+        self.assertEqual((cfg.language, cfg.quota_limits), ("de", {"claude": 75, "codex": None, "agy": None}))
+        self.assertEqual(cfg.session_limits, {"claude": 90, "codex": 90, "agy": None})
+        self.assertEqual(cfg.warnings, ())
+
     def test_update_keeps_other_values_and_a_backup(self):
         config.init(enabled=["claude", "codex"], handover=70)
         result = config.init(rotation=50)
@@ -538,6 +595,8 @@ class InitTest(IsolatedCase):
     def test_rejects_nonsense(self):
         for kwargs in ({"enabled": ["gpt"]}, {"conductor": "gpt"}, {"language": "fr"}, {"handover": 0},
                        {"rotation": 100}, {"quota_limits": {"claude": 500}},
+                       {"session_limits": {"claude": 0}}, {"session_limits": {"codex": 101}},
+                       {"session_limits": {"gpt": 50}},
                        {"enabled": ["claude"], "conductor": "codex"}):
             with self.assertRaises(ValueError, msg=str(kwargs)):
                 config.init(**kwargs)

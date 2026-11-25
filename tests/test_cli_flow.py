@@ -18,6 +18,7 @@ FAKE_REX = r'''#!/bin/sh
 # Fake rex for the ah01 test suite: canned answers, every call logged.
 echo "$*" >> "$FAKE_REX_LOG"
 case "$*" in
+  *"whoami"*) cat "$FAKE_REX_DIR/whoami.json" ;;
   *"session inspect"*) cat "$FAKE_REX_DIR/inspect.json" ;;
   *"block call"*"program_status"*) cat "$FAKE_REX_DIR/program_status.json" ;;
   *"block call"*"process"*) cat "$FAKE_REX_DIR/process.json" ;;
@@ -49,6 +50,12 @@ class FlowCase(IsolatedCase):
         self.write(os.path.join(self.fake, "process.json"), json.dumps(
             {"foreground": {"pid": 4242, "name": "codex"}}))
         self.write(os.path.join(self.fake, "capture.txt"), "line one\nline two\n› \n")
+        self.set_whoami(CONDUCTOR)
+
+    def set_whoami(self, block_id, session_id=SESSION, window_id=WINDOW):
+        """Where the fake Rex says the calling block is. An empty block id: Rex does not know it."""
+        place = {"session_id": session_id, "window_id": window_id, "block_id": block_id} if block_id else {}
+        self.write(os.path.join(self.fake, "whoami.json"), json.dumps(dict(place, rex_version="test")))
 
     def set_blocks(self, blocks, tree):
         self.write(os.path.join(self.fake, "inspect.json"), json.dumps({
@@ -90,18 +97,47 @@ class ConductorStartTest(FlowCase):
         self.assertIsNone(plan["role_env"]["AH01_WORKER"])
         self.assertEqual(plan["board_file"], os.path.join(plan["bus_dir"], "board.md"))
         self.assertTrue(plan["agent_argv"][0].endswith("claude"))
-        # No hook is registered in this HOME, so the role card travels with the first prompt.
-        self.assertTrue(plan["card_inlined"])
-        self.assertIn("You are the conductor", plan["initial_prompt"])
-        self.assertTrue(plan["initial_prompt"].endswith("Plan the release"))
+        # No hook is registered in this HOME: the launcher hands Claude Code the role card out of sight,
+        # as an appended system prompt, and the first prompt stays as short as it was typed.
+        self.assertEqual((plan["card_delivery"], plan["card_inlined"]), ("system_prompt", False))
+        self.assertEqual(plan["initial_prompt"], "Plan the release")
+        flag, card, prompt = plan["agent_argv"][-3:]
+        self.assertEqual((flag, prompt), ("--append-system-prompt", "Plan the release"))
+        self.assertTrue(card.startswith("[AH01 | Bus: " + plan["bus_dir"]))
+        self.assertIn("You are the conductor", card)
         self.assertFalse(os.path.exists(self.state))
+
+    def test_codex_conductor_without_a_hook_still_gets_the_card_in_front_of_the_prompt(self):
+        result = self.cli("--codex", "Plan the release", env=self.rex_env(AH01_DRY_RUN="1"))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        plan = json.loads(result.stdout)
+        self.assertEqual((plan["card_delivery"], plan["card_inlined"]), ("inlined", True))
+        self.assertIn("You are the conductor", plan["initial_prompt"])
+        self.assertTrue(plan["initial_prompt"].endswith("\n\nPlan the release"))
+        self.assertEqual(plan["agent_argv"][-1], plan["initial_prompt"])
+        self.assertNotIn("--append-system-prompt", plan["agent_argv"])
+
+    def test_start_takes_its_place_from_the_block_when_the_tab_has_moved(self):
+        # The tab moved to another session after the shell got its environment: REX_SESSION and
+        # REX_WINDOW_ID are left over, REX_BLOCK still names the block. The start asks Rex once.
+        env = self.rex_env(AH01_DRY_RUN="1", REX_SESSION="session:before", REX_WINDOW_ID="window:before")
+        plan = json.loads(self.cli("--claude", env=env).stdout)
+        self.assertEqual((plan["rex_session"], plan["rex_window_id"], plan["rex_block"]),
+                         (SESSION, WINDOW, CONDUCTOR))
+        self.assertIn("--autostart=false whoami --json", self.calls())
+        # Rex names another block (or nothing): the inherited values stay.
+        self.set_whoami("block:other", session_id="session:x", window_id="window:x")
+        plan = json.loads(self.cli("--claude", env=env).stdout)
+        self.assertEqual((plan["rex_session"], plan["rex_window_id"]), ("session:before", "window:before"))
 
     def test_default_conductor_and_start_prompt_follow_config_and_language(self):
         result = self.cli("--lang", "de", env=self.rex_env(AH01_DRY_RUN="1"))
         plan = json.loads(result.stdout)
         self.assertEqual(plan["agent"], "claude")  # auto: agy is disabled, claude before codex
-        self.assertIn("Du bist der Dirigent", plan["initial_prompt"])
-        self.assertTrue(plan["initial_prompt"].endswith(protocol.START_PROMPTS["de"]))
+        self.assertEqual(plan["card_delivery"], "system_prompt")
+        self.assertEqual(plan["initial_prompt"], protocol.START_PROMPTS["de"])
+        self.assertEqual(plan["agent_argv"][-3], "--append-system-prompt")
+        self.assertIn("Du bist der Dirigent", plan["agent_argv"][-2])
         self.assertEqual(plan["role_env"]["AH01_LANG"], "de")
 
     def test_disabled_agent_is_refused(self):
@@ -114,7 +150,9 @@ class ConductorStartTest(FlowCase):
         installer.install_hooks_for("claude", launcher="/opt/tools/bin/ah01")
         plan = json.loads(self.cli("--claude", env=self.rex_env(AH01_DRY_RUN="1")).stdout)
         self.assertFalse(plan["card_inlined"])
+        self.assertEqual(plan["card_delivery"], "hook")
         self.assertEqual(plan["initial_prompt"], protocol.START_PROMPTS["en"])
+        self.assertNotIn("--append-system-prompt", plan["agent_argv"])
 
     def test_dry_run_never_opens_the_board_block(self):
         result = self.cli("--claude", env=self.rex_env(AH01_DRY_RUN="1"))
@@ -175,6 +213,31 @@ class BoardCommandTest(FlowCase):
         self.assertEqual((data["config"]["board_auto_open"], data["config"]["board_editor_command"]),
                          (False, ["nvim"]))
 
+    def test_doctor_knows_a_rex_terminal_by_its_block_and_never_starts_a_server(self):
+        def rex_session(**env):
+            result = self.cli("--doctor", "--json", env=dict({"FAKE_REX_DIR": self.fake, "FAKE_REX_LOG": self.log},
+                                                             **env))
+            data = json.loads(result.stdout)
+            check = next(entry for entry in data["checks"] if entry["name"] == "rex_session")
+            return data["rex"], check
+
+        rex, check = rex_session(REX_BLOCK=CONDUCTOR)  # no REX_SESSION at all
+        self.assertEqual((rex["in_session"], rex["verified"]), (True, True))
+        self.assertEqual((check["status"], check["detail"]), ("ok", "Running inside a Rex session."))
+        self.assertEqual(self.calls(), ["--autostart=false whoami --json"], "one question, and it starts no server")
+        rex, check = rex_session(REX_SESSION=SESSION)
+        self.assertEqual((rex["in_session"], rex["verified"], check["status"]), (True, True, "ok"))
+        # The variables are left over, the running server does not know the block.
+        self.set_whoami("")
+        rex, check = rex_session(REX_BLOCK="block:gone")
+        self.assertEqual((rex["in_session"], rex["verified"], check["status"]), (True, False, "info"))
+        self.assertIn("does not know its block", check["detail"])
+        # Outside of Rex the server is not asked at all.
+        os.unlink(self.log)
+        rex, check = rex_session()
+        self.assertEqual((rex["in_session"], rex["verified"], check["status"]), (False, None, "info"))
+        self.assertEqual(self.calls(), [])
+
 
 class WorkerVerbTest(FlowCase):
     def test_spawn_dry_run_builds_the_split_and_the_worker_command(self):
@@ -210,6 +273,7 @@ class WorkerVerbTest(FlowCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             plan = json.loads(result.stdout)
             self.assertIs(plan["card_inlined"], True, text)
+            self.assertEqual(plan["card_delivery"], "inlined", text)
             self.assertEqual((plan["agent"], plan["worker_name"]), ("codex", "check"))
             prompt = plan["initial_prompt"]
             self.assertTrue(prompt.startswith("[WORKER check | Task: "), text)
@@ -222,7 +286,23 @@ class WorkerVerbTest(FlowCase):
         self.write(toml, "[features]\nhooks = true\n")
         plan = json.loads(self.cli(*argv, env=self.rex_env(AH01_DRY_RUN="1", REX_BLOCK=WORKER)).stdout)
         self.assertIs(plan["card_inlined"], False)
+        self.assertEqual(plan["card_delivery"], "hook")
         self.assertEqual(plan["initial_prompt"], "▶ Review the cart")
+
+    def test_claude_worker_dry_run_without_a_hook_keeps_the_prompt_short(self):
+        bus = self.make_run()
+        self.write(os.path.join(bus, "task-check.md"), "# Review\nROLE: reviewer\nAgainst task-builder.md\n")
+        self.set_whoami(WORKER)
+        result = self.cli("--worker", "check", "--kind", "claude", "--bus", bus, "--", "▶ Review the cart",
+                          env=self.rex_env(AH01_DRY_RUN="1", REX_BLOCK=WORKER))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        plan = json.loads(result.stdout)
+        self.assertEqual((plan["card_delivery"], plan["card_inlined"], plan["initial_prompt"]),
+                         ("system_prompt", False, "▶ Review the cart"))
+        flag, card, prompt = plan["agent_argv"][-3:]
+        self.assertEqual((flag, prompt), ("--append-system-prompt", "▶ Review the cart"))
+        self.assertTrue(card.startswith("[WORKER check | Task: "))
+        self.assertIn("STATUS: APPROVED or STATUS: REVISION NEEDED", card)
 
     def test_spawn_needs_a_run_and_refuses_reserved_names(self):
         without_run = self.cli("--spawn", "builder", "--kind", "codex", env=self.rex_env(AH01_DRY_RUN="1"))
@@ -272,6 +352,16 @@ class WorkerVerbTest(FlowCase):
         self.assertEqual(quota["agy"], {"enabled": False})
         self.assertEqual((quota["claude"]["enabled"], quota["claude"]["threshold_percent"]), (True, 55))
         self.assertEqual(quota["codex"]["threshold_percent"], 85)
+        # The 5 hour window: its default limit, and nothing measured in this empty HOME.
+        for kind in ("claude", "codex"):
+            self.assertEqual((quota[kind]["session_percent"], quota[kind]["session_reset_at"],
+                              quota[kind]["session_threshold_percent"], quota[kind]["rate_limit_reached"]),
+                             (None, None, 90, False), kind)
+        self.write(self.config_file, 'enabled_agents = ["claude", "codex"]\n[session_limits]\nclaude = 80\n'
+                                     'codex = "none"\n[quota]\nfetch_claude_usage = false\n')
+        quota = json.loads(self.cli("--quota", env=self.rex_env()).stdout)
+        self.assertEqual((quota["claude"]["session_threshold_percent"], quota["codex"]["session_threshold_percent"]),
+                         (80, None))
 
     def test_successor_dry_run(self):
         bus = self.make_run()

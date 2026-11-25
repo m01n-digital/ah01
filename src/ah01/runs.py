@@ -91,6 +91,29 @@ def iso(ts):
     return datetime.datetime.fromtimestamp(ts).astimezone().isoformat(timespec="seconds")
 
 
+def epoch(value):
+    """Unix seconds of a moment that a client reports: a number of seconds, or an ISO timestamp that
+    names its time zone ("Z" and shortened fractions included). Anything else is None."""
+    if isinstance(value, str):
+        try:
+            raw = re.sub(r"\.(\d+)", lambda m: "." + (m.group(1) + "000000")[:6],
+                         value.strip().replace("Z", "+00:00"), count=1)
+            moment = datetime.datetime.fromisoformat(raw)
+            return moment.timestamp() if moment.tzinfo is not None else None
+        except (ValueError, OverflowError):
+            return None
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value <= 0:
+        return None
+    return float(value)
+
+
+def clock(ts, now=None):
+    """A moment as compact local time for a one-line hint: HH:MM within the next 24 hours, otherwise
+    with its date."""
+    now = time.time() if now is None else now
+    return time.strftime("%H:%M" if 0 <= ts - now < 86400 else "%Y-%m-%d %H:%M", time.localtime(ts))
+
+
 def write_atomic(path, text, mode=0o600):
     folder = os.path.dirname(path) or "."
     os.makedirs(folder, mode=0o700, exist_ok=True)

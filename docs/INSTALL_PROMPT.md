@@ -13,6 +13,7 @@ My wishes (use the default where I wrote "default"):
 - Agents to enable: default            (default: every one of claude, codex, agy that is installed)
 - Conductor: default                   (default: auto = agy, else claude. Do not pick codex unless I say so.)
 - Weekly quota limits: default         (default: claude 70, codex 85, agy none)
+- 5-hour session limits: default       (default: claude 90, codex 90, agy none)
 - Handover threshold: default          (default: 64 percent context)
 - Worker rotation threshold: default   (default: 60 percent context)
 - Language: en                         (en or de)
@@ -29,8 +30,8 @@ Steps:
    ask me. Do not judge that command by what it prints, and never pass `--force` on your own.
 4. Configure in one call, with my wishes as flags, for example:
    ah01 --init --lang en --agents claude,codex --conductor claude --quota-limit claude=75 \
-        --quota-limit codex=85 --handover-threshold 65 --worker-rotation 60 \
-        --install-skill --install-hooks
+        --quota-limit codex=85 --session-limit claude=85 --handover-threshold 65 \
+        --worker-rotation 60 --install-skill --install-hooks
    Leave out every flag where I wrote "default". If the call ends with exit code 1, a skill or hook
    target was not installed: tell me which one (add `--json` and read "failed") and do not go on.
 5. If step 4 reports that Claude Code already has a status line of its own (a note in its output,
@@ -60,6 +61,7 @@ Do not start a conductor and do not run `ah01 --park`. Ask me before anything th
 | Agents to enable | `--agents claude,codex,agy` | on first setup: every installed agent |
 | Conductor | `--conductor auto\|agy\|claude\|codex` | `auto`: agy, then claude, then codex. With only codex available the prompt makes the agent ask you first (step 1) |
 | Weekly quota limit | `--quota-limit claude=75` (repeatable, `agy=none` for no limit) | claude 70, codex 85, agy none |
+| 5-hour session limit | `--session-limit claude=85` (repeatable, `codex=none` for no limit) | claude 90, codex 90, agy none |
 | Handover threshold | `--handover-threshold 65` | 64 |
 | Worker rotation threshold | `--worker-rotation 60` | 60 |
 | Language | `--lang en\|de` | en |

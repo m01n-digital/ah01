@@ -15,8 +15,9 @@ from . import __version__, i18n
 from .i18n import t
 
 INIT_USAGE = ("ah01 --init [--lang en|de] [--agents a,b,c] [--conductor auto|agy|claude|codex] "
-              "[--quota-limit AGENT=PERCENT|none ...] [--handover-threshold PERCENT] "
-              "[--worker-rotation PERCENT] [--install-skill] [--install-hooks] [--json]")
+              "[--quota-limit AGENT=PERCENT|none ...] [--session-limit AGENT=PERCENT|none ...] "
+              "[--handover-threshold PERCENT] [--worker-rotation PERCENT] [--install-skill] "
+              "[--install-hooks] [--json]")
 
 
 class CliError(Exception):
@@ -79,16 +80,17 @@ def _percent(text, name):
     return value
 
 
-def _quota_limits(items):
-    """["claude=75", "agy=none"] -> {"claude": 75, "agy": None}."""
+def _limits(items, option):
+    """["claude=75", "agy=none"] -> {"claude": 75, "agy": None}, for --quota-limit and --session-limit."""
     from . import config
     limits = {}
     for item in items:
         kind, sep, raw = item.partition("=")
         kind, raw = kind.strip().lower(), raw.strip().lower()
         if not sep or not kind:
-            raise CliError(t("--quota-limit expects AGENT=PERCENT or AGENT=none, not {value!r}.", value=item))
-        limits[kind] = None if raw in config._NO_LIMIT or raw == "0" else _percent(raw, "--quota-limit")
+            raise CliError(t("{option} expects AGENT=PERCENT or AGENT=none, not {value!r}.", option=option,
+                             value=item))
+        limits[kind] = None if raw in config._NO_LIMIT or raw == "0" else _percent(raw, option)
     return limits
 
 
@@ -142,7 +144,7 @@ def cmd_init(argv, lang=None):
     opts = _options(argv, flags=("--install-skill", "--install-hooks", "--wrap-statusline", "--json"),
                     valued=("--agents", "--conductor", "--handover-threshold", "--handoff-threshold",
                             "--worker-rotation"),
-                    repeated=("--quota-limit",), usage=INIT_USAGE)
+                    repeated=("--quota-limit", "--session-limit"), usage=INIT_USAGE)
     current = config.load()
     found = agents.installed_agents()
     if opts.get("--agents") is not None:
@@ -156,7 +158,8 @@ def cmd_init(argv, lang=None):
     try:
         result = config.init(
             language=lang, enabled=enabled, conductor=opts.get("--conductor"),
-            quota_limits=_quota_limits(opts["--quota-limit"]),
+            quota_limits=_limits(opts["--quota-limit"], "--quota-limit"),
+            session_limits=_limits(opts["--session-limit"], "--session-limit"),
             handover=None if threshold is None else _percent(threshold, "--handover-threshold"),
             rotation=None if opts.get("--worker-rotation") is None
             else _percent(opts["--worker-rotation"], "--worker-rotation"))
@@ -218,15 +221,18 @@ def _board_text(cfg):
 
 
 def _config_text(cfg, conductor):
-    limits = ", ".join(f"{kind} {cfg.quota_limit(kind) if cfg.quota_limit(kind) is not None else 'none'}"
-                       for kind in cfg.enabled_agents)
+    def shown(limit):
+        return ", ".join(f"{kind} {limit(kind) if limit(kind) is not None else 'none'}"
+                         for kind in cfg.enabled_agents)
+
     mode = "auto" if cfg.conductor == "auto" else "config"
     width = max(len(name) for name in cfg.roles) + 1
     return "\n".join([
         t("  language:                {value}", value=cfg.language),
         t("  enabled agents:          {value}", value=", ".join(cfg.enabled_agents)),
         t("  default conductor:       {value} ({mode})", value=conductor, mode=mode),
-        t("  quota limits (%):        {value}", value=limits),
+        t("  quota limits (%):        {value}", value=shown(cfg.quota_limit)),
+        t("  5h session limits (%):   {value}", value=shown(cfg.session_limit)),
         t("  handover threshold:      {value}%", value=cfg.handover_percent),
         t("  worker rotation:         {value}%", value=cfg.worker_rotation_percent),
         t("  live board:              {value}", value=_board_text(cfg)),

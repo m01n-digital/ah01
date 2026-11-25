@@ -443,6 +443,29 @@ class AgentCommand(CoreCase):
                          ["--no-daemon", "-m", "some-model", "-c", 'model_reasoning_effort="high"'])
         self.assertEqual(core.effective_effort("agy", "ultra"), "max")
 
+    def test_system_prompt_is_a_claude_flag_in_front_of_the_prompt(self):
+        self.assertEqual(core.build_agent_argv("claude", "go", model="opus", system_prompt="CARD\nline 2")[1:],
+                         ["--model", "opus", "--append-system-prompt", "CARD\nline 2", "go"])
+        self.assertEqual(core.build_agent_argv("claude", "", system_prompt="CARD")[1:],
+                         ["--append-system-prompt", "CARD"])
+        self.assertEqual(core.build_agent_argv("claude", "go")[1:], ["go"])
+        # The other clients have no such flag: nothing of the text reaches their command line.
+        self.assertEqual(core.build_agent_argv("codex", "go", system_prompt="CARD")[1:], ["--no-daemon", "go"])
+        self.assertEqual(core.build_agent_argv("agy", "go", system_prompt="CARD")[1:], ["-i", "go"])
+
+    def test_second_stage_of_the_start_passes_the_system_prompt_on(self):
+        payload = json.dumps({"kind": "claude", "prompt": "▶ Get ready", "worker": "", "model": None,
+                              "effort": None, "prog": "ah01", "resume": None, "system_prompt": "CARD"})
+        adapter = mock.Mock()
+        with mock.patch.object(core, "run_pty", return_value=0) as run:
+            self.assertEqual(core.pty_main(payload, adapter), 0)
+        self.assertEqual(run.call_args.kwargs["child_argv"][1:], ["--append-system-prompt", "CARD", "▶ Get ready"])
+        # A payload from before the field existed (a parked block, an older launcher) still starts.
+        old = json.dumps({"kind": "claude", "prompt": "go", "worker": "", "prog": "ah01", "resume": None})
+        with mock.patch.object(core, "run_pty", return_value=0) as run:
+            core.pty_main(old, adapter)
+        self.assertEqual(run.call_args.kwargs["child_argv"][1:], ["go"])
+
     def test_binary_is_taken_from_path(self):
         path = self.fake_bin("claude")
         self.assertEqual(core.build_agent_argv("claude")[0], path)
@@ -469,8 +492,12 @@ class Quota(CoreCase):
         self.assertIs(report["claude"]["allow_normal_use"], False)
         self.assertEqual(report["claude"]["recommendation"], "SPARE (80% >= 75%)")
         self.assertEqual(report["agy"], {"enabled": True, "weekly_percent": None, "threshold_percent": None,
+                                         "session_percent": None, "session_reset_at": None,
+                                         "session_threshold_percent": None, "rate_limit_reached": False,
                                          "allow_normal_use": True,
                                          "recommendation": "FREE (no limit configured)"})
+        self.assertEqual((report["claude"]["session_percent"], report["claude"]["session_threshold_percent"],
+                          report["claude"]["rate_limit_reached"]), (None, 90, False))
 
     def test_below_limit_unknown_and_german(self):
         self.configure('[quota_limits]\nagy = 50\n')
@@ -546,7 +573,9 @@ class Quota(CoreCase):
         self.assertEqual(core.codex_weekly(), 94.0)
         report = core.quota_report()["codex"]
         self.assertEqual((report["weekly_percent"], report["allow_normal_use"]), (94.0, False))
-        self.assertEqual(report["recommendation"], "SPARE (94.0% >= 85%)")
+        self.assertEqual(report["recommendation"], "SPARE (94% >= 85%)")
+        self.assertEqual((report["session_percent"], report["session_reset_at"]), (None, None),
+                         "the 5 hour window of this old record ended long ago")
 
     def test_quota_command_updates_codex_in_the_snapshot_of_the_card(self):
         from ah01 import cards
@@ -560,6 +589,352 @@ class Quota(CoreCase):
         code, out, _ = self.run_json(core.cmd_quota)
         self.assertEqual((code, out["codex"]["weekly_percent"]), (0, 94.0))
         self.assertEqual(cards.quota_line(bus_dir), "codex 94% (limit 85)")
+
+
+class SessionQuota(CoreCase):
+    """The rolling 5 hour window next to the week: measured from the same sources, judged on its own."""
+
+    def setUp(self):
+        super().setUp()
+        self.now = time.time()
+
+    def codex_rollout(self, limits):
+        """Like Quota.codex_rollout, and a test may replace the record it wrote before."""
+        database = os.path.join(os.environ["CODEX_HOME"], "state_5.sqlite")
+        if os.path.exists(database):
+            os.unlink(database)
+        Quota.codex_rollout(self, limits)
+
+    @staticmethod
+    def stamp(moment):
+        return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(moment))
+
+    def clock(self, moment):
+        return time.strftime("%H:%M", time.localtime(moment))
+
+    def cc_usage(self, age=0.0, **fields):
+        """The usage cache of the ccstatusline status line, written `age` seconds ago."""
+        path = os.path.join(self.home, ".cache", "ccstatusline", "usage.json")
+        data = dict({"weeklyUsage": 37, "weeklyResetAt": self.stamp(self.now + 3 * 86400)}, **fields)
+        self.write(path, json.dumps(data))
+        os.utime(path, (self.now - age, self.now - age))
+
+    def local_only(self, extra=""):
+        self.configure('enabled_agents = ["claude"]\n[quota]\nfetch_claude_usage = false\n' + extra)
+
+    def no_request(self):
+        return mock.patch("urllib.request.urlopen", side_effect=AssertionError("no request"))
+
+    def test_claude_five_hour_window_blocks_and_names_its_reset(self):
+        from ah01 import cards
+        self.local_only()
+        reset = self.now + 3600
+        self.cc_usage(sessionUsage=94, sessionResetAt=self.stamp(reset))
+        with self.no_request():
+            self.assertEqual(core.claude_usage(), {"weekly_percent": 37, "session_percent": 94,
+                                                   "session_reset_at": float(int(reset))})
+            self.assertEqual(core.claude_weekly(), 37)
+            self.assertEqual(core.claude_session(), (94, float(int(reset))))
+            report = core.quota_report()["claude"]
+            os.environ["AH01_LANG"] = "de"
+            german = core.quota_report()["claude"]
+            os.environ["AH01_LANG"] = "en"
+        self.assertEqual((report["weekly_percent"], report["threshold_percent"]), (37, 70))
+        self.assertEqual((report["session_percent"], report["session_threshold_percent"]), (94, 90))
+        self.assertEqual(report["session_reset_at"], runs.iso(int(reset)))
+        self.assertIs(report["rate_limit_reached"], False)
+        self.assertIs(report["allow_normal_use"], False, "the week is fine, the 5 hour window is not")
+        self.assertEqual(report["recommendation"], f"SPARE (5h 94% >= 90%, resets {self.clock(reset)})")
+        self.assertEqual(german["recommendation"], f"SCHONEN (5h 94% >= 90%, Reset {self.clock(reset)})")
+        # The card stays short: the week as before, the 5 hour window as a note behind it.
+        _, bus_dir = self.make_run()
+        core.publish_quota(bus_dir, {"claude": report})
+        self.assertEqual(cards.quota_line(bus_dir), f"claude 37% (limit 70, 5h 94% resets {self.clock(reset)})")
+        self.assertEqual(cards.quota_line(bus_dir, lang="de"),
+                         f"claude 37% (Grenze 70, 5h 94% Reset {self.clock(reset)})")
+
+    def test_both_windows_at_their_limit_are_both_named(self):
+        self.local_only("[quota_limits]\nclaude = 30\n")
+        reset = self.now + 1800
+        self.cc_usage(sessionUsage=97.5, sessionResetAt=self.stamp(reset))
+        with self.no_request():
+            report = core.quota_report()["claude"]
+        self.assertEqual(report["recommendation"],
+                         f"SPARE (37% >= 30%; 5h 97.5% >= 90%, resets {self.clock(reset)})")
+
+    def test_claude_window_whose_reset_has_passed_no_longer_blocks(self):
+        from ah01 import cards
+        self.local_only()
+        # Seen an hour ago at 99 percent, the window ended ten minutes ago: nobody measured the new one.
+        self.cc_usage(age=3600, sessionUsage=99, sessionResetAt=self.stamp(self.now - 600))
+        with self.no_request():
+            self.assertEqual(core.claude_session(), (None, None))
+            report = core.quota_report()["claude"]
+        self.assertEqual((report["session_percent"], report["session_reset_at"]), (None, None))
+        self.assertEqual((report["allow_normal_use"], report["recommendation"]), (True, "FREE (below 70%)"))
+        _, bus_dir = self.make_run()
+        core.publish_quota(bus_dir, {"claude": report})
+        self.assertEqual(cards.quota_line(bus_dir), "claude 37% (limit 70)")
+
+    def test_claude_zero_percent_has_no_reset_and_counts_while_fresh(self):
+        self.local_only()
+        self.cc_usage(sessionUsage=0)  # Claude names no reset while nothing of the window is used
+        with self.no_request():
+            self.assertEqual(core.claude_session(), (0, None))
+            report = core.quota_report()["claude"]
+            self.assertEqual((report["session_percent"], report["session_reset_at"], report["allow_normal_use"]),
+                             (0, None, True))
+            self.cc_usage(sessionUsage=0, sessionResetAt="")
+            self.assertEqual(core.claude_session(), (0, None))
+            self.cc_usage(age=core.SESSION_WINDOW_S + 60, sessionUsage=0)
+            self.assertEqual(core.claude_session(), (None, None), "an old 0 says nothing about the window of now")
+            self.assertEqual(core.claude_weekly(), 37, "the weekly value of that sample is still current")
+            self.cc_usage(sessionUsage=40)
+            self.assertEqual(core.claude_session(), (None, None), "usage without a reset is no measurement")
+
+    def test_claude_window_must_have_begun_when_the_value_was_seen(self):
+        self.local_only()
+        # Seen two hours ago, but that window only began half an hour ago: the value belongs to an older one.
+        self.cc_usage(age=7200, sessionUsage=88, sessionResetAt=self.stamp(self.now + 4.5 * 3600))
+        with self.no_request():
+            self.assertEqual(core.claude_session(), (None, None))
+            for nonsense in ("soon", "2026-01-01T00:00:00", 12345, ["x"]):
+                self.cc_usage(sessionUsage=88, sessionResetAt=nonsense)
+                self.assertEqual(core.claude_session(), (None, None), nonsense)
+            for value in (-1, 101, "94", True, None):
+                self.cc_usage(sessionUsage=value, sessionResetAt=self.stamp(self.now + 600))
+                self.assertEqual(core.claude_session(), (None, None), value)
+
+    def test_session_limit_none_and_missing_measurement_never_block(self):
+        self.local_only('[session_limits]\nclaude = "none"\n')
+        self.cc_usage(sessionUsage=99, sessionResetAt=self.stamp(self.now + 600))
+        with self.no_request():
+            report = core.quota_report()["claude"]
+        self.assertEqual((report["session_percent"], report["session_threshold_percent"]), (99, None))
+        self.assertEqual((report["allow_normal_use"], report["recommendation"]), (True, "FREE (below 70%)"))
+        self.local_only()
+        self.cc_usage()  # an older status line that writes no 5 hour fields
+        with self.no_request():
+            report = core.quota_report()["claude"]
+        self.assertEqual((report["session_percent"], report["allow_normal_use"]), (None, True))
+
+    def test_without_a_weekly_limit_the_five_hour_window_still_decides(self):
+        self.local_only('[quota_limits]\nclaude = "none"\n')
+        reset = self.now + 900
+        self.cc_usage(sessionUsage=12, sessionResetAt=self.stamp(reset))
+        with self.no_request():
+            self.assertEqual(core.quota_report()["claude"]["recommendation"], "FREE (5h below 90%)")
+            self.cc_usage(sessionUsage=90, sessionResetAt=self.stamp(reset))
+            report = core.quota_report()["claude"]
+        self.assertEqual((report["allow_normal_use"], report["recommendation"]),
+                         (False, f"SPARE (5h 90% >= 90%, resets {self.clock(reset)})"))
+
+    def test_mocked_weekly_value_and_local_five_hour_window_work_together(self):
+        # Existing callers patch claude_weekly: the report still takes the week from there and the
+        # 5 hour window from the local cache.
+        self.local_only()
+        self.cc_usage(sessionUsage=95, sessionResetAt=self.stamp(self.now + 600))
+        with mock.patch.object(core, "claude_weekly", return_value=12.5), self.no_request():
+            report = core.quota_report()["claude"]
+        self.assertEqual((report["weekly_percent"], report["session_percent"], report["allow_normal_use"]),
+                         (12.5, 95, False))
+
+    def test_both_claude_windows_come_from_one_request(self):
+        self.configure('enabled_agents = ["claude"]\n')
+        self.write(os.path.join(os.environ["CLAUDE_CONFIG_DIR"], ".credentials.json"),
+                   json.dumps({"claudeAiOauth": {"accessToken": "test-token"}}))
+        reset = self.now + 7200
+        answer = json.dumps({"five_hour": {"utilization": 91.0, "resets_at": self.stamp(reset)},
+                             "seven_day": {"utilization": 20.0, "resets_at": self.stamp(self.now + 86400)}})
+        with mock.patch("urllib.request.urlopen", side_effect=lambda *a, **k: io.BytesIO(answer.encode())) as sent, \
+                mock.patch("subprocess.run", side_effect=AssertionError("no keychain")):
+            report = core.quota_report()["claude"]
+            self.assertEqual(sent.call_count, 1, "week and 5 hour window are one answer of the endpoint")
+            self.assertEqual(sent.call_args[0][0].full_url, "https://api.anthropic.com/api/oauth/usage")
+            again = core.quota_report()["claude"]
+            self.assertEqual(sent.call_count, 1, "the fresh sample in the own cache answers")
+        self.assertEqual((report["weekly_percent"], report["session_percent"]), (20.0, 91.0))
+        self.assertEqual(report["recommendation"], f"SPARE (5h 91% >= 90%, resets {self.clock(reset)})")
+        self.assertEqual(again, report)
+        with open(os.path.join(os.environ["XDG_CACHE_HOME"], "ah01", "claude-usage.json"),
+                  encoding="utf-8") as handle:
+            cached = json.load(handle)
+        self.assertEqual((cached["weeklyUsage"], cached["sessionUsage"], cached["sessionResetAt"]),
+                         (20.0, 91.0, self.stamp(reset)))
+
+    def test_endpoint_without_a_running_window_reports_zero(self):
+        self.configure('enabled_agents = ["claude"]\n')
+        self.write(os.path.join(os.environ["CLAUDE_CONFIG_DIR"], ".credentials.json"),
+                   json.dumps({"claudeAiOauth": {"accessToken": "test-token"}}))
+        answer = json.dumps({"five_hour": {"utilization": 0, "resets_at": None},
+                             "seven_day": {"utilization": 20.0, "resets_at": self.stamp(self.now + 86400)}})
+        with mock.patch("urllib.request.urlopen", side_effect=lambda *a, **k: io.BytesIO(answer.encode())):
+            self.assertEqual(core.claude_usage(), {"weekly_percent": 20.0, "session_percent": 0,
+                                                   "session_reset_at": None})
+
+    def test_codex_short_window_is_chosen_by_its_duration_and_must_still_be_open(self):
+        later, earlier = self.now + 3600, self.now - 60
+        short = {"used_percent": 96.0, "window_minutes": 300, "resets_at": later}
+        week = {"used_percent": 40.0, "window_minutes": 10080, "resets_at": self.now + 86400}
+        for limits in ({"primary": short, "secondary": week}, {"primary": week, "secondary": short}):
+            self.assertEqual(core.codex_session_window(limits, self.now), (96.0, later))
+            self.assertEqual(core.codex_weekly_window(limits), 40.0)
+        self.assertEqual(core.codex_session_window({"primary": week, "secondary": None}, self.now), (None, None),
+                         "a plan without a short-term window has no 5 hour value")
+        self.assertEqual(core.codex_session_window({"primary": dict(short, resets_at=earlier)}, self.now),
+                         (None, None), "an hours-old record whose window is over no longer counts")
+        self.assertEqual(core.codex_session_window({"primary": dict(short, resets_at=self.now)}, self.now),
+                         (None, None), "the reset itself is already the new window")
+        self.assertEqual(core.codex_session_window({"primary": dict(short, resets_at=self.stamp(later))}, self.now),
+                         (96.0, float(int(later))), "an ISO timestamp is read as well")
+        for unreadable in (None, "soon", True, 0):
+            self.assertEqual(core.codex_session_window({"primary": dict(short, resets_at=unreadable)}, self.now),
+                             (None, None), unreadable)
+        hour = {"used_percent": 5.0, "window_minutes": 60, "resets_at": later}
+        self.assertEqual(core.codex_session_window({"primary": hour, "secondary": short}, self.now)[0], 96.0,
+                         "of two short windows the one nearest to five hours")
+        for nothing in (None, {}, [], "x", {"primary": {"used_percent": 96.0}}):
+            self.assertEqual(core.codex_session_window(nothing, self.now), (None, None))
+
+    def codex_only(self, extra=""):
+        self.configure('enabled_agents = ["codex"]\n[quota_limits]\ncodex = 85\n' + extra)
+
+    def test_quota_spares_codex_at_its_five_hour_limit_until_the_reset(self):
+        from ah01 import cards
+        self.codex_only()
+        reset = int(self.now + 5400)
+        self.codex_rollout({"primary": {"used_percent": 96.0, "window_minutes": 300, "resets_at": reset},
+                            "secondary": {"used_percent": 40.0, "window_minutes": 10080,
+                                          "resets_at": int(self.now + 86400)},
+                            "rate_limit_reached_type": None})
+        self.assertEqual(core.codex_weekly(), 40.0)
+        report = core.quota_report()["codex"]
+        self.assertEqual((report["weekly_percent"], report["session_percent"], report["session_threshold_percent"]),
+                         (40.0, 96.0, 90))
+        self.assertEqual(report["session_reset_at"], runs.iso(reset))
+        self.assertEqual((report["allow_normal_use"], report["rate_limit_reached"]), (False, False))
+        self.assertEqual(report["recommendation"], f"SPARE (5h 96% >= 90%, resets {self.clock(reset)})")
+        _, bus_dir = self.make_run()
+        core.publish_quota(bus_dir, {"codex": report})
+        self.assertEqual(cards.quota_line(bus_dir), f"codex 40% (limit 85, 5h 96% resets {self.clock(reset)})")
+
+    def test_old_codex_rollout_no_longer_blocks_after_its_window(self):
+        self.codex_only()
+        # The newest rollout file is hours old: its 5 hour window and the limit it reported are over.
+        self.codex_rollout({"primary": {"used_percent": 100.0, "window_minutes": 300,
+                                        "resets_at": int(self.now - 1800)},
+                            "secondary": {"used_percent": 40.0, "window_minutes": 10080,
+                                          "resets_at": int(self.now + 86400)},
+                            "rate_limit_reached_type": "rate_limit_reached"})
+        report = core.quota_report()["codex"]
+        self.assertEqual((report["session_percent"], report["session_reset_at"], report["rate_limit_reached"]),
+                         (None, None, False))
+        self.assertEqual((report["allow_normal_use"], report["recommendation"]), (True, "FREE (below 85%)"))
+
+    def test_codex_plan_without_a_short_window_is_judged_by_the_week_alone(self):
+        self.codex_only()
+        self.codex_rollout({"primary": {"used_percent": 3.0, "window_minutes": 10080,
+                                        "resets_at": int(self.now + 86400)},
+                            "secondary": None, "plan_type": "pro", "rate_limit_reached_type": None})
+        report = core.quota_report()["codex"]
+        self.assertEqual((report["weekly_percent"], report["session_percent"], report["allow_normal_use"]),
+                         (3.0, None, True))
+
+    def test_reported_codex_limit_blocks_while_its_window_is_open(self):
+        from ah01 import cards
+        reset = int(self.now + 2400)
+        limits = {"primary": {"used_percent": 100.0, "window_minutes": 300, "resets_at": reset},
+                  "secondary": {"used_percent": 40.0, "window_minutes": 10080, "resets_at": int(self.now + 86400)},
+                  "rate_limit_reached_type": "rate_limit_reached"}
+        self.assertEqual(core.codex_limit_reached(limits, self.now, self.now), (True, reset))
+        self.assertEqual(core.codex_limit_reached(limits, self.now, reset + 1), (False, None))
+        self.codex_only()
+        self.codex_rollout(limits)
+        report = core.quota_report()["codex"]
+        self.assertEqual((report["rate_limit_reached"], report["allow_normal_use"]), (True, False))
+        self.assertEqual(report["recommendation"],
+                         f"SPARE (5h 100% >= 90%, resets {self.clock(reset)}; rate limit reached)")
+        # Without a 5 hour limit the reported limit alone spares the agent, and names the reset itself.
+        self.codex_only('[session_limits]\ncodex = "none"\n')
+        report = core.quota_report()["codex"]
+        self.assertEqual((report["allow_normal_use"], report["recommendation"]),
+                         (False, f"SPARE (rate limit reached, resets {self.clock(reset)})"))
+        os.environ["AH01_LANG"] = "de"
+        self.assertEqual(core.quota_report()["codex"]["recommendation"],
+                         f"SCHONEN (Rate-Limit erreicht, Reset {self.clock(reset)})")
+        os.environ["AH01_LANG"] = "en"
+        # The weekly window is the one that is full: the card says so without a 5 hour value.
+        week_reset = int(self.now + 3 * 86400)
+        self.codex_only()
+        self.codex_rollout({"primary": {"used_percent": 100.0, "window_minutes": 10080, "resets_at": week_reset},
+                            "secondary": None, "rate_limit_reached_type": "rate_limit_reached"})
+        report = core.quota_report()["codex"]
+        stamp = time.strftime("%Y-%m-%d %H:%M", time.localtime(week_reset))
+        self.assertEqual(report["recommendation"], f"SPARE (100% >= 85%; rate limit reached, resets {stamp})")
+        _, bus_dir = self.make_run()
+        core.publish_quota(bus_dir, {"codex": report})
+        self.assertEqual(cards.quota_line(bus_dir), "codex 100% (limit 85, rate limit)")
+
+    def test_codex_limit_without_a_window_counts_for_five_hours_after_its_record(self):
+        workspace = {"primary": {"used_percent": 3.0, "window_minutes": 10080, "resets_at": self.now + 86400},
+                     "rate_limit_reached_type": "workspace_owner_credits_depleted"}
+        self.assertEqual(core.codex_limit_reached(workspace, self.now - 600, self.now), (True, None))
+        self.assertEqual(core.codex_limit_reached(workspace, self.now - core.SESSION_WINDOW_S - 1, self.now),
+                         (False, None), "an old record never keeps Codex blocked for good")
+        self.assertEqual(core.codex_limit_reached(workspace, None, self.now), (False, None))
+        undated = {"primary": {"used_percent": 100.0, "window_minutes": 300},
+                   "rate_limit_reached_type": "rate_limit_reached"}
+        self.assertEqual(core.codex_limit_reached(undated, self.now - 60, self.now), (True, None))
+        for nothing in (None, {}, [], {"rate_limit_reached_type": None}, {"rate_limit_reached_type": ""},
+                        {"rate_limit_reached_type": 1}):
+            self.assertEqual(core.codex_limit_reached(nothing, self.now, self.now), (False, None))
+        self.codex_only()
+        self.codex_rollout(workspace)  # written just now: the line carries no timestamp, the file time counts
+        report = core.quota_report()["codex"]
+        self.assertEqual((report["rate_limit_reached"], report["allow_normal_use"], report["recommendation"]),
+                         (True, False, "SPARE (rate limit reached)"))
+
+    def test_codex_record_is_found_below_lines_that_only_mention_the_word(self):
+        self.codex_only()
+        self.codex_rollout({"primary": {"used_percent": 94.0, "window_minutes": 10080}})
+        with open(os.path.join(os.environ["CODEX_HOME"], "sessions", "rollout-1.jsonl"), "a",
+                  encoding="utf-8") as handle:
+            handle.write(json.dumps({"type": "response_item", "payload": {"text": "handle rate_limit errors"}}) + "\n")
+            handle.write("not json at all: rate_limit\n")
+        self.assertEqual(core.codex_weekly(), 94.0)
+
+    def test_quota_line_mentions_the_five_hour_window_only_when_it_matters(self):
+        from ah01 import cards
+        self.configure('enabled_agents = ["claude", "codex", "agy"]\n[session_limits]\ncodex = 60\n')
+        _, bus_dir = self.make_run()
+        reset = self.now + 3000
+        at = self.clock(reset)
+
+        def line(**codex):
+            snapshot = {"claude": {"weekly_percent": 37, "session_percent": 79.4,
+                                   "session_reset_at": runs.iso(reset)},
+                        "codex": dict({"weekly_percent": 12}, **codex), "agy": {}}
+            self.write(core.runtime(bus_dir, "quota.json"), json.dumps(snapshot))
+            return cards.quota_line(bus_dir)
+
+        self.assertEqual(line(), "agy no limit · claude 37% (limit 70) · codex 12% (limit 85)")
+        self.assertEqual(line(session_percent=59.4, session_reset_at=runs.iso(reset)),
+                         "agy no limit · claude 37% (limit 70) · codex 12% (limit 85)")
+        self.assertEqual(line(session_percent=60, session_reset_at=runs.iso(reset)),
+                         f"agy no limit · claude 37% (limit 70) · codex 12% (limit 85, 5h 60% resets {at})",
+                         "at its own limit, also below 80 percent")
+        self.assertEqual(line(session_percent=100, session_reset_at=runs.iso(reset), rate_limit_reached=True),
+                         f"agy no limit · claude 37% (limit 70) · codex 12% (limit 85, 5h 100% resets {at})")
+        self.assertEqual(line(session_percent=100, session_reset_at=runs.iso(self.now - 5)),
+                         "agy no limit · claude 37% (limit 70) · codex 12% (limit 85)",
+                         "a snapshot from before the reset says nothing about the window of now")
+        self.assertEqual(line(session_percent="much", rate_limit_reached="yes"),
+                         "agy no limit · claude 37% (limit 70) · codex 12% (limit 85)")
+        self.configure('enabled_agents = ["claude"]\n[quota_limits]\nclaude = "none"\n')
+        self.write(core.runtime(bus_dir, "quota.json"), json.dumps(
+            {"claude": {"session_percent": 88, "session_reset_at": runs.iso(reset)}}))
+        self.assertEqual(cards.quota_line(bus_dir), f"claude no limit (5h 88% resets {at})")
+        self.assertEqual(cards.quota_line(bus_dir, lang="de"), f"claude ohne Grenze (5h 88% Reset {at})")
 
 
 class Watch(CoreCase):
@@ -652,6 +1027,132 @@ class Watch(CoreCase):
         self.assertEqual(out["triggers"][0]["detail"]["threshold_percent"], 40)
         code, out, _ = self.run_json(core.cmd_watch, self.adapter, "ah01", ["--timeout", "0.2"])
         self.assertEqual(code, 124, "reported once per session")
+
+    LIMIT_SCREEN = ["⏺ I will now run the test suite.", "", "You've hit your limit · resets 3pm (Europe/Berlin)",
+                    "", "╭──────────╮", "│ ❯        │", "╰──────────╯", "  ? for shortcuts"]
+
+    def stopped(self, tail, status="idle", **extra):
+        self.adapter.workers = [worker("builder", status=status, **extra)]
+        self.adapter.tails["block:builder"] = list(tail)
+
+    def watch_types(self, timeout="0.3"):
+        """Trigger types of one watch run and the entry of the worker."""
+        _, out, _ = self.run_json(core.cmd_watch, self.adapter, "ah01", ["--timeout", timeout])
+        return [trig["type"] for trig in out["triggers"]], out["workers"][0]
+
+    def test_rate_limit_wall_of_a_stopped_worker_is_reported_once(self):
+        self.stopped(self.LIMIT_SCREEN)
+        code, out, _ = self.run_json(core.cmd_watch, self.adapter, "ah01", ["--timeout", "3"])
+        self.assertEqual((code, out["outcome"]), (0, "event"))
+        self.assertGreaterEqual(self.adapter.observed, 2, "the message is confirmed in the next tick")
+        self.assertEqual([(trig["type"], trig["name"], trig["detail"]) for trig in out["triggers"]],
+                         [("rate_limit", "builder", "You've hit your limit · resets 3pm (Europe/Berlin)")])
+        for word in ("ah01 --quota", "ah01 --spawn", "another free client", "ah01 --watch"):
+            self.assertIn(word, out["hint"])
+        self.assertIn("You've hit your limit · resets 3pm (Europe/Berlin)", out["workers"][0]["visible_tail"])
+        # The same message is still on the screen: the next watch does not report it a second time.
+        code, out, _ = self.run_json(core.cmd_watch, self.adapter, "ah01", ["--timeout", "0.3"])
+        self.assertEqual((code, out["outcome"], out["triggers"]), (124, "timeout", []))
+        self.assertEqual(out["workers"][0]["rate_limit"], "You've hit your limit · resets 3pm (Europe/Berlin)")
+        # After it is gone, a new wall counts again.
+        self.adapter.tails["block:builder"] = ["working again"]
+        self.assertEqual(self.run_json(core.cmd_watch, self.adapter, "ah01", ["--timeout", "0.2"])[0], 124)
+        self.stopped(["■ You've hit your usage limit. Upgrade to Pro or try again in 3 hours 12 minutes.", "› "])
+        code, out, _ = self.run_json(core.cmd_watch, self.adapter, "ah01", ["--timeout", "3"])
+        self.assertEqual((code, out["triggers"][0]["type"]), (0, "rate_limit"))
+
+    def test_rate_limit_hint_in_german(self):
+        os.environ["AH01_LANG"] = "de"
+        self.stopped(["✕ [API Error: You have exhausted your capacity on this model.]", "> "])
+        code, out, _ = self.run_json(core.cmd_watch, self.adapter, "ah01", ["--timeout", "3"])
+        self.assertEqual((code, out["triggers"][0]["type"]), (0, "rate_limit"))
+        for word in ("Rate-Limit", "ah01 --quota", "ah01 --spawn", "anderen freien Client"):
+            self.assertIn(word, out["hint"])
+        self.assertNotIn("\u2013", out["hint"])
+        self.assertNotIn("\u2014", out["hint"])
+
+    def test_running_turn_is_never_a_rate_limit_wall(self):
+        # The client retries by itself while the turn runs, whatever the status record says.
+        self.stopped(self.LIMIT_SCREEN, status="working")
+        self.assertEqual(self.run_json(core.cmd_watch, self.adapter, "ah01", ["--timeout", "0.3"])[0], 124)
+        # A status record that already says idle while the screen still shows the running turn.
+        for spinner in ("✻ Percolating… (12s · esc to interrupt)", "• Working (14s • esc to interrupt)",
+                        "esc to cancel  Gemini 3 Pro"):
+            self.stopped(self.LIMIT_SCREEN[:3] + [spinner])
+            types, entry = self.watch_types()
+            self.assertNotIn("rate_limit", types + list(entry), spinner)
+        self.stopped(["API Error (429 Too Many Requests) · Retrying in 5 seconds… (attempt 3/10)", "❯ "])
+        types, entry = self.watch_types()
+        self.assertNotIn("rate_limit", types + list(entry), "an announced retry is no wall")
+
+    def test_delivered_report_means_no_rate_limit_event(self):
+        task = self.write(os.path.join(self.bus, "task-builder.md"), "# Build the cart\n")
+        os.utime(task, (time.time() - 600, time.time() - 600))
+        for first_line in ("STATUS: DONE", "STATUS: FERTIG", "STATUS: APPROVED", "STATUS: SPLIT RECOMMENDED"):
+            self.result(first_line + "\n\nall good\n", age=60)
+            self.stopped(self.LIMIT_SCREEN)
+            types, entry = self.watch_types()
+            self.assertNotIn("rate_limit", types + list(entry), first_line)
+        # A report from an earlier task is no delivery of the task the worker is on now.
+        os.utime(task, (time.time() - 5, time.time() - 5))
+        types, entry = self.watch_types("3")
+        self.assertEqual(types, ["rate_limit"])
+        self.assertEqual(entry["rate_limit"], "You've hit your limit · resets 3pm (Europe/Berlin)")
+
+    def test_open_question_report_does_not_hide_the_rate_limit(self):
+        self.result("QUESTION: which port?\n", age=60)
+        self.stopped(self.LIMIT_SCREEN)
+        code, out, _ = self.run_json(core.cmd_watch, self.adapter, "ah01", ["--timeout", "3"])
+        self.assertEqual(code, 0)
+        self.assertIn("rate_limit", {trig["type"] for trig in out["triggers"]} | set(out["workers"][0]))
+
+    def test_rate_limit_words_in_ordinary_text_never_trigger(self):
+        for tail in (
+                ["⏺ The API returns 429 Too Many Requests when the rate limit is exceeded, so I added a retry."],
+                ["⏺ Done. Summary:", "- Rate limit reached: now handled by the watch loop",
+                 "- quota exceeded: covered by a test"],
+                ["I added `You've hit your limit` and `rate limit exceeded` to the patterns."],
+                ['The CLI prints "You\'ve hit your usage limit" in that case.'],
+                ["⏺ Rate limit reached handling is done and tested."],
+                ["Status 429 is now retried three times.", "Error: expected 429 but got 200"],
+                ["If you see You've hit your limit, wait for the reset."],
+                ["```", "You've hit your limit · resets 3pm", "Rate limit exceeded", "```"],
+                ["```text", "API Error: 429 Too Many Requests"],          # a code block that is still open
+                ["1234:    \"rate limit exceeded\",", "error: retries exhausted"]):
+            self.assertEqual(core.find_rate_limit(tail), (None, ""), tail)
+            self.stopped(tail + ["❯ "])
+            code, out, _ = self.run_json(core.cmd_watch, self.adapter, "ah01", ["--timeout", "0.25"])
+            self.assertEqual((code, out["triggers"]), (124, []), tail)
+        # Above the lower part of the screen the message is history, not the state of the worker.
+        old = ["You've hit your limit · resets 3pm"] + [f"line {n}" for n in range(core.PROMPT_LINES)]
+        self.assertEqual(core.find_rate_limit(old), (None, ""))
+
+    def test_real_limit_messages_of_the_three_clients_are_recognised(self):
+        for line in (
+                "You've hit your limit · resets 3pm (Europe/Berlin)",
+                "  ⎿  You’ve hit your session limit · resets 4pm",
+                "Claude usage limit reached. Your limit will reset at 3pm.",
+                "5-hour limit reached ∙ resets 4pm",
+                "Weekly limit reached · resets Nov 28, 9am",
+                '  ⎿  API Error: 429 {"type":"error","error":{"type":"rate_limit_error","message":"Too much."}}',
+                "■ You've hit your usage limit. Upgrade to Pro or try again in 3 hours 12 minutes.",
+                "stream error: exceeded retry limit, last status: 429 Too Many Requests",
+                "● Rate limit reached for the model in your organization. Please try again in 20s.",
+                "Rate limit exceeded", "429 Too Many Requests", "HTTP 429: Too Many Requests", "Error: status 429",
+                "Too many requests.", "error: usage limit reached",
+                "Quota exceeded for quota metric 'Generate Content API requests per minute'",
+                "✕ [API Error: You have exhausted your capacity on this model. Your quota will reset after 2h30m.]",
+                '[API Error: {"error":{"code":429,"message":"Resource has been exhausted.","status":"RESOURCE_EXHAUSTED"}}]'):
+            digest, shown = core.find_rate_limit(["some output", line, "", "❯ "])
+            self.assertIsNotNone(digest, line)
+            self.assertEqual(shown, " ".join(line.split())[:160])
+
+    def test_query_error_with_a_rate_limit_on_the_screen_is_reported(self):
+        # The status query failed, the screen could still be read: the message is evidence of its own.
+        self.stopped(self.LIMIT_SCREEN, status="idle", query_error="program_status: timeout")
+        code, out, _ = self.run_json(core.cmd_watch, self.adapter, "ah01", ["--timeout", "3"])
+        self.assertEqual((code, [trig["type"] for trig in out["triggers"]]), (0, ["rate_limit"]))
+        self.assertEqual(out["workers"][0]["status"], "error")
 
     def test_timeout_and_usage_errors(self):
         code, out, _ = self.run_json(core.cmd_watch, self.adapter, "ah01", ["--timeout", "0.2"])
@@ -1038,16 +1539,60 @@ class Start(CoreCase):
         self.assertEqual(out["role_env"]["AH01_AGENT"], "claude")
         self.assertFalse(os.path.exists(self.state), "a dry run creates no run")
 
-    def test_card_goes_in_front_of_the_prompt_without_a_hook(self):
+    def test_claude_without_a_hook_gets_the_card_as_system_prompt(self):
+        from ah01 import cards
         code, out, _ = self.start("--claude", "Coordinate the release")
-        self.assertTrue(out["card_inlined"])
-        self.assertTrue(out["initial_prompt"].startswith("[AH01 | Bus: "))
-        self.assertTrue(out["initial_prompt"].endswith("\n\nCoordinate the release"))
-        self.assertEqual(out["agent_argv"][-1], out["initial_prompt"])
+        self.assertEqual((out["card_delivery"], out["card_inlined"]), ("system_prompt", False))
+        self.assertEqual(out["initial_prompt"], "Coordinate the release", "the prompt stays as it was written")
+        flag, card, prompt = out["agent_argv"][-3:]
+        self.assertEqual((flag, prompt), ("--append-system-prompt", "Coordinate the release"))
+        self.assertTrue(card.startswith("[AH01 | Bus: "))
+        self.assertIn("You are the conductor", card)
+        self.assertEqual(card, cards.initial_card("conductor", "", out["bus_dir"]))
+        # Without a prompt of the user the start prompt stays the short one.
+        code, out, _ = self.start("--claude")
+        self.assertEqual((out["card_delivery"], out["initial_prompt"]), ("system_prompt", protocol.START_PROMPTS["en"]))
+        self.assertEqual(out["agent_argv"][-3], "--append-system-prompt")
+        self.assertEqual(out["agent_argv"][-1], protocol.START_PROMPTS["en"])
         with mock.patch.object(core, "hook_active", return_value=True):
             code, out, _ = self.start("--claude")
-        self.assertFalse(out["card_inlined"])
+        self.assertEqual((out["card_delivery"], out["card_inlined"]), ("hook", False))
         self.assertEqual(out["initial_prompt"], protocol.START_PROMPTS["en"])
+        self.assertNotIn("--append-system-prompt", out["agent_argv"])
+
+    def test_claude_worker_without_a_hook_gets_its_task_card_as_system_prompt(self):
+        from ah01 import cards
+        bus = os.path.join(self.tmp, "bus")
+        self.write(os.path.join(bus, "task-check.md"), "# Review of the cart\nROLE: reviewer\nCheck task-cart.md\n")
+        code, out, _ = self.start("--worker", "check", "--kind", "claude", "--bus", bus, "--", "▶ review it")
+        self.assertEqual((out["card_delivery"], out["card_inlined"], out["initial_prompt"]),
+                         ("system_prompt", False, "▶ review it"))
+        self.assertEqual(out["agent_argv"][-3:],
+                         ["--append-system-prompt",
+                          cards.task_worker_card("check", bus, os.path.join(bus, "task-check.md")), "▶ review it"])
+        self.assertIn("[REVIEW MODE]", out["agent_argv"][-2])
+        os.environ["AH01_LANG"] = "de"
+        code, out, _ = self.start("--worker", "check", "--kind", "claude", "--bus", bus, "--", "▶ prüfen")
+        self.assertIn("[REVIEW-MODUS]", out["agent_argv"][-2])
+        self.assertEqual(out["initial_prompt"], "▶ prüfen")
+
+    def test_card_delivery_of_all_three_clients_with_and_without_a_hook(self):
+        expected = {"claude": "system_prompt", "agy": "inlined", "codex": "inlined"}
+        for kind, delivery in expected.items():
+            code, out, _ = self.start(f"--{kind}", "Coordinate the release")
+            self.assertEqual(code, 0, kind)
+            self.assertEqual((out["card_delivery"], out["card_inlined"]), (delivery, delivery == "inlined"), kind)
+            if delivery == "inlined":
+                self.assertTrue(out["initial_prompt"].startswith("[AH01 | Bus: "), kind)
+                self.assertTrue(out["initial_prompt"].endswith("\n\nCoordinate the release"), kind)
+                self.assertEqual(out["agent_argv"][-1], out["initial_prompt"], kind)
+                self.assertNotIn("--append-system-prompt", out["agent_argv"], kind)
+            with mock.patch.object(core, "hook_active", return_value=True):
+                code, out, _ = self.start(f"--{kind}", "Coordinate the release")
+            self.assertEqual((out["card_delivery"], out["card_inlined"], out["initial_prompt"]),
+                             ("hook", False, "Coordinate the release"), kind)
+            self.assertNotIn("--append-system-prompt", out["agent_argv"], kind)
+            self.assertEqual(out["agent_argv"][-1], "Coordinate the release", kind)
 
     def test_codex_with_a_registered_but_disabled_hook_still_gets_the_card(self):
         from ah01 import installer
@@ -1062,11 +1607,13 @@ class Start(CoreCase):
                 self.write(toml, text)
             code, out, _ = self.start(*argv)
             self.assertTrue(out["card_inlined"], repr(text))
+            self.assertEqual(out["card_delivery"], "inlined", repr(text))
             self.assertTrue(out["initial_prompt"].startswith("[WORKER scout | Task: "), repr(text))
             self.assertTrue(out["initial_prompt"].endswith("\n\n▶ look around"), repr(text))
         self.write(toml, "[features]\nhooks = true\n")
         code, out, _ = self.start(*argv)
         self.assertFalse(out["card_inlined"], "registered and switched on: the hook delivers the card")
+        self.assertEqual(out["card_delivery"], "hook")
         self.assertEqual(out["initial_prompt"], "▶ look around")
 
     def codex_reviewer(self, name, task, hooks_line):
@@ -1183,6 +1730,12 @@ class Start(CoreCase):
         self.assertEqual((out["resume_session"], out["resume_source"]), ("conv-123", "continue"))
         self.assertEqual(out["initial_prompt"], "", "a pure resume sends nothing")
         self.assertEqual(out["agent_argv"][-2:], ["--resume", "conv-123"])
+        self.assertEqual((out["card_delivery"], out["card_inlined"]), ("none", False),
+                         "a resumed conversation already has its card")
+        code, out, _ = self.start("--claude", "--resume-session", "conv-9", "go on")
+        self.assertEqual((out["card_delivery"], out["initial_prompt"]), ("none", "go on"))
+        self.assertNotIn("--append-system-prompt", out["agent_argv"])
+        code, out, err = self.start("--claude", "--continue")
         self.assertIn("conv-123", err)
         code, out, _ = self.start("--claude", "--continue", "--fresh")
         self.assertIsNone(out["resume_session"])

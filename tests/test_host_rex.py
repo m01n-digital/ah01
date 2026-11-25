@@ -64,7 +64,8 @@ class ContextTest(HostCase):
         host = self.host({("whoami",): {"session_id": SESSION, "block_id": OWN, "window_id": WINDOW}},
                          env={"BUS_DIR": self.bus})
         self.assertEqual(host.context(), self.ctx())
-        self.assertEqual(self.fake.calls, [["rex", "whoami", "--json"]])
+        self.assertEqual(self.fake.calls, [["rex", "--autostart=false", "whoami", "--json"]],
+                         "the question about the own place never starts a Rex server")
 
     def test_context_completes_window_and_block_from_session_inspect(self):
         info = session(window(WINDOW, [{"block_id": OWN, "label": ""}]))
@@ -78,6 +79,101 @@ class ContextTest(HostCase):
         host = self.host({("whoami",): {}, ("session", "inspect"): info},
                          env={"REX_SESSION": SESSION, "REX_BLOCK": OWN, "BUS_DIR": self.bus})
         self.assertEqual(host.context()["window_id"], WINDOW)
+
+    MOVED = {"session_id": "sess-2", "window_id": "window:7", "block_id": OWN}
+
+    def test_whoami_for_the_own_block_beats_left_over_session_and_window(self):
+        # The tab moved to another session: REX_SESSION is out of date, REX_BLOCK still names the block.
+        host = self.host({("whoami",): self.MOVED}, env={"REX_SESSION": SESSION, "REX_BLOCK": OWN,
+                                                         "BUS_DIR": self.bus})
+        ctx = host.context()
+        self.assertEqual((ctx["session_id"], ctx["window_id"], ctx["block_id"]), ("sess-2", "window:7", OWN))
+        # Only the block id is set: session and window come from Rex.
+        host = self.host({("whoami",): self.MOVED}, env={"REX_BLOCK": OWN, "BUS_DIR": self.bus})
+        self.assertEqual(host.context()["session_id"], "sess-2")
+        self.assertEqual(self.fake.calls, [["rex", "--autostart=false", "whoami", "--json"]])
+
+    def test_whoami_for_another_block_never_replaces_the_inherited_place(self):
+        info = session(window(WINDOW, [{"block_id": OWN}]))
+        other = {"session_id": "sess-9", "window_id": "window:9", "block_id": "block:other"}
+        host = self.host({("whoami",): other, ("session", "inspect"): info},
+                         env={"REX_SESSION": SESSION, "REX_BLOCK": OWN, "BUS_DIR": self.bus})
+        ctx = host.context()
+        self.assertEqual((ctx["session_id"], ctx["window_id"], ctx["block_id"]), (SESSION, WINDOW, OWN))
+
+    def test_start_context_asks_rex_even_when_all_three_values_are_inherited(self):
+        host = self.host({("whoami",): self.MOVED})
+        ctx = host.start_context()
+        self.assertEqual((ctx["session_id"], ctx["window_id"], ctx["block_id"]), ("sess-2", "window:7", OWN))
+        host.start_environment(ctx, LAUNCHER, "")
+        self.assertEqual((host.env["REX_SESSION"], host.env["REX_WINDOW_ID"], host.env["REX_BLOCK"]),
+                         ("sess-2", "window:7", OWN), "everything the agent starts inherits the place of today")
+        # Without an answer the inherited values count, as before.
+        host = self.host({("whoami",): Completed("", returncode=1, stderr="no server")},
+                         env={"REX_SESSION": SESSION, "REX_WINDOW_ID": WINDOW, "REX_BLOCK": OWN, "BUS_DIR": self.bus})
+        self.assertEqual(host.start_context(), self.ctx())
+
+    def moved_host(self, old_answer, env=None):
+        """A host whose environment still names SESSION and WINDOW while the block sits in sess-2."""
+        today = {"session_id": "sess-2", "label": "work", "active_window_id": "window:7",
+                 "windows": [window("window:7", [{"block_id": OWN, "label": "ah01 · demo"},
+                                                 {"block_id": "block:w1", "label": "builder"}])]}
+        return self.host({("whoami",): self.MOVED, ("session", "inspect", SESSION): old_answer,
+                          ("session", "inspect", "sess-2"): today}, env=env)
+
+    def test_session_follows_the_block_when_the_old_session_is_gone(self):
+        host = self.moved_host(Completed("", returncode=1, stderr="session not found"))
+        ctx = host.context()
+        self.assertEqual(self.fake.calls, [], "with all three values set the context costs no Rex call")
+        info = host.session(ctx)
+        self.assertEqual(info["session_id"], "sess-2")
+        self.assertEqual((ctx["session_id"], ctx["window_id"], ctx["block_id"]), ("sess-2", "window:7", OWN))
+        self.assertEqual((host.env["REX_SESSION"], host.env["REX_WINDOW_ID"]), ("sess-2", "window:7"))
+        self.assertEqual(len(self.fake.sent("whoami")), 1)
+        self.assertEqual(host.live_ids(ctx), {OWN, "block:w1"})
+        self.assertEqual(len(self.fake.sent("whoami")), 1, "the context is up to date: nothing is asked again")
+        self.assertEqual(self.fake.sent("session", "inspect")[-1], ["rex", "session", "inspect", "sess-2", "--json"])
+
+    def test_session_follows_the_block_when_its_window_left_the_old_session(self):
+        # The old session still exists, with other tabs: the conductor's window is no longer in it.
+        host = self.moved_host(session(window("window:other", [{"block_id": "block:x"}])))
+        ctx = host.context()
+        self.assertEqual(host.window(ctx)["window_id"], "window:7")
+        self.assertEqual((ctx["session_id"], ctx["window_id"]), ("sess-2", "window:7"))
+
+    def test_failure_without_a_move_stays_the_failure_it_is(self):
+        here = {"session_id": SESSION, "window_id": WINDOW, "block_id": OWN}
+        for who in (here, {}, {"session_id": "sess-9", "window_id": "window:9", "block_id": "block:other"},
+                    Completed("", returncode=1, stderr="no server")):
+            host = self.host({("whoami",): who,
+                              ("session", "inspect"): Completed("", returncode=1, stderr="server gone")})
+            ctx = host.context()
+            with self.assertRaises(core.HostError) as caught:
+                host.session(ctx)
+            self.assertIn("server gone", str(caught.exception))
+            self.assertEqual(ctx, self.ctx(), who)
+            self.assertEqual(len(self.fake.sent("session", "inspect")), 1, "no second attempt on the same place")
+            self.assertEqual(host.env["REX_SESSION"], SESSION)
+
+    def test_explicit_targets_in_other_sessions_are_never_rewritten(self):
+        gone = Completed("", returncode=1, stderr="session not found")
+        # A context that names another session on purpose (park, resume) carries no own block id.
+        host = self.moved_host(gone)
+        for foreign in ({"session_id": SESSION}, {"session_id": SESSION, "window_id": WINDOW},
+                        {"session_id": SESSION, "window_id": WINDOW, "block_id": "block:elsewhere"}):
+            target = dict(foreign)
+            with self.assertRaises(core.HostError):
+                host.session(target)
+            self.assertEqual(target, foreign)
+            self.assertFalse(host.relocate(target))
+        self.assertEqual(self.fake.sent("whoami"), [], "Rex is not even asked")
+        self.assertEqual(host.env["REX_SESSION"], SESSION)
+        # Without REX_BLOCK there is no stable id to go by: nothing is rewritten either.
+        host = self.moved_host(gone, env={"REX_SESSION": SESSION, "REX_WINDOW_ID": WINDOW, "BUS_DIR": self.bus})
+        ctx = dict(self.ctx())
+        with self.assertRaises(core.HostError):
+            host.session(ctx)
+        self.assertEqual((ctx, self.fake.sent("whoami")), (self.ctx(), []))
 
     def test_start_context_outside_rex_is_a_usage_error(self):
         host = self.host({("whoami",): Completed("", returncode=1, stderr="not in rex")}, env={})
@@ -873,8 +969,48 @@ class StatusTest(HostCase):
         self.assertEqual(len(self.fake.sent("block", "call", "block:w1", "process")), processes + 1)
         collector.close()
 
+    def test_event_stream_follows_the_conductor_into_another_session(self):
+        class Stream:
+            """A running `rex events` child that ends when it is signalled."""
+            pid = 2 ** 30  # no such process: nothing real is ever signalled
+
+            def __init__(self, argv, **kwargs):
+                self.argv, self.returncode, self.stdout = argv, None, open(os.devnull, encoding="utf-8")
+                started.append(self)
+
+            def poll(self):
+                return self.returncode
+
+            def send_signal(self, sig):
+                self.returncode = -sig
+
+            kill = terminate = lambda self: self.send_signal(9)
+
+            def wait(self, timeout=None):
+                return self.returncode
+
+        started = []
+        self.registry({"block:w1": {"name": "builder", "agent": "claude"}})
+        host = self.host(self.answers(), popen=Stream)
+        ctx = host.context()
+        collector = RexCollector(host, ctx)
+        collector.tick()
+        self.assertEqual([stream.argv[-3:] for stream in started], [["-s", SESSION, "--json"]])
+        self.clock[0] += 1.0
+        collector.tick()
+        self.assertEqual(len(started), 1, "the running stream is kept while the session is the same")
+        ctx["session_id"] = "sess-2"  # what RexHost.relocate does after the tab moved
+        self.clock[0] += 1.0
+        collector.tick()
+        self.assertEqual([stream.argv[-3:] for stream in started], [["-s", SESSION, "--json"], ["-s", "sess-2", "--json"]])
+        self.assertIsNotNone(started[0].returncode, "the subscription to the old session is ended")
+        self.assertIsNone(started[1].returncode)
+        collector.close()
+        self.assertIsNotNone(started[1].returncode)
+
     def test_session_failure_is_an_error_state_never_an_empty_list(self):
-        host = self.host({("session", "inspect"): Completed("", returncode=1, stderr="server gone")},
+        host = self.host({("session", "inspect"): Completed("", returncode=1, stderr="server gone"),
+                          ("whoami",): Completed("", returncode=1, stderr="server gone")},
                          popen=self.no_stream)
         ctx = host.context()
         collector = RexCollector(host, ctx)

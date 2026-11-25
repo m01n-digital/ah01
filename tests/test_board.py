@@ -1714,7 +1714,9 @@ class CommandLineTest(BoardCase):
         del env["REX_WINDOW_ID"]          # what a plain shell block has: session and block, no window
         self.assertEqual(self.run_board("--open-pane", env=env).returncode, 0)
         calls = self.rex_calls()
-        self.assertEqual([call.split()[0] for call in calls], ["whoami", "session", "session", "split"])
+        # The question about the own place carries --autostart=false: it never starts a Rex server.
+        self.assertEqual(calls[0], "--autostart=false whoami --json")
+        self.assertEqual([call.split()[0] for call in calls[1:]], ["session", "session", "split"])
         self.assertTrue(calls[-1].startswith("split -s session:1 -b block:c --split=right"), calls)
 
 

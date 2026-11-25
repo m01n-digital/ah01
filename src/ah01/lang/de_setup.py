@@ -24,6 +24,7 @@ MESSAGES = {
     "  enabled agents:          {value}": "  aktive Agenten:          {value}",
     "  default conductor:       {value} ({mode})": "  Standard-Dirigent:       {value} ({mode})",
     "  quota limits (%):        {value}": "  Quota-Grenzen (%):       {value}",
+    "  5h session limits (%):   {value}": "  5h-Grenzen (%):          {value}",
     "  handover threshold:      {value}%": "  Handover-Schwelle:       {value}%",
     "  worker rotation:         {value}%": "  Worker-Rotation:         {value}%",
     "  live board:              {value}": "  Live-Board:              {value}",
@@ -40,8 +41,8 @@ MESSAGES = {
         "Keine Config-Datei unter {path}, es gelten die Standardwerte. Anlegen mit `ah01 --init`.",
     "Warning: {text}": "Warnung: {text}",
     "{name} expects a whole percentage, not {value!r}.": "{name} erwartet einen ganzen Prozentwert, nicht {value!r}.",
-    "--quota-limit expects AGENT=PERCENT or AGENT=none, not {value!r}.":
-        "--quota-limit erwartet AGENT=PROZENT oder AGENT=none, nicht {value!r}.",
+    "{option} expects AGENT=PERCENT or AGENT=none, not {value!r}.":
+        "{option} erwartet AGENT=PROZENT oder AGENT=none, nicht {value!r}.",
     "Unknown language {value!r} (en or de).": "Unbekannte Sprache {value!r} (en oder de).",
     "Unknown option {arg}. Usage: {usage}": "Unbekannte Option {arg}. Aufruf: {usage}",
     "--lang expects en or de.": "--lang erwartet en oder de.",
@@ -60,6 +61,10 @@ MESSAGES = {
     "Running inside a Rex session.": "Läuft in einer Rex-Session.",
     "Not inside a Rex session (start ah01 from a Rex terminal to conduct).":
         "Nicht in einer Rex-Session (zum Dirigieren ah01 aus einem Rex-Terminal starten).",
+    "The Rex variables of this terminal are set, but the running Rex server does not know its block.":
+        "Die Rex-Variablen dieses Terminals sind gesetzt, aber der laufende Rex-Server kennt seinen Block nicht.",
+    "Start ah01 from a pane of the running Rex terminal to conduct.":
+        "Zum Dirigieren ah01 aus einem Pane des laufenden Rex-Terminals starten.",
     "No enabled agent CLI is installed.": "Keine CLI eines aktiven Agenten ist installiert.",
     "Install at least one of claude, codex, agy. Two are needed for cross-model review.":
         "Mindestens eine der CLIs claude, codex, agy installieren. Für die Cross-Model-Gegenprüfung braucht es zwei.",
@@ -86,10 +91,10 @@ MESSAGES = {
     "Skill for {kind}: {path}": "Skill für {kind}: {path}",
     "Hook for {kind}: registered in {path}": "Hook für {kind}: eingetragen in {path}",
     "Hook for {kind}: not registered.": "Hook für {kind}: nicht eingetragen.",
-    "Without the hook {kind} gets its role card with the first prompt, but no context warnings and no handover "
-    "instruction. Register it with `ah01 --install-hooks --target {kind}`.":
-        "Ohne den Hook bekommt {kind} seine Rollenkarte mit dem ersten Prompt, aber keine Kontext-Warnungen und "
-        "keine Handover-Anweisung. Eintragen mit `ah01 --install-hooks --target {kind}`.",
+    "Without the hook {kind} still gets its role card from the launcher at its start, but no context warnings "
+    "and no handover instruction. Register it with `ah01 --install-hooks --target {kind}`.":
+        "Ohne den Hook bekommt {kind} seine Rollenkarte beim Start trotzdem vom Launcher, aber keine "
+        "Kontext-Warnungen und keine Handover-Anweisung. Eintragen mit `ah01 --install-hooks --target {kind}`.",
     "Claude Code's status line does not run through `ah01 --statusline`.":
         "Die Statuszeile von Claude Code läuft nicht über `ah01 --statusline`.",
     "The context level of Claude sessions stays unknown. `ah01 --install-hooks --target claude` sets it; add "
@@ -174,4 +179,7 @@ MESSAGES = {
     "Unknown agent {value!r} in a quota limit.": "Unbekannter Agent {value!r} in einer Quota-Grenze.",
     "The quota limit for {kind} must be between 1 and 100, or none.":
         "Die Quota-Grenze für {kind} muss zwischen 1 und 100 liegen oder none sein.",
+    "Unknown agent {value!r} in a session limit.": "Unbekannter Agent {value!r} in einer 5h-Grenze.",
+    "The session limit for {kind} must be between 1 and 100, or none.":
+        "Die 5h-Grenze für {kind} muss zwischen 1 und 100 liegen oder none sein.",
 }

@@ -1,4 +1,5 @@
-"""config.toml: which agents are used, who conducts, quota limits, roles, context thresholds, language.
+"""config.toml: which agents are used, who conducts, weekly and 5 hour quota limits, roles, context
+thresholds, language.
 
 Location: $AH01_CONFIG, otherwise $XDG_CONFIG_HOME/ah01/config.toml, otherwise ~/.config/ah01/config.toml.
 A missing file means defaults. A broken file never stops ah01: the defaults apply and the problem is
@@ -19,6 +20,8 @@ except ImportError:  # Python 3.10
 
 DEFAULT_LANGUAGE = "en"
 DEFAULT_QUOTA_LIMITS = {"claude": 70, "codex": 85, "agy": None}  # weekly usage in percent, None = no limit
+# Usage of the rolling 5 hour window in percent, None = no limit. Antigravity reports no such value.
+DEFAULT_SESSION_LIMITS = {"claude": 90, "codex": 90, "agy": None}
 # Which agent is preferred for which kind of task. A proposal: [roles] in config.toml replaces it, with
 # any role names the user likes. Values are free text, the conductor reads them with `ah01 --config`.
 DEFAULT_ROLES = {
@@ -44,6 +47,7 @@ class Config:
     enabled_agents: tuple = agents.VALID_AGENTS
     conductor: str = AUTO                      # "auto" or one of the agents
     quota_limits: dict = field(default_factory=lambda: dict(DEFAULT_QUOTA_LIMITS))
+    session_limits: dict = field(default_factory=lambda: dict(DEFAULT_SESSION_LIMITS))
     roles: dict = field(default_factory=lambda: dict(DEFAULT_ROLES))  # role name -> preferred agent(s)
     handover_percent: int = DEFAULT_HANDOVER_PERCENT
     worker_rotation_percent: int = DEFAULT_WORKER_ROTATION_PERCENT
@@ -61,10 +65,15 @@ class Config:
         """Weekly limit in percent above which an agent should be spared, or None for no limit."""
         return self.quota_limits.get(kind)
 
+    def session_limit(self, kind):
+        """Limit of the rolling 5 hour window in percent above which an agent should be spared, or None."""
+        return self.session_limits.get(kind)
+
     def as_dict(self):
         return {"path": self.path, "exists": self.exists, "language": self.language,
                 "enabled_agents": list(self.enabled_agents), "default_conductor": self.conductor,
-                "quota_limits": dict(self.quota_limits), "roles": dict(self.roles),
+                "quota_limits": dict(self.quota_limits), "session_limits": dict(self.session_limits),
+                "roles": dict(self.roles),
                 "handover_percent": self.handover_percent,
                 "worker_rotation_percent": self.worker_rotation_percent,
                 "agy_window_tokens": self.agy_window_tokens, "fetch_claude_usage": self.fetch_claude_usage,
@@ -254,15 +263,15 @@ def _percent(value, default, name, warnings):
     return int(value)
 
 
-def _limit(value, default, kind, warnings):
-    """A quota limit from the file: a percentage, or no limit (false, 0, "none")."""
+def _limit(value, default, kind, warnings, table="quota_limits"):
+    """A limit from [quota_limits] or [session_limits]: a percentage, or no limit (false, 0, "none")."""
     if value is None:
         return default
     if value is False or value == 0 or (isinstance(value, str) and value.strip().lower() in _NO_LIMIT):
         return None
     if isinstance(value, bool) or not isinstance(value, (int, float)) or not 1 <= value <= 100:
-        warnings.append(f"quota_limits.{kind} = {value!r} is not a percentage between 1 and 100, "
-                        f"using {default}.")
+        warnings.append(f"{table}.{kind} = {value!r} is not a percentage between 1 and 100, "
+                        f"using {default if default is not None else 'none'}.")
         return default
     return int(value)
 
@@ -375,6 +384,11 @@ def from_data(data, path, exists=True):
     raw_limits = _table(data, "quota_limits", warnings)
     limits = {kind: _limit(raw_limits.get(kind), DEFAULT_QUOTA_LIMITS[kind], kind, warnings)
               for kind in agents.VALID_AGENTS}
+    # A file from before [session_limits] existed has no such table: the defaults apply, without a warning.
+    raw_session = _table(data, "session_limits", warnings)
+    session_limits = {kind: _limit(raw_session.get(kind), DEFAULT_SESSION_LIMITS[kind], kind, warnings,
+                                   "session_limits")
+                      for kind in agents.VALID_AGENTS}
 
     roles = _roles(data.get("roles"), warnings)
 
@@ -405,7 +419,8 @@ def from_data(data, path, exists=True):
     viewer = _command(board.get("viewer_command"), "board.viewer_command", '["glow", "{file}"]', warnings)
 
     return Config(path=path, exists=exists, language=language, enabled_agents=tuple(enabled),
-                  conductor=conductor, quota_limits=limits, roles=roles, handover_percent=handover,
+                  conductor=conductor, quota_limits=limits, session_limits=session_limits, roles=roles,
+                  handover_percent=handover,
                   worker_rotation_percent=rotation, agy_window_tokens=window, fetch_claude_usage=fetch,
                   board_auto_open=auto_open, board_editor=editor, board_viewer=viewer,
                   warnings=tuple(warnings))
@@ -470,10 +485,10 @@ def _toml_key(name):
 
 def render(cfg):
     """config.toml in its canonical form, with a comment for every setting."""
-    limits = []
-    for kind in agents.VALID_AGENTS:
-        limit = cfg.quota_limits.get(kind)
-        limits.append(f"{kind} = {limit}" if limit is not None else f'{kind} = "none"')
+    def table(values):
+        return [f"{kind} = {values.get(kind)}" if values.get(kind) is not None else f'{kind} = "none"'
+                for kind in agents.VALID_AGENTS]
+
     return "\n".join([
         "# ah01 configuration. Written by `ah01 --init`, safe to edit by hand.",
         "# Show the active values: ah01 --config",
@@ -491,7 +506,12 @@ def render(cfg):
         "",
         "# Weekly usage in percent above which an agent is spared for workers. \"none\" = no limit.",
         "[quota_limits]",
-        *limits,
+        *table(cfg.quota_limits),
+        "",
+        "# Usage of the rolling 5 hour window in percent above which an agent is spared until that window",
+        "# resets. \"none\" = no limit. Antigravity reports no such value.",
+        "[session_limits]",
+        *table(cfg.session_limits),
         "",
         "# Which agent is preferred for which kind of task. This list is yours: change the entries, remove",
         "# them or add roles of your own (for example docs or mobile). A value is free text or a list of",
@@ -509,8 +529,8 @@ def render(cfg):
         f"agy_window_tokens = {cfg.agy_window_tokens}",
         "",
         "[quota]",
-        "# Ask Anthropic's usage endpoint for the weekly Claude usage, with the login Claude Code already",
-        "# stored on this machine. false = only read locally cached values.",
+        "# Ask Anthropic's usage endpoint for the weekly and 5 hour Claude usage, with the login Claude Code",
+        "# already stored on this machine. false = only read locally cached values.",
         f"fetch_claude_usage = {'true' if cfg.fetch_claude_usage else 'false'}",
         "",
         "[board]",
@@ -529,7 +549,7 @@ def render(cfg):
 
 
 def init(env=None, language=None, enabled=None, conductor=None, quota_limits=None, handover=None,
-         rotation=None):
+         rotation=None, session_limits=None):
     """Creates or updates config.toml without asking anything.
 
     Values that are not passed keep what the existing file says (or the default). The [roles] list is
@@ -568,12 +588,19 @@ def init(env=None, language=None, enabled=None, conductor=None, quota_limits=Non
         if value is not None and not 1 <= value <= 100:
             raise ValueError(t("The quota limit for {kind} must be between 1 and 100, or none.", kind=kind))
         limits[kind] = value
+    session = dict(current.session_limits)
+    for kind, value in (session_limits or {}).items():
+        if kind not in agents.VALID_AGENTS:
+            raise ValueError(t("Unknown agent {value!r} in a session limit.", value=kind))
+        if value is not None and not 1 <= value <= 100:
+            raise ValueError(t("The session limit for {kind} must be between 1 and 100, or none.", kind=kind))
+        session[kind] = value
     if handover is not None and not 1 <= handover <= 99:
         raise ValueError(t("The handover threshold must be between 1 and 99 percent."))
     if rotation is not None and not 1 <= rotation <= 99:
         raise ValueError(t("The worker rotation threshold must be between 1 and 99 percent."))
     new = Config(path=path, exists=True, language=language, enabled_agents=enabled, conductor=conductor,
-                 quota_limits=limits, roles=dict(current.roles),
+                 quota_limits=limits, session_limits=session, roles=dict(current.roles),
                  handover_percent=current.handover_percent if handover is None else int(handover),
                  worker_rotation_percent=current.worker_rotation_percent if rotation is None else int(rotation),
                  agy_window_tokens=current.agy_window_tokens, fetch_claude_usage=current.fetch_claude_usage,

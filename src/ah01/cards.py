@@ -2,7 +2,8 @@
 where they are written down.
 
 The hook injects them into the agents (hook.py). When no working hook is registered for a client,
-the launcher puts the same card in front of the first prompt (core.start), so a role is never missing.
+the launcher delivers the same card itself (core.start), so a role is never missing: Claude Code gets
+it through --append-system-prompt, agy and codex in front of the first prompt.
 Both ways build a worker's card with task_worker_card(): which task file counts, whether the worker
 is a reviewer and what the review is checked against is decided here, once.
 
@@ -10,8 +11,10 @@ A card stays short on purpose: role, paths, quota and the core rules. Everything
 handbook (skills/SKILL.md), which the conductor reads once per conversation.
 """
 import json
+import math
 import os
 import re
+import time
 
 from . import agents, config, i18n, protocol, runs
 
@@ -50,9 +53,39 @@ def brief_name(bus_dir):
 # Quota line of the conductor card
 # ---------------------------------------------------------------------------
 
+SESSION_HINT_PERCENT = 80  # from here on the 5 hour window is worth a note, also below its limit
+
+
+def session_hint(info, limit, german=False, now=None):
+    """The short note on the 5 hour window of one agent for the quota line, or "".
+
+    It only appears when the window matters: its usage is at SESSION_HINT_PERCENT or at the configured
+    session limit, or the client reported a limit as reached. The reset time follows when the
+    snapshot names it. A window whose reset has passed is no longer mentioned."""
+    now = time.time() if now is None else now
+    reset_at = runs.epoch(info.get("session_reset_at"))
+    if reset_at is not None and now >= reset_at:
+        return ""
+    try:
+        percent = float(info.get("session_percent"))
+    except (TypeError, ValueError):
+        percent = None
+    if percent is not None and not math.isfinite(percent):
+        percent = None
+    high = percent is not None and percent >= min(SESSION_HINT_PERCENT, limit or SESSION_HINT_PERCENT)
+    if not high and info.get("rate_limit_reached") is not True:
+        return ""
+    text = f"5h {int(round(percent))}%" if percent is not None else ("Rate-Limit" if german else "rate limit")
+    if reset_at is not None:
+        text += f" {'Reset' if german else 'resets'} {runs.clock(reset_at, now)}"
+    return text
+
+
 def quota_line(bus_dir, launcher="ah01", cfg=None, lang=None):
     """One line with the weekly usage and the configured limit of every enabled agent, from the quota
-    snapshot of the run (.runtime/quota.json)."""
+    snapshot of the run (.runtime/quota.json). A short note on the 5 hour window follows where that
+    window is high or at its limit (session_hint), for example `claude 37% (limit 70, 5h 94% resets
+    16:00)`."""
     cfg = config.load() if cfg is None else cfg
     german = _lang(lang) == "de"
     try:
@@ -65,15 +98,16 @@ def quota_line(bus_dir, launcher="ah01", cfg=None, lang=None):
         if not cfg.is_enabled(kind):
             continue
         limit = cfg.quota_limit(kind)
-        if limit is None:
-            parts.append(f"{kind} {'ohne Grenze' if german else 'no limit'}")
-            continue
         info = data.get(kind) if isinstance(data, dict) and isinstance(data.get(kind), dict) else {}
+        short = session_hint(info, cfg.session_limit(kind), german)
+        if limit is None:
+            parts.append(f"{kind} {'ohne Grenze' if german else 'no limit'}" + (f" ({short})" if short else ""))
+            continue
         try:
             used = str(int(round(float(info.get("weekly_percent"))))) + "%"
         except (TypeError, ValueError):
             used = "?%"
-        parts.append(f"{kind} {used} ({'Grenze' if german else 'limit'} {limit})")
+        parts.append(f"{kind} {used} ({'Grenze' if german else 'limit'} {limit}{', ' + short if short else ''})")
     line = " · ".join(parts)
     if data is None:
         line += f" · {'Stand unbekannt' if german else 'usage unknown'} ({launcher} --quota)"
@@ -286,7 +320,7 @@ def builder_task_hint(task_file, bus_dir, name, lang=None):
 def task_worker_card(name, bus_dir, task_file, lang=None):
     """The complete card of a worker for its task: the worker card, and for a reviewer the review
     addendum with both acceptance markers. The one place where a worker's card is put together, used
-    by the hook and by the card the launcher puts in front of the first prompt."""
+    by the hook and by the card the launcher delivers itself (initial_card)."""
     result_file = os.path.join(bus_dir, f"result-{name}.md")
     card = worker_card(name, task_file, result_file, lang)
     if is_reviewer(name, task_role(task_file)):
@@ -295,9 +329,10 @@ def task_worker_card(name, bus_dir, task_file, lang=None):
 
 
 def initial_card(role, name, bus_dir, launcher="ah01", handover_file="", cfg=None, lang=None):
-    """The card the launcher puts in front of the first prompt when no working hook is registered for
-    the client. role is "conductor" or "worker". A worker gets exactly the card the hook would build
-    for its task (task_worker_card). If the task file is not there yet, the card names task-<name>.md."""
+    """The card the launcher delivers itself when no working hook is registered for the client (as
+    Claude Code's appended system prompt, for agy and codex in front of the first prompt). role is
+    "conductor" or "worker". A worker gets exactly the card the hook would build for its task
+    (task_worker_card). If the task file is not there yet, the card names task-<name>.md."""
     if role == "worker":
         task_file = active_task_file(bus_dir, name) or os.path.join(bus_dir, f"task-{name}.md")
         return task_worker_card(name, bus_dir, task_file, lang)

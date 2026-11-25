@@ -46,7 +46,7 @@ ah01 does not promise that you can stop looking. It gives a multi-agent workflow
 
 What actually happens in the 60 seconds after you type `ah01` in a Rex terminal:
 
-1. **Context and plan in plain sight.** The conductor (`agy` or `claude`) launches on the left (65 % width), captures the project facts, real test/preview path, and protection rules in `$BUS_DIR/brief.md`, reads your `[roles]` (`ah01 --config`) and weekly headroom (`ah01 --quota`), and writes the work packages to `$BUS_DIR/board.md`. The live board opens at the top right without stealing focus.
+1. **Context and plan in plain sight.** The conductor (`agy` or `claude`) launches on the left (65 % width), captures the project facts, real test/preview path, and protection rules in `$BUS_DIR/brief.md`, reads your `[roles]` (`ah01 --config`) and your weekly and 5-hour headroom (`ah01 --quota`), and writes the work packages to `$BUS_DIR/board.md`. The live board opens at the top right without stealing focus.
 2. **Briefing and transparent model choice.** For each package, the conductor writes `$BUS_DIR/task-<name>.md` with explicit boundaries, picks the specialist from your `[roles]` and quota, chooses model size and effort across 3 tiers via `ah01 --models`, and tells you in one sentence before spawning:
    > *Starting `claude` with its standard model at `medium` for the importer refactor, and `codex` with its flagship model at `high` afterwards for the cross-model security review.*
 3. **Uninterrupted worker panes, non-blocking watch.** Each worker opens below the board without taking focus and works freely with all of its own tools. The conductor starts `ah01 --watch` in the background and ends its turn immediately, so your chat stays responsive while the board scrolls to the active `⟳` item.
@@ -66,6 +66,7 @@ My wishes (use the default where I wrote "default"):
 - Agents to enable: default            (default: every one of claude, codex, agy that is installed)
 - Conductor: default                   (default: auto = agy, else claude. Do not pick codex unless I say so.)
 - Weekly quota limits: default         (default: claude 70, codex 85, agy none)
+- 5-hour session limits: default       (default: claude 90, codex 90, agy none)
 - Handover threshold: default          (default: 64 percent context)
 - Worker rotation threshold: default   (default: 60 percent context)
 - Language: en                         (en or de)
@@ -82,8 +83,8 @@ Steps:
    ask me. Do not judge that command by what it prints, and never pass `--force` on your own.
 4. Configure in one call, with my wishes as flags, for example:
    ah01 --init --lang en --agents claude,codex --conductor claude --quota-limit claude=75 \
-        --quota-limit codex=85 --handover-threshold 65 --worker-rotation 60 \
-        --install-skill --install-hooks
+        --quota-limit codex=85 --session-limit claude=85 --handover-threshold 65 \
+        --worker-rotation 60 --install-skill --install-hooks
    Leave out every flag where I wrote "default". If the call ends with exit code 1, a skill or hook
    target was not installed: tell me which one (add `--json` and read "failed") and do not go on.
 5. If step 4 reports that Claude Code already has a status line of its own (a note in its output,
@@ -150,9 +151,13 @@ From here the conductor runs the workflow using the commands below. You can invo
 
 ## Who this is for (subscription note)
 
-ah01 is built for the three major CLI agents: `claude` (Claude Code), `codex` (Codex), and `agy` (Antigravity). It is aimed at power users with **at least two large subscriptions**, such as Claude Max, ChatGPT Pro, or a comparable Antigravity plan.
+ah01 is built for the three major CLI agents: `claude` (Claude Code), `codex` (Codex), and `agy` (Antigravity). What it needs is **two or more paid plans**, so that one model builds and another one reviews. How large those plans have to be depends on how hard you drive them:
 
-It is not a good fit for small base tiers. A visible multi-agent run with independent cross-model reviews drives several sessions in parallel, and a small plan hits its ceiling before real work finishes. With a single agent ah01 still works (using a separate fresh session for review), but cross-model review, which is the point, is gone.
+- **Regular paid plans are a good start.** Two or three Pro or Plus tiers (for example Claude Pro, ChatGPT Plus, Google AI Pro) are enough to get to know ah01 and to run regular projects with it. ah01 is built to make them last: it spreads the load across providers, puts small packages on economical models and effort levels (such as `sonnet`, `haiku`, `flash`, or `luna` at `low` or `medium`), reviews what a change really touches instead of everything, and routes around bottlenecks by itself. `[quota_limits]` watches the week and `[session_limits]` the rolling 5-hour window with its reset time: an agent at its limit is spared until that window resets, and the work goes to a free one.
+- **Large plans pay off for heavy all-day sessions.** Claude Max, ChatGPT Pro, or Google AI Ultra are worth it when the flagship models work for you all day and the 5-hour window should never slow you down.
+- **Not a fit:** free tiers and pure one-shot prompting. A visible multi-agent run with independent review needs room for several sessions.
+
+With a single agent ah01 still works (using a separate fresh session for review), but cross-model review, which is the point, is gone.
 
 **Conductor recommendation.** Let `agy` or `claude` conduct. `codex` is an outstanding worker and reviewer (backend, shell, infrastructure, security and code review, image generation), but it is not recommended as a native conductor: in practice it only conducted well together with the Pi harness, which ah01 does not drive. Automatic selection therefore prefers `agy`, then `claude`. `ah01 --init --conductor codex` is accepted and prints a note.
 
@@ -227,6 +232,11 @@ claude = 70
 codex = 85
 agy = "none"
 
+[session_limits]                               # usage of the rolling 5-hour window in percent above which
+claude = 90                                    # an agent is spared until that window resets
+codex = 90
+agy = "none"                                   # Antigravity reports no usage
+
 [roles]                                        # which agent is preferred for which kind of task: yours to
                                                # edit, with any role names; the conductor follows it
 code = "claude (large structured code, components, refactoring, build pipelines)"
@@ -252,6 +262,12 @@ viewer_command = []                            # an own viewer instead of the bu
                                                # e.g. ["glow", "{file}"]
 ```
 
+### Weekly and 5-hour limits
+
+`ah01 --quota` reports two windows per agent: the week (`weekly_percent` against `[quota_limits]`) and the rolling 5-hour window (`session_percent` against `[session_limits]`, with `session_reset_at`). As soon as one of them is at its limit, or the client itself reported a limit as reached, `allow_normal_use` turns `false` and `recommendation` names the window and its local reset time, for example `SPARE (5h 94% >= 90%, resets 16:00)`. The conductor then gives the package to another free agent and comes back after the reset. A plan without a 5-hour window, or a window that has already reset, never blocks: then the week decides alone. Both limits take a percentage from 1 to 100 or `"none"`; a `config.toml` from before `[session_limits]` existed simply gets the defaults.
+
+If a worker runs into a hard limit in the middle of a task anyway (the usual case for `agy`, which reports no usage), `ah01 --watch` recognises the client's own limit message on the stopped worker's screen and returns a `rate_limit` event, so the conductor can move the open package to another client.
+
 ### Editable `[roles]` and 3-tier model sizing
 
 - **`[roles]` belongs to you.** The shipped defaults cover common engineering disciplines, and you can rename, remove, or add any custom role (`docs`, `mobile`, `sql`, `design_system`). The conductor checks `ah01 --config` before spawning and treats your `[roles]` as binding unless an agent is disabled, missing, over quota, or lacks a required capability (such as `claude` for image generation), and says so whenever it deviates.
@@ -269,7 +285,7 @@ Every config option can be set via flags without opening an editor, which is wha
 
 ```bash
 ah01 --init --lang en --agents claude,codex --conductor claude \
-     --quota-limit claude=75 --quota-limit codex=85 \
+     --quota-limit claude=75 --quota-limit codex=85 --session-limit claude=85 \
      --handover-threshold 65 --worker-rotation 60 --install-skill --install-hooks
 ```
 
@@ -283,7 +299,7 @@ ah01 --init --lang en --agents claude,codex --conductor claude \
 |---|---|
 | `ah01 [--agy\|--claude\|--codex] [--model M] [--effort E] [PROMPT]` | Start a conductor in the current Rex block. Creates a new run. |
 | `ah01 --spawn NAME --kind AGENT [--model M] [--effort E] --prompt "▶ title"` | Open a visible worker pane without taking focus. The worker reads `task-NAME.md`. |
-| `ah01 --watch [NAME ...] [--timeout S]` | Wait for the next event: question, result, status change, context level. Exit 124 on timeout. |
+| `ah01 --watch [NAME ...] [--timeout S]` | Wait for the next event: question, result, status change, context level, a worker stopped by its rate limit. Exit 124 on timeout. |
 | `ah01 --list` | All workers with status, model and context level as JSON. |
 | `ah01 --read NAME [--lines N]` | The last visible lines of a worker. |
 | `ah01 --prompt NAME [--wait] TEXT` | Send a follow-up prompt. `--wait` confirms that the worker really started a turn. |
@@ -292,7 +308,7 @@ ah01 --init --lang en --agents claude,codex --conductor claude \
 | `ah01 --board [FILE]` | The live board in this terminal. See [The live board](#the-live-board). |
 | `ah01 --board --open-pane [FILE]` / `--toggle-pane` | Open the board block of this window or point it at a file, show or hide it. |
 | `ah01 --board list` / `add [-s SECTION] TEXT` / `check QUERY` / `uncheck QUERY` / `edit` / `--path` | Read and change the board from the command line. |
-| `ah01 --quota` | Weekly usage and configured limit per agent, with a recommendation. |
+| `ah01 --quota` | Weekly and 5-hour usage with the configured limits per agent, and a recommendation. |
 | `ah01 --models` | Models and effort levels of the three agents. |
 | `ah01 --successor [--handover FILE]` | Start the successor conductor in the same run. Aliases: `--nachfolger`, and `--handoff` for `--handover`. |
 | `ah01 --handover-check [--json]` | Is the previous conductor idle, answered and safe to close? Alias: `--handoff-check`. |
@@ -342,6 +358,7 @@ Installing both the skill and hooks (`ah01 --init --install-skill --install-hook
 - **Skill** (`ah01 --install-skill`): copies `SKILL.md` and `REVIEW_PROFILES.md` to `~/.claude/skills/ah01/`, `~/.codex/skills/ah01/`, and `~/.gemini/config/skills/ah01/`, so the agents discover the handbook as a native skill. A target that is a symlink is left untouched unless you pass `--force`. A `SKILL.md` or `REVIEW_PROFILES.md` that is already there is first copied to `<name>.bak`, byte for byte and never with wider permission bits; if it cannot be read or the copy cannot be written, the target fails with exit code 1 and the file stays as it was. `ah01 --uninstall-skill` removes the handbook again. By default it looks only at the folders `--install-skill` recorded, skips symlinks, compares every file byte for byte with the packaged English and German handbook, deletes only exact matches, and removes the folder only if it is empty afterwards. Without a record it deletes nothing and asks you to name the agent with `--target claude|codex|agy`.
 - **Hooks** (`ah01 --install-hooks`): adds one entry each to `~/.claude/settings.json` (`SessionStart`, `UserPromptSubmit`), `~/.codex/hooks.json` (`UserPromptSubmit`), and `~/.gemini/config/hooks.json` (`PreInvocation`). The hook delivers the role card, context warnings at 75 % and 90 %, and the handover trigger. The first edit of any file writes `<file>.bak-ah01`, readable by you only (mode `0600`), while preserving the config file's own permission bits; any older world-readable `.bak-ah01` is tightened to `0600` on the next run without altering its content. Other hooks in these files are never touched, even when they share a group with ah01's entry or mention `ah01 --hook` in their arguments: only a command executing `ah01` itself counts as ah01's. `ah01 --uninstall-hooks` removes only ah01's own command.
   - **Codex note:** Codex runs hooks only when `hooks = true` is set under `[features]` in `~/.codex/config.toml`, and prompts once to trust a new hook. While that flag is off, the launcher still injects the role card ahead of the first prompt, without live context warnings.
+  - **Without a hook:** an agent is never left without its role. For Claude Code the launcher passes the role card through `--append-system-prompt`, so the first prompt stays as short as you typed it and the chat stays clean; for `agy` and `codex` the card goes ahead of the first prompt. Hooks remain the standard way for all three clients: only they deliver the context warnings and the handover trigger, and they record the conversation ids that park and resume rely on.
   - **Claude Code status line:** Claude Code exposes its context level only through its status line command. If you have no status line configured, the installer sets `ah01 --statusline`. If you already have one, ah01 leaves it alone; running `ah01 --install-hooks --target claude --wrap-statusline` keeps your status line intact and pipes it through `ah01 --statusline --pass-to` so context measurement works.
 
 To remove everything cleanly again, follow [Removing it again](docs/INSTALL_PROMPT.md#removing-it-again): `ah01 --uninstall-hooks` removes ah01's own hook command, and `ah01 --uninstall-skill` removes only those handbook files that ah01 installed and that still match the packaged copies byte for byte. Any handbook you wrote or edited yourself stays untouched, and so does a copy in the folder of an agent ah01 never installed for.
@@ -350,8 +367,8 @@ To remove everything cleanly again, follow [Removing it again](docs/INSTALL_PROM
 
 ah01 has no telemetry and sends nothing anywhere, with one opt-out exception:
 
-- `ah01 --quota` queries Anthropic's usage endpoint for your weekly Claude usage using the login Claude Code already stores on your machine (`.credentials.json` or the macOS keychain). The answer is cached locally. Set `fetch_claude_usage = false` to use only locally cached values.
-- For Codex, ah01 reads the rate-limit record in the newest session file under `~/.codex/` and selects the weekly window by its duration rather than its array position.
+- `ah01 --quota` queries Anthropic's usage endpoint for your weekly and 5-hour Claude usage using the login Claude Code already stores on your machine (`.credentials.json` or the macOS keychain). Both windows come from one request, and the answer is cached locally. Set `fetch_claude_usage = false` to use only locally cached values.
+- For Codex, ah01 reads the rate-limit record in the newest session file under `~/.codex/` and selects the weekly and the short-term window by their duration rather than their array position. A short-term value only counts until the reset time the record names, so an old session file never keeps Codex blocked.
 - For context levels, ah01 reads the local session files of the three agents (transcripts, session IDs). Only IDs, paths, and token counts are written to the run directory and `~/.local/state/ah01/`.
 - `ah01 --park` reads all Rex sessions, the process table (`ps`), and agent session files, writing a manifest to `~/.local/state/ah01/park/rex-park.json` (mode `0600`, plus up to ten timestamped copies). Command lines are only inspected in memory to recognise shells, agents, models, and unambiguously attributable conversation IDs; the command lines themselves are never stored. Model, effort, and conversation ID of a client you started by hand are read from its options in front of the prompt only: reading stops at the first word that is not an option, so a word from your prompt never ends up in the manifest. Where an agent's conversation ID is ambiguous (for example two agents of the same client in one folder), it is deliberately left empty so `--resume-all` starts a fresh session rather than resuming a guessed conversation. The manifest holds exactly these fields:
   - **Top level:** `schema_version`, `host`, `parked_ts`, `parked_at`, `server_instance` (Rex's id of that server run), `own_block`, `launcher` (path of the `ah01` command), `process_table` (whether the process table could be read), `sessions`.

@@ -4,7 +4,10 @@ MESSAGES = {
     "FREE (no limit configured)": "FREI (keine Grenze konfiguriert)",
     "UNKNOWN (no current usage data)": "UNBEKANNT (keine aktuellen Nutzungsdaten)",
     "FREE (below {limit}%)": "FREI (unter {limit}%)",
-    "SPARE ({percent}% >= {limit}%)": "SCHONEN ({percent}% >= {limit}%)",
+    "FREE (5h below {limit}%)": "FREI (5h unter {limit}%)",
+    "SPARE ({reasons})": "SCHONEN ({reasons})",
+    "resets {time}": "Reset {time}",
+    "rate limit reached": "Rate-Limit erreicht",
     "Invalid --effort {effort!r} (allowed: {allowed}).": "Ungültiger --effort {effort!r} (erlaubt: {allowed}).",
     "Error: unknown agent '{agent}' (allowed: agy, claude, codex).":
         "Fehler: Unbekannter Agent '{agent}' (erlaubt: agy, claude, codex).",
@@ -23,6 +26,13 @@ MESSAGES = {
         "Frage offen: Bestätigungsdialog gezielt mit `{prog} --send-key <name> ...` beantworten (kein neuer "
         "Arbeits-Prompt in einen laufenden Turn); eine RÜCKFRAGE selbst beantworten, wenn Auftrag oder "
         "Steckbrief sie klären; Produkt- und Gestaltungsfragen sofort sichtbar an den Nutzer; danach "
+        "`{prog} --watch` neu starten.",
+    "A worker ran into the usage or rate limit of its client: spare that client (check `{prog} --quota`), hand "
+    "the open task to another free client with `{prog} --spawn` and close the stopped worker once its task is "
+    "covered; then restart `{prog} --watch`.":
+        "Ein Worker ist ans Nutzungs- oder Rate-Limit seines Clients gestoßen: diesen Client schonen "
+        "(`{prog} --quota` prüfen), das offene Paket mit `{prog} --spawn` auf einen anderen freien Client "
+        "umhängen und den stehenden Worker schließen, sobald sein Auftrag abgedeckt ist; danach "
         "`{prog} --watch` neu starten.",
     "Worker context is running low or was compacted: check the current step and the result report, split or "
     "rotate the worker in time; then restart `{prog} --watch`.":
@@ -210,7 +220,9 @@ Workers:
                              exit 0 and a JSON overview on: a question or confirmation dialog in the visible
                              text, QUESTION (in the block or as first line of result-<name>.md), done or
                              blocked, working -> idle, a new result-<name>.md (stable for 2 s), worker
-                             context at the rotation threshold from config.toml, or a new compaction.
+                             context at the rotation threshold from config.toml, a new compaction, or a
+                             usage or rate limit message of the client on the screen of a stopped worker
+                             (rate_limit: hand its task to another free client).
                              --timeout SECONDS (default 300, at most 3600); on expiry: exit 124.
   --read <TARGET> [--lines N]  The last N visible lines of a worker (default 40).
   --prompt <TARGET> <TEXT>   Sends text and Enter to a worker. Multi-line text goes as one paste.
@@ -259,15 +271,17 @@ Sessions and runs:
   --archive [TARGET]         Archives a run: only the protocol files stay, everything else moves to $WORK_DIR,
                              and the run is listed in index.md. Refused while anything of the run is alive.
   --bus <PATH>               Sets the bus directory explicitly (--spawn and --successor always pass it).
-  --quota, --status          Weekly usage, configured limit and recommendation per agent (JSON).
+  --quota, --status          Weekly and 5 hour usage, the configured limits and a recommendation per agent
+                             (JSON). An agent at one of its limits is spared until that window resets.
   --models                   Models and effort levels of agy, claude and codex (JSON).
 
 Setup:
   --doctor [--json]          Checks Rex, Python, the agent CLIs, config, skill and hooks.
   --init [--lang en|de] [--agents a,b] [--conductor auto|agy|claude|codex]
-         [--quota-limit AGENT=PERCENT|none ...] [--handover-threshold PERCENT]
-         [--worker-rotation PERCENT] [--install-skill] [--install-hooks]
-                             Writes config.toml without asking anything.
+         [--quota-limit AGENT=PERCENT|none ...] [--session-limit AGENT=PERCENT|none ...]
+         [--handover-threshold PERCENT] [--worker-rotation PERCENT] [--install-skill] [--install-hooks]
+                             Writes config.toml without asking anything. --quota-limit is the weekly
+                             limit, --session-limit the limit of the rolling 5 hour window.
   --config [--json]          Shows the active configuration, including the editable [roles] list
                              (which agent is preferred for which kind of task).
   --install-skill [--target claude|codex|agy|all] [--dir PATH] [--lang en|de]
@@ -345,7 +359,10 @@ Worker:
                              und einer JSON-Übersicht zurück bei: Frage oder Bestätigungsdialog im sichtbaren
                              Text, RÜCKFRAGE (im Block oder als erste Zeile von result-<name>.md), done oder
                              blocked, working -> idle, neuem result-<name>.md (2 s stabil), Worker-Kontext an
-                             der Rotations-Schwelle aus config.toml oder einer neuen Komprimierung.
+                             der Rotations-Schwelle aus config.toml, einer neuen Komprimierung oder einer
+                             Nutzungs- oder Rate-Limit-Meldung des Clients auf dem Bildschirm eines
+                             stehenden Workers (rate_limit: sein Paket auf einen anderen freien Client
+                             umhängen).
                              --timeout SEKUNDEN (Standard 300, höchstens 3600); bei Ablauf: Exit 124.
   --read <ZIEL> [--lines N]  Die letzten N sichtbaren Zeilen eines Workers (Standard 40).
   --prompt <ZIEL> <TEXT>     Sendet Text und Enter an einen Worker. Mehrzeiler gehen in einem Stück als Paste.
@@ -395,15 +412,18 @@ Sessions und Läufe:
   --archive [ZIEL]           Schließt einen Lauf ab: Nur die Protokolldateien bleiben, alles andere wandert
                              nach $WORK_DIR, und der Lauf steht in index.md. Abgelehnt, solange etwas lebt.
   --bus <PFAD>               Setzt den Bus-Ordner ausdrücklich (--spawn und --successor übergeben ihn immer).
-  --quota, --status          Wochennutzung, konfigurierte Grenze und Empfehlung je Agent (JSON).
+  --quota, --status          Wochen- und 5-Stunden-Nutzung, die konfigurierten Grenzen und eine Empfehlung
+                             je Agent (JSON). Ein Agent an einer seiner Grenzen wird geschont, bis das
+                             Fenster zurückgesetzt ist.
   --models                   Modelle und Effort-Stufen von agy, claude und codex (JSON).
 
 Einrichtung:
   --doctor [--json]          Prüft Rex, Python, die Agenten-CLIs, Config, Skill und Hooks.
   --init [--lang en|de] [--agents a,b] [--conductor auto|agy|claude|codex]
-         [--quota-limit AGENT=PROZENT|none ...] [--handover-threshold PROZENT]
-         [--worker-rotation PROZENT] [--install-skill] [--install-hooks]
-                             Schreibt die config.toml ohne Rückfragen.
+         [--quota-limit AGENT=PROZENT|none ...] [--session-limit AGENT=PROZENT|none ...]
+         [--handover-threshold PROZENT] [--worker-rotation PROZENT] [--install-skill] [--install-hooks]
+                             Schreibt die config.toml ohne Rückfragen. --quota-limit ist die
+                             Wochengrenze, --session-limit die Grenze des rollierenden 5-Stunden-Fensters.
   --config [--json]          Zeigt die aktive Konfiguration, einschließlich der editierbaren
                              [roles]-Liste (welcher Agent für welche Aufgabenart bevorzugt wird).
   --install-skill [--target claude|codex|agy|all] [--dir PFAD] [--lang en|de]

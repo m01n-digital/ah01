@@ -225,22 +225,40 @@ class RexHost:
 
     # -- Context ---------------------------------------------------------------
 
-    def context(self):
+    def whoami(self):
+        """`rex whoami` as a dict, {} when Rex gives no answer. Rex finds the caller through the stable
+        REX_BLOCK, also when REX_SESSION and REX_WINDOW_ID are missing or left over from before its tab
+        moved to another session. The question never starts a Rex server."""
+        try:
+            who = self.rex_json([NO_AUTOSTART, "whoami"])
+        except core.HostError:
+            return {}
+        return who if isinstance(who, dict) else {}
+
+    def context(self, fresh=False):
         """Where this process runs: session, window and block from the environment Rex sets, with
-        `rex whoami` and `rex session inspect` as fallbacks, plus the bus directory of the window."""
+        `rex whoami` and `rex session inspect` as fallbacks, plus the bus directory of the window.
+
+        The block id is the stable part: when a tab moves to another session, the REX_SESSION and
+        REX_WINDOW_ID of the processes in it are out of date, REX_BLOCK is not. So whenever whoami is
+        asked and answers for this very block, its session and window count and not the inherited ones.
+        It is asked when a value is missing, and with fresh=True also when all three are set (the start
+        of an agent, which hands its place on to everything it starts). Later calls notice a move by
+        themselves, see session()."""
         env = self.env
         session_id = (env.get("REX_SESSION") or "").strip()
         block_id = (env.get("REX_BLOCK") or "").strip()
         window_id = (env.get("REX_WINDOW_ID") or "").strip()
-        if not session_id or not block_id or not window_id:
-            try:
-                who = self.rex_json(["whoami"])
-            except core.HostError:
-                who = {}
-            who = who if isinstance(who, dict) else {}
-            session_id = session_id or (who.get("session_id") or "")
-            block_id = block_id or (who.get("block_id") or "")
-            window_id = window_id or (who.get("window_id") or "")
+        if not session_id or not block_id or not window_id or fresh:
+            who = self.whoami()
+            if block_id and who.get("block_id") == block_id:
+                session_id = who.get("session_id") or session_id
+                window_id = who.get("window_id") or window_id
+            elif not block_id or not who.get("block_id"):
+                session_id = session_id or (who.get("session_id") or "")
+                block_id = block_id or (who.get("block_id") or "")
+                window_id = window_id or (who.get("window_id") or "")
+            # else: Rex answered for another block than ours. Nothing of that place is taken over.
         if session_id and (not window_id or not block_id):
             try:
                 info = self.rex_json(["session", "inspect", session_id])
@@ -261,13 +279,52 @@ class RexHost:
         return {"host": self.NAME, "session_id": session_id, "window_id": window_id, "block_id": block_id,
                 "bus_dir": core.resolve_bus_dir(env, window_id or "default")}
 
-    def session(self, ctx):
-        """`rex session inspect` of the own session: all windows with blocks and layout, one call."""
-        if not ctx.get("session_id"):
-            raise core.HostError(self.no_context())
-        info = self.rex_json(["session", "inspect", ctx["session_id"]])
+    def relocate(self, ctx):
+        """Brings a context of this process up to date after its tab moved to another session: asks Rex
+        where the own block is today and writes session and window into ctx and into the environment
+        that later Rex calls and child processes inherit. True if the place changed.
+
+        Only the own context is ever touched, recognised by the stable block id of this process
+        (REX_BLOCK). A context that names another session on purpose (the explicit targets of --park
+        and --resume-all) carries no such block id and is never rewritten."""
+        own = (self.env.get("REX_BLOCK") or "").strip()
+        if not own or ctx.get("block_id") != own:
+            return False
+        who = self.whoami()
+        session_id, window_id = who.get("session_id") or "", who.get("window_id") or ctx.get("window_id") or ""
+        if who.get("block_id") != own or not session_id:
+            return False
+        if (session_id, window_id) == (ctx.get("session_id"), ctx.get("window_id") or ""):
+            return False  # Rex still names the same place: the failure has another cause
+        ctx["session_id"], ctx["window_id"] = session_id, window_id
+        self.env["REX_SESSION"] = session_id
+        if window_id:
+            self.env["REX_WINDOW_ID"] = window_id
+        return True
+
+    def _inspect(self, session_id):
+        info = self.rex_json(["session", "inspect", session_id])
         if not isinstance(info, dict):
             raise core.HostError(t("rex session inspect: unexpected answer"))
+        return info
+
+    def session(self, ctx):
+        """`rex session inspect` of the own session: all windows with blocks and layout, one call.
+
+        If that fails, or the answer no longer holds the window of this context, the own tab may have
+        moved to another session since the environment was set. The place is then asked once more
+        through the stable block id (relocate) and the session the block is in today is inspected."""
+        if not ctx.get("session_id"):
+            raise core.HostError(self.no_context())
+        try:
+            info = self._inspect(ctx["session_id"])
+        except core.HostError:
+            if not self.relocate(ctx):
+                raise
+            return self._inspect(ctx["session_id"])
+        windows = {w.get("window_id") for w in (info.get("windows") or []) if isinstance(w, dict)}
+        if ctx.get("window_id") and ctx["window_id"] not in windows and self.relocate(ctx):
+            info = self._inspect(ctx["session_id"])
         return info
 
     def window(self, ctx, info=None):
@@ -875,7 +932,7 @@ class RexHost:
     # -- Start -------------------------------------------------------------------
 
     def start_context(self):
-        ctx = self.context()
+        ctx = self.context(fresh=True)
         if not ctx["session_id"] or not ctx["block_id"]:
             raise core.UsageError(t("Error: 'ah01' must be started inside a Rex terminal "
                                     "(REX_SESSION / REX_BLOCK missing)."), 1)
@@ -931,6 +988,7 @@ class RexCollector:
         self._worker_window = None
         self._workers, self._error = None, "no state yet"
         self._stream, self._reader, self._closed = None, None, False
+        self._stream_session = None  # the session the running event stream is subscribed to
         self._next_start, self._failures = 0.0, 0
         self._ctx_cache = {}
         self._written = None
@@ -944,8 +1002,13 @@ class RexCollector:
     def _maintain_stream(self, now):
         proc = self._stream
         if proc is not None and proc.poll() is None:
-            return
-        if proc is not None:
+            if self._stream_session == self.ctx.get("session_id"):
+                return
+            # The conductor's tab moved to another session (RexHost.relocate changed the context): the
+            # running stream still listens to the old one. It is replaced at once, without a pause.
+            self._stream = None
+            self._reap(proc)
+        elif proc is not None:
             # The stream has ended: reap it, reconnect with a growing pause, then reconcile everything.
             self._stream = None
             self._reap(proc)
@@ -953,8 +1016,9 @@ class RexCollector:
             self._failures += 1
         if now < self._next_start or not self.ctx.get("session_id"):
             return
+        session_id = self.ctx["session_id"]
         try:
-            proc = self.host._popen(["rex", "--autostart=false", "events", "-s", self.ctx["session_id"], "--json"],
+            proc = self.host._popen(["rex", "--autostart=false", "events", "-s", session_id, "--json"],
                                     stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                                     start_new_session=True)
         except OSError:
@@ -964,7 +1028,7 @@ class RexCollector:
         with self._lock:
             closed = self._closed
             if not closed:
-                self._stream, self._reader = proc, reader
+                self._stream, self._reader, self._stream_session = proc, reader, session_id
         reader.start()
         if closed:
             self._reap(proc, reader)
