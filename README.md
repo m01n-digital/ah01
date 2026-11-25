@@ -1,0 +1,378 @@
+# ah01
+
+**Turn a Rex window into a visible multi-agent team: Claude Code, Codex, and Antigravity working side by side over a plain file bus.**
+
+Hidden subagents run inside a black box. Manual copy-paste between terminal tabs falls apart the moment a project gets serious. **ah01** gives one agent the conductor's seat inside Rex (the terminal workspace by Superlogical) while specialists work in visible panes beside it, a built-in live checklist board tracks open work and questions at the top right, another model reviews the finished result on the real target, context hands over cleanly before compaction, your `[roles]` live in an editable `config.toml`, and `--park`/`--resume-all` carry sessions across Rex restarts.
+
+`Rex-native (public CLI only)` · `Claude Code + Codex + Antigravity` · `Python 3.10+` · `Zero dependencies` · `MIT` · `EN / DE`
+
+[How a run feels](#how-a-run-feels) · [Install by prompt](#install-by-prompt-recommended) · [The live board](#the-live-board) · [Configuration](#configuration) · [Commands](#commands) · [What ah01 reads](#what-ah01-reads)
+
+<!-- MEDIA SLOT: Insert 3-pane Rex screenshot and/or 20-second demo clip here once captured.
+     Example:
+     ![ah01 in Rex: conductor left, live board top right, visible worker panes below](docs/media/ah01-rex-overview.png)
+     Demo clip: docs/media/ah01-demo-20s.mp4 (or .gif)
+-->
+
+```
+ Rex window
+ ┌──────────────────────────────┬──────────────────┐
+ │ conductor (agy or claude)    │ board            │   live Markdown checklist (board.md):
+ │                              │ □ open  ? ask    │   opens by itself, top right, 25 % height
+ │ reads brief.md, writes       ├──────────────────┤
+ │ task-<name>.md, keeps the    │ worker "builder" │   ah01 --spawn builder --kind claude
+ │ board, watches, reviews,     │ (claude)         │
+ │ shows the result             ├──────────────────┤
+ │                              │ worker "review"  │   ah01 --spawn review --kind codex
+ │ 65 % width                   │ (codex)          │
+ └──────────────────────────────┴──────────────────┘
+        │            file bus: $BUS_DIR             │
+        └── brief.md  board.md  task-*.md  result-*.md  handover.md
+```
+
+## Agentic Engineering, not vibe coding
+
+ah01 does not promise that you can stop looking. It gives a multi-agent workflow the discipline an engineer expects from a real team:
+
+- **Visible panes, zero black box.** Every worker runs in its own Rex block with its native CLI (`claude`, `codex`, `agy`). You watch every tool call in real time, scroll any pane, or type straight into it whenever you want.
+- **Structured briefings over a plain file bus.** A run is a directory of plain Markdown files (`brief.md`, `board.md`, `task-*.md`, `result-*.md`, `handover.md`). Every task states the goal, the real build and preview path, file boundaries, and what must not be touched.
+- **A live board instead of a hidden plan.** The run's checklist is a plain Markdown file that opens automatically in the top-right pane, follows the active item (`⟳`), highlights open questions for you (`[?]`), and lets you tick items off with keys or the mouse. See [The live board](#the-live-board).
+- **Independent cross-model review on the real target.** Plans on paper are never reviewed. What one model builds (`claude` or `agy`), another model (`codex`) inspects on the actual build, diff, or running target (and vice versa). Mock-ups do not count as a delivery.
+- **Context handover instead of lossy compaction.** Hooks track context usage across all three clients. At a configurable threshold (default 64 %), the conductor writes `handover.md` and boots a fresh successor in the same run before compaction erases details you already verified.
+- **Editable `[roles]` and transparent model sizing.** `config.toml` ships with a practical `[roles]` map that belongs to you: edit, remove, or add any discipline you want. Model size and effort are not hard-wired; the conductor picks per task from 3 clear tiers via `ah01 --models` and states its reasoning in chat before spawning.
+- **Survives a Rex restart.** `ah01 --park` records every Rex session, window, layout, board, and unambiguously attributed agent conversation before stopping Rex. After a restart, `ah01 --resume-all` rebuilds missing blocks and resumes every identified conversation in its own block, and deliberately starts ambiguous blocks fresh instead of loading a guessed, possibly wrong session. It never types into a block that is occupied: where an agent is already running again without confirming the parked conversation (typically a solo agent you started directly as the block's command, which Rex restarts itself), it leaves the block alone, reports `already_running`, and prints the command to resume that conversation by hand. Only a restarted agy session that is provably still empty is replaced automatically.
+
+## How a run feels
+
+What actually happens in the 60 seconds after you type `ah01` in a Rex terminal:
+
+1. **Context and plan in plain sight.** The conductor (`agy` or `claude`) launches on the left (65 % width), captures the project facts, real test/preview path, and protection rules in `$BUS_DIR/brief.md`, reads your `[roles]` (`ah01 --config`) and weekly headroom (`ah01 --quota`), and writes the work packages to `$BUS_DIR/board.md`. The live board opens at the top right without stealing focus.
+2. **Briefing and transparent model choice.** For each package, the conductor writes `$BUS_DIR/task-<name>.md` with explicit boundaries, picks the specialist from your `[roles]` and quota, chooses model size and effort across 3 tiers via `ah01 --models`, and tells you in one sentence before spawning:
+   > *Starting `claude` with its standard model at `medium` for the importer refactor, and `codex` with its flagship model at `high` afterwards for the cross-model security review.*
+3. **Uninterrupted worker panes, non-blocking watch.** Each worker opens below the board without taking focus and works freely with all of its own tools. The conductor starts `ah01 --watch` in the background and ends its turn immediately, so your chat stays responsive while the board scrolls to the active `⟳` item.
+4. **Target verification, then cross-model sign-off.** When the worker writes `STATUS: DONE` in `result-<name>.md`, the conductor inspects the real output first. For real deliveries, an independent reviewer from another model family checks fit and safety against the real target (`STATUS: APPROVED`). The conductor ticks off the board, closes finished panes, and shows you the result.
+5. **Clean baton pass before context degrades.** When the conductor reaches 64 % context, hooks alert it before compaction fires. It answers any open question visibly in chat, writes a thorough `handover.md`, starts its fresh successor in the same run (`ah01 --successor`), and closes the old pane only when `ah01 --handover-check` confirms it is safe.
+
+## Install by prompt (recommended)
+
+Paste this into Claude Code, Codex or Antigravity, inside a Rex terminal. Edit the wish list first. The agent installs, configures and verifies everything with non-interactive commands.
+
+```text
+Install and configure ah01 (multi-agent conductor for the Rex terminal) on this machine.
+
+Source: https://github.com/timposant/ah01   (clone it to ~/src/ah01 unless it is already there)
+
+My wishes (use the default where I wrote "default"):
+- Agents to enable: default            (default: every one of claude, codex, agy that is installed)
+- Conductor: default                   (default: auto = agy, else claude. Do not pick codex unless I say so.)
+- Weekly quota limits: default         (default: claude 70, codex 85, agy none)
+- Handover threshold: default          (default: 64 percent context)
+- Worker rotation threshold: default   (default: 60 percent context)
+- Language: en                         (en or de)
+
+Steps:
+1. Check the prerequisites and tell me what is missing: `rex` on PATH, Python 3.10 or newer,
+   and which of the CLIs `claude`, `codex`, `agy` are installed. If I left the conductor on
+   "default" and neither `agy` nor `claude` is installed and enabled (only `codex` is), the
+   automatic choice would fall on codex: stop and ask me first, and tell me that agy or claude
+   is the recommended conductor. Pass `--conductor codex` in step 4 only after I agreed. If I
+   do not agree, do not configure anything.
+2. Install from the checkout with `./install.sh` (it uses uv, pipx or a private venv).
+3. If `./install.sh` stops with exit code 1 because a command named `ah01` already exists, stop and
+   ask me. Do not judge that command by what it prints, and never pass `--force` on your own.
+4. Configure in one call, with my wishes as flags, for example:
+   ah01 --init --lang en --agents claude,codex --conductor claude --quota-limit claude=75 \
+        --quota-limit codex=85 --handover-threshold 65 --worker-rotation 60 \
+        --install-skill --install-hooks
+   Leave out every flag where I wrote "default". If the call ends with exit code 1, a skill or hook
+   target was not installed: tell me which one (add `--json` and read "failed") and do not go on.
+5. If step 4 reports that Claude Code already has a status line of its own (a note in its output,
+   with `--json` under "hooks" -> "claude" -> "notes"), ah01 has left it alone and cannot measure
+   the context of Claude sessions: the context warnings and the handover at the threshold would be
+   missing without any notice. Ask me whether ah01 may wrap my status line. Only if I agree, run
+   ah01 --install-hooks --target claude --wrap-statusline
+   It keeps my status line and runs it through `ah01 --statusline --pass-to`.
+6. Run `ah01 --doctor --json` and fix what it reports as failed. Report warnings to me. If
+   "warnings" names `codex_hooks_feature`, the Codex hook is registered but Codex does not run
+   it, because `hooks = true` is missing under `[features]` in `~/.codex/config.toml`: Codex
+   sessions then get no context warnings and no handover instruction, and their role card only
+   arrives with the first prompt. Explain that to me and ask before you touch that file. Only
+   if I agree, set `hooks = true` under `[features]` there, leave everything else in the file as
+   it is, and run the doctor again.
+7. Tell me exactly which files you created or changed (config, skills, hook entries in the agents'
+   config files, Codex's config.toml if I agreed to that), and that Codex will ask once to trust
+   the new hook.
+
+Do not start a conductor and do not run `ah01 --park`. Ask me before anything that is not on this list.
+```
+
+The same prompt with full explanations is in [docs/INSTALL_PROMPT.md](docs/INSTALL_PROMPT.md).
+
+### What setup touches (and how cleanly it comes off)
+
+Full setup (`--install-skill --install-hooks`, plus Claude's status line measurement) is the standard, complete installation: ah01 relies on role cards, context warnings, handover triggers, and the live board working together. Every change is isolated, backed up, and cleanly reversible:
+
+| Step | Files touched | Safety & rollback |
+|---|---|---|
+| `./install.sh` | `ah01` command via `uv tool`, `pipx`, or `~/.local/share/ah01-venv` + link in `~/.local/bin` | Refuses to overwrite any foreign or modified `ah01` binary unless you explicitly pass `--force`. |
+| `ah01 --init` | `~/.config/ah01/config.toml` (or `$XDG_CONFIG_HOME` / `$AH01_CONFIG`) | Non-interactive; preserves unpassed values and backs up changes to `config.toml.bak`, byte for byte. The rewritten file keeps the config's permission bits and the backup is readable by you only (at most `0600`): a private config stays private under any umask. |
+| `--install-skill` | `SKILL.md` and `REVIEW_PROFILES.md` in `~/.claude/skills/ah01/`, `~/.codex/skills/ah01/`, `~/.gemini/config/skills/ah01/`, plus a receipt of those folders in `~/.local/state/ah01/installed-skills.json` (mode `0600`) | Skips symlinked skill directories unless `--force`. A file that is already there is kept byte for byte as `<name>.bak`, whatever its encoding, and is never replaced if it cannot be read or backed up. `ah01 --uninstall-skill` looks only at the folders in the receipt and deletes only byte-identical packaged copies, never your own files. |
+| `--install-hooks` | One hook entry each in `~/.claude/settings.json`, `~/.codex/hooks.json`, `~/.gemini/config/hooks.json` (+ Claude status line) | First edit saves `<file>.bak-ah01` (mode `0600`). Other hooks are never touched. Existing Claude status lines are left alone unless you approve `--wrap-statusline`. `ah01 --uninstall-hooks` removes only ah01's own command. |
+
+To remove everything cleanly later, run the three tested commands in [Removing it again](docs/INSTALL_PROMPT.md#removing-it-again): `ah01 --uninstall-hooks`, `ah01 --uninstall-skill`, then the uninstall of the package.
+
+## Quickstart (manual)
+
+```bash
+git clone https://github.com/timposant/ah01 && cd ah01
+./install.sh                 # or: uv tool install .   or: pipx install .   or: pip install -e .
+                             # stops if another program called ah01 exists, or if the launcher of an
+                             # earlier installation was changed (--force installs anyway)
+ah01 --init --install-skill --install-hooks
+ah01 --doctor
+```
+
+Then, in a Rex terminal inside your project directory:
+
+```bash
+ah01                         # start the conductor (agy or claude, see config)
+ah01 --claude "Plan the release and split it into worker tasks"
+```
+
+From here the conductor runs the workflow using the commands below. You can invoke any of them directly as well.
+
+## Requirements
+
+- Rex (the terminal workspace by Superlogical) with `rex` on `PATH`. ah01 runs inside a Rex terminal.
+- Python 3.10 or newer. Zero third-party packages.
+- At least one of the agent CLIs `claude`, `codex`, `agy` (two or more for cross-model review).
+- macOS or Linux.
+
+## Who this is for (subscription note)
+
+ah01 is built for the three major CLI agents: `claude` (Claude Code), `codex` (Codex), and `agy` (Antigravity). It is aimed at power users with **at least two large subscriptions**, such as Claude Max, ChatGPT Pro, or a comparable Antigravity plan.
+
+It is not a good fit for small base tiers. A visible multi-agent run with independent cross-model reviews drives several sessions in parallel, and a small plan hits its ceiling before real work finishes. With a single agent ah01 still works (using a separate fresh session for review), but cross-model review, which is the point, is gone.
+
+**Conductor recommendation.** Let `agy` or `claude` conduct. `codex` is an outstanding worker and reviewer (backend, shell, infrastructure, security and code review, image generation), but it is not recommended as a native conductor: in practice it only conducted well together with the Pi harness, which ah01 does not drive. Automatic selection therefore prefers `agy`, then `claude`. `ah01 --init --conductor codex` is accepted and prints a note.
+
+## The live board
+
+The board of a run is a single Markdown file, `board.md` in `$BUS_DIR`. The conductor records work packages in it, every agent can read and update it with ordinary file tools, and `ah01 --board` renders it as a live TUI. No hooks, no extra protocol: what is on the board is what is in the file.
+
+```markdown
+# Release 1.4
+
+## Today
+- [ ] Importer: read the new export format ⟳
+- [?] Keep the old CSV columns, or drop them?
+- [x] Brief written
+
+## Later
+- [ ] Changelog
+```
+
+- **`- [ ]` open, `- [x]` done, `- [?]` a question for you.** Done items disappear from the live view while staying in the file as history (`x` toggles them back, struck through). Questions are highlighted and stay open until ticked off. Plain bullets (`- item`) count as open too, and a list without any `## Section` renders directly.
+- **The view follows active work.** An agent marks the current item with `⟳`. Whenever that mark moves, the view scrolls to it automatically. If you navigate yourself, the viewport stays put until `⟳` moves again.
+- **Responsive 1, 2, or 3 columns.** Sections flow across the pane width: 1 column below 50 chars, 2 columns from 50, 3 columns from 150. Long sections continue cleanly in the next column without splitting a wrapped item, while the header and open-item counter stay pinned.
+- **Priority highlighting.** Sections named `Urgent` or `Today` (and German `Heute`, `Dringend`) get the highlight colour.
+- **Automatic placement & survival.** When a conductor starts, the board opens at the top right (25 % height) without taking focus. The conductor keeps 65 % width; workers stack below the board. There is at most one board block per window: a successor keeps it (and respects it if you closed it), a new run in the same window switches the existing board to the new file, and `ah01 --park` / `ah01 --resume-all` restore the board with the same file before the agents.
+
+| Key or action | What it does |
+|---|---|
+| `j` `k` or `↓` `↑` | Select an item, the view moves along |
+| `h` `l` or `←` `→` | Jump to the neighbouring column |
+| `Space` or `Enter` | Tick the selected item off (`[ ]` or `[?]` becomes `[x]`), written to the file atomically |
+| `u` | Undo the last tick |
+| `x` | Show or hide done items |
+| `e` | Open the file in your Markdown editor |
+| `PgUp` `PgDn`, `g` or `Home`, `G` or `End` | Scroll by a page, to the top, to the end |
+| Mouse | The wheel scrolls. A click selects an item, a second click (or a click on its box) ticks it off, a click into empty space clears the selection |
+| `Esc`, `r`, `q` or `Ctrl-C` | Clear the selection, reload, quit |
+
+Agents and scripts manipulate the exact same file from the command line:
+
+```bash
+ah01 --board                    # the live board in this terminal
+ah01 --board TODO.md            # ... for any Markdown checklist
+ah01 --board --open-pane        # open the board block of this Rex window, or point it at the current run
+ah01 --board --toggle-pane      # show or hide it
+ah01 --board --path             # which file is the board here?
+ah01 --board list               # the open items as Markdown
+ah01 --board add "Write the changelog"          # a new open item
+ah01 --board add -s Later "Write the changelog" # ... in the section "Later" (created if missing)
+ah01 --board check changelog    # tick off the first open item that contains the text
+ah01 --board uncheck changelog  # reopen it
+ah01 --board edit               # open the file in your Markdown editor
+ah01 --board --help
+```
+
+**Which file.** A path passed on the command line, otherwise `$AH01_BOARD_FILE`, otherwise the board of the run bound to this window, otherwise `board.md`, `BOARD.md`, `TODO.md`, or `offen.md` in the working directory, otherwise `~/.local/state/ah01/boards/default.md`. That makes `ah01 --board` a handy standalone checklist viewer outside any run too.
+
+**Which editor.** Pressing `e` or running `ah01 --board edit` uses `editor_command` under `[board]` in `config.toml`, otherwise `$VISUAL` or `$EDITOR`, otherwise the system Markdown opener (`open` on macOS, `xdg-open` on Linux). Terminal editors such as `vim`, `nvim`, `nano`, `hx`, or `emacs -nw` take the pane until you exit, then the board returns and reloads. GUI editors launch in the background next to the board.
+
+**An own viewer.** Set `viewer_command` under `[board]` to swap in another program instead of the built-in viewer. Setting `auto_open = false` keeps the board closed until you run `ah01 --board --open-pane`.
+
+## Configuration
+
+`~/.config/ah01/config.toml` (or `$XDG_CONFIG_HOME/ah01/config.toml`, or `$AH01_CONFIG`). `ah01 --init` writes it; `ah01 --config` prints the active values.
+
+```toml
+language = "en"                                # "en" or "de": CLI output, hook cards, installed skill
+enabled_agents = ["agy", "claude", "codex"]    # which agent CLIs ah01 may start
+default_conductor = "auto"                     # "auto" (agy, then claude, then codex) or one agent
+
+[quota_limits]                                 # weekly usage in percent above which an agent is spared
+claude = 70
+codex = 85
+agy = "none"
+
+[roles]                                        # which agent is preferred for which kind of task: yours to
+                                               # edit, with any role names; the conductor follows it
+code = "claude (large structured code, components, refactoring, build pipelines)"
+backend_and_infra = "codex (backend, shell, servers, DNS, infrastructure)"
+review_and_security = "codex (cross-model code & security review; claude or agy when codex built)"
+design_and_copy = "agy (visual review, art direction, layout, natural writing, editing)"
+images = "agy, codex (claude does not generate images)"
+research = "any enabled agent with free quota"
+
+[context]
+handover_percent = 64                          # the conductor hands over at this context level
+worker_rotation_percent = 60                   # a worker is told to finish up at this level
+agy_window_tokens = 270000                     # context window of the Antigravity model
+
+[quota]
+fetch_claude_usage = true                      # see "What ah01 reads" below
+
+[board]
+auto_open = true                               # open the live board when a conductor starts
+editor_command = []                            # the editor behind the key e, e.g. ["code", "{file}"];
+                                               # empty: $VISUAL or $EDITOR, then the system default
+viewer_command = []                            # an own viewer instead of the built-in board,
+                                               # e.g. ["glow", "{file}"]
+```
+
+### Editable `[roles]` and 3-tier model sizing
+
+- **`[roles]` belongs to you.** The shipped defaults cover common engineering disciplines, and you can rename, remove, or add any custom role (`docs`, `mobile`, `sql`, `design_system`). The conductor checks `ah01 --config` before spawning and treats your `[roles]` as binding unless an agent is disabled, missing, over quota, or lacks a required capability (such as `claude` for image generation), and says so whenever it deviates.
+- **Situational model size and effort.** Model IDs and reasoning effort are deliberately left out of `config.toml` so they never go stale or waste flagship tokens on routine work. Before each spawn, the conductor inspects `ah01 --models`, picks from three transparent tiers, and announces client, model, effort, and reason in one short sentence in chat:
+
+| Tier | Effort | Models | Typical work |
+|---|---|---|---|
+| **1. Light, economical** | `low` or `medium` | fast, smaller models | routine tasks, small targeted fixes, copy/doc tweaks, quick read-only checks |
+| **2. Standard** | `medium` or `high` | standard models | regular features, bounded refactors, test suites |
+| **3. Heavy** | `high`, `xhigh`, or `ultra` | flagship models | architecture, large builds, tricky debugging, independent cross-model code & security reviews |
+
+### Non-interactive setup & language
+
+Every config option can be set via flags without opening an editor, which is what the install prompt runs:
+
+```bash
+ah01 --init --lang en --agents claude,codex --conductor claude \
+     --quota-limit claude=75 --quota-limit codex=85 \
+     --handover-threshold 65 --worker-rotation 60 --install-skill --install-hooks
+```
+
+`ah01 --init` never prompts interactively. Unspecified keys keep their existing values, and any modified file is backed up to `config.toml.bak`. If `--install-skill` or `--install-hooks` fails on any target, `--init` exits with code 1 and `--json` reports `"ok": false` with the failed targets under `"failed"`.
+
+**Language.** English is the default. `language = "de"`, `AH01_LANG=de`, or `--lang de` switch CLI output, hook cards, and the installed handbook to German. The bus protocol understands both languages regardless: `STATUS: FERTIG`, `STATUS: ABGENOMMEN`, `STATUS: NACHBESSERUNG NÖTIG`, `STATUS: AUFTEILUNG EMPFOHLEN`, and `RÜCKFRAGE` are parsed identically to their English equivalents, and a run containing `steckbrief.md` or `offen.md` uses them as brief and board.
+
+## Commands
+
+| Command | What it does |
+|---|---|
+| `ah01 [--agy\|--claude\|--codex] [--model M] [--effort E] [PROMPT]` | Start a conductor in the current Rex block. Creates a new run. |
+| `ah01 --spawn NAME --kind AGENT [--model M] [--effort E] --prompt "▶ title"` | Open a visible worker pane without taking focus. The worker reads `task-NAME.md`. |
+| `ah01 --watch [NAME ...] [--timeout S]` | Wait for the next event: question, result, status change, context level. Exit 124 on timeout. |
+| `ah01 --list` | All workers with status, model and context level as JSON. |
+| `ah01 --read NAME [--lines N]` | The last visible lines of a worker. |
+| `ah01 --prompt NAME [--wait] TEXT` | Send a follow-up prompt. `--wait` confirms that the worker really started a turn. |
+| `ah01 --send-key NAME KEY...` | Send keys, for example `esc`, `enter`, `y`. |
+| `ah01 --close NAME...` | Close workers of this run. Conductor and board are never closed. |
+| `ah01 --board [FILE]` | The live board in this terminal. See [The live board](#the-live-board). |
+| `ah01 --board --open-pane [FILE]` / `--toggle-pane` | Open the board block of this window or point it at a file, show or hide it. |
+| `ah01 --board list` / `add [-s SECTION] TEXT` / `check QUERY` / `uncheck QUERY` / `edit` / `--path` | Read and change the board from the command line. |
+| `ah01 --quota` | Weekly usage and configured limit per agent, with a recommendation. |
+| `ah01 --models` | Models and effort levels of the three agents. |
+| `ah01 --successor [--handover FILE]` | Start the successor conductor in the same run. Aliases: `--nachfolger`, and `--handoff` for `--handover`. |
+| `ah01 --handover-check [--json]` | Is the previous conductor idle, answered and safe to close? Alias: `--handoff-check`. |
+| `ah01 --continue` | Re-attach to the last run of this window after a crash and resume the conductor's conversation. |
+| `ah01 --archive [RUN] [--force]` | Archive a run: protocol files stay, everything else moves to the work directory. |
+| `ah01 --park [--no-stop] [--dry-run]` | Record all Rex sessions, windows, blocks, boards, and unambiguously identified agent conversations, then stop Rex. |
+| `ah01 --resume-all [--dry-run]` | After a restart: restore missing blocks and resume every identified conversation in its own block (ambiguous blocks start fresh). A block where an agent is already running again without confirming its parked conversation is left alone: reported as `already_running`, with the command to resume by hand (only a provably empty agy restart is replaced). |
+| `ah01 --doctor [--json]` | Check Rex, Python, agent CLIs, config, skill and hooks. |
+| `ah01 --init ...` / `ah01 --config [--json]` | Write and show the configuration. |
+| `ah01 --install-skill [--target T] [--dir PATH]` | Install the handbook as a skill for claude, codex, agy or into any directory. |
+| `ah01 --uninstall-skill [--target T] [--json]` | Remove the installed handbook again: only from the folders `--install-skill` recorded, and only files that still are the packaged handbook byte for byte. `--target` names an agent yourself. |
+| `ah01 --install-hooks [--target T]` / `--uninstall-hooks` | Register or remove the hook in the agents' config files. |
+| `ah01 --help` / `ah01 --version` | Full help, version. |
+
+`AH01_DRY_RUN=1` turns a start, `--spawn`, `--successor`, `--close`, `--archive`, `--park`, and `--resume-all` into dry runs that print what they would do without acting. A dry run of `--resume-all` never starts the Rex server: if Rex is not running, the preview is generated from the park manifest alone and says so.
+
+## Architecture
+
+```
+src/ah01/
+  cli.py        entry point and setup commands
+  core.py       run and bus resolution, worker verbs, watch loop, quota, model catalog, agent start
+  host_rex.py   every call to the Rex CLI, the status collector, pane layout
+  board.py      the live board: Markdown model, columns and viewport, keys and mouse, the board block in Rex
+  park.py       --park and --resume-all
+  runs.py       run storage: run id, manifest, window binding, archive, index, brief memory
+  hook.py       role cards, context thresholds and turn bookkeeping for the three agents
+  cards.py      the text of every card and notice, English and German
+  config.py     config.toml
+  installer.py  skill and hook installation
+  doctor.py     --doctor
+  statusline.py context measurement for Claude Code
+  protocol.py   file names and status markers of the bus
+  skills/       the conductor handbook and the review profiles (en, de)
+```
+
+- **Runs.** Each conductor start creates `~/.local/state/ah01/runs/<date>-<project>-<id>/` (`$XDG_STATE_HOME` is honoured). That directory is `$BUS_DIR`. Volatile state (worker registry, quota snapshot, context levels) lives in `.runtime/` inside it. `$WORK_DIR` (`/tmp/ah01-work/<run>`) holds heavy scratch material.
+- **Rex.** ah01 uses only the public `rex` CLI: `split`, `send-key`, `capture`, `session inspect`, `block call`, `events`, `api call`. Worker status comes from Rex's program status records and event stream. A failed query is reported as `error`, never as `idle`.
+- **Layout.** One consistent layout organizes the conductor's window: conductor on the left at 65 % width (never below 60 %), live board at the top right at 25 % height, workers stacked below it (a fourth worker moves to its own window). Any layout you rearranged by hand is only added to, never rebuilt.
+- **Roles.** The launcher sets `AH01_CONDUCTOR=1` or `AH01_WORKER=<name>` in the agent's environment. The hook turns that into a concise role card: who you are, where the bus is, the quota line, and core rules. The full handbook is read once per conductor conversation.
+- **No sandbox, no daemon.** Agents run directly through their own CLIs. ah01 keeps no background service: the conductor's launcher process collects status only while it runs.
+
+## Skill, hooks and status line
+
+Installing both the skill and hooks (`ah01 --init --install-skill --install-hooks`) gives you the complete ah01 experience: native skill discovery, automatic role cards, context warnings at 75 % and 90 %, and timely handover prompts before compaction.
+
+- **Skill** (`ah01 --install-skill`): copies `SKILL.md` and `REVIEW_PROFILES.md` to `~/.claude/skills/ah01/`, `~/.codex/skills/ah01/`, and `~/.gemini/config/skills/ah01/`, so the agents discover the handbook as a native skill. A target that is a symlink is left untouched unless you pass `--force`. A `SKILL.md` or `REVIEW_PROFILES.md` that is already there is first copied to `<name>.bak`, byte for byte and never with wider permission bits; if it cannot be read or the copy cannot be written, the target fails with exit code 1 and the file stays as it was. `ah01 --uninstall-skill` removes the handbook again. By default it looks only at the folders `--install-skill` recorded, skips symlinks, compares every file byte for byte with the packaged English and German handbook, deletes only exact matches, and removes the folder only if it is empty afterwards. Without a record it deletes nothing and asks you to name the agent with `--target claude|codex|agy`.
+- **Hooks** (`ah01 --install-hooks`): adds one entry each to `~/.claude/settings.json` (`SessionStart`, `UserPromptSubmit`), `~/.codex/hooks.json` (`UserPromptSubmit`), and `~/.gemini/config/hooks.json` (`PreInvocation`). The hook delivers the role card, context warnings at 75 % and 90 %, and the handover trigger. The first edit of any file writes `<file>.bak-ah01`, readable by you only (mode `0600`), while preserving the config file's own permission bits; any older world-readable `.bak-ah01` is tightened to `0600` on the next run without altering its content. Other hooks in these files are never touched, even when they share a group with ah01's entry or mention `ah01 --hook` in their arguments: only a command executing `ah01` itself counts as ah01's. `ah01 --uninstall-hooks` removes only ah01's own command.
+  - **Codex note:** Codex runs hooks only when `hooks = true` is set under `[features]` in `~/.codex/config.toml`, and prompts once to trust a new hook. While that flag is off, the launcher still injects the role card ahead of the first prompt, without live context warnings.
+  - **Claude Code status line:** Claude Code exposes its context level only through its status line command. If you have no status line configured, the installer sets `ah01 --statusline`. If you already have one, ah01 leaves it alone; running `ah01 --install-hooks --target claude --wrap-statusline` keeps your status line intact and pipes it through `ah01 --statusline --pass-to` so context measurement works.
+
+To remove everything cleanly again, follow [Removing it again](docs/INSTALL_PROMPT.md#removing-it-again): `ah01 --uninstall-hooks` removes ah01's own hook command, and `ah01 --uninstall-skill` removes only those handbook files that ah01 installed and that still match the packaged copies byte for byte. Any handbook you wrote or edited yourself stays untouched, and so does a copy in the folder of an agent ah01 never installed for.
+
+## What ah01 reads
+
+ah01 has no telemetry and sends nothing anywhere, with one opt-out exception:
+
+- `ah01 --quota` queries Anthropic's usage endpoint for your weekly Claude usage using the login Claude Code already stores on your machine (`.credentials.json` or the macOS keychain). The answer is cached locally. Set `fetch_claude_usage = false` to use only locally cached values.
+- For Codex, ah01 reads the rate-limit record in the newest session file under `~/.codex/` and selects the weekly window by its duration rather than its array position.
+- For context levels, ah01 reads the local session files of the three agents (transcripts, session IDs). Only IDs, paths, and token counts are written to the run directory and `~/.local/state/ah01/`.
+- `ah01 --park` reads all Rex sessions, the process table (`ps`), and agent session files, writing a manifest to `~/.local/state/ah01/park/rex-park.json` (mode `0600`, plus up to ten timestamped copies). Command lines are only inspected in memory to recognise shells, agents, models, and unambiguously attributable conversation IDs; the command lines themselves are never stored. Model, effort, and conversation ID of a client you started by hand are read from its options in front of the prompt only: reading stops at the first word that is not an option, so a word from your prompt never ends up in the manifest. Where an agent's conversation ID is ambiguous (for example two agents of the same client in one folder), it is deliberately left empty so `--resume-all` starts a fresh session rather than resuming a guessed conversation. The manifest holds exactly these fields:
+  - **Top level:** `schema_version`, `host`, `parked_ts`, `parked_at`, `server_instance` (Rex's id of that server run), `own_block`, `launcher` (path of the `ah01` command), `process_table` (whether the process table could be read), `sessions`.
+  - **Per session:** `session_id`, `label`, `active_window_id`, `cwd`, `windows`.
+  - **Per window:** `window_id`, `label`, `index`, `focused_block_id`, `cwd`, `blocks`.
+  - **Per block:** `block_id`, `label`, `flavor` (Rex's block type), `rect` (position in the layout), `kind` (conductor, worker, solo agent, board, shell or other) and `cwd`. For a block with an agent also `agent`, `model`, `effort`, `conversation_id`, `conversation_source`, `start` (start time of the agent process), `started_directly` and `status`. For a block of a run also `run_id`, `bus_dir`, `worker_name` and `worker_tab`. For a board block the `board_path`, the path of the Markdown file it shows. Where it applies, a `note`, and after a failed Rex query the `status` error with a `query_error` that holds Rex's message.
+
+  Labels and folder paths are your own names, so treat the manifest as private. No prompt, no terminal content, and no process arguments are ever stored in it. `ah01 --resume-all` writes `resume-state.json` beside it: at the top level `parked_ts`, `restore_instance` (Rex's server ID) and `restore_started_ts`, and under `blocks` per parked block ID a `status`, a `ts` and the `target_block` (the replacement block ID).
+
+- A running board records which file it displays in `~/.local/state/ah01/boards/rex-<block id>.json` (process ID, file path, block ID, timestamp; mode `0600` in a `0700` directory), and removes that file on exit. `ah01 --board --open-pane` reads it to check whether the board already shows the right file, and asks a running board to switch files via `rex-<block id>.target` beside it. The board reads and writes only the Markdown file it shows. Every change of a board (`add`, `check`, `uncheck`, ticking and undo in the view) holds an advisory lock for the moment of its read and write, so parallel changes never lose each other's ticks. The lock is an empty file `~/.local/state/ah01/boards/lock-<sha256 of the board's real path>.lock` (mode `0600`): nothing is ever put next to a board in your project folder.
+- `ah01 --install-skill` records the skill folders it wrote to in `~/.local/state/ah01/installed-skills.json` (mode `0600`): per folder the path and the agent, nothing else. `ah01 --uninstall-skill` reads it to know where ah01 itself installed the handbook, and removes the entry of every folder it has dealt with.
+
+## Development
+
+```bash
+python -m venv .venv && .venv/bin/pip install -e .
+PYTHONDONTWRITEBYTECODE=1 .venv/bin/python -m unittest discover -s tests -t . -v
+```
+
+The tests never start Rex or an agent. Every test runs in a private directory under `/tmp` with a clean environment. `PYTHONDONTWRITEBYTECODE=1` keeps `__pycache__` out of the checkout: compiled files record the absolute path of your checkout, so do not pass them on with the folder.
+
+## License
+
+MIT, see [LICENSE](LICENSE).

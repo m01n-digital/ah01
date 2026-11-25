@@ -1,0 +1,915 @@
+"""Tests of the Rex adapter. Every Rex call goes through helpers.FakeRex: no test starts the real `rex`."""
+import json
+import os
+import subprocess
+import unittest
+
+from tests.helpers import Completed, FakeRex, IsolatedCase
+
+from ah01 import core, host_rex, i18n, runs
+from ah01.host_rex import RexCollector, RexHost, RexStatus
+
+SESSION, WINDOW, OWN = "sess-1", "window:1", "block:c"
+LAUNCHER = "/opt/tools/ah01"
+
+
+def leaf(block_id, x, y, w, h):
+    return {"block_id": block_id, "rect": [x, y, w, h]}
+
+
+def window(window_id, blocks, layout=None, label="main"):
+    return {"window_id": window_id, "label": label, "focused_block_id": blocks[0]["block_id"] if blocks else "",
+            "layers": [{"blocks": blocks, "layout": layout}]}
+
+
+def session(*windows):
+    return {"session_id": SESSION, "label": "work", "active_window_id": windows[0]["window_id"],
+            "windows": list(windows)}
+
+
+def dead_pid():
+    proc = subprocess.Popen(["/usr/bin/true"])
+    proc.wait()
+    return proc.pid
+
+
+class HostCase(IsolatedCase):
+    def setUp(self):
+        super().setUp()
+        self.bus = os.path.join(self.state, "runs", "20260101-1200-demo-abcd")
+        os.makedirs(self.bus)
+        self.rex_env = {"REX_SESSION": SESSION, "REX_WINDOW_ID": WINDOW, "REX_BLOCK": OWN, "BUS_DIR": self.bus}
+        self.clock = [1000.0]
+        self.slept = []
+
+    def host(self, answers=None, env=None, popen=None):
+        self.fake = FakeRex(answers)
+        return RexHost(env=self.rex_env if env is None else env, run=self.fake, sleep=self.slept.append,
+                       now=lambda: self.clock[0], popen=popen)
+
+    def registry(self, entries):
+        self.write(runs.runtime_path(self.bus, "workers.json"), json.dumps(entries))
+
+    def ctx(self):
+        return {"host": "rex", "session_id": SESSION, "window_id": WINDOW, "block_id": OWN, "bus_dir": self.bus}
+
+
+class ContextTest(HostCase):
+    def test_context_from_environment_needs_no_rex_call(self):
+        host = self.host()
+        self.assertEqual(host.context(), self.ctx())
+        self.assertEqual(self.fake.calls, [])
+
+    def test_context_falls_back_to_whoami(self):
+        host = self.host({("whoami",): {"session_id": SESSION, "block_id": OWN, "window_id": WINDOW}},
+                         env={"BUS_DIR": self.bus})
+        self.assertEqual(host.context(), self.ctx())
+        self.assertEqual(self.fake.calls, [["rex", "whoami", "--json"]])
+
+    def test_context_completes_window_and_block_from_session_inspect(self):
+        info = session(window(WINDOW, [{"block_id": OWN, "label": ""}]))
+        host = self.host({("whoami",): Completed("", returncode=1, stderr="no client"),
+                          ("session", "inspect"): info}, env={"REX_SESSION": SESSION, "BUS_DIR": self.bus})
+        ctx = host.context()
+        self.assertEqual((ctx["window_id"], ctx["block_id"]), (WINDOW, OWN))
+
+    def test_context_finds_the_window_of_a_known_block(self):
+        info = session(window("window:0", [{"block_id": "block:x"}]), window(WINDOW, [{"block_id": OWN}]))
+        host = self.host({("whoami",): {}, ("session", "inspect"): info},
+                         env={"REX_SESSION": SESSION, "REX_BLOCK": OWN, "BUS_DIR": self.bus})
+        self.assertEqual(host.context()["window_id"], WINDOW)
+
+    def test_start_context_outside_rex_is_a_usage_error(self):
+        host = self.host({("whoami",): Completed("", returncode=1, stderr="not in rex")}, env={})
+        with self.assertRaises(core.UsageError) as caught:
+            host.start_context()
+        self.assertEqual(caught.exception.code, 1)
+        self.assertIn("Rex terminal", str(caught.exception))
+
+    def test_start_environment_sets_place_launcher_and_role(self):
+        env = {}
+        host = self.host(env=env)
+        host.start_environment(self.ctx(), LAUNCHER, "builder")
+        self.assertEqual(env["REX_SESSION"], SESSION)
+        self.assertEqual(env["REX_WINDOW_ID"], WINDOW)
+        self.assertEqual(env["REX_BLOCK"], OWN)
+        self.assertEqual(env["AH01_ENV"], "1")
+        self.assertEqual(env["AH01_EXECUTABLE"], LAUNCHER)
+        self.assertEqual(env.get("AH01_WORKER"), "builder")
+        self.assertNotIn("AH01_CONDUCTOR", env)
+        host.start_environment(self.ctx(), LAUNCHER, "")
+        self.assertEqual(env.get("AH01_CONDUCTOR"), "1")
+        self.assertNotIn("AH01_WORKER", env)
+
+    def test_call_turns_every_failure_into_a_host_error(self):
+        host = self.host({("ls",): Completed("", returncode=3, stderr="server down"),
+                          ("capture",): subprocess.TimeoutExpired("rex", 3),
+                          ("send-key",): OSError("no such file")})
+        for argv, text in ((["rex", "ls"], "server down"), (["rex", "capture"], "Timeout"),
+                           (["rex", "send-key"], "cannot be executed")):
+            with self.assertRaises(core.HostError) as caught:
+                host.call(argv)
+            self.assertIn(text, str(caught.exception))
+
+    def test_rex_json_rejects_empty_and_invalid_answers(self):
+        host = self.host({("whoami",): "", ("ls",): "not json"})
+        with self.assertRaises(core.HostError):
+            host.rex_json(["whoami"])
+        with self.assertRaises(core.HostError):
+            host.rex_json(["ls"])
+
+    def test_messages_follow_the_language(self):
+        host = self.host()
+        self.assertEqual(host.no_context(), "No active Rex session found.")
+        i18n.set_language("de")
+        self.assertEqual(host.no_context(), "Keine aktive Rex-Session gefunden.")
+        self.assertIn("Dirigenten-Block", host.protection_reason(self.ctx(), OWN))
+
+
+class AutostartTest(HostCase):
+    """host.autostart = False: no Rex call of the host may start a server, whichever method builds it."""
+
+    def calls(self, autostart):
+        host = self.host({("block", "call"): {"records": []}, ("capture",): "text\n", ("api", "call"): "{}",
+                          ("send-key",): "", ("session", "inspect"): session(window(WINDOW, [])),
+                          ("block", "close"): "", ("window", "rename"): "", ("split",): {"block_ids": ["block:n"]}})
+        host.autostart = autostart
+        ctx = self.ctx()
+        host.block_call(ctx, "block:1", "process")
+        host.block_call(ctx, "block:1", "pwd")
+        host.query(ctx, "block:1")
+        host.read(ctx, "block:1")
+        host.api_call(ctx, "session.focus_block", {"block_id": "block:1"})
+        host.send_keys(ctx, "block:1", ["enter"])
+        host.session(ctx)
+        host.close(ctx, "block:1")
+        host.label(ctx, "block:1", "name")
+        host.window_name(ctx, WINDOW, "name")
+        host.rex_json(["split", "-s", SESSION], ["/bin/tool", "--autostart=false"])
+        return [argv for argv in self.fake.calls if argv[0] == "rex"]
+
+    def test_every_call_forbids_the_autostart_when_switched_off(self):
+        calls = self.calls(False)
+        self.assertEqual(len(calls), 12)
+        for argv in calls:
+            self.assertEqual(argv[:2], ["rex", "--autostart=false"], argv)
+        self.assertEqual(calls[0], ["rex", "--autostart=false", "block", "call", "-s", SESSION, "-b", "block:1",
+                                    "process"])
+        split = calls[-1]
+        self.assertEqual(split[split.index("--") + 1:], ["/bin/tool", "--autostart=false"],
+                         "the command of the new block is passed on unchanged")
+
+    def test_default_leaves_the_calls_as_they_are(self):
+        calls = self.calls(True)
+        self.assertEqual(calls[0], ["rex", "block", "call", "-s", SESSION, "-b", "block:1", "process"])
+        for argv in calls:
+            self.assertNotIn("--autostart=false", argv[:argv.index("--")] if "--" in argv else argv)
+
+    def test_a_call_that_already_forbids_it_is_not_changed(self):
+        host = self.host({("ls",): {"sessions": []}})
+        host.autostart = False
+        host.call(["rex", "--autostart=false", "ls", "--json"])
+        self.assertEqual(self.fake.calls, [["rex", "--autostart=false", "ls", "--json"]])
+
+
+class ListTest(HostCase):
+    def answers(self, blocks, **extra):
+        answers = {("session", "inspect"): session(window(WINDOW, blocks))}
+        answers.update(extra)
+        return answers
+
+    def test_list_workers_reports_a_registered_worker_and_skips_board_and_conductor(self):
+        blocks = [{"block_id": OWN, "label": "ah01 · demo"}, {"block_id": "block:b", "label": "board"},
+                  {"block_id": "block:w1", "label": "builder"}, {"block_id": "block:s", "label": "notes"}]
+        self.registry({"block:w1": {"name": "builder", "agent": "claude", "model": "opus", "effort": "high",
+                                    "effective_effort": "high", "created_at": 1.0}})
+        pid = os.getpid()
+        host = self.host(self.answers(blocks, **{}) | {
+            ("block", "call", "block:w1", "program_status"): {"records": [
+                {"state": "working", "app": "claude", "owner": {"pid": pid}, "updated_at": "2026-01-01T10:00:00Z"}]},
+            ("block", "call", "block:w1", "process"): {"foreground": {"pid": pid, "name": "claude"}},
+            ("block", "call", "block:s", "program_status"): {"records": []},
+            ("block", "call", "block:s", "process"): {"foreground": {"pid": 5, "name": "zsh"}},
+        })
+        workers = host.list_workers(self.ctx())
+        self.assertEqual([w["name"] for w in workers], ["builder"])
+        worker = workers[0]
+        self.assertEqual(worker["block_id"], "block:w1")
+        self.assertEqual(worker["window_id"], WINDOW)
+        self.assertEqual(worker["agent"], "claude")
+        self.assertEqual(worker["agent_status"], "working")
+        self.assertTrue(worker["registered"])
+        self.assertEqual((worker["model"], worker["effort"]), ("opus", "high"))
+        self.assertNotIn("worker_tab", worker)
+        self.assertNotIn("query_error", worker)
+        self.assertEqual(self.fake.sent("block", "call", "block:b"), [])
+        self.assertEqual(self.fake.sent("block", "call", OWN), [])
+
+    def test_a_block_with_a_task_file_counts_as_worker(self):
+        blocks = [{"block_id": OWN, "label": "ah01 · demo"}, {"block_id": "block:s", "label": "scout"}]
+        self.write(os.path.join(self.bus, "task-scout.md"), "# task\n")
+        host = self.host(self.answers(blocks) | {
+            ("block", "call", "block:s", "program_status"): {"records": []},
+            ("block", "call", "block:s", "process"): {"foreground": {"pid": 5, "name": "zsh"}},
+        })
+        workers = host.list_workers(self.ctx())
+        self.assertEqual([(w["name"], w["agent"], w["agent_status"]) for w in workers],
+                         [("scout", "unknown", "unknown")])
+
+    def test_query_failure_is_error_and_never_idle(self):
+        blocks = [{"block_id": OWN, "label": "ah01 · demo"}, {"block_id": "block:w1", "label": "builder"}]
+        self.registry({"block:w1": {"name": "builder", "agent": "claude"}})
+        host = self.host(self.answers(blocks) | {
+            ("block", "call", "block:w1", "program_status"): Completed("", returncode=1, stderr="boom"),
+            ("block", "call", "block:w1", "process"): {"foreground": {"pid": 5, "name": "claude"}},
+        })
+        worker = host.list_workers(self.ctx())[0]
+        self.assertEqual(worker["agent_status"], "error")
+        self.assertIn("program_status: boom", worker["query_error"])
+
+    def test_registered_block_in_another_window_is_listed_as_worker_tab(self):
+        info = session(window(WINDOW, [{"block_id": OWN, "label": "ah01 · demo"}]),
+                       window("window:2", [{"block_id": "block:w9", "label": "tester"},
+                                           {"block_id": "block:other", "label": "x"}], label="demo workers"))
+        self.registry({"block:w9": {"name": "tester", "agent": "codex", "worker_tab": True,
+                                    "window_id": "window:2", "created_at": 999.5}})
+        host = self.host({("session", "inspect"): info,
+                          ("block", "call", "block:w9", "program_status"): {"records": [{"state": "idle"}]},
+                          ("block", "call", "block:w9", "process"): {"foreground": {"pid": 5, "name": "codex"}}})
+        workers = host.list_workers(self.ctx())
+        self.assertEqual(len(workers), 1)
+        self.assertEqual((workers[0]["window_id"], workers[0].get("worker_tab")), ("window:2", True))
+        self.assertEqual(host.worker_window(self.ctx(), info, core.registry_load(self.bus))["window_id"], "window:2")
+        self.assertEqual(host.live_ids(self.ctx()), {OWN, "block:w9"})
+
+    def test_read_trims_trailing_blank_lines_and_keeps_the_last_lines(self):
+        host = self.host({("capture", "block:w1"): "one  \ntwo\nthree\n\n   \n"})
+        self.assertEqual(host.read(self.ctx(), "block:w1", 2), ["two", "three"])
+        self.assertEqual(host.read(self.ctx(), "block:w1", 0), ["one", "two", "three"])
+
+    def test_all_ids(self):
+        info = session(window(WINDOW, [{"block_id": OWN}]), window("window:2", [{"block_id": "block:w9"}]))
+        host = self.host({("--autostart=false", "ls"): {"sessions": [{"session_id": SESSION}]},
+                          ("--autostart=false", "session", "inspect"): info})
+        self.assertEqual(host.all_ids(SESSION), {OWN, "block:w9"})
+        self.assertEqual(host.all_ids("sess-gone"), set())
+        with self.assertRaises(core.HostError):
+            host.all_ids("")
+        failing = self.host({("--autostart=false", "ls"): Completed("", returncode=1, stderr="no server")})
+        with self.assertRaises(core.HostError):
+            failing.all_ids(SESSION)
+
+
+class EvaluateTest(HostCase):
+    def evaluate(self, pstat, proc, reg_entry=None, errors=(), tail=(), window_id=None, label="builder"):
+        host = self.host()
+        self.tail_calls = []
+
+        def read_tail(active=False):
+            self.tail_calls.append(active)
+            if isinstance(tail, Exception):
+                raise tail
+            return list(tail)
+
+        return host.evaluate(self.ctx(), "block:w1", label, reg_entry, pstat, proc, list(errors), read_tail,
+                             window_id)
+
+    def test_working_record_with_live_owner_is_working(self):
+        info = self.evaluate({"records": [{"state": "working", "app": "claude", "owner": {"pid": os.getpid()}}]},
+                             {"foreground": {"pid": 4242, "name": "claude"}}, {"name": "builder", "agent": "claude"})
+        self.assertEqual(info["agent_status"], "working")
+        self.assertEqual(self.tail_calls, [])
+
+    def test_working_record_of_a_dead_owner_is_done_when_only_a_shell_is_left(self):
+        info = self.evaluate({"records": [{"state": "working", "owner": {"pid": dead_pid()}}]},
+                             {"foreground": {"pid": 4242, "name": "zsh"}}, {"name": "builder", "agent": "claude"})
+        self.assertEqual(info["agent_status"], "done")
+
+    def test_dead_owner_with_an_agent_in_front_follows_the_visible_text(self):
+        pstat = {"records": [{"state": "working", "owner": {"pid": dead_pid()}}]}
+        proc = {"foreground": {"pid": 4242, "name": "claude"}}
+        busy = self.evaluate(pstat, proc, tail=["✻ Thinking… (12s · esc to interrupt)"])
+        self.assertEqual(busy["agent_status"], "working")
+        calm = self.evaluate(pstat, proc, tail=["> "])
+        self.assertEqual(calm["agent_status"], "idle")
+
+    def test_failed_partial_query_is_error_never_idle_or_done(self):
+        info = self.evaluate({"records": [{"state": "idle"}]}, None, errors=["process: timeout"])
+        self.assertEqual(info["agent_status"], "error")
+        self.assertEqual(info["query_error"], "process: timeout")
+        missing = self.evaluate(None, {"foreground": {"pid": 1, "name": "claude"}},
+                                errors=["program_status: boom"])
+        self.assertEqual(missing["agent_status"], "error")
+
+    def test_capture_failure_makes_the_answer_an_error(self):
+        info = self.evaluate({"records": []}, {"foreground": {"pid": 1, "name": "claude"}},
+                             tail=core.HostError("capture broke"))
+        self.assertEqual(info["agent_status"], "error")
+        self.assertIn("capture: capture broke", info["query_error"])
+
+    def test_stale_codex_working_record_is_done_when_the_composer_is_visible(self):
+        pstat = {"records": [{"state": "working", "app": "codex", "owner": {"pid": os.getpid()}}]}
+        proc = {"foreground": {"pid": os.getpid(), "name": "codex"}}
+        reg = {"name": "builder", "agent": "codex", "created_at": 10.0}
+        calm = ["• Done.", "", "› Ask Codex to do anything", "  gpt-6 · 73% context left"]
+        self.assertEqual(self.evaluate(pstat, proc, reg, tail=calm)["agent_status"], "done")
+        self.assertEqual(self.tail_calls, [True])
+        busy = ["• Working (14s • esc to interrupt)", "", "› Ask Codex to do anything"]
+        self.assertEqual(self.evaluate(pstat, proc, reg, tail=busy)["agent_status"], "working")
+
+    def test_fresh_codex_working_record_is_trusted_without_reading_the_screen(self):
+        pstat = {"records": [{"state": "working", "app": "codex", "owner": {"pid": os.getpid()}}]}
+        proc = {"foreground": {"pid": os.getpid(), "name": "codex"}}
+        info = self.evaluate(pstat, proc, {"name": "b", "agent": "codex", "created_at": 10.0,
+                                           "last_prompt_at": self.clock[0] - 1.0})
+        self.assertEqual(info["agent_status"], "working")
+        self.assertEqual(self.tail_calls, [])
+
+    def test_without_record_and_without_agent(self):
+        self.assertEqual(self.evaluate({"records": []}, {"foreground": {"pid": 1, "name": "zsh"}})["agent_status"],
+                         "unknown")
+        self.assertEqual(self.evaluate({"records": []}, {"last_exit": 0})["agent_status"], "done")
+
+    def test_sequence_changes_with_every_follow_up_prompt(self):
+        pstat = {"records": [{"state": "idle", "updated_at": "2026-01-01T10:00:00Z"}]}
+        proc = {"foreground": {"pid": 7, "name": "claude"}}
+        first = self.evaluate(pstat, proc, {"name": "b", "agent": "claude", "last_prompt_at": 1.0})
+        second = self.evaluate(pstat, proc, {"name": "b", "agent": "claude", "last_prompt_at": 2.0})
+        self.assertNotEqual(first["state_change_seq"], second["state_change_seq"])
+        self.assertEqual(first["state_change_seq"], first["completion_seq"])
+
+    def test_block_in_another_window_is_marked_as_worker_tab(self):
+        info = self.evaluate({"records": [{"state": "idle"}]}, {"foreground": {"pid": 7, "name": "claude"}},
+                             window_id="window:2")
+        self.assertEqual((info["window_id"], info["worker_tab"]), ("window:2", True))
+
+
+class ProtectionTest(HostCase):
+    def test_is_foreign(self):
+        ctx = self.ctx()
+        self.assertTrue(RexHost.is_foreign(ctx, OWN, "anything"))
+        self.assertTrue(RexHost.is_foreign(ctx, "block:b", "Board"))
+        self.assertTrue(RexHost.is_foreign(ctx, "block:old", "ah01 · release"))
+        self.assertTrue(RexHost.is_foreign(ctx, "", "builder"))
+        self.assertFalse(RexHost.is_foreign(ctx, "block:w1", "builder"))
+
+    def test_protection_reason(self):
+        blocks = [{"block_id": OWN, "label": "ah01 · demo"}, {"block_id": "block:b", "label": "board"},
+                  {"block_id": "block:old", "label": "ah01 · demo"}, {"block_id": "block:w1", "label": "builder"}]
+        host = self.host({("session", "inspect"): session(window(WINDOW, blocks))})
+        ctx = self.ctx()
+        self.assertIn("own conductor block", host.protection_reason(ctx, OWN))
+        self.assertIn("board or conductor label", host.protection_reason(ctx, "block:b"))
+        self.assertIn("board or conductor label", host.protection_reason(ctx, "block:b", previous_conductor=True))
+        self.assertIn("board or conductor label", host.protection_reason(ctx, "block:old"))
+        self.assertIsNone(host.protection_reason(ctx, "block:old", previous_conductor=True))
+        self.assertIsNone(host.protection_reason(ctx, "block:w1"))
+        self.assertIsNone(host.protection_reason(ctx, "block:unknown"))
+
+    def test_raw_id_and_watch_precondition(self):
+        host = self.host()
+        self.assertTrue(host.is_raw_id("block:abc"))
+        self.assertFalse(host.is_raw_id("builder"))
+        self.assertIsNone(host.watch_precondition(self.ctx(), []))
+        self.assertIsNotNone(host.watch_precondition(dict(self.ctx(), window_id=""), []))
+
+
+class SpawnTest(HostCase):
+    def test_first_worker_goes_to_the_right_of_the_conductor(self):
+        info = session(window(WINDOW, [{"block_id": OWN, "label": "ah01 · demo"}], leaf(OWN, 0, 0, 1, 1)))
+        host = self.host({("session", "inspect"): info})
+        res = host.spawn(self.ctx(), "builder", "claude", cwd="/work", prompt="▶ Build it", model="opus",
+                         effort="high", launcher=LAUNCHER, dry=True)
+        self.assertTrue(res["dry_run"])
+        self.assertIsNone(res["block_id"])
+        self.assertEqual(res["layout"], {"anchor": OWN, "direction": "right",
+                                         "new_share": round(1 - core.CONDUCTOR_SHARE, 4), "kind": "standard"})
+        argv = res["host_argv"]
+        separator = argv.index("--")
+        head, command = argv[:separator], argv[separator + 1:]
+        self.assertEqual(head[:6], ["rex", "split", "-s", SESSION, "-b", OWN])
+        self.assertIn("--split=right", head)
+        self.assertEqual(head[head.index("--ratio") + 1], "35")
+        for flag in ("--focus=false", "--keep-open", "--json"):
+            self.assertIn(flag, head)
+        self.assertEqual(head[head.index("--label") + 1], "builder")
+        self.assertEqual(head[head.index("-c") + 1], "/work")
+        self.assertEqual(command, [LAUNCHER, "--worker", "builder", "--kind", "claude", "--model", "opus",
+                                   "--effort", "high", "--bus", self.bus, "--", "▶ Build it"])
+        self.assertEqual(self.fake.sent("split"), [])
+
+    def test_fourth_worker_goes_to_the_worker_tab(self):
+        names = ("one", "two", "three")
+        blocks = [{"block_id": OWN, "label": "ah01 · demo"}] + [
+            {"block_id": f"block:{n}", "label": n} for n in names]
+        self.registry({f"block:{n}": {"name": n, "agent": "claude"} for n in names})
+        self.write(os.path.join(self.bus, "board.md"), "# Release 2.0\n")
+        host = self.host({("session", "inspect"): session(window(WINDOW, blocks))})
+        res = host.spawn(self.ctx(), "four", "codex", cwd="/work", launcher=LAUNCHER, dry=True)
+        self.assertTrue(res["worker_tab"])
+        argv = res["host_argv"]
+        self.assertEqual(argv[:5], ["rex", "window", "new", "-s", SESSION])
+        self.assertEqual(argv[5], "Release 2.0 workers")
+        self.assertIn("--focus=false", argv)
+        self.assertEqual(argv[argv.index("--") + 1:],
+                         [LAUNCHER, "--worker", "four", "--kind", "codex", "--bus", self.bus])
+
+    def test_existing_worker_tab_is_split_at_its_largest_block(self):
+        names = ("one", "two", "three")
+        blocks = [{"block_id": OWN, "label": "ah01 · demo"}] + [
+            {"block_id": f"block:{n}", "label": n} for n in names]
+        entries = {f"block:{n}": {"name": n, "agent": "claude"} for n in names}
+        entries["block:t1"] = {"name": "t1", "agent": "claude", "worker_tab": True, "window_id": "window:2"}
+        self.registry(entries)
+        tab = window("window:2", [{"block_id": "block:t1", "label": "t1"}], leaf("block:t1", 0, 0, 1, 1))
+        host = self.host({("session", "inspect"): session(window(WINDOW, blocks), tab)})
+        res = host.spawn(self.ctx(), "four", "codex", cwd="/work", launcher=LAUNCHER, dry=True)
+        argv = res["host_argv"]
+        self.assertEqual(argv[:6], ["rex", "split", "-s", SESSION, "-b", "block:t1"])
+        self.assertIn("--split=right", argv)
+
+    def test_explicit_direction_is_used_as_given(self):
+        blocks = [{"block_id": OWN, "label": "ah01 · demo"}, {"block_id": "block:one", "label": "one"}]
+        self.registry({"block:one": {"name": "one", "agent": "claude"}})
+        layout = {"split": {"before": leaf(OWN, 0, 0, 0.65, 1), "after": leaf("block:one", 0.65, 0, 0.35, 1)}}
+        host = self.host({("session", "inspect"): session(window(WINDOW, blocks, layout))})
+        res = host.spawn(self.ctx(), "two", "agy", direction="down", anchor="block:one", cwd="/work",
+                         launcher=LAUNCHER, dry=True)
+        self.assertEqual(res["layout"], {"anchor": "block:one", "direction": "below", "new_share": None,
+                                         "kind": "explicit"})
+        self.assertNotIn("--ratio", res["host_argv"])
+        self.assertIn("--split=below", res["host_argv"])
+
+    def test_real_spawn_returns_the_new_block(self):
+        info = session(window(WINDOW, [{"block_id": OWN, "label": "ah01 · demo"}], leaf(OWN, 0, 0, 1, 1)))
+        host = self.host({("session", "inspect"): info, ("split",): {"block_ids": ["block:new"]}})
+        res = host.spawn(self.ctx(), "builder", "claude", cwd="/work", prompt="go", launcher=LAUNCHER)
+        self.assertEqual((res["block_id"], res["prompt_sent"]), ("block:new", True))
+        self.assertEqual(len(self.fake.sent("split")), 1)
+
+    def unclear_split(self, new_blocks=(), report=None, tabs=(), existing=()):
+        """A host whose `rex split` (or `rex window new`) times out. Before the call the conductor's
+        window holds the conductor block and `existing`. Afterwards `new_blocks` are in that window as
+        well, and `tabs` are further windows. report(n) runs with every look at the session after the
+        timeout and can let a worker launcher report itself."""
+        own = [{"block_id": OWN, "label": "ah01 · demo"}] + list(existing)
+        before = session(window(WINDOW, own, leaf(OWN, 0, 0, 1, 1)))
+        after = session(window(WINDOW, own + list(new_blocks)), *tabs)
+        looks = []
+
+        def inspect(argv):
+            if not looks and not self.fake.sent("split") and not self.fake.sent("window", "new"):
+                return before
+            looks.append(len(looks) + 1)
+            if report:
+                report(looks[-1])
+            return after
+
+        timeout = subprocess.TimeoutExpired("rex", 5)
+        host = self.host({("session", "inspect"): inspect, ("split",): timeout, ("window", "new"): timeout})
+        return host, looks
+
+    def test_unclear_split_result_adopts_only_a_block_that_reported_in_this_run(self):
+        # The split timed out, but the block exists and its worker launcher wrote its PID into this
+        # run's registry, here at the third look: that is the proof, the label alone is not.
+        def report(look):
+            if look == 3:
+                self.registry({"block:new": {"pid": 4711}})
+
+        host, looks = self.unclear_split([{"block_id": "block:new", "label": "builder"}], report)
+        res = host.spawn(self.ctx(), "builder", "claude", cwd="/work", prompt="go", launcher=LAUNCHER)
+        self.assertEqual((res["block_id"], res["adopted"], res["prompt_sent"]), ("block:new", True, True))
+        self.assertIn("has reported itself in this run", res["note"])
+        self.assertEqual(looks, [1, 2, 3], "it waits for the report instead of trusting the label")
+
+    def test_unclear_split_result_never_adopts_a_block_by_its_label_alone(self):
+        # Negative: a block with the worker's label appeared after the timeout, but nothing in this
+        # run's registry speaks for it. It may be anybody's pane.
+        host, looks = self.unclear_split([{"block_id": "block:new", "label": "builder"}])
+        with self.assertRaises(core.HostError) as caught:
+            host.spawn(self.ctx(), "builder", "claude", cwd="/work", launcher=LAUNCHER)
+        text = str(caught.exception)
+        self.assertIn("rex split for worker 'builder' failed", text)
+        self.assertIn("block:new", text, "the block that was not taken over is named")
+        self.assertIn("Nothing was taken over or registered", text)
+        self.assertEqual(len(looks), host_rex.FIND_NEW_BLOCK_POLLS)
+        self.assertEqual(core.registry_load(self.bus), {})
+
+    def test_unclear_split_result_ignores_records_that_prove_nothing(self):
+        # Negative: a record of another run, a record that is not an entry, an entry of another worker.
+        other_bus = os.path.join(self.state, "runs", "20260101-1300-other-ffff")
+        self.write(runs.runtime_path(other_bus, "workers.json"), json.dumps({"block:new": {"pid": 1}}))
+        for entries in ({}, {"block:new": 4711}, {"block:new": {"name": "somebody-else", "pid": 4711}},
+                        {"block:elsewhere": {"pid": 4711}}):
+            self.registry(entries)
+            host, _ = self.unclear_split([{"block_id": "block:new", "label": "builder"}])
+            with self.assertRaises(core.HostError, msg=entries) as caught:
+                host.spawn(self.ctx(), "builder", "claude", cwd="/work", launcher=LAUNCHER)
+            self.assertIn("block:new", str(caught.exception), entries)
+            self.assertEqual(core.registry_load(self.bus), entries, "the registry is not written by the lookup")
+
+    def test_unclear_split_result_ignores_a_reported_block_with_another_label(self):
+        self.registry({"block:new": {"pid": 4711}})
+        host, _ = self.unclear_split([{"block_id": "block:new", "label": "scratch"}])
+        with self.assertRaises(core.HostError) as caught:
+            host.spawn(self.ctx(), "builder", "claude", cwd="/work", launcher=LAUNCHER)
+        self.assertNotIn("block:new", str(caught.exception))
+
+    def fourth_worker(self):
+        """Three registered workers in the conductor's window: the next one goes to the worker tab."""
+        names = ("one", "two", "three")
+        self.registry({f"block:{n}": {"name": n, "agent": "claude"} for n in names})
+        return [{"block_id": f"block:{n}", "label": n} for n in names]
+
+    def test_unclear_worker_tab_result_never_adopts_a_new_block_in_another_window(self):
+        # Negative: `rex window new` timed out. Some new block in some other window is not ours: it
+        # carries no label that could even hint at the worker, and it never reported in this run.
+        blocks = self.fourth_worker()
+        registered = core.registry_load(self.bus)
+        for label in ("", "four"):
+            tab = window("window:9", [{"block_id": "block:stranger", "label": label}])
+            host, looks = self.unclear_split(tabs=[tab], existing=blocks)
+            with self.assertRaises(core.HostError, msg=label) as caught:
+                host.spawn(self.ctx(), "four", "codex", cwd="/work", launcher=LAUNCHER)
+            text = str(caught.exception)
+            self.assertIn("Worker tab for 'four' failed", text)
+            self.assertIn("block:stranger", text)
+            self.assertEqual(len(looks), host_rex.FIND_NEW_BLOCK_POLLS)
+            self.assertEqual(len(self.fake.sent("window", "new")), 1)
+            self.assertEqual(core.registry_load(self.bus), registered)
+
+    def test_unclear_worker_tab_result_adopts_the_block_that_reported_in_this_run(self):
+        blocks = self.fourth_worker()
+
+        def report(look):
+            if look == 2:
+                core.registry_update(self.bus, lambda reg: reg.update({"block:tab": {"pid": 4711}}))
+
+        # Two new windows after the timeout: somebody's own new tab first, then the one of this worker.
+        stranger = window("window:8", [{"block_id": "block:stranger", "label": ""}])
+        tab = window("window:9", [{"block_id": "block:tab", "label": ""}])
+        host, looks = self.unclear_split(report=report, tabs=[stranger, tab], existing=blocks)
+        res = host.spawn(self.ctx(), "four", "codex", cwd="/work", launcher=LAUNCHER)
+        self.assertEqual((res["block_id"], res["window_id"], res["worker_tab"], res["adopted"]),
+                         ("block:tab", "window:9", True, True))
+        self.assertEqual(looks, [1, 2])
+
+    def test_reserved_and_duplicate_names_are_refused(self):
+        blocks = [{"block_id": OWN, "label": "ah01 · demo"}, {"block_id": "block:one", "label": "one"},
+                  {"block_id": "block:half", "label": "half"}]
+        self.registry({"block:one": {"name": "one", "agent": "claude"}, "block:half": {"pid": 123}})
+        host = self.host({("session", "inspect"): session(window(WINDOW, blocks))})
+        for name in ("board", "ah01", "conductor"):
+            with self.assertRaises(core.HostError):
+                host.spawn(self.ctx(), name, "claude", launcher=LAUNCHER, dry=True)
+        with self.assertRaises(core.HostError) as caught:
+            host.spawn(self.ctx(), "one", "claude", launcher=LAUNCHER, dry=True)
+        self.assertIn("already running as block:one", str(caught.exception))
+        adopted = host.spawn(self.ctx(), "half", "claude", launcher=LAUNCHER, dry=True)
+        self.assertEqual((adopted["block_id"], adopted["adopted"], adopted["prompt_sent"]),
+                         ("block:half", True, False))
+
+    def test_foreign_block_with_the_worker_name_is_never_adopted(self):
+        # Somebody else's pane merely carries the label: no entry for it in this run's registry.
+        blocks = [{"block_id": OWN, "label": "ah01 · demo"}, {"block_id": "block:foreign", "label": "builder"}]
+        self.registry({"block:one": {"name": "one", "agent": "claude"}})
+        for dry in (True, False):
+            host = self.host({("session", "inspect"): session(window(WINDOW, blocks, leaf(OWN, 0, 0, 1, 1)))})
+            with self.assertRaises(core.HostError) as caught:
+                host.spawn(self.ctx(), "builder", "claude", cwd="/work", launcher=LAUNCHER, dry=dry)
+            self.assertIn("block:foreign", str(caught.exception))
+            self.assertIn("not part of this run", str(caught.exception))
+            self.assertEqual(self.fake.sent("split"), [], "no second block is created either")
+        self.assertNotIn("block:foreign", core.registry_load(self.bus))
+
+    def test_foreign_block_in_the_worker_tab_is_never_adopted(self):
+        blocks = [{"block_id": OWN, "label": "ah01 · demo"}]
+        self.registry({"block:t1": {"name": "t1", "agent": "claude", "worker_tab": True, "window_id": "window:2"}})
+        tab = window("window:2", [{"block_id": "block:t1", "label": "t1"},
+                                  {"block_id": "block:foreign", "label": "builder"}])
+        host = self.host({("session", "inspect"): session(window(WINDOW, blocks), tab)})
+        with self.assertRaises(core.HostError) as caught:
+            host.spawn(self.ctx(), "builder", "claude", launcher=LAUNCHER, dry=True)
+        self.assertIn("not part of this run", str(caught.exception))
+
+    def test_interrupted_start_is_resumed_only_with_the_run_record(self):
+        # The worker launcher of the interrupted start reported its PID in this run's registry.
+        blocks = [{"block_id": OWN, "label": "ah01 · demo"}, {"block_id": "block:half", "label": "builder"}]
+        self.registry({"block:half": {"pid": 4711}})
+        host = self.host({("session", "inspect"): session(window(WINDOW, blocks))})
+        res = host.spawn(self.ctx(), "builder", "claude", launcher=LAUNCHER)
+        self.assertEqual((res["block_id"], res["adopted"], res["prompt_sent"]), ("block:half", True, False))
+        self.assertEqual(self.fake.sent("split"), [])
+
+    def test_successor_dry_run(self):
+        host = self.host()
+        res = host.successor(self.ctx(), "claude", os.path.join(self.bus, "handover.md"), LAUNCHER,
+                             model="opus", cwd="/work", dry=True)
+        argv = res["host_argv"]
+        self.assertTrue(res["dry_run"])
+        self.assertEqual(argv[:6], ["rex", "split", "-s", SESSION, "-b", OWN])
+        self.assertIn("--split=below", argv)
+        self.assertIn("--focus=true", argv)
+        self.assertEqual(argv[argv.index("--") + 1:],
+                         [LAUNCHER, "--agent", "claude", "--model", "opus", "--bus", self.bus, "--handover",
+                          os.path.join(self.bus, "handover.md")])
+
+    def test_successor_without_block_id_is_an_error(self):
+        host = self.host({("split",): {"block_ids": []}})
+        with self.assertRaises(core.HostError):
+            host.successor(self.ctx(), "claude", "/h.md", LAUNCHER, cwd="/work")
+
+
+class PromptTest(HostCase):
+    def test_prompt_is_one_paste_event_followed_by_enter(self):
+        host = self.host({("api", "call", "block.event"): "{}", ("send-key",): ""})
+        host.prompt(self.ctx(), "block:w1", "line one\nline two\n")
+        self.assertEqual(len(self.fake.calls), 2)
+        paste, enter = self.fake.calls
+        self.assertEqual(paste[:6], ["rex", "api", "call", "-s", SESSION, "block.event"])
+        payload = json.loads(paste[6])
+        self.assertEqual(payload, {"block_id": "block:w1", "event": {
+            "type": "paste", "payload": {"text": "line one\nline two"}}})
+        self.assertEqual(enter, ["rex", "send-key", "-s", SESSION, "-b", "block:w1", "enter"])
+        self.assertEqual(self.slept, [0.15])
+
+    def test_send_keys_and_close(self):
+        host = self.host({("send-key",): "", ("block", "close"): ""})
+        host.send_keys(self.ctx(), "block:w1", ["esc", "y"])
+        host.close(self.ctx(), "block:w1")
+        self.assertEqual(self.fake.calls, [["rex", "send-key", "-s", SESSION, "-b", "block:w1", "esc", "y"],
+                                           ["rex", "block", "close", "-s", SESSION, "block:w1"]])
+
+    def test_label_and_window_name_report_failure_as_false(self):
+        host = self.host({("api", "call", "session.set_block_label"): "{}",
+                          ("window", "rename"): Completed("", returncode=1, stderr="nope")})
+        self.assertTrue(host.label(self.ctx(), "block:w1", "builder"))
+        self.assertFalse(host.window_name(self.ctx(), WINDOW, "topic"))
+
+    def prompt_state(self, record, foreground, screen, text=""):
+        host = self.host({("block", "call", "block:w1", "program_status"): {"records": [record] if record else []},
+                          ("block", "call", "block:w1", "process"): {"foreground": foreground},
+                          ("capture", "block:w1"): "\n".join(screen)})
+        return host.prompt_state(self.ctx(), "block:w1", text)
+
+    def test_prompt_state_of_an_idle_and_a_working_block(self):
+        idle = self.prompt_state({"state": "idle", "updated_at": "2026-01-01T10:00:00Z"},
+                                 {"pid": 7, "name": "claude"}, ["> "])
+        self.assertEqual((idle["status"], idle["idle"], idle["working_visible"]), ("idle", True, False))
+        busy = self.prompt_state({"state": "working", "owner": {"pid": os.getpid()}},
+                                 {"pid": 7, "name": "claude"}, ["✻ Percolating… (3s · esc to interrupt)"])
+        self.assertEqual((busy["status"], busy["idle"], busy["working_visible"]), ("working", False, True))
+
+    def test_echo_of_the_sent_text_is_no_working_indicator(self):
+        text = "please explain what esc to interrupt means"
+        state = self.prompt_state(None, {"pid": 7, "name": "claude"}, ["> " + text], text)
+        self.assertEqual((state["status"], state["working_visible"]), ("idle", False))
+
+    def test_prompt_state_with_failed_query_is_error(self):
+        host = self.host({("block", "call", "block:w1", "program_status"): Completed("", 1, "boom"),
+                          ("block", "call", "block:w1", "process"): {"foreground": {"pid": 7, "name": "claude"}},
+                          ("capture", "block:w1"): "> "})
+        state = host.prompt_state(self.ctx(), "block:w1")
+        self.assertEqual((state["status"], state["idle"]), ("error", False))
+        self.assertIn("program_status: boom", state["error"])
+
+    def test_handover_state_reports_unsent_input(self):
+        screen = ["some answer", "> half written question", "  ? for shortcuts"]
+        host = self.host({("block", "call", "block:old", "program_status"): {"records": [{"state": "idle"}]},
+                          ("block", "call", "block:old", "process"): {"foreground": {"pid": 7, "name": "claude"}},
+                          ("capture", "block:old"): "\n".join(screen)})
+        state = host.handover_state(self.ctx(), "block:old")
+        self.assertEqual(state["pending_input"], ["half written question"])
+        self.assertIsNone(state["error"])
+
+    def test_handover_state_without_composer_is_an_error(self):
+        host = self.host({("block", "call", "block:old", "program_status"): {"records": [{"state": "idle"}]},
+                          ("block", "call", "block:old", "process"): {"foreground": {"pid": 7, "name": "claude"}},
+                          ("capture", "block:old"): "just output"})
+        state = host.handover_state(self.ctx(), "block:old")
+        self.assertEqual(state["pending_input"], [])
+        self.assertTrue(state["error"])
+
+
+class TransitionTest(HostCase):
+    def snap(self, status, state=None, updated_at=None, visible=False, owner=None, record=None, error=None):
+        return {"status": status, "idle": status in ("idle", "done") and not visible, "state": state,
+                "updated_at": updated_at, "working_visible": visible, "owner_pid": owner, "record": record,
+                "error": error}
+
+    def test_change_to_working_is_evidence(self):
+        host = self.host()
+        before = self.snap("idle", "idle", "2026-01-01T10:00:00Z")
+        after = self.snap("working", "working", "2026-01-01T10:00:05Z")
+        self.assertIn("working", host.prompt_transition(before, after))
+
+    def test_new_working_indicator_is_evidence_even_with_an_old_working_record(self):
+        host = self.host()
+        before = self.snap("done", "working", "2026-01-01T10:00:00Z")
+        self.assertIsNone(host.prompt_transition(before, self.snap("done", "working", "2026-01-01T10:00:05Z")))
+        self.assertIn("working indicator",
+                      host.prompt_transition(before, self.snap("working", "working", "2026-01-01T10:00:05Z", True)))
+
+    def test_idle_never_proves_a_turn(self):
+        host = self.host()
+        before = self.snap("idle", "idle", "2026-01-01T10:00:00Z")
+        self.assertIsNone(host.prompt_transition(before, self.snap("idle", "idle", "2026-01-01T10:00:09Z")))
+
+    def test_fresh_done_counts_only_if_it_is_a_new_completion(self):
+        host = self.host()
+        before = self.snap("done", "done", "2026-01-01T10:00:00Z", owner=5, record=["a", "t", "m", "", None])
+        repeated = self.snap("done", "done", "2026-01-01T10:00:05Z", owner=5, record=["a", "t", "m", "", None])
+        new = self.snap("done", "done", "2026-01-01T10:00:05Z", owner=5, record=["b", "t", "m2", "", None])
+        stale = self.snap("done", "done", "2026-01-01T10:00:00Z", owner=5, record=["b", "t", "m2", "", None])
+        other = self.snap("done", "done", "2026-01-01T10:00:05Z", owner=6, record=["b", "t", "m2", "", None])
+        self.assertIsNone(host.prompt_transition(before, repeated))
+        self.assertIn("completion", host.prompt_transition(before, new))
+        self.assertIsNone(host.prompt_transition(before, stale))
+        self.assertIsNone(host.prompt_transition(before, other))
+
+    def test_fresh_blocked_from_idle_is_a_question(self):
+        host = self.host()
+        before = self.snap("idle", "idle", "2026-01-01T10:00:00Z")
+        self.assertIn("blocked", host.prompt_transition(before, self.snap("blocked", "blocked", "2026-01-01T10:00:05Z")))
+
+    def test_error_and_unknown_prove_nothing(self):
+        host = self.host()
+        before = self.snap("idle", "idle", "2026-01-01T10:00:00Z")
+        self.assertIsNone(host.prompt_transition(before, self.snap("error", "working", "x", error="boom")))
+        self.assertIsNone(host.prompt_transition(before, self.snap("unknown", "working", "x")))
+
+
+class ScreenTest(unittest.TestCase):
+    def test_composer_input(self):
+        self.assertIsNone(host_rex.composer_input(["plain output", "more output"]))
+        self.assertEqual(host_rex.composer_input(["› Ask Codex to do anything", "  gpt-6 · 80% context left"]), [])
+        self.assertEqual(host_rex.composer_input(["│ > hello world │", "  ? for shortcuts"]), ["hello world"])
+        self.assertEqual(host_rex.composer_input(["> first line", "  second line", "─────────", "footer"]),
+                         ["first line\n  second line"])
+        self.assertIsNone(host_rex.composer_input(["› 1. Yes", "  2. No"]))
+
+    def test_composer_input_includes_a_visible_queue(self):
+        pending = host_rex.composer_input(["▸ queued: do the other thing", "> ", "Press up to edit queued messages"])
+        self.assertEqual(len(pending), 1)
+        self.assertIn("queued: do the other thing", pending[0])
+
+    def test_working_indicators(self):
+        self.assertTrue(host_rex.tail_working(["• Working (14s • esc to interrupt)"]))
+        self.assertFalse(host_rex.tail_working(["> "]))
+        self.assertTrue(host_rex.working_visible(["esc to cancel  Gemini 3"]))
+        self.assertFalse(host_rex.working_visible(["Enter to confirm · esc to cancel"]))
+        self.assertTrue(host_rex.codex_idle(["• Done.", "› Ask Codex to do anything"]))
+        self.assertFalse(host_rex.codex_idle(["Do you want to run this?", "› 1. Yes", "  2. No"]))
+
+    def test_ratios(self):
+        self.assertEqual(host_rex.ratio_cli(0.35), "35")
+        self.assertEqual(host_rex.ratio_cli(0.0), "1")
+        self.assertEqual(host_rex.ratio_cli(1.5), "99")
+        self.assertEqual(host_rex.ratio_api("below", 0.25), 0.75)
+        self.assertEqual(host_rex.ratio_api("right", 0.35), 0.65)
+        self.assertEqual(host_rex.ratio_api("above", 0.25), 0.25)
+        self.assertEqual(host_rex.ratio_api("left", 1.0), 0.99)
+
+    def test_rex_argv_puts_options_before_the_separator(self):
+        self.assertEqual(host_rex.rex_argv(["split", "-b", "x"], ["ah01", "--worker", "w"], json_output=True),
+                         ["rex", "split", "-b", "x", "--json", "--", "ah01", "--worker", "w"])
+        self.assertEqual(host_rex.rex_argv(["whoami"]), ["rex", "whoami"])
+
+    def test_collect_layout_rects(self):
+        layout = {"split": {"before": leaf("a", 0, 0, 0.65, 1),
+                            "after": {"split": {"before": leaf("b", 0.65, 0, 0.35, 0.25),
+                                                "after": leaf("c", 0.65, 0.25, 0.35, 0.75)}}}}
+        rects = host_rex.collect_layout_rects(layout)
+        self.assertEqual(set(rects), {"a", "b", "c"})
+        self.assertEqual(rects["c"], {"x": 0.65, "y": 0.25, "w": 0.35, "h": 0.75})
+
+    def test_pid_alive(self):
+        self.assertTrue(host_rex.pid_alive(os.getpid()))
+        self.assertFalse(host_rex.pid_alive(dead_pid()))
+
+
+class StatusTest(HostCase):
+    def test_topic_from_board_heading(self):
+        self.write(os.path.join(self.bus, "board.md"), "# Board\n\n## ah01 · Release 2.0\n- [ ] ship it\n")
+        self.assertEqual(RexStatus.topic(self.bus), "Release 2.0")
+
+    def test_topic_from_first_item_when_headings_are_generic(self):
+        self.write(os.path.join(self.bus, "board.md"), "# Board\n- [x] [builder] Fix the login\n")
+        self.assertEqual(RexStatus.topic(self.bus), "Fix the login")
+
+    def test_topic_reads_the_german_board_file_and_falls_back_to_the_directory(self):
+        os.chdir(self.tmp)
+        self.assertEqual(RexStatus.topic(self.bus), os.path.basename(os.path.realpath(self.tmp)))
+        self.write(os.path.join(self.bus, "offen.md"), "# Umzug Mailserver\n")
+        self.assertEqual(RexStatus.topic(self.bus), "Umzug Mailserver")
+
+    def answers(self):
+        blocks = [{"block_id": OWN, "label": "ah01 · demo"}, {"block_id": "block:w1", "label": "builder"}]
+        pid = os.getpid()
+        return {
+            ("session", "inspect"): session(window(WINDOW, blocks)),
+            ("block", "call", "block:w1", "program_status"): {"records": [
+                {"state": "working", "app": "claude", "owner": {"pid": pid}}]},
+            ("block", "call", "block:w1", "process"): {"foreground": {"pid": pid, "name": "claude"}},
+            ("api", "call", "session.set_block_label"): "{}",
+            ("window", "rename"): "",
+        }
+
+    @staticmethod
+    def no_stream(*args, **kwargs):
+        raise OSError("rex events not available")
+
+    def test_collector_polls_without_stream_and_writes_the_snapshot(self):
+        self.registry({"block:w1": {"name": "builder", "agent": "claude"}})
+        host = self.host(self.answers(), popen=self.no_stream)
+        ctx = host.context()
+        collector = RexCollector(host, ctx)
+        collector.tick()
+        self.assertFalse(collector.stream_running())
+        self.assertIsNone(collector.error())
+        self.assertEqual([(w["name"], w["agent_status"]) for w in collector.workers()], [("builder", "working")])
+        self.assertIn("context_status", collector.workers()[0])
+        snapshot = core.runtime(self.bus, host_rex.SNAPSHOT_NAME)
+        with open(snapshot, encoding="utf-8") as handle:
+            stored = json.load(handle)
+        self.assertEqual((stored["session_id"], stored["window_id"], stored["block_id"], stored["stream"]),
+                         (SESSION, WINDOW, OWN, False))
+        self.assertEqual([w["name"] for w in host.collector_state(ctx)], ["builder"])
+
+        calls = len(self.fake.calls)
+        self.assertEqual([w["name"] for w in host.observe(ctx)], ["builder"])
+        self.assertEqual(len(self.fake.calls), calls)  # the fresh snapshot answers, no rex call
+        host.env["AH01_WATCH_DIRECT"] = "1"
+        host.observe(ctx)
+        self.assertGreater(len(self.fake.calls), calls)
+        del host.env["AH01_WATCH_DIRECT"]
+
+        self.assertIsNone(host.collector_state(dict(ctx, window_id="window:9")))
+        self.clock[0] += host_rex.SNAPSHOT_FRESH_S + 1
+        self.assertIsNone(host.collector_state(ctx))
+        collector.close()
+        self.assertFalse(os.path.exists(snapshot))
+        collector.tick()  # closed: nothing happens any more
+        self.assertFalse(os.path.exists(snapshot))
+
+    def test_status_event_updates_a_block_without_a_new_query(self):
+        self.registry({"block:w1": {"name": "builder", "agent": "claude"}})
+        host = self.host(self.answers(), popen=self.no_stream)
+        collector = RexCollector(host, host.context())
+        collector.tick()
+        queries = len(self.fake.sent("block", "call", "block:w1", "program_status"))
+        collector._event({"type": "session_event", "payload": {"event": {"type": "block_event", "payload": {
+            "block_id": "block:w1", "name": "program_status_changed",
+            "payload": {"record": {"state": "done", "app": "claude"}}}}}})
+        self.clock[0] += 1.0
+        collector.tick()
+        self.assertEqual(collector.workers()[0]["agent_status"], "done")
+        self.assertEqual(len(self.fake.sent("block", "call", "block:w1", "program_status")), queries)
+        collector._event({"type": "session_event", "payload": {"event": {"type": "block_event", "payload": {
+            "block_id": "block:w1", "name": "process_changed", "payload": {}}}}})
+        processes = len(self.fake.sent("block", "call", "block:w1", "process"))
+        self.clock[0] += 1.0
+        collector.tick()
+        self.assertEqual(len(self.fake.sent("block", "call", "block:w1", "process")), processes + 1)
+        collector.close()
+
+    def test_session_failure_is_an_error_state_never_an_empty_list(self):
+        host = self.host({("session", "inspect"): Completed("", returncode=1, stderr="server gone")},
+                         popen=self.no_stream)
+        ctx = host.context()
+        collector = RexCollector(host, ctx)
+        collector.tick()
+        self.assertIsNone(collector.workers())
+        self.assertIn("server gone", collector.error())
+        self.assertIsNone(host.collector_state(ctx))
+        collector.close()
+
+    def test_status_sets_label_and_window_name(self):
+        self.registry({"block:w1": {"name": "builder", "agent": "claude"}})
+        self.write(os.path.join(self.bus, "board.md"), "# Release 2.0\n")
+        host = self.host(self.answers(), popen=self.no_stream)
+        self.assertIsNone(host.status_sync(True))
+        status = host.status_sync(False)
+        status.sync_once()
+        labels = self.fake.sent("api", "call", "session.set_block_label")
+        self.assertEqual(len(labels), 1)
+        self.assertEqual(json.loads(labels[0][-1]), {"block_id": OWN, "label": "ah01 · Release 2.0 · ●builder"})
+        renames = self.fake.sent("window", "rename")
+        self.assertEqual(renames, [["rex", "window", "rename", "-s", SESSION, WINDOW, "Release 2.0"]])
+        self.clock[0] += 1.0
+        status.sync_once()  # nothing changed: neither label nor name is set again
+        self.assertEqual(len(self.fake.sent("api", "call", "session.set_block_label")), 1)
+        self.assertEqual(len(self.fake.sent("window", "rename")), 1)
+        status.close()
+        self.assertTrue(status.stop.is_set())
+
+    def test_start_mark_labels_conductor_and_worker(self):
+        host = self.host({("api", "call", "session.set_block_label"): "{}"})
+        host.start_mark(self.ctx(), "", "myproject")
+        host.start_mark(self.ctx(), "builder", "myproject")
+        labels = [json.loads(call[-1])["label"] for call in self.fake.sent("api", "call", "session.set_block_label")]
+        self.assertEqual(labels, ["ah01 · myproject", "builder"])
+
+
+if __name__ == "__main__":
+    unittest.main()

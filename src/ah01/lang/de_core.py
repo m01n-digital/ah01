@@ -1,0 +1,436 @@
+"""German texts of core.py. Keys are the English source strings, see ah01.i18n."""
+
+MESSAGES = {
+    "FREE (no limit configured)": "FREI (keine Grenze konfiguriert)",
+    "UNKNOWN (no current usage data)": "UNBEKANNT (keine aktuellen Nutzungsdaten)",
+    "FREE (below {limit}%)": "FREI (unter {limit}%)",
+    "SPARE ({percent}% >= {limit}%)": "SCHONEN ({percent}% >= {limit}%)",
+    "Invalid --effort {effort!r} (allowed: {allowed}).": "Ungültiger --effort {effort!r} (erlaubt: {allowed}).",
+    "Error: unknown agent '{agent}' (allowed: agy, claude, codex).":
+        "Fehler: Unbekannter Agent '{agent}' (erlaubt: agy, claude, codex).",
+    "Error: {agent} is not enabled in {path} (enabled_agents: {enabled}).":
+        "Fehler: {agent} ist in {path} nicht aktiviert (enabled_agents: {enabled}).",
+    "The {agent} CLI was not found on this machine. Install it or choose another agent (check with "
+    "`ah01 --doctor`).":
+        "Die CLI von {agent} wurde auf diesem Rechner nicht gefunden. Installiere sie oder wähle einen anderen "
+        "Agenten (Prüfung mit `ah01 --doctor`).",
+    "clamped to max": "wird auf max begrenzt",
+    "--effort max plus ultracode": "--effort max plus ultracode",
+    "only models that offer ultra, otherwise max": "nur Modelle, die ultra anbieten, sonst max",
+    "Open question: answer a confirmation dialog with `{prog} --send-key <name> ...` (no new work prompt into a "
+    "running turn); answer a QUESTION yourself if the task or the brief settles it; product and design "
+    "questions go to the user visibly and at once; then restart `{prog} --watch`.":
+        "Frage offen: Bestätigungsdialog gezielt mit `{prog} --send-key <name> ...` beantworten (kein neuer "
+        "Arbeits-Prompt in einen laufenden Turn); eine RÜCKFRAGE selbst beantworten, wenn Auftrag oder "
+        "Steckbrief sie klären; Produkt- und Gestaltungsfragen sofort sichtbar an den Nutzer; danach "
+        "`{prog} --watch` neu starten.",
+    "Worker context is running low or was compacted: check the current step and the result report, split or "
+    "rotate the worker in time; then restart `{prog} --watch`.":
+        "Worker-Kontext wird knapp oder wurde komprimiert: laufenden Schritt und Ergebnisbericht prüfen, den "
+        "Worker rechtzeitig aufteilen oder ablösen; danach `{prog} --watch` neu starten.",
+    "Read result-<name>.md and the status, update the board, start the next step (track 2: review or revision; "
+    "track 1: read the self-check, spot-check, tell the user); keep watching running workers with "
+    "`{prog} --watch`.":
+        "result-<name>.md und den Status lesen, das Board pflegen, den nächsten Schritt starten (Spur 2: "
+        "Gegenprüfung oder Nachbesserung; Spur 1: Selbst-Check lesen, Stichprobe, dem Nutzer melden); laufende "
+        "Worker weiter mit `{prog} --watch` überwachen.",
+    "No event: glance at visible_tail for a wrong track, do not disturb meaningful work, start `{prog} --watch` "
+    "again.":
+        "Kein Ereignis: visible_tail kurz auf einen Irrweg prüfen, sinnvolle Arbeit nicht stören, "
+        "`{prog} --watch` erneut starten.",
+    "Usage: {prog} --watch [{target}|NAME ...] [--timeout SECONDS]":
+        "Aufruf: {prog} --watch [{target}|NAME ...] [--timeout SEKUNDEN]",
+    "--timeout expects seconds.": "--timeout erwartet Sekunden.",
+    "Invalid --timeout {value!r} (seconds expected).": "Ungültiger --timeout {value!r} (Sekunden erwartet).",
+    "--timeout {value} must be greater than 0 and at most 3600 seconds (seconds, not ms).":
+        "--timeout {value} muss größer als 0 und höchstens 3600 Sekunden sein (Sekunden, nicht ms).",
+    "Unknown option {option!r}. {usage}": "Unbekannte Option {option!r}. {usage}",
+    "rex session inspect is not readable: {error}": "rex session inspect ist nicht lesbar: {error}",
+    "No workers in the Rex window: nothing to watch.": "Keine Worker im Rex-Fenster: nichts zu überwachen.",
+    "block or worker no longer exists": "Block oder Worker ist nicht mehr vorhanden",
+    "QUESTION in {file}: {line}": "RÜCKFRAGE in {file}: {line}",
+    "{file} is new: {line}": "{file} ist neu: {line}",
+    "No worker with name or {target_id} {target!r} found.":
+        "Kein Worker mit Name oder {target_id} {target!r} gefunden.",
+    "Error: rex session inspect failed: {error}": "Fehler: rex session inspect ist fehlgeschlagen: {error}",
+    "Option {name} expects a value.": "Option {name} erwartet einen Wert.",
+    "Block {block} was offered as the already running worker {name!r}, but it has no record in this run's "
+    "registry. It was not registered and stays untouched.":
+        "Block {block} wurde als bereits laufender Worker {name!r} angeboten, hat aber keinen Eintrag in der "
+        "Registry dieses Runs. Er wurde nicht eingetragen und bleibt unberührt.",
+    "Unknown option for --spawn: {option}": "Unbekannte Option bei --spawn: {option}",
+    "Usage: {prog} --spawn <name> [--kind agy|claude|codex] [--model <m>] [--effort <e>] [--prompt '▶ ...']":
+        "Aufruf: {prog} --spawn <name> [--kind agy|claude|codex] [--model <m>] [--effort <e>] [--prompt '▶ ...']",
+    "Invalid agent {agent!r} (allowed: agy, claude, codex).":
+        "Ungültiger Agent {agent!r} (erlaubt: agy, claude, codex).",
+    "The name {name!r} belongs to the board or the conductor and is not available for workers.":
+        "Der Name {name!r} gehört dem Board oder dem Dirigenten und ist für Worker gesperrt.",
+    "There is no run for this window (no BUS_DIR, no binding in bindings/). Start `{prog}` as conductor first "
+    "or pass the bus through the environment.":
+        "Für dieses Fenster gibt es keinen Lauf (kein BUS_DIR, keine Zuordnung in bindings/). Erst `{prog}` als "
+        "Dirigent starten oder den Bus über die Umgebung setzen.",
+    "Usage: {prog} --prompt <name|{target_id}> [--wait] [--timeout SECONDS] [--] <text>":
+        "Aufruf: {prog} --prompt <name|{target_id}> [--wait] [--timeout SEKUNDEN] [--] <text>",
+    "--timeout {value} must be greater than 0 and at most 600 seconds.":
+        "--timeout {value} muss größer als 0 und höchstens 600 Sekunden sein.",
+    "Unknown option for --prompt: {option}. {usage}": "Unbekannte Option bei --prompt: {option}. {usage}",
+    "State before the send not readable ({error}): acceptance cannot be proven":
+        "Zustand vor dem Versand nicht lesbar ({error}): Annahme nicht belegbar",
+    "State after the send not readable ({error})": "Zustand nach dem Versand nicht lesbar ({error})",
+    "The worker was already {status} before the send and shows no new transition until the deadline":
+        "Der Worker war schon vor dem Versand {status} und zeigt bis zum Ablauf der Frist keinen neuen Übergang",
+    "The worker was {status} before the send, came to rest and has not started a new turn since":
+        "Der Worker war vor dem Versand {status}, kam zur Ruhe und hat danach keinen neuen Turn begonnen",
+    "no fresh transition within the deadline (status {status})":
+        "kein frischer Übergang innerhalb der Frist (Status {status})",
+    "{reason}. The prompt was sent exactly once and nothing was repeated.":
+        "{reason}. Es wurde genau einmal gesendet und nichts wiederholt.",
+    "{prog} --prompt --wait: acceptance not confirmed: {reason} Check with `{prog} --read {target}` first. A "
+    "timeout is not a success and not a reason to close the worker.":
+        "{prog} --prompt --wait: Annahme nicht bestätigt: {reason} Erst mit `{prog} --read {target}` prüfen. Ein "
+        "Timeout ist kein Erfolg und kein Grund, den Worker zu schließen.",
+    "Usage: {prog} --send-key <name|{target_id}> <key...>": "Aufruf: {prog} --send-key <name|{target_id}> <taste...>",
+    "Usage: {prog} --read <name|{target_id}> [--lines N]": "Aufruf: {prog} --read <name|{target_id}> [--lines N]",
+    "--lines expects a number, not {value!r}.": "--lines erwartet eine Zahl, nicht {value!r}.",
+    "Transcript line {number} is incomplete or invalid": "Transcript-Zeile {number} ist unvollständig oder ungültig",
+    "User input without a timestamp in line {number}": "Nutzereingabe ohne Zeitstempel in Zeile {number}",
+    "No stored predecessor for this run": "Für diesen Lauf ist kein Vorgänger gespeichert",
+    "Predecessor is not safely idle or done": "Vorgänger ist nicht sicher idle oder done",
+    "The predecessor block now belongs to a different session":
+        "Der Vorgänger-Block gehört inzwischen zu einer anderen Sitzung",
+    "Session file or handover time is missing": "Sitzungsdatei oder Handover-Zeitpunkt fehlt",
+    "Unknown transcript format": "Unbekanntes Transcript-Format",
+    "Session file not readable: {error}": "Sitzungsdatei nicht lesbar: {error}",
+    "Usage: {prog} --handover-check [--json]": "Aufruf: {prog} --handover-check [--json]",
+    "Usage: {prog} --close <name|{target_id}...> [--force]": "Aufruf: {prog} --close <name|{target_id}...> [--force]",
+    "the own conductor block or a different session is protected":
+        "der eigene Dirigenten-Block oder eine andere Sitzung ist geschützt",
+    "handover still open; run --handover-check": "Handover noch offen; --handover-check ausführen",
+    "not provably part of this run (not in workers.json, no task-/result-<name>.md in the bus)":
+        "gehört nicht nachweislich zu diesem Lauf (nicht in workers.json, kein task-/result-<name>.md im Bus)",
+    "not a worker of this run": "kein Worker dieses Laufs",
+    "protection check failed: {error}": "Schutzprüfung gescheitert: {error}",
+    "dry run: nothing closed": "Probelauf: nichts geschlossen",
+    "Error: --close {target}: {error}": "Fehler: --close {target}: {error}",
+    "Unknown option for --successor: {option}": "Unbekannte Option bei --successor: {option}",
+    "There is no run for this window that a successor could take over.":
+        "Für dieses Fenster gibt es keinen Lauf, den ein Nachfolger übernehmen könnte.",
+    "Only the current conductor may start a successor.": "Nur der aktuelle Dirigent darf einen Nachfolger starten.",
+    "Handover file not readable: {error}": "Handover-Datei nicht lesbar: {error}",
+    "{prog}: {agent} could not start: {error}": "{prog}: {agent} konnte nicht starten: {error}",
+    "Error: --worker expects a worker name.": "Fehler: --worker erwartet einen Worker-Namen.",
+    "Error: option '{option}' expects an agent name (agy, claude, codex).":
+        "Fehler: Option '{option}' erwartet einen Agenten-Namen (agy, claude, codex).",
+    "Error: option '--resume-session' expects a conversation id.":
+        "Fehler: Option '--resume-session' erwartet eine Gesprächs-ID.",
+    "Error: invalid conversation id {value!r} for --resume-session.":
+        "Fehler: Ungültige Gesprächs-ID {value!r} für --resume-session.",
+    "Error: unknown option '{option}'. Use '{prog} --help' for help.":
+        "Fehler: Unbekannte Option '{option}'. Hilfe mit '{prog} --help'.",
+    "Error: --continue finds no run for this window (no binding in {folder}). For a new piece of work start "
+    "without --continue.":
+        "Fehler: --continue findet für dieses Fenster keinen Lauf (keine Zuordnung in {folder}). Für ein neues "
+        "Vorhaben ohne --continue starten.",
+    "Error: --worker needs a run. --bus <path> is missing and there is no binding for this window.":
+        "Fehler: --worker braucht einen Lauf. --bus <pfad> fehlt, und für dieses Fenster gibt es keine Zuordnung.",
+    "process {pid} is alive": "Prozess {pid} lebt",
+    "Rex query failed: {error}": "Rex-Abfrage gescheitert: {error}",
+    "{block} still exists in Rex": "{block} existiert noch in Rex",
+    "no process and no block of the run is alive": "kein Prozess und kein Block des Laufs lebt",
+    "{prog}: the previous conductor process {pid} is still alive, the conversation {conversation} is not opened "
+    "a second time. To force it: --resume-session {conversation}":
+        "{prog}: Der vorige Dirigenten-Prozess {pid} lebt noch, das Gespräch {conversation} wird nicht ein "
+        "zweites Mal geöffnet. Erzwingen: --resume-session {conversation}",
+    "{prog}: --continue resumes the conversation {conversation} (start empty: --fresh).":
+        "{prog}: --continue nimmt das Gespräch {conversation} wieder auf (leer starten: --fresh).",
+    "{prog}: this block was parked, the conversation {conversation} is resumed (start empty: --fresh).":
+        "{prog}: Dieser Block war geparkt, das Gespräch {conversation} wird wieder aufgenommen (leer starten: "
+        "--fresh).",
+    "{prog}: old run not archived ({error})": "{prog}: alter Lauf nicht abgeschlossen ({error})",
+    "Error: --resume-session resumes a conversation, --handover begins a new one. Pass only one of them.":
+        "Fehler: --resume-session nimmt ein Gespräch wieder auf, --handover beginnt ein neues. Nur eines von "
+        "beiden angeben.",
+    "{prog}: archiving old runs skipped ({error})": "{prog}: Abschließen alter Läufe übersprungen ({error})",
+    "Usage: {prog} --archive [<run-id-or-directory>] [--force]":
+        "Aufruf: {prog} --archive [<lauf-id-oder-ordner>] [--force]",
+    "Error: --archive: {error}": "Fehler: --archive: {error}",
+    "There is no run for this window. Pass a run id or a directory.":
+        "Für dieses Fenster gibt es keinen Lauf. Lauf-ID oder Ordner angeben.",
+    "{run_dir} has no readable manifest.": "{run_dir} hat kein lesbares Manifest.",
+    "The run is not archived: {reason}. Only when no process and no block of the run is alive any more (or with "
+    "--force).":
+        "Der Lauf wird nicht abgeschlossen: {reason}. Erst wenn kein Prozess und kein Block des Laufs mehr lebt "
+        "(oder mit --force).",
+    "Error: {message}": "Fehler: {message}",
+    """Usage: {prog} [AGENT] [--model M] [--effort E] [--handover [PATH] | --continue] [--fresh]
+            [--resume-session ID] [PROMPT...]
+       {prog} --spawn <NAME> [--kind agy|claude|codex] [--model M] [--effort E]
+            [--direction right|below|left|above] [--block BLOCK_ID] [--cwd DIR] [--prompt TEXT]
+       {prog} --list | --workers
+       {prog} --watch [NAME|BLOCK_ID ...] [--timeout SECONDS]
+       {prog} --read <NAME|BLOCK_ID> [--lines N]
+       {prog} --prompt <NAME|BLOCK_ID> [--wait] [--timeout SECONDS] [--] <TEXT>
+       {prog} --send-key <NAME|BLOCK_ID> <KEY...>
+       {prog} --close <NAME|BLOCK_ID...> [--force]
+       {prog} --successor [--agent agy|claude|codex] [--model M] [--effort E] [--handover PATH]
+       {prog} --handover-check [--json]
+       {prog} --quota | --models
+       {prog} --archive [RUN_ID|DIR] [--force]
+       {prog} --park [--no-stop] [--force] [--dry-run] [--file PATH] [--json]
+       {prog} --resume-all [--file PATH] [--session LABEL|ID] [--dry-run] [--json]
+       {prog} --board [FILE] | --board --open-pane|--toggle-pane|--path [FILE]
+       {prog} --board list [FILE] | add [-s SECTION] TEXT | check QUERY | uncheck QUERY | edit | --help
+       {prog} --doctor | --init | --config | --install-skill | --uninstall-skill | --install-hooks
+       {prog} --uninstall-hooks | --version | --help
+
+Without a command, {prog} starts the conductor in the current Rex block. Every fresh start creates a new
+run in the state directory (default ~/.local/state/ah01/runs/<run-id>/). That directory is the bus: it is
+exported as $BUS_DIR and holds brief.md, board.md, task-<name>.md, result-<name>.md and handover.md.
+$WORK_DIR (/tmp/ah01-work/<run-id>) is for builds, clones and other scratch material.
+--handover, --successor and --continue go on with the same run.
+
+Agent (default: default_conductor from config.toml, or the first installed of agy, claude, codex):
+  --agy | --claude | --codex   Antigravity, Claude Code or Codex
+  --agent <NAME>, --kind <NAME>  the same, as an option with a value
+  --model <NAME>               model for conductor, --spawn and --successor (list: {prog} --models)
+  --effort <LEVEL>             low, medium, high, xhigh, max or ultra. ultra means max plus ultracode for
+                               claude, max for agy, and ultra for codex where the model offers it.
+  Recommended conductors are agy and claude. Codex is a strong worker and reviewer (backend, shell,
+  security and code review) but is not recommended as a native conductor.
+  Only agents listed in enabled_agents of config.toml can be started.
+
+Workers:
+  --spawn <NAME>             Opens a visible worker block without taking focus, starts the agent there and
+                             enters it in the registry of the run. The conductor keeps at least 60 % width.
+                             From the fourth concurrent worker on, workers go to a tab "<topic> workers".
+  --list, --workers          All workers with status, model, effort and context as JSON. Read only.
+                             Status: working, idle, done, blocked, unknown or error (query failed).
+                             context_percent is measured, never estimated; context_status is ok or unknown.
+  --watch [TARGET ...]       Watches workers (without TARGET: all workers of the run) and returns at once with
+                             exit 0 and a JSON overview on: a question or confirmation dialog in the visible
+                             text, QUESTION (in the block or as first line of result-<name>.md), done or
+                             blocked, working -> idle, a new result-<name>.md (stable for 2 s), worker
+                             context at the rotation threshold from config.toml, or a new compaction.
+                             --timeout SECONDS (default 300, at most 3600); on expiry: exit 124.
+  --read <TARGET> [--lines N]  The last N visible lines of a worker (default 40).
+  --prompt <TARGET> <TEXT>   Sends text and Enter to a worker. Multi-line text goes as one paste.
+                             --wait confirms acceptance: success (exit 0, accepted true) is only a fresh
+                             transition after the send, for example idle -> working. If it does not come
+                             (--timeout SECONDS, default 10): exit 1. The text is never sent a second time.
+                             Put text that starts with -- behind a separate --.
+  --send-key <TARGET> <KEY...>  Sends keys (for example esc, enter, y, ctrl+c) to a worker.
+  --close <TARGET...>        Closes workers of this run. Board and conductor blocks are never closed.
+
+Board:
+  --board [FILE]             The live board in this terminal: the Markdown checklist of the run (board.md)
+                             in up to three columns. It reloads when the file changes, follows the item
+                             marked with ⟳ and ticks items off with Space or a click. `- [ ]` is open,
+                             `- [x]` done (hidden until you press x), `- [?]` a question for the user.
+  --board --open-pane [FILE] Opens the board block at the top right of this Rex window, or points the one
+                             that is there at FILE. A conductor does this itself when it starts (auto_open
+                             under [board] in config.toml). --toggle-pane shows or hides the block.
+  --board list | add [-s SECTION] TEXT | check QUERY | uncheck QUERY | edit | --path
+                             Read and change the board from the command line. All keys and the file
+                             lookup: {prog} --board --help
+
+Context handover:
+  --successor                Opens the successor block with focus and starts {prog} --handover there in the
+                             same run. Default: the same agent and $BUS_DIR/handover.md.
+                             Aliases: --nachfolger; for the file option --handoff.
+  --handover [PATH]          Takes over as conductor from PATH (default $BUS_DIR/handover.md). Alias: --handoff.
+  --handover-check [--json]  Checks the predecessor: still working, unsent input, late user messages.
+                             --close <old conductor block> stays locked until ready_to_close; --force skips
+                             that lock. Alias: --handoff-check.
+  --continue                 After a crash or a closed block: attaches to the last run of this window and
+                             resumes the stored conversation of the conductor. --fresh starts an empty
+                             conversation in the same run instead. Alias: --weiter.
+  --resume-session <ID>      Resumes exactly this conversation (agy --conversation, claude --resume,
+                             codex resume). Without PROMPT nothing is sent.
+
+Sessions and runs:
+  --park                     Before shutting down: saves all Rex sessions, windows, blocks, directories and
+                             the conversation ids of all agents to park/rex-park.json in the state directory
+                             and then stops the Rex server. If an agent is still working, Rex is not stopped
+                             (exit 1) unless --force is given. --no-stop only saves, --dry-run changes nothing.
+  --resume-all               After the restart: resumes exactly the parked conversation in every parked
+                             block, with its run and role. Missing sessions, windows and blocks are created.
+                             Blocks where an agent already runs stay untouched, and no old command is ever
+                             run in a shell block. Can be called repeatedly.
+  --archive [TARGET]         Archives a run: only the protocol files stay, everything else moves to $WORK_DIR,
+                             and the run is listed in index.md. Refused while anything of the run is alive.
+  --bus <PATH>               Sets the bus directory explicitly (--spawn and --successor always pass it).
+  --quota, --status          Weekly usage, configured limit and recommendation per agent (JSON).
+  --models                   Models and effort levels of agy, claude and codex (JSON).
+
+Setup:
+  --doctor [--json]          Checks Rex, Python, the agent CLIs, config, skill and hooks.
+  --init [--lang en|de] [--agents a,b] [--conductor auto|agy|claude|codex]
+         [--quota-limit AGENT=PERCENT|none ...] [--handover-threshold PERCENT]
+         [--worker-rotation PERCENT] [--install-skill] [--install-hooks]
+                             Writes config.toml without asking anything.
+  --config [--json]          Shows the active configuration, including the editable [roles] list
+                             (which agent is preferred for which kind of task).
+  --install-skill [--target claude|codex|agy|all] [--dir PATH] [--lang en|de]
+                             Installs the handbook (SKILL.md, REVIEW_PROFILES.md) as a skill.
+  --uninstall-skill [--target claude|codex|agy|all]
+                             Removes the installed handbook again: only where --install-skill put it,
+                             and only files that still are the packaged handbook. Files of your own
+                             and edited ones stay. --target names an agent yourself.
+  --install-hooks [--target claude|codex|agy|all]
+                             Registers the role and context hook with the agent CLIs.
+  --uninstall-hooks [--target claude|codex|agy|all]
+                             Removes only ah01's own hook command, other hooks stay.
+  --lang en|de               Language of this call (otherwise config.toml, default English).
+  --version, --help
+
+Examples:
+  {prog}
+  {prog} --claude --model opus --effort high "Coordinate the release"
+  {prog} --spawn builder --kind claude --prompt "▶ Build the importer"
+  {prog} --spawn reviewer --kind codex --effort high --prompt "▶ Review the importer"
+  {prog} --watch --timeout 300
+  {prog} --read builder --lines 40
+  {prog} --prompt builder --wait "▶ Please add item 2"
+  {prog} --close builder
+  {prog} --successor
+  {prog} --park
+  {prog} --resume-all
+""":
+        """Aufruf: {prog} [AGENT] [--model M] [--effort E] [--handover [PFAD] | --continue] [--fresh]
+            [--resume-session ID] [PROMPT...]
+       {prog} --spawn <NAME> [--kind agy|claude|codex] [--model M] [--effort E]
+            [--direction right|below|left|above] [--block BLOCK_ID] [--cwd ORDNER] [--prompt TEXT]
+       {prog} --list | --workers
+       {prog} --watch [NAME|BLOCK_ID ...] [--timeout SEKUNDEN]
+       {prog} --read <NAME|BLOCK_ID> [--lines N]
+       {prog} --prompt <NAME|BLOCK_ID> [--wait] [--timeout SEKUNDEN] [--] <TEXT>
+       {prog} --send-key <NAME|BLOCK_ID> <TASTE...>
+       {prog} --close <NAME|BLOCK_ID...> [--force]
+       {prog} --successor [--agent agy|claude|codex] [--model M] [--effort E] [--handover PFAD]
+       {prog} --handover-check [--json]
+       {prog} --quota | --models
+       {prog} --archive [LAUF_ID|ORDNER] [--force]
+       {prog} --park [--no-stop] [--force] [--dry-run] [--file PFAD] [--json]
+       {prog} --resume-all [--file PFAD] [--session LABEL|ID] [--dry-run] [--json]
+       {prog} --board [DATEI] | --board --open-pane|--toggle-pane|--path [DATEI]
+       {prog} --board list [DATEI] | add [-s ABSCHNITT] TEXT | check SUCHTEXT | uncheck SUCHTEXT | edit | --help
+       {prog} --doctor | --init | --config | --install-skill | --uninstall-skill | --install-hooks
+       {prog} --uninstall-hooks | --version | --help
+
+Ohne Befehl startet {prog} den Dirigenten im aktuellen Rex-Block. Jeder frische Start legt einen neuen Lauf
+in der Ablage an (Standard ~/.local/state/ah01/runs/<lauf-id>/). Dieser Ordner ist der Bus: Er wird als
+$BUS_DIR exportiert und enthält brief.md, board.md, task-<name>.md, result-<name>.md und handover.md.
+$WORK_DIR (/tmp/ah01-work/<lauf-id>) ist für Builds, Klone und anderes Arbeitsmaterial.
+--handover, --successor und --continue führen denselben Lauf weiter.
+
+Agent (Standard: default_conductor aus config.toml, sonst der erste installierte aus agy, claude, codex):
+  --agy | --claude | --codex   Antigravity, Claude Code oder Codex
+  --agent <NAME>, --kind <NAME>  dasselbe als Option mit Wert
+  --model <NAME>               Modell für Dirigent, --spawn und --successor (Liste: {prog} --models)
+  --effort <STUFE>             low, medium, high, xhigh, max oder ultra. ultra heißt bei claude max plus
+                               ultracode, bei agy max und bei codex ultra, wenn das Modell es anbietet.
+  Empfohlene Dirigenten sind agy und claude. Codex ist ein starker Worker und Reviewer (Backend, Shell,
+  Sicherheits- und Code-Review), aber als nativer Dirigent nicht empfohlen.
+  Gestartet werden nur Agenten, die in enabled_agents der config.toml stehen.
+
+Worker:
+  --spawn <NAME>             Öffnet einen sichtbaren Worker-Block ohne Fokuswechsel, startet dort den Agenten
+                             und trägt ihn in die Registry des Laufs ein. Der Dirigent behält mindestens 60 %
+                             Breite. Ab dem vierten gleichzeitigen Worker kommen Worker in einen Tab
+                             "<Thema> workers".
+  --list, --workers          Alle Worker mit Status, Modell, Effort und Kontext als JSON. Rein lesend.
+                             Status: working, idle, done, blocked, unknown oder error (Abfrage gescheitert).
+                             context_percent ist gemessen, nie geschätzt; context_status ist ok oder unknown.
+  --watch [ZIEL ...]         Überwacht Worker (ohne ZIEL: alle Worker des Laufs) und kehrt sofort mit Exit 0
+                             und einer JSON-Übersicht zurück bei: Frage oder Bestätigungsdialog im sichtbaren
+                             Text, RÜCKFRAGE (im Block oder als erste Zeile von result-<name>.md), done oder
+                             blocked, working -> idle, neuem result-<name>.md (2 s stabil), Worker-Kontext an
+                             der Rotations-Schwelle aus config.toml oder einer neuen Komprimierung.
+                             --timeout SEKUNDEN (Standard 300, höchstens 3600); bei Ablauf: Exit 124.
+  --read <ZIEL> [--lines N]  Die letzten N sichtbaren Zeilen eines Workers (Standard 40).
+  --prompt <ZIEL> <TEXT>     Sendet Text und Enter an einen Worker. Mehrzeiler gehen in einem Stück als Paste.
+                             --wait bestätigt die Annahme: Erfolg (Exit 0, accepted true) ist nur ein frischer
+                             Übergang nach dem Versand, etwa idle -> working. Bleibt er aus (--timeout
+                             SEKUNDEN, Standard 10): Exit 1. Der Text wird nie ein zweites Mal gesendet.
+                             Text, der mit -- beginnt, hinter ein eigenes -- setzen.
+  --send-key <ZIEL> <TASTE...>  Sendet Tasten (etwa esc, enter, y, ctrl+c) an einen Worker.
+  --close <ZIEL...>          Schließt Worker dieses Laufs. Board- und Dirigenten-Blöcke werden nie geschlossen.
+
+Board:
+  --board [DATEI]            Das Live-Board in diesem Terminal: die Markdown-Checkliste des Laufs (board.md)
+                             in bis zu drei Spalten. Es lädt neu, sobald sich die Datei ändert, folgt dem
+                             mit ⟳ markierten Punkt und hakt Punkte mit Leertaste oder Klick ab. `- [ ]` ist
+                             offen, `- [x]` erledigt (ausgeblendet, bis du x drückst), `- [?]` eine
+                             Rückfrage an den Nutzer.
+  --board --open-pane [DATEI]  Öffnet den Board-Block oben rechts in diesem Rex-Fenster oder stellt den
+                             vorhandenen auf DATEI um. Ein Dirigent tut das beim Start selbst (auto_open
+                             unter [board] in der config.toml). --toggle-pane blendet den Block ein oder aus.
+  --board list | add [-s ABSCHNITT] TEXT | check SUCHTEXT | uncheck SUCHTEXT | edit | --path
+                             Das Board von der Kommandozeile lesen und ändern. Alle Tasten und die
+                             Dateisuche: {prog} --board --help
+
+Kontext-Handover:
+  --successor                Öffnet den Nachfolger-Block mit Fokus und startet dort {prog} --handover im
+                             selben Lauf. Standard: derselbe Agent und $BUS_DIR/handover.md.
+                             Aliase: --nachfolger; für die Datei-Option --handoff.
+  --handover [PFAD]          Übernimmt als Dirigent aus PFAD (Standard $BUS_DIR/handover.md). Alias: --handoff.
+  --handover-check [--json]  Prüft den Vorgänger: arbeitet noch, ungesendete Eingabe, späte Nutzernachrichten.
+                             --close <alter Dirigenten-Block> bleibt bis ready_to_close gesperrt; --force
+                             umgeht diese Sperre. Alias: --handoff-check.
+  --continue                 Nach Absturz oder geschlossenem Block: hängt sich an den letzten Lauf dieses
+                             Fensters und nimmt das gespeicherte Gespräch des Dirigenten wieder auf. --fresh
+                             startet stattdessen ein leeres Gespräch im selben Lauf. Alias: --weiter.
+  --resume-session <ID>      Nimmt genau dieses Gespräch wieder auf (agy --conversation, claude --resume,
+                             codex resume). Ohne PROMPT wird nichts gesendet.
+
+Sessions und Läufe:
+  --park                     Vor dem Herunterfahren: sichert alle Rex-Sessions, Fenster, Blöcke, Ordner und
+                             die Gesprächs-IDs aller Agenten nach park/rex-park.json in der Ablage und stoppt
+                             danach den Rex-Server. Arbeitet noch ein Agent, wird Rex nicht gestoppt (Exit 1),
+                             außer mit --force. --no-stop sichert nur, --dry-run ändert nichts.
+  --resume-all               Nach dem Neustart: nimmt in jedem geparkten Block genau das geparkte Gespräch
+                             wieder auf, samt Lauf und Rolle. Fehlende Sessions, Fenster und Blöcke werden
+                             angelegt. Blöcke, in denen schon ein Agent läuft, bleiben unberührt, und in einem
+                             Shell-Block wird nie ein altes Kommando ausgeführt. Mehrfach aufrufbar.
+  --archive [ZIEL]           Schließt einen Lauf ab: Nur die Protokolldateien bleiben, alles andere wandert
+                             nach $WORK_DIR, und der Lauf steht in index.md. Abgelehnt, solange etwas lebt.
+  --bus <PFAD>               Setzt den Bus-Ordner ausdrücklich (--spawn und --successor übergeben ihn immer).
+  --quota, --status          Wochennutzung, konfigurierte Grenze und Empfehlung je Agent (JSON).
+  --models                   Modelle und Effort-Stufen von agy, claude und codex (JSON).
+
+Einrichtung:
+  --doctor [--json]          Prüft Rex, Python, die Agenten-CLIs, Config, Skill und Hooks.
+  --init [--lang en|de] [--agents a,b] [--conductor auto|agy|claude|codex]
+         [--quota-limit AGENT=PROZENT|none ...] [--handover-threshold PROZENT]
+         [--worker-rotation PROZENT] [--install-skill] [--install-hooks]
+                             Schreibt die config.toml ohne Rückfragen.
+  --config [--json]          Zeigt die aktive Konfiguration, einschließlich der editierbaren
+                             [roles]-Liste (welcher Agent für welche Aufgabenart bevorzugt wird).
+  --install-skill [--target claude|codex|agy|all] [--dir PFAD] [--lang en|de]
+                             Installiert das Handbuch (SKILL.md, REVIEW_PROFILES.md) als Skill.
+  --uninstall-skill [--target claude|codex|agy|all]
+                             Entfernt das installierte Handbuch wieder: nur dort, wohin --install-skill
+                             es gelegt hat, und nur Dateien, die noch das mitgelieferte Handbuch sind.
+                             Eigene und bearbeitete Dateien bleiben. Mit --target nennst du einen
+                             Agenten selbst.
+  --install-hooks [--target claude|codex|agy|all]
+                             Registriert den Rollen- und Kontext-Hook bei den Agenten-CLIs.
+  --uninstall-hooks [--target claude|codex|agy|all]
+                             Entfernt nur den eigenen Hook-Befehl von ah01, andere Hooks bleiben.
+  --lang en|de               Sprache dieses Aufrufs (sonst config.toml, Standard Englisch).
+  --version, --help
+
+Beispiele:
+  {prog}
+  {prog} --claude --model opus --effort high "Koordiniere das Release"
+  {prog} --spawn builder --kind claude --prompt "▶ Baue den Importer"
+  {prog} --spawn reviewer --kind codex --effort high --prompt "▶ Prüfe den Importer"
+  {prog} --watch --timeout 300
+  {prog} --read builder --lines 40
+  {prog} --prompt builder --wait "▶ Bitte Punkt 2 ergänzen"
+  {prog} --close builder
+  {prog} --successor
+  {prog} --park
+  {prog} --resume-all
+""",
+}

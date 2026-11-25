@@ -1,0 +1,310 @@
+"""The worker verbs through the real command line, against a fake `rex` executable.
+
+The fake answers the read-only Rex calls from canned JSON and logs every call. Everything runs with
+AH01_DRY_RUN=1 or read only, so no block is ever created, prompted or closed, and no agent starts.
+"""
+import json
+import os
+import time
+import unittest
+
+from tests.helpers import IsolatedCase
+
+from ah01 import protocol, runs
+
+SESSION, WINDOW, CONDUCTOR, WORKER = "session:s1", "window:w1", "block:c1", "block:b2"
+
+FAKE_REX = r'''#!/bin/sh
+# Fake rex for the ah01 test suite: canned answers, every call logged.
+echo "$*" >> "$FAKE_REX_LOG"
+case "$*" in
+  *"session inspect"*) cat "$FAKE_REX_DIR/inspect.json" ;;
+  *"block call"*"program_status"*) cat "$FAKE_REX_DIR/program_status.json" ;;
+  *"block call"*"process"*) cat "$FAKE_REX_DIR/process.json" ;;
+  *"capture"*) cat "$FAKE_REX_DIR/capture.txt" ;;
+  *"ls"*) echo '{"sessions": [{"session_id": "session:s1"}]}' ;;
+  *) echo "fake rex: unexpected call: $*" >&2; exit 64 ;;
+esac
+'''
+
+
+def layout(block_id, rect):
+    return {"block_id": block_id, "rect": rect}
+
+
+class FlowCase(IsolatedCase):
+    def setUp(self):
+        super().setUp()
+        self.fake = os.path.join(self.tmp, "fake-rex")
+        os.makedirs(self.fake)
+        self.log = os.path.join(self.fake, "calls.log")
+        self.fake_bin("rex", FAKE_REX)
+        for name in ("claude", "codex"):
+            self.fake_bin(name)
+        self.write(self.config_file, 'enabled_agents = ["claude", "codex"]\n[quota]\nfetch_claude_usage = false\n')
+        self.set_blocks([{"block_id": CONDUCTOR, "label": "ah01 · demo"}],
+                        layout(CONDUCTOR, [0, 0, 1, 1]))
+        self.write(os.path.join(self.fake, "program_status.json"), json.dumps(
+            {"records": [{"state": "idle", "app": "codex", "updated_at": "2026-01-01T10:00:00Z"}]}))
+        self.write(os.path.join(self.fake, "process.json"), json.dumps(
+            {"foreground": {"pid": 4242, "name": "codex"}}))
+        self.write(os.path.join(self.fake, "capture.txt"), "line one\nline two\n› \n")
+
+    def set_blocks(self, blocks, tree):
+        self.write(os.path.join(self.fake, "inspect.json"), json.dumps({
+            "session_id": SESSION, "active_window_id": WINDOW,
+            "windows": [{"window_id": WINDOW, "label": "demo", "focused_block_id": CONDUCTOR,
+                         "layers": [{"blocks": blocks, "layout": tree}]}]}))
+
+    def rex_env(self, **extra):
+        env = {"REX_SESSION": SESSION, "REX_WINDOW_ID": WINDOW, "REX_BLOCK": CONDUCTOR,
+               "FAKE_REX_DIR": self.fake, "FAKE_REX_LOG": self.log}
+        env.update(extra)
+        return env
+
+    def calls(self):
+        try:
+            with open(self.log, encoding="utf-8") as handle:
+                return handle.read().splitlines()
+        except OSError:
+            return []
+
+    def make_run(self):
+        run_id, run_dir = runs.create_run(self.state, "demo")
+        ctx = {"session_id": SESSION, "window_id": WINDOW, "block_id": CONDUCTOR}
+        runs.write_manifest(run_dir, runs.new_manifest(run_id, "demo", "demo", None, ctx, self.tmp, "claude",
+                                                       time.time()))
+        runs.write_binding(self.state, WINDOW, run_id, run_dir, SESSION)
+        return run_dir
+
+
+class ConductorStartTest(FlowCase):
+    def test_dry_run_plans_a_new_run_and_writes_nothing(self):
+        result = self.cli("--claude", "Plan the release", env=self.rex_env(AH01_DRY_RUN="1"))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        plan = json.loads(result.stdout)
+        self.assertTrue(plan["new_run"])
+        self.assertEqual((plan["agent"], plan["worker_mode"]), ("claude", False))
+        self.assertTrue(plan["bus_dir"].startswith(os.path.join(self.state, "runs") + os.sep))
+        self.assertEqual(plan["role_env"]["AH01_CONDUCTOR"], "1")
+        self.assertIsNone(plan["role_env"]["AH01_WORKER"])
+        self.assertEqual(plan["board_file"], os.path.join(plan["bus_dir"], "board.md"))
+        self.assertTrue(plan["agent_argv"][0].endswith("claude"))
+        # No hook is registered in this HOME, so the role card travels with the first prompt.
+        self.assertTrue(plan["card_inlined"])
+        self.assertIn("You are the conductor", plan["initial_prompt"])
+        self.assertTrue(plan["initial_prompt"].endswith("Plan the release"))
+        self.assertFalse(os.path.exists(self.state))
+
+    def test_default_conductor_and_start_prompt_follow_config_and_language(self):
+        result = self.cli("--lang", "de", env=self.rex_env(AH01_DRY_RUN="1"))
+        plan = json.loads(result.stdout)
+        self.assertEqual(plan["agent"], "claude")  # auto: agy is disabled, claude before codex
+        self.assertIn("Du bist der Dirigent", plan["initial_prompt"])
+        self.assertTrue(plan["initial_prompt"].endswith(protocol.START_PROMPTS["de"]))
+        self.assertEqual(plan["role_env"]["AH01_LANG"], "de")
+
+    def test_disabled_agent_is_refused(self):
+        result = self.cli("--agy", env=self.rex_env(AH01_DRY_RUN="1"))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("enabled_agents", result.stderr)
+
+    def test_registered_hook_keeps_the_prompt_short(self):
+        from ah01 import installer
+        installer.install_hooks_for("claude", launcher="/opt/tools/bin/ah01")
+        plan = json.loads(self.cli("--claude", env=self.rex_env(AH01_DRY_RUN="1")).stdout)
+        self.assertFalse(plan["card_inlined"])
+        self.assertEqual(plan["initial_prompt"], protocol.START_PROMPTS["en"])
+
+    def test_dry_run_never_opens_the_board_block(self):
+        result = self.cli("--claude", env=self.rex_env(AH01_DRY_RUN="1"))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(any(call.startswith("split") for call in self.calls()))
+        self.assertFalse(os.path.exists(os.path.join(self.state, "boards")))
+
+
+class BoardCommandTest(FlowCase):
+    """`ah01 --board ...` in a Rex window that belongs to a run: the board is the run's board.md."""
+
+    def test_board_commands_use_the_board_of_the_run_in_this_window(self):
+        bus = self.make_run()
+        board_file = self.write(os.path.join(bus, "board.md"), "# Board\n\n## Today\n- [ ] Build the cart ⟳\n")
+        env = self.rex_env()
+        self.assertEqual(self.cli("--board", "--path", env=env).stdout.strip(), board_file)
+        added = self.cli("--board", "add", "-s", "Today", "Review", "the", "cart", env=env)
+        self.assertEqual(added.returncode, 0, added.stderr)
+        self.cli("--board", "add", "-s", "Questions", "Which currency?", env=env)
+        with open(board_file, encoding="utf-8") as handle:
+            text = handle.read()
+        self.assertEqual(text, "# Board\n\n## Today\n- [ ] Build the cart ⟳\n- [ ] Review the cart\n\n"
+                               "## Questions\n- [ ] Which currency?\n")
+        self.assertEqual(self.cli("--board", "check", "build", env=env).returncode, 0)
+        listed = self.cli("--board", "list", env=env).stdout
+        self.assertNotIn("Build the cart", listed)
+        self.assertIn("- [ ] Review the cart", listed)
+        self.assertEqual(self.calls(), [])   # the window is known from the environment: Rex is never asked
+
+    def test_worker_and_conductor_reach_the_same_board_through_the_bus(self):
+        bus = self.make_run()
+        board_file = self.write(os.path.join(bus, "board.md"), "# Board\n")
+        # A worker in the worker tab sits in another window and inherits the bus of its run.
+        result = self.cli("--board", "--path", env={"BUS_DIR": bus, "REX_WINDOW_ID": "window:other"})
+        self.assertEqual(result.stdout.strip(), board_file)
+
+    def test_config_shows_the_board_settings(self):
+        data = json.loads(self.cli("--config", "--json").stdout)
+        self.assertEqual((data["board_auto_open"], data["board_editor_command"], data["board_viewer_command"]),
+                         (True, [], []))
+        text = self.cli("--config").stdout
+        self.assertIn("live board:              built in, opens when a conductor starts", text)
+        self.assertIn("board editor:            $VISUAL or $EDITOR, otherwise the system default", text)
+        self.write(self.config_file, 'enabled_agents = ["claude"]\n[board]\nauto_open = false\n'
+                                     'editor_command = ["code", "{file}"]\n')
+        text = self.cli("--lang", "de", "--config").stdout
+        self.assertIn("Live-Board:              eingebaut, von Hand zu öffnen (ah01 --board --open-pane)", text)
+        self.assertIn("Board-Editor:            code {file}", text)
+        self.write(self.config_file, '[board]\nviewer_command = ["glow", "{file}"]\n')
+        self.assertIn("live board:              own viewer: glow {file}", self.cli("--config").stdout)
+
+    def test_doctor_is_not_bothered_by_the_board_settings(self):
+        self.write(self.config_file, 'enabled_agents = ["claude", "codex"]\n[quota]\nfetch_claude_usage = false\n'
+                                     '[board]\nauto_open = false\neditor_command = ["nvim"]\n')
+        result = self.cli("--doctor", "--json", env=self.rex_env())
+        data = json.loads(result.stdout)
+        self.assertEqual((result.returncode, data["failed"]), (0, []), result.stdout)
+        self.assertEqual((data["config"]["board_auto_open"], data["config"]["board_editor_command"]),
+                         (False, ["nvim"]))
+
+
+class WorkerVerbTest(FlowCase):
+    def test_spawn_dry_run_builds_the_split_and_the_worker_command(self):
+        bus = self.make_run()
+        result = self.cli("--spawn", "builder", "--kind", "codex", "--effort", "high", "--prompt", "▶ Build the cart",
+                          env=self.rex_env(AH01_DRY_RUN="1"))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        pane = json.loads(result.stdout)["result"]["worker"]
+        argv = pane["host_argv"]
+        self.assertTrue(pane["dry_run"])
+        self.assertEqual(argv[:2], ["rex", "split"])
+        for word in ("--focus=false", "--keep-open", "--label", "builder", "--split=right"):
+            self.assertIn(word, argv)
+        command = argv[argv.index("--") + 1:]
+        self.assertEqual(command[1:5], ["--worker", "builder", "--kind", "codex"])
+        self.assertEqual(command[command.index("--bus") + 1], bus)
+        self.assertEqual(command[-1], "▶ Build the cart")
+        self.assertEqual(runs.read_registry(bus), {})  # a dry run registers nothing
+        self.assertFalse(any(call.startswith("split") for call in self.calls()))
+
+    def test_codex_reviewer_dry_run_with_hooks_off_inlines_the_review_card(self):
+        # The hook is registered, but Codex will not run it: the launcher has to deliver the whole
+        # reviewer card, with both acceptance markers, in front of the first prompt.
+        from ah01 import installer
+        bus = self.make_run()
+        installer.install_hooks_for("codex", launcher="/opt/tools/bin/ah01")
+        toml = os.path.join(installer.codex_home(), "config.toml")
+        self.write(os.path.join(bus, "task-check.md"), "# Review\nROLE: reviewer\nAgainst task-builder.md\n")
+        argv = ("--worker", "check", "--kind", "codex", "--bus", bus, "--", "▶ Review the cart")
+        for text in ("[features]\nhooks = false\n", "[other]\nx = 1\n"):
+            self.write(toml, text)
+            result = self.cli(*argv, env=self.rex_env(AH01_DRY_RUN="1", REX_BLOCK=WORKER))
+            self.assertEqual(result.returncode, 0, result.stderr)
+            plan = json.loads(result.stdout)
+            self.assertIs(plan["card_inlined"], True, text)
+            self.assertEqual((plan["agent"], plan["worker_name"]), ("codex", "check"))
+            prompt = plan["initial_prompt"]
+            self.assertTrue(prompt.startswith("[WORKER check | Task: "), text)
+            self.assertIn("[REVIEW MODE]", prompt, text)
+            self.assertIn("against task-builder.md and brief.md", prompt, text)
+            self.assertIn("STATUS: APPROVED or STATUS: REVISION NEEDED", prompt, text)
+            self.assertEqual(plan["agent_argv"][-1], prompt, "the card really is what Codex is started with")
+        german = json.loads(self.cli("--lang", "de", *argv, env=self.rex_env(AH01_DRY_RUN="1", REX_BLOCK=WORKER)).stdout)
+        self.assertIn("STATUS: ABGENOMMEN oder STATUS: NACHBESSERUNG NÖTIG", german["initial_prompt"])
+        self.write(toml, "[features]\nhooks = true\n")
+        plan = json.loads(self.cli(*argv, env=self.rex_env(AH01_DRY_RUN="1", REX_BLOCK=WORKER)).stdout)
+        self.assertIs(plan["card_inlined"], False)
+        self.assertEqual(plan["initial_prompt"], "▶ Review the cart")
+
+    def test_spawn_needs_a_run_and_refuses_reserved_names(self):
+        without_run = self.cli("--spawn", "builder", "--kind", "codex", env=self.rex_env(AH01_DRY_RUN="1"))
+        self.assertEqual(without_run.returncode, 1)
+        self.assertTrue(without_run.stderr.startswith("Error: There is no run for this window"), without_run.stderr)
+        self.assertNotIn("Traceback", without_run.stderr, "a host error is a message, never a traceback")
+        self.assertEqual(len(without_run.stderr.splitlines()), 1)
+        self.make_run()
+        reserved = self.cli("--spawn", "board", "--kind", "codex", env=self.rex_env(AH01_DRY_RUN="1"))
+        self.assertEqual(reserved.returncode, 2)
+
+    def test_list_read_and_watch_see_a_registered_worker(self):
+        bus = self.make_run()
+        self.set_blocks([{"block_id": CONDUCTOR, "label": "ah01 · demo"}, {"block_id": WORKER, "label": "builder"}],
+                        {"split": {"before": layout(CONDUCTOR, [0, 0, 0.65, 1]),
+                                   "after": layout(WORKER, [0.65, 0, 0.35, 1])}})
+        self.write(runs.runtime_path(bus, "workers.json"), json.dumps(
+            {WORKER: {"name": "builder", "agent": "codex", "block_id": WORKER, "window_id": WINDOW}}))
+        listed = json.loads(self.cli("--list", env=self.rex_env()).stdout)["result"]
+        self.assertEqual(listed["bus_dir"], bus)
+        self.assertEqual([(w["name"], w["agent"], w["agent_status"]) for w in listed["agents"]],
+                         [("builder", "codex", "idle")])
+        self.assertEqual(listed["agents"][0]["context_status"], "unknown")  # never an estimate
+
+        read = self.cli("--read", "builder", "--lines", "2", env=self.rex_env())
+        self.assertEqual(read.stdout.splitlines(), ["line two", "›"])
+
+        # A result file whose first line is a German question wakes the watch at once.
+        self.write(os.path.join(bus, "result-builder.md"), "RÜCKFRAGE\nWelcher Port?\n")
+        os.utime(os.path.join(bus, "result-builder.md"), (time.time() - 60, time.time() - 60))
+        watch = self.cli("--watch", "--timeout", "5", env=self.rex_env(AH01_WATCH_INTERVAL="0.05", AH01_WATCH_DIRECT="1"))
+        self.assertEqual(watch.returncode, 0, watch.stderr)
+        event = json.loads(watch.stdout)
+        self.assertEqual(event["outcome"], "event")
+        self.assertEqual([(tr["name"], tr["type"]) for tr in event["triggers"]], [("builder", "question")])
+
+    def test_close_never_touches_the_conductor(self):
+        self.make_run()
+        result = self.cli("--close", CONDUCTOR, env=self.rex_env(AH01_DRY_RUN="1"))
+        self.assertEqual(result.returncode, 1)
+        self.assertFalse(any("block close" in call for call in self.calls()))
+
+    def test_quota_honours_the_config(self):
+        self.write(self.config_file, 'enabled_agents = ["claude", "codex"]\n[quota_limits]\nclaude = 55\n'
+                                     '[quota]\nfetch_claude_usage = false\n')
+        quota = json.loads(self.cli("--quota", env=self.rex_env()).stdout)
+        self.assertEqual(quota["agy"], {"enabled": False})
+        self.assertEqual((quota["claude"]["enabled"], quota["claude"]["threshold_percent"]), (True, 55))
+        self.assertEqual(quota["codex"]["threshold_percent"], 85)
+
+    def test_successor_dry_run(self):
+        bus = self.make_run()
+        self.write(os.path.join(bus, "handover.md"), "# handover\n")
+        result = self.cli("--successor", "--agent", "claude", env=self.rex_env(AH01_DRY_RUN="1"))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        plan = json.loads(result.stdout)["result"]
+        command = plan["host_argv"][plan["host_argv"].index("--") + 1:]
+        self.assertEqual(command[command.index("--handover") + 1], os.path.join(bus, "handover.md"))
+        self.assertIn("--focus=true", plan["host_argv"])
+        german_alias = self.cli("--nachfolger", "--agent", "claude", env=self.rex_env(AH01_DRY_RUN="1"))
+        self.assertEqual(german_alias.returncode, 0, german_alias.stderr)
+
+    def test_handover_check_aliases_answer_without_a_predecessor(self):
+        self.make_run()
+        for verb in ("--handover-check", "--handoff-check"):
+            result = self.cli(verb, "--json", env=self.rex_env())
+            self.assertEqual(result.returncode, 1, verb)
+            self.assertFalse(json.loads(result.stdout)["ready_to_close"])
+
+    def test_park_and_resume_dry_run_never_stop_or_send(self):
+        self.make_run()
+        self.fake_bin("ps", "#!/bin/sh\nexit 0\n")
+        park = self.cli("--park", "--dry-run", "--json", env=self.rex_env())
+        calls = self.calls()
+        self.assertFalse(any("server stop" in call for call in calls), calls)
+        self.assertFalse(os.path.exists(os.path.join(self.state, "park")))
+        if park.returncode == 0:
+            self.assertTrue(json.loads(park.stdout)["dry_run"])
+        resume = self.cli("--resume-all", "--dry-run", env=self.rex_env())
+        self.assertEqual(resume.returncode, 1)  # nothing was parked
+        self.assertFalse(any(call.startswith("send") for call in self.calls()))
+
+
+if __name__ == "__main__":
+    unittest.main()

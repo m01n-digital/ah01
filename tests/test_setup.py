@@ -1,0 +1,1103 @@
+"""Setup commands end to end: --version, --help, --doctor, --init, --config, --install-skill,
+--install-hooks, --statusline. The CLI runs as a subprocess in a clean environment with its own HOME.
+"""
+import io
+import json
+import os
+import re
+import shutil
+import stat
+import unittest
+
+from tests.helpers import IsolatedCase
+
+from ah01 import __version__, agents, cards, config, doctor, installer, runs, statusline
+
+
+class NoSystemAgents(IsolatedCase):
+    """Only executables in self.bin count as installed agent CLIs."""
+
+    def setUp(self):
+        super().setUp()
+        self._candidates = agents._CANDIDATES
+        agents._CANDIDATES = {kind: () for kind in agents.VALID_AGENTS}
+
+    def tearDown(self):
+        agents._CANDIDATES = self._candidates
+        super().tearDown()
+
+
+class BasicCliTest(IsolatedCase):
+    def test_version(self):
+        result = self.cli("--version")
+        self.assertEqual((result.returncode, result.stdout.strip()), (0, f"ah01 {__version__}"))
+
+    def test_help_in_english_and_german(self):
+        english = self.cli("--help")
+        self.assertEqual(english.returncode, 0, english.stderr)
+        for word in ("--spawn", "--watch", "--list", "--read", "--prompt", "--send-key", "--close", "--quota",
+                     "--models", "--successor", "--handover", "--handover-check", "--park", "--resume-all",
+                     "--doctor", "--init", "--install-skill", "--version"):
+            self.assertIn(word, english.stdout)
+        german = self.cli("--lang", "de", "--help")
+        self.assertEqual(german.returncode, 0, german.stderr)
+        self.assertNotEqual(german.stdout, english.stdout)
+        self.assertIn("--spawn", german.stdout)
+
+    def test_unknown_language_is_rejected(self):
+        result = self.cli("--lang", "fr", "--version")
+        self.assertEqual(result.returncode, 2)
+
+    def test_outside_rex_a_start_fails_cleanly(self):
+        result = self.cli()
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("Rex", result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+
+
+class DoctorTest(NoSystemAgents):
+    def test_json_structure_through_the_cli(self):
+        result = self.cli("--doctor", "--json")
+        data = json.loads(result.stdout)
+        self.assertIn(result.returncode, (0, 1))
+        self.assertEqual(data["ok"], result.returncode == 0)
+        for key in ("version", "python", "rex", "agents", "usable_agents", "conductor", "config", "skills",
+                    "hooks", "launcher", "state_dir", "failed", "warnings", "checks"):
+            self.assertIn(key, data)
+        self.assertEqual(set(data["agents"]), set(agents.VALID_AGENTS))
+        self.assertTrue(data["python"]["ok"])
+        self.assertFalse(data["rex"]["in_session"])
+
+    def test_missing_rex_and_agents_fail(self):
+        result = doctor.collect()
+        self.assertFalse(result["ok"])
+        self.assertIn("rex", result["failed"])
+        self.assertIn("agents", result["failed"])
+        self.assertEqual(result["usable_agents"], [])
+
+    def test_two_agents_and_rex_pass(self):
+        for name in ("rex", "claude", "codex"):
+            self.fake_bin(name)
+        config.init(enabled=["claude", "codex"])
+        result = doctor.collect()
+        self.assertTrue(result["ok"], result["failed"])
+        self.assertEqual(result["usable_agents"], ["claude", "codex"])
+        self.assertEqual(result["conductor"], {"configured": "auto", "effective": "claude", "recommended": True})
+        self.assertNotIn("agy", result["skills"])  # disabled agents are not checked
+        self.assertIn("hook_claude", result["warnings"])  # not registered yet
+
+    def test_codex_conductor_and_single_agent_warn(self):
+        for name in ("rex", "codex"):
+            self.fake_bin(name)
+        config.init(enabled=["codex"], conductor="codex")
+        result = doctor.collect()
+        self.assertTrue(result["ok"])
+        self.assertIn("conductor", result["warnings"])
+        self.assertIn("agents", result["warnings"])
+
+    def test_text_report_in_both_languages(self):
+        out = io.StringIO()
+        doctor.main([], out=out)
+        self.assertIn("[fail]", out.getvalue())
+        self.assertIn("rex is not on PATH", out.getvalue())
+        os.environ["AH01_LANG"] = "de"
+        out = io.StringIO()
+        doctor.main([], out=out)
+        self.assertIn("rex liegt nicht im PATH", out.getvalue())
+
+    def test_hooks_and_skill_are_seen_after_installing(self):
+        for name in ("rex", "claude", "codex", "agy"):
+            self.fake_bin(name)
+        for kind in agents.VALID_AGENTS:
+            installer.install_skill_to(installer.skill_dir(kind))
+            installer.install_hooks_for(kind, launcher="/opt/tools/bin/ah01")
+        result = doctor.collect()
+        self.assertEqual({kind: info["status"] for kind, info in result["skills"].items()},
+                         {kind: "current" for kind in agents.VALID_AGENTS})
+        self.assertTrue(all(info["registered"] for info in result["hooks"].values()))
+        self.assertEqual(result["hooks"]["claude"]["statusline"], "ours")
+        self.assertIn("codex_hooks_feature", result["warnings"])  # config.toml does not enable hooks
+
+
+class InitTest(NoSystemAgents):
+    def test_full_wish_list_without_questions(self):
+        for name in ("claude", "codex"):
+            self.fake_bin(name)
+        result = self.cli("--init", "--lang", "en", "--agents", "claude,codex", "--conductor", "claude",
+                          "--quota-limit", "claude=75", "--quota-limit", "codex=85", "--handover-threshold", "65",
+                          "--worker-rotation", "60", "--install-skill", "--install-hooks", stdin="")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        cfg = config.load()
+        self.assertEqual((cfg.enabled_agents, cfg.conductor, cfg.quota_limit("claude"), cfg.handover_percent),
+                         (("claude", "codex"), "claude", 75, 65))
+        for kind in ("claude", "codex"):
+            self.assertTrue(os.path.isfile(os.path.join(installer.skill_dir(kind), "SKILL.md")))
+            self.assertTrue(installer.hook_registered(kind))
+        self.assertFalse(os.path.exists(installer.skill_dir("agy")))
+        self.assertFalse(installer.hook_registered("agy"))
+        self.assertNotIn("Codex is a strong worker", result.stdout)
+
+    def test_broken_hook_config_fails_the_whole_init(self):
+        self.fake_bin("claude")
+        broken = self.write(installer.hook_file("claude"), '{"hooks": {broken')
+        result = self.cli("--init", "--agents", "claude,codex", "--install-hooks", "--json")
+        data = json.loads(result.stdout)
+        self.assertEqual(result.returncode, 1)
+        self.assertIs(data["ok"], False)
+        self.assertEqual(data["failed"], ["hooks.claude"])
+        self.assertEqual((data["hooks"]["claude"]["status"], data["hooks"]["codex"]["status"]),
+                         ("error", "installed"))
+        with open(broken, encoding="utf-8") as handle:
+            self.assertEqual(handle.read(), '{"hooks": {broken', "the broken file stays exactly as it was")
+        self.assertFalse(os.path.exists(broken + ".bak-ah01"))
+        self.assertTrue(config.load().exists, "the config itself is written")
+        text = self.cli("--init", "--agents", "claude", "--install-hooks")
+        self.assertEqual(text.returncode, 1)
+        self.assertIn("Setup incomplete, not installed: hooks.claude", text.stderr)
+
+    def test_skipped_skill_target_fails_the_whole_init(self):
+        elsewhere = os.path.join(self.tmp, "maintained-elsewhere")
+        os.makedirs(elsewhere)
+        os.makedirs(os.path.dirname(installer.skill_dir("claude")))
+        os.symlink(elsewhere, installer.skill_dir("claude"))
+        result = self.cli("--init", "--agents", "claude,codex", "--install-skill", "--json")
+        data = json.loads(result.stdout)
+        self.assertEqual((result.returncode, data["ok"], data["failed"]), (1, False, ["skills.claude"]))
+        self.assertEqual(os.listdir(elsewhere), [])
+        self.assertTrue(os.path.isfile(os.path.join(installer.skill_dir("codex"), "SKILL.md")))
+
+    def test_init_without_failures_reports_ok(self):
+        result = self.cli("--init", "--agents", "claude", "--install-hooks", "--install-skill", "--json")
+        data = json.loads(result.stdout)
+        self.assertEqual((result.returncode, data["ok"], data["failed"]), (0, True, []))
+
+    def test_first_init_enables_what_is_installed(self):
+        self.fake_bin("claude")
+        self.fake_bin("agy")
+        result = self.cli("--init", "--json")
+        data = json.loads(result.stdout)
+        # The subprocess also sees CLIs in the usual system locations, so ask the unpatched lookup.
+        agents._CANDIDATES = self._candidates
+        expected = [kind for kind in agents.VALID_AGENTS if agents.find_agent_binary(kind)]
+        self.assertIn("agy", expected)
+        self.assertIn("claude", expected)
+        self.assertEqual(data["config"]["enabled_agents"], expected)
+        self.assertEqual(data["conductor"], "agy")
+        self.assertTrue(data["created"])
+
+    def test_codex_conductor_prints_a_note_but_is_accepted(self):
+        self.fake_bin("codex")
+        self.fake_bin("claude")
+        result = self.cli("--init", "--agents", "codex,claude", "--conductor", "codex")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("not recommended as a native conductor", result.stdout)
+        self.assertEqual(config.load().conductor, "codex")
+        german = self.cli("--init", "--lang", "de")
+        self.assertIn("nicht empfohlen", german.stdout)
+        self.assertEqual(config.load().language, "de")
+
+    def test_bad_values_exit_2_and_write_nothing(self):
+        for args in (["--agents", "gpt"], ["--conductor", "nobody"], ["--quota-limit", "claude"],
+                     ["--handover-threshold", "abc"], ["--handover-threshold", "140"], ["--bogus"]):
+            result = self.cli("--init", *args)
+            self.assertEqual(result.returncode, 2, args)
+            self.assertNotIn("Traceback", result.stderr)
+        self.assertFalse(os.path.exists(self.config_file))
+
+    def test_config_command(self):
+        self.cli("--init", "--agents", "claude", "--quota-limit", "claude=none", "--handoff-threshold", "70")
+        shown = json.loads(self.cli("--config", "--json").stdout)
+        self.assertEqual((shown["enabled_agents"], shown["quota_limits"]["claude"], shown["handover_percent"]),
+                         (["claude"], None, 70))
+        self.assertEqual(self.cli("--config", "--path").stdout.strip(), self.config_file)
+        self.assertIn("claude", self.cli("--config").stdout)
+
+    def test_config_shows_the_default_roles(self):
+        shown = json.loads(self.cli("--config", "--json").stdout)
+        self.assertEqual(shown["roles"], config.DEFAULT_ROLES)
+        self.assertEqual(list(shown["roles"]), list(config.DEFAULT_ROLES))   # in the order of the file
+        english = self.cli("--config").stdout.splitlines()
+        start = english.index("  roles (preferred agent per kind of task, edit [roles] in config.toml):")
+        self.assertEqual(english[start + 1:], [
+            "    code:                claude (large structured code, components, refactoring, build pipelines)",
+            "    backend_and_infra:   codex (backend, shell, servers, DNS, infrastructure)",
+            "    review_and_security: codex (cross-model code & security review; claude or agy when codex built)",
+            "    design_and_copy:     agy (visual review, art direction, layout, natural writing, editing)",
+            "    images:              agy, codex (claude does not generate images)",
+            "    research:            any enabled agent with free quota"])
+        german = self.cli("--lang", "de", "--config").stdout.splitlines()
+        start = german.index("  Rollen (bevorzugter Agent je Aufgabenart, [roles] in config.toml bearbeiten):")
+        self.assertEqual(german[start + 1:], english[-6:])   # the entries are the user's text, never translated
+
+    def test_roles_of_the_user_survive_init_and_show_up_in_config(self):
+        self.assertEqual(self.cli("--init", "--agents", "claude,codex").returncode, 0)
+        with open(self.config_file, encoding="utf-8") as handle:
+            text = handle.read()
+        start, end = text.index("[roles]"), text.index("[context]")
+        self.write(self.config_file, text[:start] + '[roles]\ncode = "codex"\nmobile = "claude (Swift)"\n'
+                                                    'docs = ["agy", "claude"]\nbroken = 7\n\n' + text[end:])
+        expected = {"code": "codex", "mobile": "claude (Swift)", "docs": "agy, claude"}
+        shown = json.loads(self.cli("--config", "--json").stdout)
+        self.assertEqual(shown["roles"], expected)
+        self.assertEqual(len(shown["warnings"]), 1)
+        text = self.cli("--config").stdout
+        for line in ("    code:   codex", "    mobile: claude (Swift)", "    docs:   agy, claude"):
+            self.assertIn(line, text.splitlines())
+        self.assertIn("Warning: roles.broken = 7 must be a non-empty string", text)
+        self.assertNotIn("backend_and_infra", text)
+        result = self.cli("--init", "--worker-rotation", "55", "--json")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        data = json.loads(result.stdout)
+        self.assertEqual((data["changed"], data["config"]["roles"], data["config"]["warnings"]),
+                         (True, expected, []))
+        again = self.cli("--init")
+        self.assertIn("Config unchanged", again.stdout)
+        self.assertIn("    mobile: claude (Swift)", again.stdout.splitlines())
+        self.assertEqual(json.loads(self.cli("--config", "--json").stdout)["roles"], expected)
+
+
+class SkillTest(IsolatedCase):
+    def test_install_into_any_directory_without_touching_home(self):
+        target = os.path.join(self.tmp, "skill-out")
+        result = self.cli("--install-skill", "--dir", target)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(sorted(os.listdir(target)), ["REVIEW_PROFILES.md", "SKILL.md"])
+        self.assertEqual(os.listdir(self.home), [])
+        with open(os.path.join(target, "SKILL.md"), encoding="utf-8") as handle:
+            text = handle.read()
+        self.assertTrue(text.startswith("---\nname: ah01\n"))
+        self.assertIn("You are the conductor", text)
+
+    def test_handbook_teaches_the_live_board_in_both_languages(self):
+        for lang, chapters in (("en", ("## 2. Work cycle", "## 7. Board, file bus and status values",
+                                       "## 9. Command reference")),
+                               ("de", ("## 2. Arbeitszyklus", "## 7. Board, Datei-Bus und Status-Werte",
+                                       "## 9. Befehlsreferenz"))):
+            target = os.path.join(self.tmp, f"skill-{lang}")
+            self.cli("--lang", lang, "--install-skill", "--dir", target)
+            with open(os.path.join(target, "SKILL.md"), encoding="utf-8") as handle:
+                text = handle.read()
+            starts = [text.index(chapter) for chapter in chapters]
+            cycle = text[starts[0]:text.index("## 3.")]
+            board = text[starts[1]:text.index("## 8.")]
+            reference = text[starts[2]:]
+            for part in (cycle, board):
+                self.assertIn("⟳", part, lang)
+            self.assertIn("top right" if lang == "en" else "oben rechts", cycle)
+            for word in ("ah01 --board", "ah01 --board --open-pane", "ah01 --board add", "ah01 --board check",
+                         "- [?]", "- [x]", "- [ ]"):
+                self.assertIn(word, board, (lang, word))
+            for word in ("ah01 --board list", "ah01 --board add", "ah01 --board check", "ah01 --board --open-pane"):
+                self.assertIn(word, reference, (lang, word))
+
+    def test_handbook_teaches_roles_model_levels_and_transparency_in_both_languages(self):
+        for lang, words in (
+                ("en", ("the editable `[roles]` list", "- **The `[roles]` list.**", "it wins over the table above",
+                        "**1. Light, economical**", "**2. Standard**", "**3. Heavy**",
+                        "`high`, `xhigh` or `ultra`", "- **Say what you chose.**",
+                        "which agent, which model and which effort you chose for this task, and why")),
+                ("de", ("die editierbare `[roles]`-Liste", "- **Die `[roles]`-Liste.**", "geht der Tabelle oben vor",
+                        "**1. Leicht, sparsam**", "**2. Standard**", "**3. Schwer**",
+                        "`high`, `xhigh` oder `ultra`", "- **Sag, was du gewählt hast.**",
+                        "welchen Agenten, welches Modell und welche Denkstufe du für diese Aufgabe gewählt hast "
+                        "und warum"))):
+            target = os.path.join(self.tmp, f"skill-roles-{lang}")
+            self.cli("--lang", lang, "--install-skill", "--dir", target)
+            with open(os.path.join(target, "SKILL.md"), encoding="utf-8") as handle:
+                text = handle.read()
+            intro = text[:text.index("## 1.")]
+            chapter = text[text.index("## 4."):text.index("## 5.")]
+            self.assertIn(words[0], intro, lang)
+            for word in ("ah01 --config", "ah01 --quota", "ah01 --models"):
+                self.assertIn(word, intro, (lang, word))
+                self.assertIn(word, chapter, (lang, word))
+            for word in words[1:]:
+                self.assertIn(word, chapter, (lang, word))
+            for role in config.DEFAULT_ROLES:   # the handbook names the roles the config ships with
+                self.assertIn(f"`{role}`", chapter, (lang, role))
+            # Nothing else was cut: board, handover, successor and park are still taught.
+            for word in ("--park", "--resume-all", "--handover", "--board", "--successor"):
+                self.assertIn(word, text, (lang, word))
+
+    def test_web_ui_profile_names_general_image_checks(self):
+        for lang, gone, kept in (("en", ("double boards", "collage", "stamp-sized"), "cleanly cropped"),
+                                 ("de", ("Doppel-Boards", "Kollagekanten", "Briefmarken"), "sauber zugeschnittene")):
+            target = os.path.join(self.tmp, f"profiles-{lang}")
+            self.cli("--lang", lang, "--install-skill", "--dir", target)
+            with open(os.path.join(target, "REVIEW_PROFILES.md"), encoding="utf-8") as handle:
+                text = handle.read()
+            profile = text[text.index("web-ui"):]
+            profile = profile[:profile.index("\n## ")]
+            self.assertEqual(len(re.findall(r"^- ", profile, re.M)), 7, lang)
+            self.assertIn(kept, profile)
+            for phrase in gone:
+                self.assertNotIn(phrase, text, (lang, phrase))
+
+    def test_handbook_and_profiles_teach_change_scoped_checks_in_both_languages(self):
+        expected = {
+            "en": {"cycle": "Name the areas the task touches and only the targeted checks that belong to them "
+                            "(plus the quick base check)",
+                   "levels": ("- **Base check** (quick, always)", "- **Area checks:**", "- **Full run:**",
+                              "only when its area was really touched", "before a release"),
+                   "review": ("**Test and review what the change touches.**", "what the diff really touches",
+                              "untouched suites that were already approved"),
+                   "template": "the touched areas and their targeted checks)",
+                   "preamble": ("**Scope (checks follow the change):**", "`git diff` and the task",
+                                "quick base check from `brief.md`", "before a release"),
+                   "before": "**Re-review:**",
+                   "code": ("that belong to the changed area", "quick base check", "every untouched suite"),
+                   "app-build": ("only the app test runs that belong to the changed areas",
+                                 "untouched views or wizards", "add an area filter"),
+                   "web-ui": ("exactly those views and any directly affected neighbours",
+                              "filter recurring check scripts")},
+            "de": {"cycle": "Nenne die berührten Bereiche und nur die dazu passenden gezielten Prüfungen "
+                            "(plus den schnellen Basis-Check)",
+                   "levels": ("- **Basis-Check** (schnell, immer)", "- **Bereichs-Checks:**", "- **Gesamtlauf:**",
+                              "nur, wenn dieser Bereich wirklich berührt wurde", "vor einem Release"),
+                   "review": ("**Änderungsbezogen testen und prüfen.**", "was der Diff tatsächlich anfasst",
+                              "Unberührte, bereits abgenommene Alt-Suiten"),
+                   "template": "die berührten Bereiche und die dazu passenden gezielten Prüfungen)",
+                   "preamble": ("**Umfang (änderungsbezogen prüfen):**", "`git diff` und Auftrag",
+                                "schnelle Basis-Check aus `brief.md`", "vor einem Release"),
+                   "before": "**Nachprüfung:**",
+                   "code": ("zum geänderten Bereich passenden", "schnellen Basis-Check",
+                            "alle unberührten Alt-Suiten"),
+                   "app-build": ("nur die zu den geänderten Bereichen passenden App-Prüfläufe",
+                                 "Unberührte Ansichten oder Assistenten", "einen Bereichsfilter"),
+                   "web-ui": ("genau diese Ansichten und unmittelbar betroffene Nachbarn",
+                              "wiederkehrende Prüfskripte filterst du")}}
+        for lang, want in expected.items():
+            target = os.path.join(self.tmp, f"skill-scope-{lang}")
+            self.cli("--lang", lang, "--install-skill", "--dir", target)
+            with open(os.path.join(target, "SKILL.md"), encoding="utf-8") as handle:
+                text = handle.read()
+            step = [line for line in text[text.index("## 2."):text.index("## 3.")].splitlines()
+                    if line.startswith("3. ")]
+            self.assertIn(want["cycle"], step[0], lang)
+            brief = text[text.index("## 3."):text.index("## 4.")]
+            review = text[text.index("## 5."):text.index("## 6.")]
+            for word in want["levels"]:
+                self.assertIn(word, brief, (lang, word))
+            for word in want["review"]:
+                self.assertIn(word, review, (lang, word))
+            heading = [line for line in text[text.index("## 7."):text.index("## 8.")].splitlines()
+                       if line.startswith("## 1. ")]
+            self.assertTrue(heading[0].endswith(want["template"]), (lang, heading))
+
+            with open(os.path.join(target, "REVIEW_PROFILES.md"), encoding="utf-8") as handle:
+                profiles = handle.read()
+            preamble = profiles[:profiles.index("\n## ")]
+            scope = [part for part in preamble.split("\n\n") if part.startswith(want["preamble"][0])]
+            self.assertEqual(len(scope), 1, lang)
+            for word in want["preamble"]:
+                self.assertIn(word, scope[0], (lang, word))
+            self.assertTrue(preamble[preamble.index(scope[0]) + len(scope[0]):].lstrip().startswith(want["before"]),
+                            "the scope paragraph stands directly before the re-review paragraph")
+            for profile in ("code", "app-build", "web-ui"):
+                section = profiles[profiles.index(f": {profile}\n"):].split("\n## ")[0]
+                for word in want[profile]:
+                    self.assertIn(word, section, (lang, profile, word))
+            # The protection rules next to it are still there.
+            for word in ("QUESTION" if lang == "en" else "RÜCKFRAGE", "git status", "$BUS_DIR/brief.md"):
+                self.assertIn(word, profiles, (lang, word))
+
+    def test_german_handbook(self):
+        target = os.path.join(self.tmp, "skill-de")
+        self.cli("--lang", "de", "--install-skill", "--dir", target)
+        with open(os.path.join(target, "SKILL.md"), encoding="utf-8") as handle:
+            self.assertIn("Du bist der Dirigent", handle.read())
+        with open(os.path.join(target, "REVIEW_PROFILES.md"), encoding="utf-8") as handle:
+            self.assertIn("Prüfprofile", handle.read())
+
+    def test_targets_follow_home(self):
+        result = self.cli("--install-skill", "--target", "all", "--json")
+        data = json.loads(result.stdout)
+        self.assertEqual(data["claude"]["dir"], os.path.join(self.home, ".claude", "skills", "ah01"))
+        self.assertEqual(data["codex"]["dir"], os.path.join(self.home, ".codex", "skills", "ah01"))
+        self.assertEqual(data["agy"]["dir"], os.path.join(self.home, ".gemini", "config", "skills", "ah01"))
+        self.assertTrue(all(item["status"] == "installed" for item in data.values()))
+        again = json.loads(self.cli("--install-skill", "--target", "claude", "--json").stdout)
+        self.assertEqual(again["claude"]["status"], "unchanged")
+
+    def test_existing_file_is_backed_up_and_symlink_is_left_alone(self):
+        target = installer.skill_dir("claude")
+        self.write(os.path.join(target, "SKILL.md"), "my own notes\n")
+        result = installer.install_skill_to(target)
+        self.assertEqual(result["status"], "updated")
+        with open(os.path.join(target, "SKILL.md.bak"), encoding="utf-8") as handle:
+            self.assertEqual(handle.read(), "my own notes\n")
+        elsewhere = os.path.join(self.tmp, "maintained-elsewhere")
+        self.write(os.path.join(elsewhere, "SKILL.md"), "someone else's skill\n")
+        link = installer.skill_dir("codex")
+        os.makedirs(os.path.dirname(link))
+        os.symlink(elsewhere, link)
+        skipped = self.cli("--install-skill", "--target", "codex")
+        self.assertEqual(skipped.returncode, 1)
+        with open(os.path.join(elsewhere, "SKILL.md"), encoding="utf-8") as handle:
+            self.assertEqual(handle.read(), "someone else's skill\n")
+        self.assertEqual(installer.install_skill_to(link, force=True)["status"], "updated")
+
+    WINDOWS_1252 = b"Eigene \xe4nderung\n"   # "Eigene änderung" as Windows-1252: no valid UTF-8
+
+    def raw(self, path, data=None):
+        if data is None:
+            with open(path, "rb") as handle:
+                return handle.read()
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "wb") as handle:
+            handle.write(data)
+        return path
+
+    def mode(self, path):
+        return stat.S_IMODE(os.stat(path).st_mode)
+
+    def packaged(self, name="SKILL.md", lang="en"):
+        return self.raw(installer.packaged_skill(lang)[name])
+
+    def test_existing_file_that_is_no_utf8_is_backed_up_byte_for_byte(self):
+        folder = installer.skill_dir("claude")
+        target = self.raw(os.path.join(folder, "SKILL.md"), self.WINDOWS_1252)
+        os.chmod(target, 0o600)
+        self.assertEqual(installer.skill_status("claude")["status"], "differs")   # there, not "missing"
+        result = self.cli("--install-skill", "--target", "claude", "--json")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        data = json.loads(result.stdout)["claude"]
+        self.assertEqual((data["status"], data["files"]), ("updated", ["SKILL.md", "REVIEW_PROFILES.md"]))
+        self.assertEqual(self.raw(target + ".bak"), self.WINDOWS_1252)            # not one byte is lost
+        self.assertEqual(self.mode(target + ".bak"), 0o600)
+        self.assertEqual(self.mode(target), 0o600)
+        self.assertEqual(self.raw(target), self.packaged())
+        self.assertEqual(sorted(os.listdir(folder)), ["REVIEW_PROFILES.md", "SKILL.md", "SKILL.md.bak"])
+        self.assertEqual(installer.skill_status("claude")["status"], "current")
+
+    def test_second_install_in_another_language_keeps_the_copy_of_my_own_file(self):
+        folder = installer.skill_dir("claude")
+        target = self.raw(os.path.join(folder, "SKILL.md"), self.WINDOWS_1252)
+        os.chmod(target, 0o600)
+        self.assertEqual(self.cli("--install-skill", "--target", "claude").returncode, 0)
+        self.assertEqual(self.raw(target), self.packaged())
+        german = self.cli("--lang", "de", "--install-skill", "--target", "claude", "--json")
+        self.assertEqual(german.returncode, 0, german.stderr)
+        self.assertEqual(json.loads(german.stdout)["claude"]["status"], "updated")
+        self.assertEqual(self.raw(target), self.packaged(lang="de"))
+        self.assertNotEqual(self.packaged(lang="de"), self.packaged())
+        self.assertEqual(self.raw(target + ".bak"), self.WINDOWS_1252)     # still my text, not the English handbook
+        self.assertEqual(self.mode(target + ".bak"), 0o600)
+        self.assertEqual(self.cli("--install-skill", "--target", "claude").returncode, 0)   # and back again
+        self.assertEqual(self.raw(target + ".bak"), self.WINDOWS_1252)
+        self.assertEqual(self.mode(target + ".bak"), 0o600)
+        # The profiles had no copy yet: there the English text ah01 replaced is kept, as before.
+        self.assertEqual(sorted(os.listdir(folder)),
+                         ["REVIEW_PROFILES.md", "REVIEW_PROFILES.md.bak", "SKILL.md", "SKILL.md.bak"])
+
+    def test_packaged_file_without_a_copy_and_my_own_file_are_still_kept(self):
+        folder = os.path.join(self.tmp, "skill-switch")
+        self.assertEqual(installer.install_skill_to(folder)["status"], "installed")
+        target = os.path.join(folder, "SKILL.md")
+        self.assertEqual(installer.install_skill_to(folder, lang="de")["status"], "updated")
+        self.assertEqual(self.raw(target + ".bak"), self.packaged())       # no copy yet: the English text is kept
+        self.raw(target, b"my own second version\n")
+        self.assertEqual(installer.install_skill_to(folder, lang="de")["status"], "updated")
+        self.assertEqual(self.raw(target + ".bak"), b"my own second version\n")   # my own file always is
+
+    def test_existing_file_that_cannot_be_kept_is_never_replaced(self):
+        # Each case: something is at the place of SKILL.md that cannot be read or cannot be copied.
+        def blocked_backup(target):
+            self.raw(target, self.WINDOWS_1252)
+            os.makedirs(target + ".bak")           # the copy cannot be written: a folder is in its place
+
+        def a_folder(target):
+            os.makedirs(target)
+
+        def a_dangling_link(target):
+            os.makedirs(os.path.dirname(target), exist_ok=True)
+            os.symlink(os.path.join(self.tmp, "gone.md"), target)
+
+        def unreadable(target):
+            self.raw(target, self.WINDOWS_1252)
+            os.chmod(target, 0)
+
+        cases = [("codex", blocked_backup), ("agy", a_folder), ("claude", a_dangling_link)]
+        if os.geteuid() != 0:                       # root reads every file
+            cases.append(("claude", unreadable))
+        for kind, prepare in cases:
+            folder = installer.skill_dir(kind)
+            shutil.rmtree(os.path.dirname(folder), ignore_errors=True)
+            target = os.path.join(folder, "SKILL.md")
+            prepare(target)
+            before = os.lstat(target)
+            with self.assertRaises(OSError, msg=prepare.__name__):
+                installer.install_skill_to(folder)
+            after = os.lstat(target)
+            self.assertEqual((after.st_ino, after.st_size, after.st_mtime_ns),
+                             (before.st_ino, before.st_size, before.st_mtime_ns), prepare.__name__)
+            result = self.cli("--install-skill", "--target", kind, "--json")
+            self.assertEqual(result.returncode, 1, prepare.__name__)
+            data = json.loads(result.stdout)[kind]
+            self.assertEqual(data["status"], "error", prepare.__name__)
+            self.assertIn("Left untouched", data["note"])
+            self.assertEqual(os.lstat(target).st_ino, before.st_ino, prepare.__name__)
+            self.assertEqual([name for name in os.listdir(folder) if name.endswith(".tmp")], [])
+            self.assertEqual(installer.skill_status(kind)["status"], "differs", prepare.__name__)
+            self.assertEqual(installer.read_receipt(), {}, "a failed installation is not noted")
+            if prepare is unreadable:
+                os.chmod(target, 0o600)
+                self.assertEqual(self.raw(target), self.WINDOWS_1252)
+            if prepare is blocked_backup:
+                self.assertEqual(self.raw(target), self.WINDOWS_1252)
+
+    def test_failed_target_does_not_stop_the_other_targets(self):
+        os.makedirs(os.path.join(installer.skill_dir("claude"), "SKILL.md"))
+        result = self.cli("--install-skill", "--target", "claude,codex", "--json")
+        data = json.loads(result.stdout)
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual((data["claude"]["status"], data["codex"]["status"]), ("error", "installed"))
+        self.assertEqual(installer.read_receipt(), {installer.skill_dir("codex"): "codex"})
+
+    def test_text_that_only_differs_in_its_line_endings_is_kept_as_it_was(self):
+        folder = installer.skill_dir("claude")
+        windows = self.packaged().replace(b"\n", b"\r\n")
+        target = self.raw(os.path.join(folder, "SKILL.md"), windows)
+        self.assertEqual(installer.skill_status("claude")["status"], "differs")
+        self.assertEqual(installer.install_skill_to(folder)["status"], "updated")
+        self.assertEqual(self.raw(target + ".bak"), windows)
+
+    # -- The receipt and --uninstall-skill -----------------------------------
+
+    def receipt(self):
+        with open(os.path.join(self.state, "installed-skills.json"), encoding="utf-8") as handle:
+            return json.load(handle)
+
+    def test_install_notes_where_it_wrote_and_nothing_else(self):
+        old_umask = os.umask(0o022)
+        self.addCleanup(os.umask, old_umask)
+        self.assertEqual(installer.read_receipt(), {})
+        self.assertEqual(self.cli("--install-skill", "--target", "codex").returncode, 0)
+        path = os.path.join(self.state, "installed-skills.json")
+        self.assertEqual(installer.receipt_file(), path)
+        self.assertEqual(self.receipt(), {"schema_version": 1,
+                                          "skills": {installer.skill_dir("codex"): {"agent": "codex"}}})
+        self.assertEqual(self.mode(path), 0o600)
+        self.assertEqual(self.cli("--install-skill", "--dir", os.path.join(self.tmp, "anywhere")).returncode, 0)
+        self.assertEqual(self.cli("--install-skill", "--target", "codex").returncode, 0)       # unchanged
+        self.assertEqual(installer.read_receipt(), {installer.skill_dir("codex"): "codex"})
+        self.assertEqual(self.cli("--init", "--agents", "claude,agy", "--install-skill").returncode, 0)
+        self.assertEqual(installer.read_receipt(), {installer.skill_dir(kind): kind for kind in ("agy", "claude", "codex")})
+        self.assertEqual(self.mode(path), 0o600)
+
+    def test_broken_receipt_counts_as_nothing_noted(self):
+        for text in ("{ not json", "[]", json.dumps({"skills": {"relative/path": {"agent": "claude"},
+                                                                "/abs": {"agent": "somebody"}, "/x": "claude"}})):
+            self.write(installer.receipt_file(), text)
+            self.assertEqual(installer.read_receipt(), {}, text)
+
+    def test_uninstall_takes_only_what_install_put_there(self):
+        # Installed for Codex only. Under Claude lies a copy somebody put there by hand, byte for byte
+        # the packaged handbook: the version is the same, but ah01 never installed for Claude.
+        self.assertEqual(self.cli("--install-skill", "--target", "codex").returncode, 0)
+        by_hand = self.raw(os.path.join(installer.skill_dir("claude"), "SKILL.md"), self.packaged())
+        profiles = self.raw(os.path.join(installer.skill_dir("claude"), "REVIEW_PROFILES.md"),
+                            self.packaged("REVIEW_PROFILES.md"))
+        before = (os.stat(by_hand).st_ino, os.stat(by_hand).st_mtime_ns)
+        result = self.cli("--uninstall-skill", "--json")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        data = json.loads(result.stdout)
+        self.assertEqual(list(data["skills"]), ["codex"])
+        self.assertEqual((data["skills"]["codex"]["status"], data["skills"]["codex"]["files"]),
+                         ("removed", ["SKILL.md", "REVIEW_PROFILES.md"]))
+        self.assertFalse(os.path.exists(installer.skill_dir("codex")), "the emptied folder is gone")
+        self.assertTrue(os.path.isdir(os.path.dirname(installer.skill_dir("codex"))), "only the ah01 folder goes")
+        self.assertEqual(self.raw(by_hand), self.packaged())
+        self.assertEqual(self.raw(profiles), self.packaged("REVIEW_PROFILES.md"))
+        self.assertEqual((os.stat(by_hand).st_ino, os.stat(by_hand).st_mtime_ns), before)
+        self.assertFalse(os.path.exists(installer.receipt_file()), "the receipt is settled")
+        # Now nothing is noted any more: nothing goes, and the user is told how to name an agent.
+        again = self.cli("--uninstall-skill")
+        self.assertEqual((again.returncode, again.stderr), (0, ""))
+        self.assertIn("nothing was removed", again.stdout)
+        self.assertIn("ah01 --uninstall-skill --target claude|codex|agy", again.stdout)
+        self.assertEqual(self.raw(by_hand), self.packaged())
+        # Only the explicit choice takes the copy under Claude.
+        chosen = json.loads(self.cli("--uninstall-skill", "--target", "claude", "--json").stdout)
+        self.assertEqual(chosen["skills"]["claude"]["status"], "removed")
+        self.assertFalse(os.path.exists(installer.skill_dir("claude")))
+
+    def test_uninstall_without_a_receipt_removes_nothing(self):
+        copies = [self.raw(os.path.join(installer.skill_dir(kind), "SKILL.md"), self.packaged())
+                  for kind in ("claude", "codex", "agy")]
+        result = self.cli("--uninstall-skill", "--json")
+        data = json.loads(result.stdout)
+        self.assertEqual((result.returncode, data["ok"], data["skills"]), (0, True, {}))
+        self.assertIn("--target", data["note"])
+        self.assertEqual(data["receipt"], installer.receipt_file())
+        for path in copies:
+            self.assertEqual(self.raw(path), self.packaged())
+        german = self.cli("--lang", "de", "--uninstall-skill")
+        self.assertIn("Es wurde nichts entfernt", german.stdout)
+
+    def test_uninstall_keeps_edited_and_foreign_files_and_the_backups(self):
+        self.raw(os.path.join(installer.skill_dir("claude"), "SKILL.md"), self.WINDOWS_1252)
+        for kind, lang in (("claude", "en"), ("codex", "de"), ("agy", "en")):
+            self.assertEqual(self.cli("--lang", lang, "--install-skill", "--target", kind).returncode, 0)
+        edited = os.path.join(installer.skill_dir("agy"), "SKILL.md")
+        with open(edited, "ab") as handle:
+            handle.write(b"\nA local addition.\n")
+        note = self.write(os.path.join(installer.skill_dir("codex"), "NOTES.md"), "mine\n")
+        data = json.loads(self.cli("--uninstall-skill", "--json").stdout)["skills"]
+        self.assertEqual({kind: entry["status"] for kind, entry in data.items()},
+                         {"agy": "removed", "claude": "removed", "codex": "removed"})
+        self.assertEqual(os.listdir(installer.skill_dir("claude")), ["SKILL.md.bak"])        # the copy of my file
+        self.assertEqual(self.raw(os.path.join(installer.skill_dir("claude"), "SKILL.md.bak")), self.WINDOWS_1252)
+        self.assertEqual(os.listdir(installer.skill_dir("codex")), ["NOTES.md"])             # German copy recognised
+        self.assertTrue(os.path.isfile(note))
+        self.assertEqual(os.listdir(installer.skill_dir("agy")), ["SKILL.md"])
+        self.assertEqual((data["agy"]["files"], data["agy"]["kept"]), (["REVIEW_PROFILES.md"], ["SKILL.md"]))
+        self.assertIn("SKILL.md", data["agy"]["note"])
+        self.assertTrue(self.raw(edited).endswith(b"\nA local addition.\n"))
+        self.assertEqual(installer.read_receipt(), {}, "what stays is the user's from now on")
+
+    def test_uninstall_never_enters_a_linked_folder_and_never_follows_a_linked_file(self):
+        elsewhere = os.path.join(self.tmp, "maintained-elsewhere")
+        self.assertEqual(self.cli("--install-skill", "--dir", elsewhere).returncode, 0)
+        os.makedirs(os.path.dirname(installer.skill_dir("claude")))
+        os.symlink(elsewhere, installer.skill_dir("claude"))
+        self.assertEqual(self.cli("--install-skill", "--target", "claude", "--force").returncode, 0)
+        self.assertEqual(self.cli("--install-skill", "--target", "codex").returncode, 0)
+        linked = os.path.join(installer.skill_dir("codex"), "SKILL.md")
+        os.unlink(linked)
+        os.symlink(os.path.join(elsewhere, "SKILL.md"), linked)    # the same bytes, but through a link
+        data = json.loads(self.cli("--uninstall-skill", "--json").stdout)["skills"]
+        self.assertEqual((data["claude"]["status"], data["claude"]["files"]), ("skipped", []))
+        self.assertEqual(sorted(os.listdir(elsewhere)), ["REVIEW_PROFILES.md", "SKILL.md"])
+        self.assertEqual((data["codex"]["files"], data["codex"]["kept"]), (["REVIEW_PROFILES.md"], ["SKILL.md"]))
+        self.assertTrue(os.path.islink(linked))
+        self.assertEqual(installer.read_receipt(), {installer.skill_dir("claude"): "claude"},
+                         "the skipped folder stays noted, the handled one is settled")
+
+    def test_uninstall_finds_the_folder_of_another_client_location(self):
+        other = os.path.join(self.tmp, "codex-home")
+        self.assertEqual(self.cli("--install-skill", "--target", "codex", env={"CODEX_HOME": other}).returncode, 0)
+        folder = os.path.join(other, "skills", "ah01")
+        self.assertTrue(os.path.isfile(os.path.join(folder, "SKILL.md")))
+        data = json.loads(self.cli("--uninstall-skill", "--json").stdout)["skills"]   # without CODEX_HOME
+        self.assertEqual((data["codex"]["dir"], data["codex"]["status"]), (folder, "removed"))
+        self.assertFalse(os.path.exists(folder))
+
+    def test_uninstall_usage(self):
+        self.assertEqual(self.cli("--uninstall-skill", "--target", "bogus").returncode, 2)
+        self.assertEqual(self.cli("--uninstall-skill", "--force").returncode, 2)
+        missing = json.loads(self.cli("--uninstall-skill", "--target", "all", "--json").stdout)
+        self.assertEqual({kind: entry["status"] for kind, entry in missing["skills"].items()},
+                         {"agy": "missing", "claude": "missing", "codex": "missing"})
+        for lang, word in (("en", "--uninstall-skill [--target claude|codex|agy|all]"),
+                           ("de", "--uninstall-skill [--target claude|codex|agy|all]")):
+            self.assertIn(word, self.cli("--lang", lang, "--help").stdout)
+        self.assertIn("Removes the installed handbook again", self.cli("--help").stdout)
+        self.assertIn("Entfernt das installierte Handbuch wieder", self.cli("--lang", "de", "--help").stdout)
+
+    def test_cards_point_to_packaged_files_that_exist(self):
+        for lang in ("en", "de"):
+            self.assertTrue(os.path.isfile(cards.skill_file(lang)), lang)
+            self.assertTrue(os.path.isfile(cards.review_profiles_file(lang)), lang)
+
+
+class HookInstallTest(IsolatedCase):
+    LAUNCHER = "/opt/tools/bin/ah01"
+
+    def test_claude_settings_keep_everything_else(self):
+        path = installer.hook_file("claude")
+        self.write(path, json.dumps({"model": "opus", "hooks": {"UserPromptSubmit": [
+            {"hooks": [{"type": "command", "command": "date"}]}]}}))
+        self.assertFalse(installer.hook_registered("claude"))
+        result = installer.install_hooks_for("claude", launcher=self.LAUNCHER)
+        self.assertEqual(result["status"], "installed")
+        with open(path, encoding="utf-8") as handle:
+            data = json.load(handle)
+        self.assertEqual(data["model"], "opus")
+        commands = [h["command"] for group in data["hooks"]["UserPromptSubmit"] for h in group["hooks"]]
+        self.assertEqual(commands, ["date", f"{self.LAUNCHER} --hook --client claude"])
+        self.assertEqual(len(data["hooks"]["SessionStart"]), 1)
+        self.assertEqual(data["statusLine"]["command"], f"{self.LAUNCHER} --statusline")
+        self.assertTrue(os.path.isfile(path + ".bak-ah01"))
+        self.assertTrue(installer.hook_registered("claude"))
+        self.assertEqual(installer.install_hooks_for("claude", launcher=self.LAUNCHER)["status"], "unchanged")
+
+    def mode(self, path):
+        return stat.S_IMODE(os.stat(path).st_mode)
+
+    def test_private_config_stays_private_and_so_does_its_backup(self):
+        old_umask = os.umask(0o022)
+        self.addCleanup(os.umask, old_umask)
+        path = self.write(installer.hook_file("claude"), json.dumps({"env": {"TOKEN": "secret"}}))
+        os.chmod(path, 0o600)
+        self.assertEqual(installer.install_hooks_for("claude", launcher=self.LAUNCHER)["status"], "installed")
+        self.assertEqual(self.mode(path), 0o600)
+        self.assertEqual(self.mode(path + ".bak-ah01"), 0o600)
+        with open(path + ".bak-ah01", encoding="utf-8") as handle:
+            self.assertEqual(json.load(handle), {"env": {"TOKEN": "secret"}})
+        self.assertEqual(installer.uninstall_hooks_for("claude")["status"], "removed")
+        self.assertEqual(self.mode(path), 0o600)
+        self.assertEqual([name for name in os.listdir(os.path.dirname(path)) if name.endswith(".tmp")], [])
+
+    def test_backup_of_an_open_config_is_still_owner_only(self):
+        old_umask = os.umask(0o022)
+        self.addCleanup(os.umask, old_umask)
+        path = self.write(installer.hook_file("codex"), "{}")
+        os.chmod(path, 0o644)
+        installer.install_hooks_for("codex", launcher=self.LAUNCHER)
+        self.assertEqual(self.mode(path), 0o644, "the config keeps the bits it had")
+        self.assertEqual(self.mode(path + ".bak-ah01"), 0o600)
+
+    def test_new_config_follows_the_umask(self):
+        old_umask = os.umask(0o077)
+        self.addCleanup(os.umask, old_umask)
+        installer.install_hooks_for("codex", launcher=self.LAUNCHER)
+        self.assertEqual(self.mode(installer.hook_file("codex")), 0o600)
+
+    def test_config_behind_a_symlink_is_written_through(self):
+        real = self.write(os.path.join(self.tmp, "dotfiles", "settings.json"), "{}")
+        os.chmod(real, 0o600)
+        link = installer.hook_file("claude")
+        os.makedirs(os.path.dirname(link))
+        os.symlink(real, link)
+        installer.install_hooks_for("claude", launcher=self.LAUNCHER)
+        self.assertTrue(os.path.islink(link))
+        self.assertEqual(self.mode(real), 0o600)
+        self.assertTrue(installer.hook_registered("claude"))
+
+    def test_skill_backup_is_not_more_open_than_the_file(self):
+        folder = os.path.join(self.tmp, "skill")
+        target = self.write(os.path.join(folder, "SKILL.md"), "my own notes\n")
+        os.chmod(target, 0o600)
+        installer.install_skill_to(folder)
+        self.assertEqual(self.mode(target), 0o600)
+        self.assertEqual(self.mode(target + ".bak"), 0o600)
+
+    def read(self, path):
+        with open(path, encoding="utf-8") as handle:
+            return handle.read()
+
+    def legacy_backup(self, kind, config_text, config_mode=0o644):
+        """A config with the 0644 backup an older version of the installer left next to it."""
+        old_umask = os.umask(0o022)
+        self.addCleanup(os.umask, old_umask)
+        path = self.write(installer.hook_file(kind), config_text)
+        os.chmod(path, config_mode)
+        backup = self.write(path + ".bak-ah01", '{"env": {"TOKEN": "first version"}}')
+        os.chmod(backup, 0o644)
+        return path, backup
+
+    def test_open_backup_of_an_older_version_is_closed_and_keeps_its_content(self):
+        # Three runs that all meet the old 0644 copy: a change, a run without a change, a removal.
+        own = json.dumps({"hooks": {"UserPromptSubmit": [{"hooks": [
+            {"type": "command", "command": f"{self.LAUNCHER} --hook --client codex", "timeout": 5}]}]}})
+        cases = (("changing install", "{}", lambda: installer.install_hooks_for("codex", launcher=self.LAUNCHER),
+                  "installed"),
+                 ("unchanged install", own, lambda: installer.install_hooks_for("codex", launcher=self.LAUNCHER),
+                  "unchanged"),
+                 ("uninstall", own, lambda: installer.uninstall_hooks_for("codex"), "removed"),
+                 ("uninstall without a hook", "{}", lambda: installer.uninstall_hooks_for("codex"), "unchanged"))
+        for name, config_text, action, status in cases:
+            path, backup = self.legacy_backup("codex", config_text)
+            self.assertEqual(self.mode(backup), 0o644, name)
+            result = action()
+            self.assertEqual(result["status"], status, name)
+            self.assertEqual(self.mode(backup), 0o600, name)
+            self.assertEqual(self.read(backup), '{"env": {"TOKEN": "first version"}}',
+                             f"{name}: the first copy is never overwritten")
+            self.assertEqual(len([note for note in result["notes"] if backup in note]), 1,
+                             f"{name}: the run says that it closed the copy")
+            self.assertEqual(self.mode(path), 0o644, f"{name}: the config itself keeps its bits")
+            again = installer.install_hooks_for("codex", launcher=self.LAUNCHER)
+            self.assertNotIn(backup, " ".join(again["notes"]), f"{name}: nothing left to close")
+
+    def test_open_backup_behind_a_linked_config_is_closed_as_well(self):
+        real = self.write(os.path.join(self.tmp, "dotfiles", "settings.json"), "{}")
+        backup = self.write(real + ".bak-ah01", '{"first": true}')
+        os.chmod(backup, 0o664)
+        link = installer.hook_file("claude")
+        os.makedirs(os.path.dirname(link))
+        os.symlink(real, link)
+        installer.install_hooks_for("claude", launcher=self.LAUNCHER)
+        self.assertEqual(self.mode(backup), 0o600)
+        self.assertEqual(self.read(backup), '{"first": true}')
+
+    def test_owner_only_backup_and_unparsable_config_are_left_as_they_are(self):
+        path, backup = self.legacy_backup("codex", "{ not json")
+        os.chmod(backup, 0o400)
+        result = installer.install_hooks_for("codex", launcher=self.LAUNCHER)
+        self.assertEqual((result["status"], len(result["notes"])), ("error", 1))
+        self.assertEqual(self.mode(backup), 0o400, "already owner-only: not touched")
+        os.chmod(backup, 0o644)
+        result = installer.install_hooks_for("codex", launcher=self.LAUNCHER)
+        self.assertEqual((result["status"], len(result["notes"])), ("error", 2), "closed copy and parse error")
+        self.assertEqual(self.mode(backup), 0o600, "the copy is closed even when the config cannot be parsed")
+        self.assertEqual(self.read(path), "{ not json")
+
+    def test_skill_update_never_reopens_through_an_older_open_backup(self):
+        old_umask = os.umask(0o022)
+        self.addCleanup(os.umask, old_umask)
+        folder = os.path.join(self.tmp, "skill")
+        target = self.write(os.path.join(folder, "SKILL.md"), "private local notes\n")
+        os.chmod(target, 0o600)
+        backup = self.write(target + ".bak", "copy of an earlier update\n")
+        os.chmod(backup, 0o644)
+        self.assertEqual(installer.install_skill_to(folder)["status"], "updated")
+        self.assertEqual(self.read(backup), "private local notes\n")
+        self.assertEqual(self.mode(backup), 0o600, "the 0644 of the old copy must not win over the 0600 file")
+        self.assertEqual(self.mode(target), 0o600)
+        self.assertEqual([name for name in os.listdir(folder) if name.endswith(".tmp")], [])
+
+    def test_write_enforces_the_stricter_of_existing_and_requested_mode(self):
+        old_umask = os.umask(0o022)
+        self.addCleanup(os.umask, old_umask)
+        path = os.path.join(self.tmp, "file")
+        for existing, requested, expected in ((0o644, 0o600, 0o600), (0o600, 0o644, 0o600), (0o640, 0o604, 0o600),
+                                              (0o644, None, 0o644), (None, 0o600, 0o600), (None, None, 0o644)):
+            if os.path.lexists(path):
+                os.unlink(path)
+            if existing is not None:
+                self.write(path, "old")
+                os.chmod(path, existing)
+            installer._write(path, "new", mode=requested)
+            self.assertEqual(self.mode(path), expected, (existing, requested))
+            self.assertEqual(self.read(path), "new")
+
+    def test_only_a_call_of_ah01_itself_counts_as_its_hook(self):
+        for kind in ("agy", "claude", "codex"):
+            for command in (f"/opt/tools/bin/ah01 --hook --client {kind}", f"ah01 --hook --client {kind}",
+                            f"'/opt/my tools/bin/ah01' --hook --client {kind}",
+                            f"/usr/bin/python3 -m ah01 --hook --client {kind}",
+                            f"/x/venv/bin/python3.12 -m ah01 --hook --client {kind}"):
+                self.assertEqual(installer.own_hook_client(command), kind, command)
+        for command in ('logger "ah01 --hook --client claude"', "logger ah01 --hook --client claude",
+                        "echo /opt/tools/bin/ah01 --hook --client claude",
+                        "/usr/local/bin/audit --note 'python3 -m ah01 --hook --client codex'",
+                        "/opt/tools/bin/ah01-wrapper --hook --client claude",
+                        "/opt/tools/bin/not-ah01 --hook --client claude",
+                        "env X=1 /opt/tools/bin/ah01 --hook --client claude",
+                        "/opt/tools/bin/ah01 --hook --client claude && say done",
+                        "/opt/tools/bin/ah01 --hook --client nobody", "/opt/tools/bin/ah01 --hook",
+                        "/opt/tools/bin/ah01 --statusline", "python3 -m other ah01 --hook --client claude",
+                        "/opt/tools/bin/ah01 --hook --client 'claude", "", None, 7):
+            self.assertIsNone(installer.own_hook_client(command), repr(command))
+
+    def test_hook_that_only_mentions_ah01_in_its_arguments_survives_install_and_uninstall(self):
+        mention = {"type": "command", "command": 'logger "ah01 --hook --client claude"'}
+        alone = {"type": "command", "command": "logger -t audit ah01 --hook --client claude"}
+        data = {"hooks": {"UserPromptSubmit": [{"matcher": "*", "hooks": [mention]}, {"hooks": [alone]}],
+                          "SessionStart": [{"hooks": [mention]}]}}
+        path = self.write(installer.hook_file("claude"), json.dumps(data))
+        self.assertFalse(installer.hook_registered("claude"), "a mention is not a registered hook")
+        self.assertEqual(installer.uninstall_hooks_for("claude")["status"], "unchanged")
+        self.assertEqual(json.loads(self.read(path)), data)
+        self.assertEqual(installer.install_hooks_for("claude", launcher=self.LAUNCHER)["status"], "installed")
+        own = f"{self.LAUNCHER} --hook --client claude"
+        self.assertEqual(self.commands(path), [[mention["command"]], [alone["command"]], [own]])
+        self.assertEqual(self.commands(path, "SessionStart"), [[mention["command"]], [own]])
+        self.assertEqual(installer.install_hooks_for("claude", launcher=self.LAUNCHER)["status"], "unchanged")
+        self.assertEqual(installer.uninstall_hooks_for("claude")["status"], "removed")
+        self.assertEqual(self.commands(path), [[mention["command"]], [alone["command"]]])
+        self.assertEqual(self.commands(path, "SessionStart"), [[mention["command"]]])
+        with open(path, encoding="utf-8") as handle:
+            self.assertEqual(json.load(handle)["hooks"]["UserPromptSubmit"][0],
+                             {"matcher": "*", "hooks": [mention]})
+
+    def test_mention_in_the_same_group_as_the_real_hook_survives(self):
+        for kind in ("claude", "codex"):
+            mention = {"type": "command", "command": f'logger "ah01 --hook --client {kind}"'}
+            own = {"type": "command", "command": f"/old/bin/ah01 --hook --client {kind}", "timeout": 5}
+            path = self.write(installer.hook_file(kind),
+                              json.dumps({"hooks": {"UserPromptSubmit": [{"hooks": [mention, own]}]}}))
+            installer.install_hooks_for(kind, launcher=self.LAUNCHER)
+            self.assertEqual(self.commands(path), [[mention["command"]], [f"{self.LAUNCHER} --hook --client {kind}"]])
+            installer.uninstall_hooks_for(kind)
+            self.assertEqual(self.commands(path), [[mention["command"]]])
+
+    def test_agy_entry_that_only_mentions_ah01_survives(self):
+        mention = {"type": "command", "command": "logger 'ah01 --hook --client agy'"}
+        path = self.write(installer.hook_file("agy"), json.dumps({"mine": {"PreInvocation": [mention]}}))
+        self.assertFalse(installer.hook_registered("agy"))
+        installer.install_hooks_for("agy", launcher=self.LAUNCHER)
+        installer.uninstall_hooks_for("agy")
+        self.assertEqual(json.loads(self.read(path)), {"mine": {"PreInvocation": [mention]}})
+
+    def test_status_line_that_only_mentions_ah01_is_somebody_elses(self):
+        line = {"type": "command", "command": "my-line --label 'ah01 --statusline'"}
+        path = self.write(installer.hook_file("claude"), json.dumps({"statusLine": line}))
+        self.assertEqual(installer.statusline_state(), "other")
+        installer.install_hooks_for("claude", launcher=self.LAUNCHER)
+        installer.uninstall_hooks_for("claude")
+        self.assertEqual(json.loads(self.read(path))["statusLine"], line)
+
+    def shared_group(self, kind, event="UserPromptSubmit"):
+        """A config in which a foreign hook shares one group with ah01's hook, next to a foreign group."""
+        own = {"type": "command", "command": f"/old/bin/ah01 --hook --client {kind}", "timeout": 5}
+        other = {"type": "command", "command": "/usr/local/bin/audit-prompt --strict"}
+        data = {"hooks": {event: [{"matcher": "*", "hooks": [own, other]},
+                                  {"hooks": [{"type": "command", "command": "date"}]}],
+                          "Stop": [{"hooks": [{"type": "command", "command": "say done"}]}]}}
+        return self.write(installer.hook_file(kind), json.dumps(data)), other
+
+    def commands(self, path, event="UserPromptSubmit"):
+        with open(path, encoding="utf-8") as handle:
+            data = json.load(handle)
+        return [[hook["command"] for hook in group["hooks"]] for group in data["hooks"].get(event, [])]
+
+    def test_foreign_hook_in_the_same_group_survives_install_and_uninstall(self):
+        for kind in ("claude", "codex"):
+            path, other = self.shared_group(kind)
+            self.assertEqual(installer.install_hooks_for(kind, launcher=self.LAUNCHER)["status"], "installed")
+            self.assertEqual(self.commands(path), [[other["command"]], ["date"],
+                                                   [f"{self.LAUNCHER} --hook --client {kind}"]], kind)
+            with open(path, encoding="utf-8") as handle:
+                group = json.load(handle)["hooks"]["UserPromptSubmit"][0]
+            self.assertEqual(group, {"matcher": "*", "hooks": [other]}, "matcher and member stay as they were")
+            self.assertEqual(installer.install_hooks_for(kind, launcher=self.LAUNCHER)["status"], "unchanged")
+            self.assertEqual(installer.uninstall_hooks_for(kind)["status"], "removed")
+            self.assertEqual(self.commands(path), [[other["command"]], ["date"]], kind)
+            self.assertEqual(self.commands(path, "Stop"), [["say done"]], kind)
+            self.assertFalse(installer.hook_registered(kind))
+
+    def test_uninstall_alone_keeps_the_foreign_member_of_a_shared_group(self):
+        path, other = self.shared_group("claude")
+        self.assertEqual(installer.uninstall_hooks_for("claude")["status"], "removed")
+        self.assertEqual(self.commands(path), [[other["command"]], ["date"]])
+
+    def test_agy_groups_keep_their_other_entries(self):
+        path = installer.hook_file("agy")
+        own = {"type": "command", "command": "/old/bin/ah01 --hook --client agy"}
+        other = {"type": "command", "command": "x"}
+        self.write(path, json.dumps({"mine": {"PreInvocation": [own, other], "PostInvocation": [other]},
+                                     "ah01": {"PreInvocation": [own], "PostInvocation": [other]}}))
+        installer.install_hooks_for("agy", launcher=self.LAUNCHER)
+        with open(path, encoding="utf-8") as handle:
+            data = json.load(handle)
+        self.assertEqual(data["mine"], {"PreInvocation": [other], "PostInvocation": [other]})
+        self.assertEqual(data["ah01"]["PostInvocation"], [other], "other events under ah01's key are kept")
+        self.assertEqual([e["command"] for e in data["ah01"]["PreInvocation"]],
+                         [f"{self.LAUNCHER} --hook --client agy"])
+        installer.uninstall_hooks_for("agy")
+        with open(path, encoding="utf-8") as handle:
+            self.assertEqual(json.load(handle), {"mine": {"PreInvocation": [other], "PostInvocation": [other]},
+                                                 "ah01": {"PostInvocation": [other]}})
+
+    def test_reinstall_replaces_the_old_launcher_path(self):
+        installer.install_hooks_for("codex", launcher="/old/bin/ah01")
+        installer.install_hooks_for("codex", launcher=self.LAUNCHER)
+        with open(installer.hook_file("codex"), encoding="utf-8") as handle:
+            groups = json.load(handle)["hooks"]["UserPromptSubmit"]
+        self.assertEqual([g["hooks"][0]["command"] for g in groups], [f"{self.LAUNCHER} --hook --client codex"])
+
+    def test_existing_statusline_is_only_wrapped_on_request(self):
+        path = installer.hook_file("claude")
+        self.write(path, json.dumps({"statusLine": {"type": "command", "command": "my-line --fancy", "padding": 0}}))
+        result = installer.install_hooks_for("claude", launcher=self.LAUNCHER)
+        self.assertEqual(len(result["notes"]), 1)
+        self.assertEqual(installer.statusline_state(), "other")
+        installer.install_hooks_for("claude", launcher=self.LAUNCHER, wrap_statusline=True)
+        with open(path, encoding="utf-8") as handle:
+            line = json.load(handle)["statusLine"]
+        self.assertEqual(line, {"type": "command", "padding": 0,
+                                "command": f"{self.LAUNCHER} --statusline --pass-to 'my-line --fancy'"})
+        self.assertEqual(installer.statusline_state(), "ours")
+        installer.uninstall_hooks_for("claude")
+        with open(path, encoding="utf-8") as handle:
+            data = json.load(handle)
+        self.assertEqual(data["statusLine"]["command"], "my-line --fancy")
+        self.assertNotIn("UserPromptSubmit", data.get("hooks", {}))
+
+    def test_agy_format_and_uninstall(self):
+        path = installer.hook_file("agy")
+        self.write(path, json.dumps({"other": {"PreInvocation": [{"type": "command", "command": "x"}]}}))
+        installer.install_hooks_for("agy", launcher=self.LAUNCHER)
+        with open(path, encoding="utf-8") as handle:
+            data = json.load(handle)
+        self.assertEqual(data["ah01"]["PreInvocation"][0]["command"], f"{self.LAUNCHER} --hook --client agy")
+        self.assertTrue(installer.hook_registered("agy"))
+        self.assertFalse(installer.hook_registered("codex"))
+        self.assertEqual(installer.uninstall_hooks_for("agy")["status"], "removed")
+        with open(path, encoding="utf-8") as handle:
+            self.assertEqual(json.load(handle), {"other": {"PreInvocation": [{"type": "command", "command": "x"}]}})
+
+    def test_unparsable_file_is_left_untouched(self):
+        path = self.write(installer.hook_file("codex"), "{ not json")
+        result = installer.install_hooks_for("codex", launcher=self.LAUNCHER)
+        self.assertEqual(result["status"], "error")
+        with open(path, encoding="utf-8") as handle:
+            self.assertEqual(handle.read(), "{ not json")
+        self.assertFalse(installer.hook_registered("codex"))
+
+    def test_codex_feature_switch_is_read(self):
+        self.assertIsNone(installer.codex_hooks_enabled())
+        self.write(os.path.join(installer.codex_home(), "config.toml"), "[features]\nmemories = true\nhooks = true\n")
+        self.assertTrue(installer.codex_hooks_enabled())
+
+    def test_codex_hook_is_only_active_with_the_feature_switched_on(self):
+        toml = os.path.join(installer.codex_home(), "config.toml")
+        self.assertFalse(installer.hook_active("codex"), "not registered")
+        installer.install_hooks_for("codex", launcher=self.LAUNCHER)
+        self.assertTrue(installer.hook_registered("codex"))
+        self.assertFalse(installer.hook_active("codex"), "registered, feature not stated")
+        self.write(toml, "[features]\nhooks = false\n")
+        self.assertFalse(installer.hook_active("codex"), "registered, feature switched off")
+        self.write(toml, "[features]\nhooks = true\n")
+        self.assertTrue(installer.hook_active("codex"))
+        installer.install_hooks_for("claude", launcher=self.LAUNCHER)
+        self.assertTrue(installer.hook_active("claude"), "the switch only exists in Codex")
+
+    def test_cli_install_and_uninstall(self):
+        result = self.cli("--install-hooks", "--target", "codex,agy", "--json")
+        data = json.loads(result.stdout)
+        self.assertEqual({kind: item["status"] for kind, item in data.items()}, {"codex": "installed", "agy": "installed"})
+        self.assertFalse(os.path.exists(installer.hook_file("claude")))
+        removed = json.loads(self.cli("--uninstall-hooks", "--json").stdout)
+        self.assertEqual(removed["codex"]["status"], "removed")
+        self.assertEqual(self.cli("--install-hooks", "--target", "nobody").returncode, 2)
+
+
+class StatuslineTest(IsolatedCase):
+    PAYLOAD = {"session_id": "abc-123", "transcript_path": "/x/t.jsonl", "model": {"display_name": "Opus"},
+               "context_window": {"context_window_size": 200000,
+                                  "current_usage": {"input_tokens": 1000, "cache_creation_input_tokens": 9000,
+                                                    "cache_read_input_tokens": 40000, "output_tokens": 500}}}
+
+    def make_run(self):
+        run_id, run_dir = runs.create_run(self.state, "demo")
+        runs.write_manifest(run_dir, runs.new_manifest(run_id, "demo", "demo", None, {}, self.tmp, "claude", 1.0))
+        return run_dir
+
+    def run_tap(self, argv, payload, **env):
+        out = io.StringIO()
+        code = statusline.main(argv, stdin=io.BytesIO(json.dumps(payload).encode()), stdout=out,
+                               env=dict(os.environ, **env))
+        return code, out.getvalue()
+
+    def test_measurement(self):
+        self.assertEqual(statusline.measurement(self.PAYLOAD), (50000, 200000, None))
+        self.assertEqual(statusline.measurement({"context_window": {"used_percentage": 12.5}}), (None, None, 12.5))
+        self.assertEqual(statusline.measurement({}), (None, None, None))
+
+    def test_conductor_context_is_stored(self):
+        run_dir = self.make_run()
+        code, line = self.run_tap([], self.PAYLOAD, AH01_CONDUCTOR="1", BUS_DIR=run_dir, REX_BLOCK="block:7")
+        self.assertEqual(code, 0)
+        self.assertIn("ctx 25%", line)
+        entry = runs.read_ctx(run_dir, runs.ctx_key("conductor", "", "block:7"))
+        self.assertEqual((entry["agent"], entry["status"], entry["percent_used"], entry["session_id"]),
+                         ("claude", "ok", 25.0, "abc-123"))
+
+    def test_nothing_is_stored_without_a_role_or_when_isolated(self):
+        run_dir = self.make_run()
+        self.run_tap([], self.PAYLOAD, BUS_DIR=run_dir, REX_BLOCK="block:7")
+        self.run_tap([], self.PAYLOAD, AH01_WORKER="w", AH01_ISOLATED="1", BUS_DIR=run_dir, REX_BLOCK="block:7")
+        self.assertFalse(os.path.exists(os.path.join(run_dir, ".runtime")))
+
+    def test_pass_to_runs_the_other_command(self):
+        result = self.cli("--statusline", "--pass-to", "cat; exit 3", stdin=json.dumps(self.PAYLOAD))
+        self.assertEqual(result.returncode, 3)
+        self.assertEqual(json.loads(result.stdout), self.PAYLOAD)
+
+
+if __name__ == "__main__":
+    unittest.main()

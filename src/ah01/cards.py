@@ -1,0 +1,395 @@
+"""The texts of all role cards and context notices, in English and German. This is the only place
+where they are written down.
+
+The hook injects them into the agents (hook.py). When no working hook is registered for a client,
+the launcher puts the same card in front of the first prompt (core.start), so a role is never missing.
+Both ways build a worker's card with task_worker_card(): which task file counts, whether the worker
+is a reviewer and what the review is checked against is decided here, once.
+
+A card stays short on purpose: role, paths, quota and the core rules. Everything else is in the
+handbook (skills/SKILL.md), which the conductor reads once per conversation.
+"""
+import json
+import os
+import re
+
+from . import agents, config, i18n, protocol, runs
+
+REVIEWER_SUFFIXES = ("-reviewer", "-auditor", "-check")
+TASK_REF_RE = re.compile(r"task-[A-Za-z0-9._-]+?\.md")
+
+PACKAGE_DIR = os.path.dirname(os.path.abspath(__file__))
+SKILL_FILES = {"en": ("SKILL.md", "REVIEW_PROFILES.md"), "de": ("SKILL.de.md", "REVIEW_PROFILES.de.md")}
+
+
+def _lang(lang=None):
+    return lang if lang in i18n.LANGUAGES else i18n.language()
+
+
+def skill_file(lang=None):
+    """The handbook shipped with the package, in the active language."""
+    return os.path.join(PACKAGE_DIR, "skills", SKILL_FILES[_lang(lang)][0])
+
+
+def review_profiles_file(lang=None):
+    return os.path.join(PACKAGE_DIR, "skills", SKILL_FILES[_lang(lang)][1])
+
+
+def in_bus(path, bus_dir):
+    """File name instead of path for files directly in the bus: the bus is already in the card header."""
+    return os.path.basename(path) if bus_dir and os.path.dirname(path) == bus_dir.rstrip("/") else path
+
+
+def brief_name(bus_dir):
+    """File name of the brief in this bus: brief.md, or steckbrief.md in a run that already has that
+    one (protocol.bus_file). Every card names the file that is really there."""
+    return os.path.basename(protocol.bus_file(bus_dir, protocol.BRIEF_FILE)) if bus_dir else protocol.BRIEF_FILE
+
+
+# ---------------------------------------------------------------------------
+# Quota line of the conductor card
+# ---------------------------------------------------------------------------
+
+def quota_line(bus_dir, launcher="ah01", cfg=None, lang=None):
+    """One line with the weekly usage and the configured limit of every enabled agent, from the quota
+    snapshot of the run (.runtime/quota.json)."""
+    cfg = config.load() if cfg is None else cfg
+    german = _lang(lang) == "de"
+    try:
+        with open(runs.runtime_path(bus_dir, "quota.json"), encoding="utf-8") as handle:
+            data = json.load(handle)
+    except (OSError, ValueError):
+        data = None
+    parts = []
+    for kind in agents.VALID_AGENTS:
+        if not cfg.is_enabled(kind):
+            continue
+        limit = cfg.quota_limit(kind)
+        if limit is None:
+            parts.append(f"{kind} {'ohne Grenze' if german else 'no limit'}")
+            continue
+        info = data.get(kind) if isinstance(data, dict) and isinstance(data.get(kind), dict) else {}
+        try:
+            used = str(int(round(float(info.get("weekly_percent"))))) + "%"
+        except (TypeError, ValueError):
+            used = "?%"
+        parts.append(f"{kind} {used} ({'Grenze' if german else 'limit'} {limit})")
+    line = " · ".join(parts)
+    if data is None:
+        line += f" · {'Stand unbekannt' if german else 'usage unknown'} ({launcher} --quota)"
+    return line
+
+
+# ---------------------------------------------------------------------------
+# Role cards
+# ---------------------------------------------------------------------------
+
+def conductor_card(bus_dir, board_file, quota, first, get_ready=False, launcher="ah01", cfg=None, lang=None):
+    """Card of the conductor. `first` asks to read the handbook, `get_ready` adds the short start-up
+    instruction of a fresh conductor."""
+    cfg = config.load() if cfg is None else cfg
+    lang = _lang(lang)
+    board = in_bus(board_file, bus_dir)
+    brief = brief_name(bus_dir)
+    enabled = ", ".join(cfg.enabled_agents)
+    if lang == "de":
+        read = " Lies es einmal vollständig." if first else ""
+        lines = [
+            f"[AH01 | Bus: {bus_dir} | Board: {board} | Quota: {quota}]",
+            f"Du bist der Dirigent. Handbuch: {skill_file(lang)}.{read}",
+            f"1. Vor dem ersten Auftrag den Steckbrief ({brief}) klären; der echte Build-/Vorschauweg steht "
+            "in jedem Auftrag, keine Attrappen.",
+            "2. Bei Unklarheit FRAGEN (RÜCKFRAGE), nie raten.",
+            "3. Dirigieren statt bauen (außer der Nutzer verlangt ausdrücklich, dass du einen Schritt selbst "
+            "machst): Code, Builds, Deploys und Bilder laufen in Worker-Panes (task-<name>.md). Spur 1 "
+            "(Routine, festes Werkzeug, umkehrbar): selbst oder 1 Worker.",
+            f"4. Aktive Agenten: {enabled}. Wahl nach Stärken und Quota; claude erzeugt keine Bilder.",
+            "5. Bestehende Arbeit des Nutzers nie ungefragt überschreiben. Spur 2: unabhängige "
+            "Cross-Model-Gegenprüfung am fertigen Ergebnis (STATUS: ABGENOMMEN); Spur 1: Selbst-Check.",
+            f"6. Worker mit `{launcher} --watch` überwachen: Routinefragen selbst klären, Produktfragen an "
+            "den Nutzer.",
+        ]
+        if get_ready:
+            lines.append(f"{protocol.START_PROMPTS['de']}: nur 2 Zeilen (Quota, bereit).")
+    else:
+        read = " Read it once in full." if first else ""
+        lines = [
+            f"[AH01 | Bus: {bus_dir} | Board: {board} | Quota: {quota}]",
+            f"You are the conductor. Handbook: {skill_file(lang)}.{read}",
+            f"1. Before the first task, settle the brief ({brief}); every task names the real build and "
+            "preview path, no mock-ups.",
+            "2. If anything is unclear, ASK (QUESTION). Never guess.",
+            "3. Conduct, don't build (unless the user explicitly asks you to do a step yourself): code, "
+            "builds, deploys and images run in worker panes (task-<name>.md). Track 1 (routine, fixed "
+            "tool, reversible): yourself or 1 worker.",
+            f"4. Enabled agents: {enabled}. Choose by strengths and quota; claude generates no images.",
+            "5. Never overwrite the user's existing work unasked. Track 2: independent cross-model review "
+            "of the finished result (STATUS: APPROVED); Track 1: self-check.",
+            f"6. Watch workers with `{launcher} --watch`: settle routine questions yourself, product "
+            "questions go to the user.",
+        ]
+        if get_ready:
+            lines.append(f"{protocol.START_PROMPTS['en']}: 2 lines only (quota, ready).")
+    return "\n".join(lines)
+
+
+def handover_addendum(handover_file, bus_dir, board_file, launcher="ah01", lang=None):
+    """Added to the conductor card of a successor that takes over a handover."""
+    board = in_bus(board_file, bus_dir)
+    brief = brief_name(bus_dir)
+    if _lang(lang) == "de":
+        return (f"[HANDOVER AKTIV]: Lies sofort {handover_file}, dazu im Bus {brief} und {board}, prüfe "
+                f"`{launcher} --list` und `{launcher} --handover-check --json`. Übernimm late_messages und "
+                "pending_input; schließe den alten Dirigenten-Block erst bei ready_to_close: true, nach "
+                "Turn-Ende (idle/done) und sichtbarer Antwort an den Nutzer.")
+    return (f"[HANDOVER ACTIVE]: Read {handover_file} now, plus {brief} and {board} in the bus, then check "
+            f"`{launcher} --list` and `{launcher} --handover-check --json`. Take over late_messages and "
+            "pending_input; close the old conductor block only at ready_to_close: true, after its turn has "
+            "ended (idle/done) and the user has a visible answer.")
+
+
+def worker_card(name, task_file, result_file, lang=None):
+    lang = _lang(lang)
+    brief = brief_name(os.path.dirname(task_file))
+    if lang == "de":
+        return "\n".join([
+            f"[WORKER {name} | Auftrag: {task_file} | Bericht: {result_file}]",
+            f"Du startest ohne den Chat des Dirigenten: Es zählen der Auftrag, {brief} daneben, die Belege "
+            "und der echte Code oder Zustand. Eigene CLI-Sessions startest du mit AH01_ISOLATED=1.",
+            "1. Unklar oder widersprüchlich: FRAGEN, nie raten. RÜCKFRAGE oben in den Bericht und ins Pane.",
+            "2. Zu groß oder ein anderer Agent nötig: Kernschritt erledigen, oben STATUS: AUFTEILUNG "
+            "EMPFOHLEN mit den Teilpaketen.",
+            f"3. PRÜFPROFIL: Vorspann und passender Abschnitt in {review_profiles_file(lang)}.",
+            "4. Bericht: Zeile 1 laut Auftrag (Standard STATUS: FERTIG); im Pane normal antworten.",
+        ])
+    return "\n".join([
+        f"[WORKER {name} | Task: {task_file} | Report: {result_file}]",
+        f"You start without the conductor's chat: what counts is the task, {brief} next to it, the evidence "
+        "and the real code or state. Start CLI sessions of your own with AH01_ISOLATED=1.",
+        "1. Unclear or contradictory: ASK, never guess. Put QUESTION at the top of the report and in the pane.",
+        "2. Too large, or another agent is needed: finish the core step, then put STATUS: SPLIT RECOMMENDED "
+        "with the parts at the top.",
+        f"3. REVIEW PROFILE: preamble and matching section in {review_profiles_file(lang)}.",
+        "4. Report: line 1 as the task says (default STATUS: DONE); answer normally in the pane.",
+    ])
+
+
+def reviewer_addendum(builder_task_hint, result_file, lang=None):
+    """Added to the worker card of a reviewer. The builder's task is in the same bus, so its file name
+    is enough."""
+    hint = in_bus(builder_task_hint, os.path.dirname(result_file))
+    brief = brief_name(os.path.dirname(result_file))
+    if _lang(lang) == "de":
+        return "\n".join([
+            "[REVIEW-MODUS]",
+            f"1. Prüfe das gelieferte Ergebnis am echten Zielsystem gegen {hint} und {brief}:",
+            "   a) Erfüllt es wirklich die Anforderungen, ohne bestehende Arbeit zu beschädigen?",
+            "   b) Sind alle Sicherheitsfragen (Server, Datenverlust, Zugriffe, Geheimnisse) geklärt?",
+            "2. Keine theoretischen Scheinbefunde und keine Attrappen für Hilfsskripte; prüfe die tatsächlich "
+            "berührten Bereiche, ohne unberührte, bereits abgenommene Alt-Suiten aus Reflex zu wiederholen.",
+            "3. Bericht: Zeile 1 STATUS: ABGENOMMEN oder STATUS: NACHBESSERUNG NÖTIG, darunter Mängel und Belege.",
+        ])
+    return "\n".join([
+        "[REVIEW MODE]",
+        f"1. Check the delivered result on the real target against {hint} and {brief}:",
+        "   a) Does it really meet the requirements without damaging existing work?",
+        "   b) Are all safety questions (servers, data loss, access, secrets) settled?",
+        "2. No theoretical findings and no mocks for helper scripts; check the areas the change really touches, "
+        "without repeating untouched, already approved suites by reflex.",
+        "3. Report: line 1 STATUS: APPROVED or STATUS: REVISION NEEDED, findings and evidence below.",
+    ])
+
+
+# ---------------------------------------------------------------------------
+# The worker's role, read from its task
+# ---------------------------------------------------------------------------
+
+def active_task_file(bus_dir, name):
+    """task-<name>.md, or the newest variant task-<name>-*.md if that one is newer. "" if neither exists."""
+    base = os.path.join(bus_dir, f"task-{name}.md")
+    newest, newest_mtime = "", -1
+    try:
+        prefix = f"task-{name}-"
+        for fn in os.listdir(bus_dir):
+            if fn.startswith(prefix) and fn.endswith(".md"):
+                full = os.path.join(bus_dir, fn)
+                if os.path.isfile(full):
+                    mtime = os.stat(full).st_mtime_ns
+                    if mtime > newest_mtime:
+                        newest, newest_mtime = full, mtime
+    except Exception:
+        pass
+    if os.path.isfile(base):
+        try:
+            if newest and newest_mtime > os.stat(base).st_mtime_ns:
+                return newest
+        except Exception:
+            pass
+        return base
+    return newest
+
+
+def read_head(path, max_lines=15, max_bytes=8192):
+    lines = []
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as fh:
+            for _ in range(max_lines):
+                line = fh.readline(max_bytes)
+                if not line:
+                    break
+                lines.append(line.rstrip("\n"))
+    except Exception:
+        pass
+    return lines
+
+
+def task_role(task_file):
+    """The role the head of a task file states (ROLE: / ROLLE:), lower case, or ""."""
+    for line in read_head(task_file, 15):
+        m = protocol.ROLE_LINE.match(line)
+        if m:
+            return m.group(1).lower()
+    return ""
+
+
+def is_reviewer(name, role_from_task):
+    """The role line of the task decides. Only without one does the worker's name count."""
+    if role_from_task:
+        return role_from_task == "reviewer"
+    return name.lower().endswith(REVIEWER_SUFFIXES)
+
+
+def builder_task_hint(task_file, bus_dir, name, lang=None):
+    """The task file the reviewer checks against: the one its own task names, otherwise the builder's
+    task derived from the reviewer's name, otherwise a generic pointer."""
+    own = os.path.basename(task_file)
+    try:
+        with open(task_file, "r", encoding="utf-8", errors="replace") as fh:
+            text = fh.read(8192)
+        for ref in TASK_REF_RE.findall(text):
+            if ref != own and not ref.startswith(f"task-{name}"):
+                return ref
+    except Exception:
+        pass
+    base = name
+    for suffix in REVIEWER_SUFFIXES:
+        if base.lower().endswith(suffix):
+            base = base[: -len(suffix)]
+            break
+    for candidate in (f"task-{base}-builder.md", f"task-{base}.md"):
+        full = os.path.join(bus_dir, candidate)
+        if base != name and os.path.isfile(full):
+            return candidate
+    return "task-<builder>.md bzw. handover.md" if _lang(lang) == "de" else "task-<builder>.md or handover.md"
+
+
+def task_worker_card(name, bus_dir, task_file, lang=None):
+    """The complete card of a worker for its task: the worker card, and for a reviewer the review
+    addendum with both acceptance markers. The one place where a worker's card is put together, used
+    by the hook and by the card the launcher puts in front of the first prompt."""
+    result_file = os.path.join(bus_dir, f"result-{name}.md")
+    card = worker_card(name, task_file, result_file, lang)
+    if is_reviewer(name, task_role(task_file)):
+        card += "\n" + reviewer_addendum(builder_task_hint(task_file, bus_dir, name, lang), result_file, lang)
+    return card
+
+
+def initial_card(role, name, bus_dir, launcher="ah01", handover_file="", cfg=None, lang=None):
+    """The card the launcher puts in front of the first prompt when no working hook is registered for
+    the client. role is "conductor" or "worker". A worker gets exactly the card the hook would build
+    for its task (task_worker_card). If the task file is not there yet, the card names task-<name>.md."""
+    if role == "worker":
+        task_file = active_task_file(bus_dir, name) or os.path.join(bus_dir, f"task-{name}.md")
+        return task_worker_card(name, bus_dir, task_file, lang)
+    board = protocol.bus_file(bus_dir, protocol.BOARD_FILE)
+    card = conductor_card(bus_dir, board, quota_line(bus_dir, launcher, cfg, lang), True,
+                          launcher=launcher, cfg=cfg, lang=lang)
+    if handover_file:
+        card += "\n" + handover_addendum(handover_file, bus_dir, board, launcher, lang)
+    return card
+
+
+# ---------------------------------------------------------------------------
+# Context notices
+# ---------------------------------------------------------------------------
+
+def _position(k, pct, limit_k, lang):
+    """(phrase, short form) of a context position. Without counter or denominator only the percentage."""
+    if k is None or limit_k is None:
+        return (f"bei ~{pct}%" if lang == "de" else f"at ~{pct}%"), f"~{pct}%"
+    if lang == "de":
+        return f"bei ca. {k}k / {limit_k}k Tokens (~{pct}%)", f"~{pct}% ({k}k/{limit_k}k Tokens)"
+    return f"at about {k}k / {limit_k}k tokens (~{pct}%)", f"~{pct}% ({k}k/{limit_k}k tokens)"
+
+
+def _header_position(k, pct):
+    return f"~{pct}%" if k is None else f"~{pct}% / {k}k TOKENS"
+
+
+def compaction_notice(n, lang=None):
+    if _lang(lang) == "de":
+        return (f"[SYSTEM-WARNUNG: Das Kontextfenster wurde soeben komprimiert (Komprimierung #{n}). Setze in die "
+                f"erste Zeile deiner Antwort: \"[Kontext komprimiert (#{n}): für volle Präzision neues Pane "
+                "empfohlen]\". Frühere Details gelten als nicht geladen: Steckbrief, Auftrag und Belege gezielt "
+                "neu lesen; kein Ereignis und keine ID ohne frischen Beleg nennen.]")
+    return (f"[SYSTEM WARNING: the context window has just been compacted (compaction #{n}). Put this in the "
+            f"first line of your answer: \"[Context compacted (#{n}): a fresh pane is recommended for full "
+            "precision]\". Treat earlier details as not loaded: re-read brief, task and evidence as needed; "
+            "name no event and no id without fresh evidence.]")
+
+
+def warn_90_notice(k, pct, limit_k=None, lang=None):
+    lang = _lang(lang)
+    phrase, short = _position(k, pct, limit_k, lang)
+    if lang == "de":
+        return (f"[SYSTEM-WARNUNG: Der Kontext steht {phrase}. Die automatische Komprimierung steht unmittelbar "
+                f"bevor. Setze ganz oben vor deine Antwort: \"[Kontext-Warnung: {short}, Komprimierung steht "
+                "kurz bevor]\"]")
+    return (f"[SYSTEM WARNING: the context is {phrase}. Automatic compaction is imminent. Put this at the very "
+            f"top of your answer: \"[Context warning: {short}, compaction is imminent]\"]")
+
+
+def warn_75_notice(k, pct, limit_k=None, lang=None):
+    lang = _lang(lang)
+    phrase, short = _position(k, pct, limit_k, lang)
+    if lang == "de":
+        return (f"[SYSTEM-WARNUNG: Der Kontext steht {phrase}. Setze ganz oben vor deine Antwort: "
+                f"\"[Kontext-Stand: {short}]\"]")
+    return (f"[SYSTEM WARNING: the context is {phrase}. Put this at the very top of your answer: "
+            f"\"[Context: {short}]\"]")
+
+
+def conductor_handover_notice(k, pct, bus_dir, launcher_path="ah01", lang=None):
+    """The instruction to hand over, sent once when the conductor crosses the handover threshold."""
+    handover = os.path.join(bus_dir, protocol.HANDOVER_FILE)
+    brief = protocol.bus_file(bus_dir, protocol.BRIEF_FILE)
+    if _lang(lang) == "de":
+        return (f"[SYSTEM-ANWEISUNG (AH01-HANDOVER BEI {_header_position(k, pct)})]: Leite jetzt die Ablösung ein "
+                "(Handbuch, Kontext-Hygiene). "
+                f"1) Schreibe {handover} (offene Punkte nach Spur: Spur 2 als Worker-Aufträge, Spur 1 direkt oder "
+                f"mit 1 Worker) und aktualisiere {brief}. "
+                "2) Beantworte die offene Frage des Nutzers zuerst sichtbar im aktuellen Chat. "
+                f"3) Starte den Nachfolger mit Fokus: {launcher_path} --successor --agent <agent> "
+                f"--handover {handover}. "
+                "4) Beende deinen Turn; kein Timer und kein Selbst-Schließen. Den alten Dirigenten-Block schließt "
+                "der Nachfolger erst nach frischer Prüfung: belegte sichtbare Antwort, keine neue offene Frage, "
+                "Turn-Ende (idle/done); bei unklarem Nachweis bleibt er offen.]")
+    return (f"[SYSTEM INSTRUCTION (AH01 HANDOVER AT {_header_position(k, pct)})]: Start the handover now "
+            "(handbook, context hygiene). "
+            f"1) Write {handover} (open items by track: track 2 as worker tasks, track 1 directly or with "
+            f"1 worker) and update {brief}. "
+            "2) Answer the user's open question visibly in the current chat first. "
+            f"3) Start the successor with focus: {launcher_path} --successor --agent <agent> "
+            f"--handover {handover}. "
+            "4) End your turn; no timer and no closing of your own block. The successor closes the old "
+            "conductor block only after a fresh check: visible answer on record, no new open question, turn "
+            "ended (idle/done); if the evidence is unclear, the block stays open.]")
+
+
+def worker_rotation_notice(k, pct, result_file, lang=None):
+    """Sent once when a worker crosses the rotation threshold."""
+    if _lang(lang) == "de":
+        return (f"[WORKER-KONTEXT {_header_position(k, pct)}]: Schritt sauber abschließen, keine großen Dateien "
+                f"mehr komplett lesen; rechtzeitig {result_file} schreiben (ggf. STATUS: AUFTEILUNG EMPFOHLEN).")
+    return (f"[WORKER CONTEXT {_header_position(k, pct)}]: finish the current step cleanly, stop reading large "
+            f"files in full, and write {result_file} in time (STATUS: SPLIT RECOMMENDED if work remains).")

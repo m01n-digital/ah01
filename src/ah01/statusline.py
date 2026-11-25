@@ -1,0 +1,147 @@
+"""`ah01 --statusline`: a status line command for Claude Code that also records the context level.
+
+Claude Code hands its status line command the state of the session as JSON on stdin, including the
+context window. That is the only place where Claude reports a measured context level with a real
+denominator, so this tap stores it for the run (<bus>/.runtime/.ctx/). `ah01 --list`, the conductor
+label and the handover threshold of the hook read it from there.
+
+    ah01 --statusline                       prints a short line of its own
+    ah01 --statusline --pass-to '<command>' feeds the same JSON to your status line command and
+                                            passes its output and exit code through
+
+Only identity and numbers are stored: session id, transcript path, block, used, limit, percent.
+`used` is input + cache creation + cache read tokens of context_window.current_usage, `limit` is
+context_window.context_window_size. If Claude names used_percentage, that value counts. Without a
+denominator or a session id the entry says "unknown". Nothing is ever estimated, and a failure to
+store never disturbs the status line.
+"""
+import json
+import math
+import os
+import subprocess
+import sys
+import threading
+
+from . import runs
+
+
+def _number(value):
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        return None
+    return value
+
+
+def measurement(data):
+    """(used, limit, percent) from the status line JSON. Each value may be None."""
+    window = data.get("context_window")
+    if not isinstance(window, dict):
+        return None, None, None
+    usage = window.get("current_usage")
+    used = None
+    if isinstance(usage, dict):
+        parts = [_number(usage.get(name)) for name in
+                 ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")]
+        if any(part is not None for part in parts):
+            used = sum(max(0, part) for part in parts if part is not None)
+    elif _number(usage) is not None:
+        used = max(0, usage)  # short form without a breakdown: the context length itself
+    limit = _number(window.get("context_window_size"))
+    limit = limit if limit is not None and limit > 0 else None
+    return used, limit, _number(window.get("used_percentage"))
+
+
+def role(env):
+    """(role, name) of the session from the launcher's environment: conductor before worker."""
+    if (env.get("AH01_CONDUCTOR") or "").strip() == "1":
+        return "conductor", ""
+    name = (env.get("AH01_WORKER") or "").strip()
+    return ("worker", name) if name else ("", "")
+
+
+def store(data, env):
+    """Writes the context state if the session belongs to a run. Returns the entry or None."""
+    if (env.get("AH01_ISOLATED") or "").strip() == "1":
+        return None
+    session_role, name = role(env)
+    bus_dir = (env.get("BUS_DIR") or "").strip()
+    if not session_role or not bus_dir or not isinstance(data, dict):
+        return None
+    block_id = (env.get("REX_BLOCK") or "").strip()
+    key = runs.ctx_key(session_role, name, block_id)
+    if not key:
+        return None
+    used, limit, percent = measurement(data)
+    session_id = data.get("session_id")
+    session_id = session_id.strip() if isinstance(session_id, str) else ""
+    entry = runs.ctx_entry("claude", session_role, name, block_id, session_id, used=used, limit=limit,
+                           percent=percent, source="claude_statusline",
+                           transcript_path=str(data.get("transcript_path") or ""))
+    return entry if runs.write_ctx(bus_dir, key, entry) else None
+
+
+def own_line(data, env):
+    """The line shown when no other status line command is passed: model, role, context level."""
+    parts = []
+    model = data.get("model") if isinstance(data, dict) else None
+    if isinstance(model, dict) and model.get("display_name"):
+        parts.append(str(model["display_name"]))
+    session_role, name = role(env)
+    if session_role:
+        parts.append(f"ah01 {name or session_role}")
+    used, limit, percent = measurement(data) if isinstance(data, dict) else (None, None, None)
+    if percent is None and used is not None and limit:
+        percent = used / limit * 100
+    if percent is not None:
+        parts.append(f"ctx {int(round(percent))}%")
+    return " · ".join(parts)
+
+
+def main(argv, stdin=None, stdout=None, env=None):
+    env = os.environ if env is None else env
+    stdin = sys.stdin.buffer if stdin is None else stdin
+    stdout = sys.stdout if stdout is None else stdout
+    pass_to = None
+    if argv[:1] == ["--pass-to"] and len(argv) == 2:
+        pass_to = argv[1]
+    elif argv:
+        sys.stderr.write("Usage: ah01 --statusline [--pass-to '<command>']\n")
+        return 2
+    raw = stdin.read()
+    try:
+        data = json.loads(raw.decode("utf-8", "replace")) if raw.strip() else {}
+    except ValueError:
+        data = {}
+
+    child = None
+    if pass_to:
+        try:
+            child = subprocess.Popen(pass_to, shell=True, stdin=subprocess.PIPE)
+        except OSError as exc:
+            sys.stderr.write(f"ah01 --statusline: {pass_to}: {exc}\n")
+            return 127
+
+    def feed():
+        try:
+            child.stdin.write(raw)
+        except OSError:
+            pass  # the command closed stdin already
+        finally:
+            try:
+                child.stdin.close()  # always, also after a write error: otherwise the pipe stays open
+            except OSError:
+                pass
+
+    feeder = None
+    if child is not None:
+        feeder = threading.Thread(target=feed)
+        feeder.start()
+    try:
+        store(data, env)  # runs while the other command works
+    except Exception:
+        pass  # the status line never depends on storing
+    if child is None:
+        stdout.write(own_line(data, env) + "\n")
+        return 0
+    feeder.join()
+    code = child.wait()
+    return code if code >= 0 else 128 - code

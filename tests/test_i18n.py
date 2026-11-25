@@ -1,0 +1,131 @@
+"""The German catalog is complete and consistent with the English source strings."""
+import ast
+import os
+import string
+import unittest
+
+from tests.helpers import SRC, IsolatedCase
+
+PACKAGE = os.path.join(SRC, "ah01")
+
+
+def source_messages():
+    """{message: [file:line, ...]} for every t("...") call in the package, plus calls whose first
+    argument is not a string literal (those cannot be translated)."""
+    found, bad = {}, []
+    for folder, _, names in os.walk(PACKAGE):
+        for name in sorted(names):
+            if not name.endswith(".py") or os.path.basename(folder) == "lang":
+                continue
+            path = os.path.join(folder, name)
+            with open(path, encoding="utf-8") as handle:
+                tree = ast.parse(handle.read(), path)
+            for node in ast.walk(tree):
+                if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "t"):
+                    continue
+                where = f"{os.path.relpath(path, SRC)}:{node.lineno}"
+                first = node.args[0] if node.args else None
+                if isinstance(first, ast.Constant) and isinstance(first.value, str):
+                    found.setdefault(first.value, []).append(where)
+                else:
+                    bad.append(where)
+    return found, bad
+
+
+def placeholders(text):
+    return sorted({name.split(".")[0].split("[")[0] for _, name, _, _ in string.Formatter().parse(text) if name})
+
+
+class CatalogTest(IsolatedCase):
+    def test_every_message_is_a_literal(self):
+        _, bad = source_messages()
+        self.assertEqual(bad, [], "t() needs a string literal as its first argument")
+
+    def test_german_catalog_is_complete(self):
+        from ah01 import i18n
+        messages, _ = source_messages()
+        german = i18n.catalog("de")
+        missing = sorted(f"{where[0]}: {message!r}" for message, where in messages.items() if message not in german)
+        self.assertEqual(missing, [], "messages without a German entry")
+
+    def test_placeholders_match(self):
+        from ah01 import i18n
+        messages, _ = source_messages()
+        german = i18n.catalog("de")
+        wrong = [message for message in messages
+                 if message in german and placeholders(message) != placeholders(german[message])]
+        self.assertEqual(wrong, [], "German entries with different placeholders")
+
+    def test_no_stale_entries(self):
+        from ah01 import i18n
+        messages, _ = source_messages()
+        stale = sorted(key for key in i18n.catalog("de") if key not in messages)
+        self.assertEqual(stale, [], "German entries without a source message")
+
+    def test_no_typographic_dashes_in_german(self):
+        from ah01 import i18n
+        dashed = [key for key, value in i18n.catalog("de").items() if "–" in value or "—" in value]
+        self.assertEqual(dashed, [])
+
+    def test_no_typographic_dashes_in_german_handbook_profiles_and_cards(self):
+        from ah01 import cards
+        files = [os.path.join(PACKAGE, "skills", name) for name in cards.SKILL_FILES["de"]]
+        self.assertEqual([os.path.basename(path) for path in files], ["SKILL.de.md", "REVIEW_PROFILES.de.md"])
+        for path in files + [os.path.join(PACKAGE, "cards.py")]:     # the German cards are literals in cards.py
+            with open(path, encoding="utf-8") as handle:
+                dashed = [f"{os.path.basename(path)}:{number}" for number, line in enumerate(handle, 1)
+                          if "\u2013" in line or "\u2014" in line]
+            self.assertEqual(dashed, [], "typographic dashes")
+        bus = os.path.join(self.tmp, "bus")
+        task, result = os.path.join(bus, "task-check.md"), os.path.join(bus, "result-check.md")
+        rendered = "\n".join((
+            cards.worker_card("check", task, result, "de"),
+            cards.reviewer_addendum("task-builder.md", result, "de"),
+            cards.conductor_card(bus, os.path.join(bus, "board.md"), "", True, lang="de"),
+            cards.handover_addendum(os.path.join(bus, "handover.md"), bus, os.path.join(bus, "board.md"), lang="de"),
+            cards.compaction_notice(1, "de"), cards.warn_90_notice(180, 90, lang="de"),
+            cards.warn_75_notice(150, 75, lang="de"), cards.conductor_handover_notice(128, 64, bus, lang="de"),
+            cards.worker_rotation_notice(120, 60, result, "de")))
+        self.assertIn("[REVIEW-MODUS]", rendered)
+        self.assertNotIn("\u2013", rendered)
+        self.assertNotIn("\u2014", rendered)
+
+
+class LanguageTest(IsolatedCase):
+    def test_default_is_english(self):
+        from ah01 import i18n
+        os.environ.pop("AH01_LANG")
+        self.assertEqual(i18n.language(), "en")
+        self.assertEqual(i18n.t("Skill:"), "Skill:")
+
+    def test_env_selects_german(self):
+        from ah01 import i18n
+        os.environ["AH01_LANG"] = "de_DE.UTF-8"
+        self.assertEqual(i18n.language(), "de")
+        self.assertNotEqual(i18n.t("Fewer than two usable agents: cross-model review needs two."),
+                            "Fewer than two usable agents: cross-model review needs two.")
+
+    def test_config_selects_german_and_env_wins(self):
+        from ah01 import i18n
+        os.environ.pop("AH01_LANG")
+        self.write(self.config_file, 'language = "de"\n')
+        self.assertEqual(i18n.language(), "de")
+        os.environ["AH01_LANG"] = "en"
+        self.assertEqual(i18n.language(), "en")
+
+    def test_placeholder_may_be_called_message(self):
+        # core.main reports every host error with this text. The placeholder name must not collide
+        # with the parameter of t(), or the error ends in a traceback instead of a message.
+        from ah01 import i18n
+        self.assertEqual(i18n.t("Error: {message}", message="rex is down"), "Error: rex is down")
+        os.environ["AH01_LANG"] = "de"
+        self.assertEqual(i18n.t("Error: {message}", message="rex is down"), "Fehler: rex is down")
+
+    def test_unknown_message_falls_back_to_english(self):
+        from ah01 import i18n
+        os.environ["AH01_LANG"] = "de"
+        self.assertEqual(i18n.t("not in any catalog {x}", x=1), "not in any catalog 1")
+
+
+if __name__ == "__main__":
+    unittest.main()

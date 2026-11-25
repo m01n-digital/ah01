@@ -1,0 +1,2973 @@
+"""Core of ah01: everything that is not a direct call to Rex.
+
+Bus and run resolution, the worker registry, the layout plan, context state, quota, the model catalog,
+question detection, the watch loop, the worker verbs, the start of a conductor or worker on the native
+TTY, archiving and the command line. Calls to Rex go through an adapter (host_rex.RexHost); every
+function that needs one takes it as a parameter, so tests can pass a fake.
+"""
+import contextlib
+import datetime
+import email.utils
+import fcntl
+import hashlib
+import json
+import math
+import os
+import re
+import shutil
+import signal
+import sqlite3
+import struct
+import subprocess
+import sys
+import termios
+import tempfile
+import threading
+import time
+import urllib.error
+import urllib.request
+
+from . import agents, cards, config, i18n, protocol, runs
+from .agents import AGENT_MAP, VALID_AGENTS  # noqa: F401  (part of the core interface)
+from .i18n import t
+from .runs import RunError  # noqa: F401  (part of the core interface)
+
+CONDUCTOR_PREFIX = "ah01"
+BOARD_LABELS = {"board"}
+# A worker's agent_status is one of working, idle, done, blocked, unknown, error.
+# "error" means the query failed. That is never "idle".
+# Names that belong to the board and the conductor. A worker may never be called like that, and a block
+# with such a label is never adopted as a worker or closed.
+RESERVED_NAMES = {"board", "ah01", "conductor", "dirigent"}
+
+
+def is_conductor_label(label):
+    """True for the label of a conductor block: `ah01` or `ah01 · <topic>`."""
+    text = (label or "").strip()
+    return text == CONDUCTOR_PREFIX or text.startswith(CONDUCTOR_PREFIX + " ·")
+
+
+def is_reserved(label):
+    """True for board and conductor labels."""
+    text = (label or "").strip()
+    if not text:
+        return False
+    return text.lower() in BOARD_LABELS or is_conductor_label(text) or text.lower() in RESERVED_NAMES
+
+
+class HostError(RuntimeError):
+    """A query or action on Rex failed (timeout, exit != 0, invalid JSON)."""
+
+
+class UsageError(Exception):
+    def __init__(self, message, code=2):
+        super().__init__(message)
+        self.code = code
+
+
+# ---------------------------------------------------------------------------
+# Bus path, write protection in a dry run, registry
+# ---------------------------------------------------------------------------
+
+dry_run = runs.dry_run
+
+
+def resolve_bus_dir(env=None, window_id=None, explicit=None):
+    """The one path resolution for conductor, workers, verbs and hook.
+
+    1. an explicit --bus, 2. an inherited BUS_DIR, 3. the binding of the window in bindings/<window>.json.
+    Returns None if there is no run for the window. Nothing is created here."""
+    env = os.environ if env is None else env
+    if explicit:
+        return explicit
+    inherited = env.get("BUS_DIR")
+    if inherited:
+        return inherited
+    if not window_id:
+        return None
+    binding = runs.read_binding(runs.state_dir(env), window_id)
+    return binding["bus_dir"] if binding else None
+
+
+def runtime(bus_dir, name):
+    """Path of a runtime file of the run (see runs.runtime_path)."""
+    return runs.runtime_path(bus_dir, name)
+
+
+def run_open(bus_dir):
+    """False for an archived run: no runtime state is created there any more."""
+    return bool(bus_dir) and (runs.read_manifest(bus_dir) or {}).get("status") != "archived"
+
+
+def write_atomic(path, text):
+    """Writes through a temp file in the same directory and os.replace. Does nothing in a dry run."""
+    if dry_run():
+        return False
+    folder = os.path.dirname(path) or "."
+    os.makedirs(folder, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=folder, prefix=os.path.basename(path) + ".", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(text)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+    return True
+
+
+def registry_load(bus_dir):
+    """Reads workers.json. Read only, without a lock (os.replace is atomic)."""
+    if not bus_dir:
+        return {}
+    return runs.read_registry(bus_dir)
+
+
+def registry_update(bus_dir, mutate):
+    """Read-modify-write of workers.json under an exclusive lock (workers.lock) and atomically.
+
+    mutate(reg) changes the dict in place. Nothing is written in a dry run."""
+    if dry_run() or not bus_dir:
+        return False
+    target = runtime(bus_dir, "workers.json")
+    os.makedirs(os.path.dirname(target), exist_ok=True)
+    lock_fd = os.open(runtime(bus_dir, "workers.lock"), os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(lock_fd, fcntl.LOCK_EX)
+        reg = registry_load(bus_dir)
+        mutate(reg)
+        write_atomic(target, json.dumps(reg, ensure_ascii=False, indent=2))
+    finally:
+        os.close(lock_fd)
+    return True
+
+
+def set_role(env, worker):
+    """Role marker for hook and handbook.
+
+    Conductor: AH01_CONDUCTOR=1. Worker: AH01_WORKER=<name>. The other marker is removed, so a worker
+    never inherits the role of the conductor (and the other way round)."""
+    if worker:
+        env["AH01_WORKER"] = worker
+        env.pop("AH01_CONDUCTOR", None)
+    else:
+        env["AH01_CONDUCTOR"] = "1"
+        env.pop("AH01_WORKER", None)
+
+
+def bus_argument(ctx):
+    """`--bus <path>` for workers and successors, always explicit.
+
+    A worker is told its run at spawn time, not through the window it sits in. Only that makes a
+    separate worker tab possible and keeps the workers of an old run on their bus."""
+    bus_dir = ctx.get("bus_dir")
+    return ["--bus", bus_dir] if bus_dir else []
+
+
+def belongs_to_run(worker, reg, bus_dir):
+    """A target belongs to the run if it is registered or the bus has a task or result file for it."""
+    if worker.get("block_id") in reg:
+        return True
+    if not bus_dir:
+        return False
+    for name in {worker.get("name"), worker.get("label")}:
+        if name and "/" not in name:
+            for prefix in ("task", "result"):
+                if os.path.isfile(os.path.join(bus_dir, f"{prefix}-{name}.md")):
+                    return True
+    return False
+
+
+# ---------------------------------------------------------------------------
+# Layout in the conductor's window: one plan for the board and for every new worker
+# ---------------------------------------------------------------------------
+
+CONDUCTOR_SHARE = 0.65        # conductor on the left with 62 to 65 % width, the right column gets 35 %
+CONDUCTOR_MIN_WIDTH = 0.60    # our splits never push the conductor below that
+BOARD_SHARE = 0.25            # a board block at the top right keeps about 25 % height
+MAX_WORKERS_IN_WINDOW = 3     # from the fourth concurrent worker on: a separate tab "<topic> workers"
+LAYOUT_TOLERANCE = 0.02
+
+
+def conductor_stays_wide(rects, conductor, anchor, direction, new_share):
+    """False if this split would push the conductor block horizontally below CONDUCTOR_MIN_WIDTH."""
+    rect = rects.get(conductor)
+    if anchor != conductor or direction not in ("right", "left") or rect is None:
+        return True
+    return rect["w"] * (1 - new_share) >= CONDUCTOR_MIN_WIDTH - 1e-9
+
+
+def plan_split(rects, conductor, board=None, what="worker"):
+    """Where a new worker (what="worker") or the board (what="board") goes in the conductor's window.
+
+    rects      {block: {"x", "y", "w", "h"}} as shares of the window
+    conductor  the block of the caller
+    board      the block of the board, or None
+
+    Returns anchor, direction ("right", "below" or "above"), new_share, kind ("standard" or "manual")
+    and equalize. new_share is the share of the new block (0..1); the adapter converts it into the
+    ratio of the Rex call. equalize names borders (upper block, lower block, share of the lower part)
+    that make a worker stack of equal heights equal again after the split.
+
+    Standard is: conductor on the left, exactly one column on the right with the board on top and the
+    workers below. Everything else counts as rearranged by hand (conductor not on the left, more than
+    two columns, unequal heights): there the new block is only appended gently and nothing is
+    equalized. Existing widths stay as they are in every case."""
+    tol = LAYOUT_TOLERANCE
+    plan = {"anchor": conductor, "direction": "right", "new_share": round(1 - CONDUCTOR_SHARE, 4),
+            "kind": "standard", "equalize": []}
+    rect = rects.get(conductor)
+    others = {b: v for b, v in rects.items() if b != conductor}
+    if rect is None or not others:
+        return plan
+
+    def append(blocks):
+        """To the rightmost column of the other blocks: a worker at the bottom, the board on top.
+        The conductor stays untouched."""
+        edge = max(v["x"] for v in blocks.values())
+        column = {b: v for b, v in blocks.items() if v["x"] >= edge - tol}
+        if what == "board":
+            top = min(column, key=lambda b: (column[b]["y"], b))
+            share = min(0.5, BOARD_SHARE / max(column[top]["h"], BOARD_SHARE))
+            return dict(plan, anchor=top, direction="above", new_share=round(share, 4), kind="manual")
+        bottom = max(column, key=lambda b: (column[b]["y"], b))
+        return dict(plan, anchor=bottom, direction="below", new_share=0.5, kind="manual")
+
+    right = {b: v for b, v in others.items() if v["x"] >= rect["x"] + rect["w"] - tol}
+    if not right:
+        # Nothing to the right of the conductor: split to the right as long as it keeps at least 60 %.
+        if conductor_stays_wide(rects, conductor, conductor, "right", plan["new_share"]):
+            return plan
+        return append(others)
+    columns = [v["x"] for v in right.values()]
+    if rect["x"] > tol or max(columns) - min(columns) > tol:
+        return append(right)
+
+    row = sorted(right, key=lambda b: (right[b]["y"], b))
+    stack = [b for b in row if b != board]
+    if what == "board":
+        # Above the topmost block of the right column, with a quarter of the height of that column.
+        top = row[0]
+        if len(row) == 1:
+            return dict(plan, anchor=top, direction="above", new_share=BOARD_SHARE)
+        height = sum(right[b]["h"] for b in row)
+        share = min(0.5, BOARD_SHARE * height / max(right[top]["h"], tol))
+        return dict(plan, anchor=top, direction="above", new_share=round(share, 4))
+    if not stack:
+        # Only the board is on the right: the first worker goes below it, the board keeps 25 %.
+        return dict(plan, anchor=row[-1], direction="below", new_share=round(1 - BOARD_SHARE, 4))
+    plan = dict(plan, anchor=row[-1], direction="below", new_share=0.5)
+    heights = [right[b]["h"] for b in stack]
+    if len(stack) >= 2 and stack == row[-len(stack):] and max(heights) - min(heights) <= tol:
+        count = len(stack) + 1
+        plan["equalize"] = [(stack[i], stack[i + 1], round(1 - 1 / (count - i), 4))
+                            for i in range(len(stack) - 1)]
+    return plan
+
+
+# ---------------------------------------------------------------------------
+# Context state (.ctx/): read for --list, label and hook. Never written here.
+# ---------------------------------------------------------------------------
+
+CONTEXT_UNKNOWN = {"context_percent": None, "context_status": "unknown", "context_used": None,
+                   "context_limit": None, "context_source": "none"}
+ROLLOUT_BLOCK = 256 * 1024
+ROLLOUT_READ_LIMIT = 8 * 1024 * 1024  # how far from the end of the file the last measurement is searched
+
+
+def _number(value):
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        return None
+    return value
+
+
+def timestamp(text):
+    """Unix time of an ISO timestamp or None. Rex and Codex shorten fractional seconds (5 digits, "Z"):
+    older Python versions only read 3 or 6 digits, so the fraction is padded to 6 here."""
+    try:
+        raw = re.sub(r"\.(\d+)", lambda m: "." + (m.group(1) + "000000")[:6], str(text).replace("Z", "+00:00"),
+                     count=1)
+        return datetime.datetime.fromisoformat(raw).timestamp()
+    except (TypeError, ValueError):
+        return None
+
+
+def _token_line(line):
+    """Measurement of an event_msg/token_count line with non-empty info, otherwise None."""
+    if b'"token_count"' not in line:
+        return None
+    try:
+        obj = json.loads(line)
+    except ValueError:
+        return None
+    payload = obj.get("payload") if isinstance(obj, dict) else None
+    if obj.get("type") != "event_msg" or not isinstance(payload, dict) or payload.get("type") != "token_count":
+        return None
+    info = payload.get("info")
+    if not isinstance(info, dict) or not info:
+        return None
+    last = info.get("last_token_usage")
+    used = _number(last.get("total_tokens")) if isinstance(last, dict) else None
+    limit = _number(info.get("model_context_window"))
+    return {"used": used, "limit": limit if limit and limit > 0 else None,
+            "measured_at": obj.get("timestamp") if isinstance(obj.get("timestamp"), str) else None}
+
+
+def codex_token_state(rollout_path):
+    """Last complete token_count measurement of a Codex rollout file or None. Read only.
+
+    used is info.last_token_usage.total_tokens (the last request), never the session sum
+    total_token_usage; limit is info.model_context_window. An incomplete last line does not count.
+    The file is read block by block from its end, and only lines with the word token_count are parsed."""
+    try:
+        with open(rollout_path, "rb") as handle:
+            end = handle.seek(0, os.SEEK_END)
+            read, rest, first = 0, b"", True
+            while read < end and read < ROLLOUT_READ_LIMIT:
+                size = min(ROLLOUT_BLOCK, end - read)
+                handle.seek(end - read - size)
+                lines = (handle.read(size) + rest).split(b"\n")
+                read += size
+                if first:
+                    lines.pop()  # after the last line break: empty or a line that is still incomplete
+                    first = False
+                if not lines:
+                    rest = b""
+                    continue
+                rest = lines[0]  # may be the rear part of a longer line
+                for line in reversed(lines[1:] if read < end else lines):
+                    state = _token_line(line)
+                    if state:
+                        return state
+    except OSError:
+        return None
+    return None
+
+
+def codex_home():
+    return os.environ.get("CODEX_HOME") or os.path.expanduser("~/.codex")
+
+
+def _sqlite_readonly(path, timeout=0.5):
+    return sqlite3.connect("file:" + urllib.request.pathname2url(os.path.abspath(path)) + "?mode=ro",
+                           uri=True, timeout=timeout)
+
+
+def codex_rollout_path(session_id):
+    """Rollout file of a Codex thread from state_5.sqlite. Read only, only the path column."""
+    db = os.path.join(codex_home(), "state_5.sqlite")
+    if not session_id or not os.path.isfile(db):
+        return None
+    con = None
+    try:
+        con = _sqlite_readonly(db)
+        con.execute("PRAGMA query_only=ON")
+        row = con.execute("SELECT rollout_path FROM threads WHERE id = ?", (str(session_id),)).fetchone()
+    except sqlite3.Error:
+        return None
+    finally:
+        if con is not None:
+            con.close()
+    return row[0] if row and isinstance(row[0], str) and row[0] else None
+
+
+def codex_entry(role, name, block_id, session_id, rollout_path):
+    """Context state of a Codex session from its rollout file. Without measurement or denominator: unknown."""
+    state = codex_token_state(rollout_path) if rollout_path else None
+    state = state or {}
+    entry = runs.ctx_entry("codex", role, name, block_id, session_id, used=state.get("used"),
+                           limit=state.get("limit"), source="codex_rollout" if state else "none",
+                           measured_at=state.get("measured_at"), rollout_path=rollout_path)
+    if state:
+        entry["source"] = "codex_rollout"  # a measurement without usable numbers still comes from the file
+    return entry
+
+
+def context_state(bus_dir, role, name, block_id, cache=None):
+    """Context state of a session from .ctx/, strictly bound to its block. Read only.
+
+    An entry only counts if its block_id is the block that is asked about: a new block with the same
+    name never inherits foreign values. Codex writes new measurements during and after a turn, so its
+    bound rollout file is re-read in memory here. cache (dict) saves re-reading an unchanged file."""
+    key = runs.ctx_key(role, name, block_id)
+    entry = runs.read_ctx(bus_dir, key) if bus_dir and key else None
+    if not entry or not block_id or entry.get("block_id") != block_id:
+        return None
+    path = entry.get("rollout_path")
+    if entry.get("agent") == "codex" and isinstance(path, str) and path:
+        try:
+            st = os.stat(path)
+            mark = (st.st_size, st.st_mtime_ns)
+        except OSError:
+            return entry
+        if cache is not None and cache.get(path, (None,))[0] == mark:
+            fresh = cache[path][1]
+        else:
+            fresh = codex_entry(role, name, block_id, entry.get("session_id"), path)
+            if cache is not None:
+                cache[path] = (mark, fresh)
+        if fresh.get("source") != "codex_rollout":
+            return entry  # the file holds no measurement: the stored state stays
+        if entry.get("source") != "codex_rollout":
+            return fresh  # only the binding of the hook is stored, no measurement yet
+        # Two measurements of the same file: the newer one wins, whichever way the status changes.
+        # A newer unusable measurement (no denominator) replaces an older valid one and vice versa.
+        new, old = timestamp(fresh.get("measured_at")), timestamp(entry.get("measured_at"))
+        if new is None or old is None or new >= old:
+            return fresh
+    return entry
+
+
+def context_fields(bus_dir, worker, cache=None):
+    """The context_* fields of a worker for --list, watch and label. Without a proven value: unknown."""
+    entry = context_state(bus_dir, "worker", worker.get("name"), worker.get("block_id"), cache) if bus_dir else None
+    if not entry:
+        return dict(CONTEXT_UNKNOWN)
+    percent = _number(entry.get("percent_used"))
+    ok = entry.get("status") == "ok" and percent is not None
+    return {"context_percent": float(percent) if ok else None, "context_status": "ok" if ok else "unknown",
+            "context_used": entry.get("used"), "context_limit": entry.get("limit"),
+            "context_source": entry.get("source") or "none"}
+
+
+# ---------------------------------------------------------------------------
+# Quota
+# ---------------------------------------------------------------------------
+
+def cache_home():
+    return os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache")
+
+
+def claude_weekly(cfg=None):
+    """Weekly Claude usage in percent, or None if there is no current value.
+
+    Sources: the cache of the ccstatusline status line (if the user runs it), ah01's own cache and,
+    if `quota.fetch_claude_usage` is on, Anthropic's usage endpoint with the login Claude Code stored
+    on this machine. The own cache is shared by all pollers under a lock and carries the retry
+    deadline, so a rate limit (HTTP 429) backs off for everyone."""
+    cfg = config.load() if cfg is None else cfg
+    now = time.time()
+    default_dir = os.path.expanduser("~/.claude")
+    config_dir = os.path.abspath(os.environ.get("CLAUDE_CONFIG_DIR") or default_dir)
+    default_config = config_dir == default_dir
+    config_hash = hashlib.sha256(config_dir.encode()).hexdigest()[:16]
+
+    def weekly(data, observed):
+        if not isinstance(data, dict) or type(observed) not in (int, float):
+            return None
+        if not math.isfinite(observed) or observed > now + 60:
+            return None
+        value = data.get("weeklyUsage")
+        if type(value) not in (int, float) or not math.isfinite(value) or not 0 <= value <= 100:
+            return None
+        try:
+            reset = datetime.datetime.fromisoformat(data.get("weeklyResetAt", "").replace("Z", "+00:00"))
+            if reset.tzinfo is not None:
+                reset_at = reset.timestamp()
+                if reset_at - 7 * 86400 <= min(observed, now) and now < reset_at:
+                    return value
+        except (AttributeError, TypeError, ValueError, OverflowError):
+            pass
+        return None
+
+    samples = []
+    cc_dir = os.path.expanduser("~/.cache/ccstatusline")
+    usage_path = os.path.join(cc_dir, "usage-" + config_hash + ".json")
+    if default_config and not os.path.exists(usage_path):
+        usage_path = os.path.join(cc_dir, "usage.json")
+    retry_deadlines = []
+    try:
+        with open(usage_path, encoding="utf-8") as source:
+            data = json.load(source)
+            observed = os.fstat(source.fileno()).st_mtime
+        if weekly(data, observed) is not None:
+            samples.append((observed, data))
+    except (OSError, ValueError, AttributeError):
+        pass
+    try:
+        with open(os.path.join(cc_dir, "usage-" + config_hash + ".lock"), encoding="utf-8") as source:
+            retry_deadlines.append(json.load(source).get("blockedUntil"))
+    except (OSError, ValueError, AttributeError):
+        pass
+
+    try:
+        cache_dir = os.path.join(cache_home(), "ah01")
+        os.makedirs(cache_dir, mode=0o700, exist_ok=True)
+        cache_name = "claude-usage.json" if default_config else "claude-usage-" + config_hash + ".json"
+        with os.fdopen(os.open(os.path.join(cache_dir, cache_name), os.O_RDWR | os.O_CREAT, 0o600),
+                       "r+", encoding="utf-8") as cache:
+            # Share both samples and the retry deadline across all status pollers.
+            try:
+                fcntl.flock(cache, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return max(samples, key=lambda entry: entry[0], default=(0, {}))[1].get("weeklyUsage")
+            cache.seek(0)
+            try:
+                state = json.load(cache)
+                if not isinstance(state, dict):
+                    state = {}
+            except ValueError:
+                state = {}
+            observed = state.get("observedAt")
+            if weekly(state, observed) is not None:
+                samples.append((observed, state))
+            observed, sample = max(samples, key=lambda entry: entry[0], default=(0, {}))
+            value = sample.get("weeklyUsage")
+            if value is not None and now - observed < 120:
+                return value
+            if not cfg.fetch_claude_usage:
+                return value  # only locally cached values, no request
+            retry_deadlines.append(state.get("retryAt"))
+            retry_at = max((v for v in retry_deadlines if type(v) in (int, float) and math.isfinite(v)), default=0)
+            if retry_at > now:
+                return value
+            failures = state.get("rateLimitFailures", 0)
+            failures = min(failures, 3) if type(failures) is int and failures >= 0 else 0
+            state = {"weeklyUsage": value, "weeklyResetAt": sample.get("weeklyResetAt"), "observedAt": observed,
+                     "retryAt": now + 120, "rateLimitFailures": failures}
+
+            def save():
+                cache.seek(0)
+                json.dump(state, cache, allow_nan=False)
+                cache.truncate()
+                cache.flush()
+
+            # Persist the deadline first, even if the caller times out mid-request.
+            save()
+            try:
+                try:
+                    with open(os.path.join(config_dir, ".credentials.json"), encoding="utf-8") as source:
+                        credentials = json.load(source)
+                except (OSError, ValueError):
+                    if sys.platform != "darwin" or os.environ.get("CLAUDE_CONFIG_DIR"):
+                        return value
+                    result = subprocess.run(
+                        ["/usr/bin/security", "find-generic-password", "-s", "Claude Code-credentials", "-w"],
+                        capture_output=True, text=True, timeout=0.5, check=True)
+                    credentials = json.loads(result.stdout)
+                token = credentials.get("claudeAiOauth", {}).get("accessToken")
+                if not isinstance(token, str) or not token:
+                    return value
+                request = urllib.request.Request("https://api.anthropic.com/api/oauth/usage", headers={
+                    "Authorization": "Bearer " + token, "anthropic-beta": "oauth-2025-04-20"})
+                with urllib.request.urlopen(request, timeout=0.75) as response:
+                    usage = json.load(response).get("seven_day") or {}
+                fresh = {"weeklyUsage": usage.get("utilization"), "weeklyResetAt": usage.get("resets_at")}
+                value_now = weekly(fresh, now)
+                if value_now is not None:
+                    state.update(fresh, observedAt=now, rateLimitFailures=0)
+                    value = value_now
+            except urllib.error.HTTPError as error:
+                if error.code == 429:
+                    backoff = min(1800, 300 * 2 ** failures)
+                    state.update(retryAt=now + backoff, rateLimitFailures=failures + 1)
+                    retry = error.headers.get("Retry-After", "")
+                    try:
+                        retry_at = now + float(retry)
+                    except ValueError:
+                        try:
+                            retry_at = email.utils.parsedate_to_datetime(retry).timestamp()
+                        except (TypeError, ValueError, OverflowError):
+                            retry_at = now + backoff
+                    if math.isfinite(retry_at):
+                        state["retryAt"] = max(now + backoff, retry_at)
+                error.close()
+            except (OSError, ValueError, TypeError, AttributeError, subprocess.SubprocessError):
+                pass
+            save()
+            return value
+    except (OSError, ValueError):
+        return max(samples, key=lambda entry: entry[0], default=(0, {}))[1].get("weeklyUsage")
+
+
+CODEX_WEEK_MINUTES = 7 * 24 * 60
+CODEX_DAY_MINUTES = 24 * 60
+
+
+def codex_weekly_window(limits):
+    """used_percent of the weekly window in a Codex rate_limits record, or None.
+
+    Codex reports up to two windows, primary and secondary, and their order says nothing about their
+    length: next to a 5 hour window the week is the secondary one, on its own it is the primary one.
+    So the window is chosen by its duration (window_minutes): at least a day long, and of those the
+    one nearest to seven days. A record without such a window has no weekly value: a short-term
+    window is never reported as the week."""
+    best = None
+    for key in ("primary", "secondary"):
+        window = limits.get(key) if isinstance(limits, dict) else None
+        minutes = _number(window.get("window_minutes")) if isinstance(window, dict) else None
+        if minutes is None or minutes < CODEX_DAY_MINUTES:
+            continue
+        distance = abs(minutes - CODEX_WEEK_MINUTES)
+        if best is None or distance < best[0]:
+            best = (distance, window.get("used_percent"))
+    return None if best is None else best[1]
+
+
+def codex_weekly():
+    """Weekly usage in percent from the rate_limits of the most recent Codex rollout file, or None."""
+    codex_db = os.path.join(codex_home(), "state_5.sqlite")
+    if not os.path.isfile(codex_db):
+        return None
+    con = None
+    try:
+        con = _sqlite_readonly(codex_db)
+        row = con.execute("SELECT rollout_path FROM threads ORDER BY updated_at DESC LIMIT 1").fetchone()
+        if row and os.path.isfile(row[0]):
+            with open(row[0], "r", encoding="utf-8", errors="replace") as rollout:
+                lines = [line for line in rollout if "rate_limit" in line]
+                if lines:
+                    obj = json.loads(lines[-1])
+                    return codex_weekly_window(obj.get("payload", {}).get("rate_limits"))
+    except Exception:
+        pass
+    finally:
+        if con is not None:
+            con.close()
+    return None
+
+
+def quota_report(cfg=None):
+    """Usage, configured limit and recommendation per agent. Disabled agents are only marked as such.
+
+    Antigravity has no usage source: with a limit configured its state is unknown, without one it is free."""
+    cfg = config.load() if cfg is None else cfg
+    measure = {"claude": lambda: claude_weekly(cfg), "codex": codex_weekly, "agy": lambda: None}
+    out = {}
+    for kind in VALID_AGENTS:
+        if not cfg.is_enabled(kind):
+            out[kind] = {"enabled": False}
+            continue
+        limit = cfg.quota_limit(kind)
+        percent = _number(measure[kind]())
+        if limit is None:
+            allow, advice = True, t("FREE (no limit configured)")
+        elif percent is None:
+            allow, advice = None, t("UNKNOWN (no current usage data)")
+        elif percent < limit:
+            allow, advice = True, t("FREE (below {limit}%)", limit=limit)
+        else:
+            allow, advice = False, t("SPARE ({percent}% >= {limit}%)", percent=percent, limit=limit)
+        out[kind] = {"enabled": True, "weekly_percent": percent, "threshold_percent": limit,
+                     "allow_normal_use": allow, "recommendation": advice}
+    return out
+
+
+def publish_quota(bus_dir, out):
+    """Mirrors a fresh quota report into the quota.json of the run, which the conductor card reads.
+
+    Every agent of the report replaces its entry, so the card never keeps an older value than
+    `--quota` just printed. Other keys of the file stay."""
+    if not bus_dir or dry_run() or not run_open(bus_dir):
+        return
+    try:
+        target = runtime(bus_dir, "quota.json")
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        with os.fdopen(os.open(target, os.O_RDWR | os.O_CREAT, 0o600),
+                       "r+", encoding="utf-8") as snapshot:
+            fcntl.flock(snapshot, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            raw = snapshot.read()
+            data = json.loads(raw) if raw.strip() else {}
+            if not isinstance(data, dict):
+                return
+            data.update({kind: out[kind] for kind in VALID_AGENTS if kind in out})
+            updated = json.dumps(data, ensure_ascii=False, indent=2) + "\n"
+            if updated != raw:
+                snapshot.seek(0)
+                snapshot.write(updated)
+                snapshot.truncate()
+    except (OSError, ValueError):
+        pass
+
+
+def cmd_quota():
+    out = quota_report()
+    env = os.environ
+    publish_quota(resolve_bus_dir(env, env.get("REX_WINDOW_ID")), out)
+    print(json.dumps(out, ensure_ascii=False, indent=2))
+    return 0
+
+
+# ---------------------------------------------------------------------------
+# Model catalog, effort and agent command line
+# ---------------------------------------------------------------------------
+
+EFFORTS = ("low", "medium", "high", "xhigh", "max", "ultra")
+AGY_EFFORTS = EFFORTS[:5]
+AGY_FAMILIES = {
+    "gemini-4-carbon": ("low", "medium", "high"),
+    "gemini-4-argon": ("low", "medium", "high"),
+    "gemini-4-hydrogen": ("low", "medium", "high", "xhigh"),
+    "gemini-3.8-flash": ("low", "medium", "high"),
+    "claude-opus-5-5": ("low", "medium", "high"),
+    "claude-sonnet-5-5": ("low", "medium", "high"),
+}
+CLAUDE_ALIASES = ("fable", "opus", "sonnet", "haiku")
+MODELS_CACHE_TTL_S = 600
+AGY_MODELS_TIMEOUT_S = 4
+ANSI = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\r")
+
+
+def normalize_effort(effort):
+    if effort is None or effort == "":
+        return None
+    value = str(effort).strip().lower()
+    if value not in EFFORTS:
+        raise UsageError(t("Invalid --effort {effort!r} (allowed: {allowed}).", effort=effort,
+                           allowed=", ".join(EFFORTS)), 2)
+    return value
+
+
+def validate_agent(raw):
+    kind = (raw or "").lower()
+    if kind not in VALID_AGENTS:
+        raise UsageError(t("Error: unknown agent '{agent}' (allowed: agy, claude, codex).", agent=raw), 1)
+    return kind
+
+
+def default_kind():
+    """The agent used when none is named: $AH01_AGENT (inherited by workers and successors), otherwise
+    the conductor from the configuration (config.default_conductor)."""
+    return validate_agent(os.environ.get("AH01_AGENT") or config.default_conductor())
+
+
+def require_enabled(kind, code=2):
+    """UsageError if the agent is switched off in config.toml."""
+    cfg = config.load()
+    if not cfg.is_enabled(kind):
+        raise UsageError(t("Error: {agent} is not enabled in {path} (enabled_agents: {enabled}).", agent=kind,
+                           path=cfg.path, enabled=", ".join(cfg.enabled_agents)), code)
+
+
+def require_installed(kind):
+    """HostError if the CLI of the agent is not on this machine. Checked before anything is split."""
+    if agents.find_agent_binary(kind) is None:
+        raise HostError(t("The {agent} CLI was not found on this machine. Install it or choose another "
+                          "agent (check with `ah01 --doctor`).", agent=kind))
+
+
+def codex_catalog():
+    """Models from models_cache.json of Codex, or None if the file is missing or unreadable."""
+    try:
+        with open(os.path.join(codex_home(), "models_cache.json"), encoding="utf-8") as handle:
+            models = json.load(handle).get("models")
+    except (OSError, ValueError, AttributeError):
+        return None
+    if not isinstance(models, list):
+        return None
+    out = []
+    for model in models:
+        if not isinstance(model, dict) or not model.get("slug"):
+            continue
+        efforts = [level.get("effort") if isinstance(level, dict) else level
+                   for level in (model.get("supported_reasoning_levels") or [])]
+        out.append({"slug": model["slug"], "display_name": model.get("display_name") or model["slug"],
+                    "efforts": [e for e in efforts if e], "visibility": model.get("visibility")})
+    return out
+
+
+def codex_config_defaults():
+    """Top-level values model and model_reasoning_effort from config.toml of Codex (before the first table)."""
+    found = {}
+    try:
+        with open(os.path.join(codex_home(), "config.toml"), encoding="utf-8") as handle:
+            for line in handle:
+                if line.lstrip().startswith("["):
+                    break
+                match = re.match(r"\s*(model|model_reasoning_effort)\s*=\s*[\"']([^\"']+)[\"']", line)
+                if match:
+                    found[match.group(1)] = match.group(2)
+    except OSError:
+        pass
+    return found.get("model"), found.get("model_reasoning_effort")
+
+
+def effective_effort(kind, effort, model=None):
+    """The level the client really gets. `ultra` is clamped where the model cannot do it."""
+    effort = normalize_effort(effort)
+    if effort != "ultra":
+        return effort
+    if kind == "agy":
+        return "max"
+    if kind == "claude":
+        return "max"  # ultra = max plus ultracode, see agent_flags
+    catalog = codex_catalog()
+    if catalog is None:
+        return "ultra"
+    target = model or codex_config_defaults()[0]
+    entry = next((m for m in catalog if m["slug"] == target), None)
+    if entry is not None and "ultra" not in entry["efforts"]:
+        return "max"
+    return "ultra"
+
+
+def agy_model_slug(model, effort):
+    """Appends the highest fitting level suffix to a known agy model family."""
+    suffixes = AGY_FAMILIES.get(model)
+    if not suffixes or not effort:
+        return model
+    rank = EFFORTS.index(effort)
+    fitting = [s for s in suffixes if EFFORTS.index(s) <= rank]
+    return f"{model}-{fitting[-1] if fitting else suffixes[0]}"
+
+
+def agent_flags(kind, model=None, effort=None):
+    """Model and effort flags of a client, without binary and without prompt."""
+    effort = normalize_effort(effort)
+    flags = []
+    if kind == "codex":
+        flags.append("--no-daemon")
+        if model:
+            flags += ["-m", model]
+        if effort:
+            flags += ["-c", f'model_reasoning_effort="{effective_effort(kind, effort, model)}"']
+    elif kind == "claude":
+        if model:
+            flags += ["--model", model]
+        if effort == "ultra":
+            flags += ["--effort", "max", "--settings", '{"ultracode":true}']
+        elif effort:
+            flags += ["--effort", effort]
+    else:
+        if model:
+            flags += ["--model", agy_model_slug(model, effort)]
+        if effort:
+            flags += ["--effort", effective_effort(kind, effort, model)]
+    return flags
+
+
+CONVERSATION_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$")
+
+
+def valid_conversation_id(value):
+    """The id as text if it looks like a conversation id (no whitespace, no leading dash), otherwise None."""
+    text = str(value or "").strip()
+    return text if CONVERSATION_ID.match(text) and text.lower() != "unknown" else None
+
+
+def build_agent_argv(kind=None, initial_prompt="", model=None, effort=None, resume_id=None):
+    """Command line of the client. With resume_id it resumes exactly that conversation:
+    agy --conversation <id>, claude --resume <id>, codex resume <id>. A prompt follows only if one was
+    passed: a pure resume starts no turn."""
+    kind = (kind or default_kind()).strip().lower()
+    binary, flags = agents.resolve_agent_binary(kind), agent_flags(kind, model, effort)
+    if resume_id:
+        if kind == "codex":
+            argv = [binary, "resume", *flags, resume_id]
+        else:
+            argv = [binary, *flags, "--conversation" if kind == "agy" else "--resume", resume_id]
+    else:
+        argv = [binary] + flags
+    if not initial_prompt:
+        return argv
+    if kind == "agy":
+        return argv + ["-i", initial_prompt]
+    return argv + [initial_prompt]
+
+
+def agy_models_live():
+    """`agy models` with a short timeout. Returns a list, or None on timeout, error or empty output."""
+    binary = agents.find_agent_binary("agy")
+    if binary is None:
+        return None
+    try:
+        proc = subprocess.run([binary, "models"], capture_output=True, text=True,
+                              timeout=AGY_MODELS_TIMEOUT_S, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if proc.returncode != 0:
+        return None
+    models = []
+    for line in ANSI.sub("", proc.stdout).splitlines():
+        slug, sep, name = line.strip().partition("\t")
+        if sep and slug and " " not in slug:
+            models.append({"slug": slug, "display_name": name.strip() or slug, "efforts": list(AGY_EFFORTS)})
+    return models or None
+
+
+def agy_models(bus_dir=None, live=True):
+    """agy models: fresh cache, otherwise live, otherwise the old cache, otherwise the known families."""
+    cache_path = runtime(bus_dir, "models-cache.json") if bus_dir else None
+    cached = None
+    if cache_path:
+        try:
+            with open(cache_path, encoding="utf-8") as handle:
+                cached = json.load(handle)
+            if not isinstance(cached.get("models"), list) or type(cached.get("fetched_at")) not in (int, float):
+                cached = None
+        except (OSError, ValueError, AttributeError):
+            cached = None
+    if cached and 0 <= time.time() - cached["fetched_at"] < MODELS_CACHE_TTL_S:
+        return cached["models"], "cache"
+    found = agy_models_live() if live else None
+    if found:
+        if cache_path and os.path.isdir(bus_dir) and run_open(bus_dir):
+            try:
+                write_atomic(cache_path, json.dumps({"fetched_at": time.time(), "models": found}, ensure_ascii=False))
+            except OSError:
+                pass
+        return found, "live"
+    if cached:
+        return cached["models"], "stale-cache"
+    fallback = [{"slug": f"{family}-{suffix}", "display_name": f"{family}-{suffix}", "efforts": list(AGY_EFFORTS)}
+                for family, suffixes in AGY_FAMILIES.items() for suffix in suffixes]
+    return fallback, "fallback"
+
+
+def models_report(bus_dir=None):
+    cfg = config.load()
+    codex = codex_catalog()
+    codex_model, codex_effort = codex_config_defaults()
+    claude = {}
+    try:
+        config_dir = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude")
+        with open(os.path.join(config_dir, "settings.json"), encoding="utf-8") as handle:
+            claude = json.load(handle)
+        if not isinstance(claude, dict):
+            claude = {}
+    except (OSError, ValueError):
+        pass
+    model_settings = claude.get("modelSettings") if isinstance(claude.get("modelSettings"), dict) else {}
+    claude_slugs = list(CLAUDE_ALIASES) + [key for key in model_settings if key not in CLAUDE_ALIASES]
+    agy, agy_source = agy_models(bus_dir, live=cfg.is_enabled("agy"))
+    return {
+        "agy": {
+            "enabled": cfg.is_enabled("agy"), "default_model": None, "efforts": list(AGY_EFFORTS),
+            "ultra": t("clamped to max"),
+            "families": {family: list(suffixes) for family, suffixes in AGY_FAMILIES.items()},
+            "source": agy_source, "models": agy,
+        },
+        "claude": {
+            "enabled": cfg.is_enabled("claude"), "default_model": claude.get("model"),
+            "default_effort": claude.get("effortLevel"),
+            "efforts": list(EFFORTS), "ultra": t("--effort max plus ultracode"),
+            "models": [{"slug": slug, "display_name": slug, "efforts": list(EFFORTS),
+                        **({"default_effort": model_settings[slug].get("effortLevel")}
+                           if isinstance(model_settings.get(slug), dict) else {})} for slug in claude_slugs],
+        },
+        "codex": {
+            "enabled": cfg.is_enabled("codex"), "default_model": codex_model, "default_effort": codex_effort,
+            "efforts": list(EFFORTS), "ultra": t("only models that offer ultra, otherwise max"),
+            "source": "models_cache.json" if codex is not None else "models_cache.json missing",
+            "models": [{"slug": m["slug"], "display_name": m["display_name"], "efforts": m["efforts"]}
+                       for m in (codex or []) if m.get("visibility") in (None, "list")],
+        },
+    }
+
+
+def cmd_models(bus_dir=None):
+    print(json.dumps(models_report(bus_dir), ensure_ascii=False, indent=2))
+    return 0
+
+
+# ---------------------------------------------------------------------------
+# Question detection
+# ---------------------------------------------------------------------------
+
+DEFAULT_TIMEOUT_S = 300.0
+READ_LINES = 80          # screen lines read: fence and dialog detection sees the whole screen
+TAIL_LINES = 25          # visible lines per triggering worker on "event" (cut after find_question)
+TIMEOUT_TAIL_LINES = 8   # visible lines per worker on "timeout" (a look for a wrong track)
+PROMPT_LINES = 15        # questions sit in the lower part of the TUI
+CONTEXT_BELOW = 3        # non-empty lines below the last question line belong to the fingerprint
+RESULT_STABLE_S = 2.0
+
+# Interactive question and confirmation indicators of claude, codex and agy. Deliberately NOT:
+# "? for shortcuts", "bypass permissions on", "› Ask Codex to do anything", "esc to interrupt"
+# and agy's working footer "esc to cancel  Gemini …" (so "Esc to cancel" only counts with "Enter").
+QUESTION_PATTERNS = (
+    ("? N question", re.compile(r"\?\s*\d+\s+questions?\b")),
+    ("Action Required", re.compile(r"\bAction Required\b")),
+    ("Press r to retry", re.compile(r"\bPress r to retry\b", re.I)),
+    ("Do you want to", re.compile(r"\bDo you want to\b")),
+    ("Would you like to", re.compile(r"\bWould you like to\b")),
+    ("Allow", re.compile(r"^[\s│┃|║╎>❯›»•●○◦▸▶*·-]*(?:\d+[.)]\s*)?Allow\s")),
+    ("Yes, allow", re.compile(r"\bYes,\s+allow\b", re.I)),
+    ("Enter to confirm", re.compile(r"\benter to confirm\b", re.I)),
+    ("Enter to select", re.compile(r"\benter to select\b", re.I)),
+    ("Esc to cancel", re.compile(r"\benter\b.*\besc to cancel\b|\besc to cancel\b.*\benter\b", re.I)),
+    ("[y/N]", re.compile(r"\[[yY]/[nN]\]|\([yY]/[nN]\)")),
+    ("QUESTION", protocol.PANE_QUESTION),  # the protocol word of a worker, English or German
+)
+QUOTED = (re.compile(r"`[^`]*`"), re.compile(r"[\"„“”][^\"„“”]*[\"„“”]"))
+# Below a fence (```) that is still open only real TUI dialog technique counts as a question, never
+# quoted code: the dialog heads and options themselves, or a question line with a selection menu or
+# confirmation footer below it.
+TUI_PROMPT = re.compile(r"\?\s*\d+\s+questions?\b|\bAction Required\b|\b[Pp]ress r to retry\b|\bAllow once\b"
+                        r"|\bAllow for this session\b|\[[yY]/[nN]\]|\([yY]/[nN]\)")
+TUI_MENU = re.compile(r"^[\s│┃|║╎]*[❯›●▸▶]\s*\d+[.)]\s|\benter to (?:confirm|select)\b"
+                      r"|\benter\b.*\besc to cancel\b|\besc to cancel\b.*\benter\b", re.I)
+
+# Ticking parts (run time, clock, percent, token counters) only exist in TUI status, spinner and footer
+# lines; only there they are neutralized. Question and command lines keep their digits, times and
+# command characters in the fingerprint: "deploy release-1" != "release-2", "timeout 10s make" != "20s",
+# "ffmpeg -ss 00:10" != "00:20", "rm -rf ~/build" != "rm -rf /build".
+_DUR = r"\d+(?:[.,]\d+)?(?:ms|s|m|h\b|\s?(?:secs?|mins?)\b)"
+VOLATILE = (
+    (re.compile(r"(?<![\w.])\d+(?:[.,]\d+)?\s?[kKmM]?\s+tokens?\b"), "# tokens"),   # ↓ 1.2k tokens
+    (re.compile(rf"(?<![\w.-]){_DUR}(?:\s*{_DUR})*(?![\w.])"), "#t"),              # 12s, 1m 23s, 12.3s
+    (re.compile(r"(?<![\w.:])\d{1,2}:\d{2}(?::\d{2})?(?![\w:])"), "#t"),           # 01:23, 13:39:05
+    (re.compile(r"(?<![\w.])\d+(?:[.,]\d+)?\s?%"), "#%"),                          # 73% context left
+)
+# Status, spinner or footer line: "• Working (14s • esc to interrupt)", "✻ Percolating… (12s · ↓ 1.2k
+# tokens)", "73% context left", "Ctx Used: 41% | Weekly: 12%", agy's "esc to cancel  Gemini …". Lines
+# that are themselves a question or permission line never count as status (see find_question).
+STATUS_LINE = re.compile(
+    r"\besc to (?:interrupt|cancel)\b|\bWorking\s*\(|\w(?:…|\.{3})\s*\(|\b(?:Percolating|Thinking)\b"
+    r"|\bcontext (?:left|used)\b|\bCtx Used:|\bWeekly:|\d\s?[kKmM]?\s+tokens?\b", re.I)
+
+
+def normalize(line, status=False):
+    if status:
+        for pattern, repl in VOLATILE:  # ticking timers and counters do not change the fingerprint
+            line = pattern.sub(repl, line)
+        line = re.sub(r"[^\w\s#.,:;!?()\[\]/'\"<>=+-]", "", line)  # spinner and frame
+    else:
+        # Only frame and selection markers go (❯ › ● │); ~ $ * | & stay.
+        line = re.sub(r"[^\x21-\x7e\w\s]", "", line)
+    return " ".join(line.split())
+
+
+def tui_dialog_line(lines, index):
+    """Real dialog line below an open fence: dialog head or option, or a question with menu or
+    confirmation below it."""
+    line = lines[index]
+    if TUI_PROMPT.search(line):
+        return True
+    if not any(pattern.search(line) for _, pattern in QUESTION_PATTERNS):
+        return False
+    return any(TUI_MENU.search(below) for below in lines[index + 1:])
+
+
+def code_block_rows(lines):
+    """Rows inside Markdown code blocks (```) over all lines read, tracked from top to bottom.
+
+    Closed blocks are code including their fences. A fence still open at the end (a long or streaming
+    block) turns everything below it into code, up to the first real TUI dialog line: a dialog is drawn
+    below the chat and ends the code display, quoted question text inside the block never triggers."""
+    rows, start = set(), None
+    for index, line in enumerate(lines):
+        if line.strip().startswith("```"):
+            if start is None:
+                start = index
+            else:
+                rows.update(range(start, index + 1))
+                start = None
+    if start is not None:
+        dialog = next((i for i in range(start + 1, len(lines)) if tui_dialog_line(lines, i)), len(lines))
+        rows.update(range(start, dialog))
+    return rows
+
+
+def find_question(tail):
+    """(fingerprint, labels) of an open question in the visible lines of a block, or (None, [])."""
+    masked = code_block_rows(tail)
+    offset = max(0, len(tail) - PROMPT_LINES)
+    window = tail[offset:]
+    hits = []
+    for index, line in enumerate(window):
+        if offset + index in masked:  # quoted code in the chat is not an open question
+            continue
+        text = line
+        for quoted in QUOTED:  # quoted rules or code in the chat are not an open question
+            text = quoted.sub(" ", text)
+        for label, pattern in QUESTION_PATTERNS:
+            if pattern.search(text):
+                hits.append((index, label))
+                break
+    if not hits:
+        return None, []
+    hit_rows = {index for index, _ in hits}
+    # Fingerprint: up to 3 lines above the first and up to 3 non-empty lines below the last question
+    # line, so that action, options and target below a dialog head ("Action Required") count too.
+    end, extra = hits[-1][0] + 1, 0
+    while end < len(window) and extra < CONTEXT_BELOW:
+        if window[end].strip() and offset + end not in masked:
+            extra += 1
+        end += 1
+    span = [normalize(window[i], status=i not in hit_rows and bool(STATUS_LINE.search(window[i])))
+            for i in range(max(0, hits[0][0] - 3), end) if offset + i not in masked]
+    digest = hashlib.sha1("\n".join(span).encode()).hexdigest()[:16]
+    return digest, sorted({label for _, label in hits}) + [window[hits[0][0]].strip()[:160]]
+
+
+def result_info(bus_dir, name):
+    """State of result-<name>.md: file, exists, mtime, first_line, status_key (protocol.parse_status)
+    and question (the first line is the protocol word QUESTION, in English or German)."""
+    if not name or not bus_dir:
+        return None
+    path = os.path.join(bus_dir, f"result-{name}.md")
+    info = {"file": path, "exists": False}
+    try:
+        stat = os.stat(path)
+    except OSError:
+        return info
+    info.update(exists=True, mtime=stat.st_mtime, mtime_ns=stat.st_mtime_ns)
+    try:
+        with open(path, encoding="utf-8", errors="replace") as handle:
+            first = next((line.strip() for line in handle.read(4096).splitlines() if line.strip()), "")
+        info["first_line"] = first[:200]
+        info["status_key"] = protocol.parse_status(first)
+        info["question"] = bool(protocol.RESULT_QUESTION.match(first))
+    except OSError:
+        pass
+    return info
+
+
+# ---------------------------------------------------------------------------
+# Watch loop
+# ---------------------------------------------------------------------------
+
+def load_state(path):
+    if not path:
+        return {}
+    try:
+        with open(path, encoding="utf-8") as handle:
+            data = json.load(handle)
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def save_state(path, state):
+    if not path:
+        return
+    try:
+        write_atomic(path, json.dumps(state, ensure_ascii=False))
+    except OSError:
+        pass
+
+
+def watch_hint(prog, outcome, kinds):
+    """Hint to the conductor for what the watch returned."""
+    if "question" in kinds:
+        return t("Open question: answer a confirmation dialog with `{prog} --send-key <name> ...` (no new work "
+                 "prompt into a running turn); answer a QUESTION yourself if the task or the brief settles "
+                 "it; product and design questions go to the user visibly and at once; then restart "
+                 "`{prog} --watch`.", prog=prog)
+    if "context" in kinds:
+        return t("Worker context is running low or was compacted: check the current step and the result "
+                 "report, split or rotate the worker in time; then restart `{prog} --watch`.", prog=prog)
+    if outcome == "event":
+        return t("Read result-<name>.md and the status, update the board, start the next step (track 2: "
+                 "review or revision; track 1: read the self-check, spot-check, tell the user); keep "
+                 "watching running workers with `{prog} --watch`.", prog=prog)
+    return t("No event: glance at visible_tail for a wrong track, do not disturb meaningful work, start "
+             "`{prog} --watch` again.", prog=prog)
+
+
+def compaction_count(entry, cache):
+    """Compactions from the bound session file, incrementally and only from completely written lines."""
+    path = entry.get("rollout_path") or entry.get("transcript_path")
+    if not path:
+        return None
+    try:
+        with open(path, "rb") as handle:
+            st = os.fstat(handle.fileno())
+            inode, offset, count = cache.get(path, (None, 0, 0))
+            if inode != (st.st_dev, st.st_ino) or offset > st.st_size:
+                offset, count = 0, 0
+            handle.seek(offset)
+            while True:
+                line = handle.readline()
+                if not line or not line.endswith(b"\n"):
+                    break
+                offset = handle.tell()
+                if not any(m in line for m in (b'"CHECKPOINT"', b'"compacted"', b'"compact_boundary"',
+                                              b'"context_compacted"')):
+                    continue
+                obj = json.loads(line)
+                if not isinstance(obj, dict):
+                    continue
+                if (obj.get("type") in ("CHECKPOINT", "compacted")
+                        or (obj.get("type") == "system" and obj.get("subtype") == "compact_boundary")
+                        or (obj.get("type") == "event_msg" and
+                            (obj.get("payload") or {}).get("type") == "context_compacted")):
+                    count += 1
+            cache[path] = ((st.st_dev, st.st_ino), offset, count)
+            return count
+    except (OSError, ValueError, AttributeError):
+        return None
+
+
+def worker_context_event(bus_dir, agent, memo, cache, threshold):
+    """Context trigger of a working worker: once per session when its measured context reaches the
+    rotation threshold from the configuration, and every time its compaction counter rises."""
+    entry = context_state(bus_dir, "worker", agent.get("name"), agent.get("block_id"), cache.setdefault("ctx", {}))
+    entry = entry or {}
+    session = entry.get("session_id")
+    if session and memo.get("context_session") != session:
+        for key in ("context_high_reported", "context_compactions"):
+            memo.pop(key, None)
+        memo["context_session"] = session
+    pct = _number(entry.get("percent_used")) if entry.get("status") == "ok" else None
+    if pct is None and agent.get("context_status") == "ok":
+        pct = _number(agent.get("context_percent"))
+    count = compaction_count(entry, cache.setdefault("compactions", {}))
+    previous = memo.get("context_compactions")
+    increased = count is not None and previous is not None and count > previous
+    if count is not None:
+        memo["context_compactions"] = count
+    high = pct is not None and pct >= threshold and not memo.get("context_high_reported")
+    if high:
+        memo["context_high_reported"] = True
+    if high or increased:
+        return {"context_percent": pct, "threshold_percent": threshold, "compactions": count,
+                "compactions_increased": increased}
+    return None
+
+
+def cmd_watch(adapter, prog, argv):
+    usage = t("Usage: {prog} --watch [{target}|NAME ...] [--timeout SECONDS]", prog=prog, target=adapter.TARGET_ID)
+
+    def fail(message, code=2):
+        print(json.dumps({"outcome": "error", "error": message}, ensure_ascii=False, indent=2))
+        print(f"{prog} --watch: {message}", file=sys.stderr)
+        sys.exit(code)
+
+    targets, timeout, i = [], DEFAULT_TIMEOUT_S, 0
+    while i < len(argv):
+        arg = argv[i]
+        if arg in ("-h", "--help"):
+            print(usage)
+            sys.exit(0)
+        if arg == "--timeout" or arg.startswith("--timeout="):
+            if arg == "--timeout":
+                if i + 1 >= len(argv):
+                    fail(t("--timeout expects seconds."))
+                raw, i = argv[i + 1], i + 2
+            else:
+                raw, i = arg.split("=", 1)[1], i + 1
+            try:
+                timeout = float(raw)
+            except ValueError:
+                fail(t("Invalid --timeout {value!r} (seconds expected).", value=raw))
+            if not 0 < timeout <= 3600:
+                fail(t("--timeout {value} must be greater than 0 and at most 3600 seconds (seconds, not ms).",
+                       value=raw))
+            continue
+        if arg.startswith("-"):
+            fail(t("Unknown option {option!r}. {usage}", option=arg, usage=usage))
+        targets.append(arg)
+        i += 1
+
+    try:
+        interval = max(0.05, float(os.environ.get("AH01_WATCH_INTERVAL") or 1.5))
+    except ValueError:
+        interval = 1.5
+    confirm_delay = min(0.5, interval)
+    rotation = config.load().worker_rotation_percent
+
+    try:
+        ctx = adapter.context()
+    except HostError as exc:
+        fail(str(exc))
+    problem = adapter.watch_precondition(ctx, targets)
+    if problem:
+        fail(problem)
+    try:
+        workers = adapter.observe(ctx)
+    except HostError as exc:
+        fail(t("rex session inspect is not readable: {error}", error=exc))
+
+    watched = []
+    if targets:
+        for target in targets:
+            match = find_worker(target, workers)
+            if match is None:
+                fail(t("No worker with name or {target_id} {target!r} found.", target_id=adapter.TARGET_ID,
+                       target=target))
+            if match["block_id"] not in watched:
+                watched.append(match["block_id"])
+    else:
+        watched = [w["block_id"] for w in workers if w.get("block_id")]
+    bus_dir = ctx.get("bus_dir")
+    state_path = runtime(bus_dir, ".watch-state.json") if run_open(bus_dir) else None
+    if not watched:
+        print(json.dumps({"outcome": "no_workers", "window_id": ctx.get("window_id"),
+                          "hint": t("No workers in the Rex window: nothing to watch.")},
+                         ensure_ascii=False, indent=2))
+        sys.exit(2)
+
+    start = time.time()
+    deadline = start + timeout
+    state = load_state(state_path)
+    pending = {}   # block -> question fingerprint that has to be confirmed in the next tick
+    snapshot = {}  # block -> last seen state for the output
+    context_cache = {}
+
+    def finish(outcome, triggers, code):
+        save_state(state_path, state)
+        triggered = {trig["block_id"] for trig in triggers}
+        report = []
+        for block in watched:
+            entry = dict(snapshot.get(block) or {"block_id": block, "status": "unknown"})
+            tail = entry.pop("tail", [])
+            # Output budget: on "event" only the triggering worker with visible lines, all others as a
+            # one-line status; on "timeout" only the last 8 visible lines per worker.
+            if outcome == "event":
+                if block in triggered:
+                    entry["visible_tail"] = tail[-TAIL_LINES:]
+            else:
+                entry["visible_tail"] = tail[-TIMEOUT_TAIL_LINES:]
+            report.append(entry)
+        out = {
+            "outcome": outcome, "elapsed_s": round(time.time() - start, 1), "interval_s": interval,
+            "timeout_s": timeout, "bus_dir": bus_dir, "triggers": triggers, "workers": report,
+            "hint": watch_hint(prog, outcome, {trig["type"] for trig in triggers}),
+        }
+        print(json.dumps(out, ensure_ascii=False, indent=2))
+        sys.exit(code)
+
+    def on_signal(signum, frame):
+        finish("aborted", [], 128 + signum)
+
+    signal.signal(signal.SIGTERM, on_signal)
+    signal.signal(signal.SIGINT, on_signal)
+
+    first_poll = True
+    while True:
+        now = time.time()
+        triggers, new_pending = [], False
+        if not first_poll:
+            try:
+                workers = adapter.observe(ctx)
+            except HostError:
+                workers = None  # short host hiccup: next tick. A query error is not "worker gone".
+        first_poll = False
+        if workers is not None:
+            by_block = {w.get("block_id"): w for w in workers}
+            for block in watched:
+                agent = by_block.get(block)
+                memo = state.setdefault(block, {})
+                name = (agent or {}).get("name") or memo.get("name") or ""
+
+                def trigger(kind, detail):
+                    triggers.append({"block_id": block, "name": name, "type": kind, "detail": detail})
+
+                if agent is None:
+                    snapshot[block] = {"block_id": block, "name": name, "status": "closed"}
+                    trigger("block_gone", t("block or worker no longer exists"))
+                    continue
+                status = agent.get("agent_status") or "unknown"
+                if agent.get("query_error"):
+                    status = "error"  # a failed partial query is never a status event
+                tail, digest, found = [], None, []
+                if status == "error":
+                    # Query error: neither idle nor done. No status event, the last status stays.
+                    memo["name"] = name
+                else:
+                    blocked_kind = agent.get("blocked_kind") or ""
+                    seq = agent.get("state_change_seq", agent.get("revision"))
+                    key = f"{status}:{blocked_kind}:{seq}"
+                    previous = memo.get("last_status")
+                    if (status == "blocked" and blocked_kind in ("permission", "question", "auth")
+                            and key != memo.get("reported_status")):
+                        trigger("question", f"agent_status blocked ({blocked_kind})")
+                        memo["reported_status"] = key
+                    elif status in ("done", "blocked") and key != memo.get("reported_status"):
+                        trigger("status", f"agent_status {status}")
+                        memo["reported_status"] = key
+                    elif status == "idle" and previous == "working" and key != memo.get("reported_status"):
+                        trigger("status", "agent_status working -> idle")
+                        memo["reported_status"] = key
+                    memo.update(last_status=status, name=name)
+                    if status == "working":
+                        context = worker_context_event(bus_dir, agent, memo, context_cache, rotation)
+                        if context:
+                            trigger("context", context)
+                    # Question episode: a proven lifecycle step (state_change_seq, completion_seq, status)
+                    # between two watch runs arms the same question again. "revision" deliberately does
+                    # not count: it ticks with the spinner while the same dialog stays open.
+                    episode = f"{status}/{agent.get('state_change_seq')}/{agent.get('completion_seq')}"
+
+                    try:
+                        tail = adapter.read(ctx, block, READ_LINES)
+                    except HostError:
+                        tail = []
+                    digest, found = find_question(tail)
+                    if digest is None:
+                        memo.pop("reported_question", None)  # question answered: arm again
+                        pending.pop(block, None)
+                    elif f"{digest}@{episode}" == memo.get("reported_question"):
+                        pending.pop(block, None)  # already reported in this episode and still open
+                    elif pending.get(block) == digest:
+                        trigger("question", " | ".join(found))
+                        memo["reported_question"] = f"{digest}@{episode}"
+                        pending.pop(block, None)
+                    else:
+                        pending[block] = digest
+                        new_pending = True
+
+                result = result_info(bus_dir, name)
+                compact = None
+                open_question = found[-1] if digest is not None and found else None
+                if result is not None:
+                    mtime = result.get("mtime") or 0.0
+                    rname = os.path.basename(result["file"])
+                    first_line = result.get("first_line", "")
+                    stable = mtime <= start or now - mtime >= RESULT_STABLE_S
+                    # QUESTION as the first line of the report is an open question, even if the report was
+                    # written before this watch run (otherwise it would stay invisible behind the baseline).
+                    if result.get("question"):
+                        open_question = open_question or f"{rname}: {first_line}"
+                        fingerprint = f"result_q:{result.get('mtime_ns')}:{first_line}"
+                        if stable and fingerprint != memo.get("reported_result_question"):
+                            trigger("question", t("QUESTION in {file}: {line}", file=rname, line=first_line))
+                            memo["reported_result_question"] = fingerprint
+                            memo["result_mtime"] = mtime  # not the same change again as a result
+                    if "result_mtime" not in memo:
+                        memo["result_mtime"] = mtime  # baseline: a report from before the watch is old
+                    elif mtime > memo["result_mtime"] and now - mtime >= RESULT_STABLE_S:
+                        trigger("result", t("{file} is new: {line}", file=rname, line=first_line))
+                        memo["result_mtime"] = mtime
+                    compact = {"state": ("missing" if not result["exists"] else
+                                         "new" if mtime > start else "old")}
+                    if first_line:
+                        compact["first_line"] = first_line
+                    if result.get("status_key"):
+                        compact["status_key"] = result["status_key"]
+                snapshot[block] = {"block_id": block, "name": name, "agent": agent.get("agent"),
+                                   "status": status, "result": compact, "tail": tail}
+                if agent.get("query_error"):
+                    snapshot[block]["query_error"] = agent["query_error"]
+                if open_question:
+                    snapshot[block]["open_question"] = open_question
+        if triggers:
+            finish("event", triggers, 0)
+        if time.time() >= deadline:
+            finish("timeout", [], 124)
+        delay = confirm_delay if new_pending else interval
+        time.sleep(max(0.0, min(delay, deadline - time.time())))
+
+
+# ---------------------------------------------------------------------------
+# Worker verbs
+# ---------------------------------------------------------------------------
+
+def find_worker(target, workers):
+    return next((w for w in workers if target in (w.get("block_id"), w.get("name"), w.get("label"))), None)
+
+
+def resolve_target(adapter, target, workers):
+    """Target for read, keys and prompt: a listed worker or a raw block id."""
+    worker = find_worker(target, workers)
+    if worker:
+        return worker["block_id"]
+    return target if adapter.is_raw_id(target) else None
+
+
+def no_worker(adapter, target):
+    return HostError(t("No worker with name or {target_id} {target!r} found.", target_id=adapter.TARGET_ID,
+                       target=target))
+
+
+def with_context(bus_dir, workers, cache=None):
+    """Adds context_percent, context_status, context_used, context_limit and context_source to each worker."""
+    for worker in workers:
+        worker.update(context_fields(bus_dir, worker, cache))
+    return workers
+
+
+def cmd_list(adapter):
+    ctx = adapter.context()
+    bus_dir = ctx.get("bus_dir")
+    out = {"window_id": ctx.get("window_id"), "bus_dir": bus_dir, "host": adapter.NAME}
+    try:
+        workers = adapter.list_workers(ctx)
+    except HostError as exc:
+        # Query error: registered workers stay visible, but as "error" and never as "idle".
+        reg = registry_load(bus_dir) if bus_dir else {}
+        workers = [{"block_id": block, "window_id": ctx.get("window_id"), "name": entry.get("name"),
+                    "agent": entry.get("agent") or "unknown", "agent_status": "error", "query_error": str(exc),
+                    "model": entry.get("model"), "effort": entry.get("effort"),
+                    "effective_effort": entry.get("effective_effort")}
+                   for block, entry in reg.items() if isinstance(entry, dict)]
+        with_context(bus_dir, workers)
+        print(json.dumps({"result": dict(out, agents=workers), "query_error": str(exc)}, ensure_ascii=False, indent=2))
+        print(t("Error: rex session inspect failed: {error}", error=exc), file=sys.stderr)
+        return 1
+    with_context(bus_dir, workers)
+    print(json.dumps({"result": dict(out, agents=workers)}, ensure_ascii=False, indent=2))
+    return 0
+
+
+def option_value(argv, i, name):
+    """Reads `--name VALUE` or `--name=VALUE` at position i. Returns (value, next position)."""
+    arg = argv[i]
+    if arg.startswith(name + "="):
+        return arg.split("=", 1)[1], i + 1
+    if i + 1 >= len(argv):
+        raise UsageError(t("Option {name} expects a value.", name=name), 2)
+    return argv[i + 1], i + 2
+
+
+def is_option(arg, *names):
+    return arg in names or any(arg.startswith(n + "=") for n in names if n.startswith("--"))
+
+
+def cmd_spawn(adapter, prog, argv):
+    name, kind, direction, anchor, cwd, prompt, model, effort = "", None, "", "", os.getcwd(), "", None, None
+    i = 0
+    while i < len(argv):
+        a = argv[i]
+        if is_option(a, "--kind", "--agent"):
+            value, i = option_value(argv, i, a.split("=", 1)[0])
+            kind = value.lower()
+        elif a in ("--agy", "--claude", "--codex"):
+            kind, i = a[2:], i + 1
+        elif is_option(a, "--direction", "--split"):
+            value, i = option_value(argv, i, a.split("=", 1)[0])
+            direction = value.lower()
+        elif a in ("--block", "-b"):
+            anchor, i = option_value(argv, i, a)
+        elif a in ("--cwd", "-c"):
+            cwd, i = option_value(argv, i, a)
+        elif is_option(a, "--prompt"):
+            prompt, i = option_value(argv, i, "--prompt")
+        elif is_option(a, "--model"):
+            model, i = option_value(argv, i, "--model")
+        elif is_option(a, "--effort"):
+            effort, i = option_value(argv, i, "--effort")
+        elif not a.startswith("-") and not name:
+            name, i = a, i + 1
+        else:
+            raise UsageError(t("Unknown option for --spawn: {option}", option=a), 2)
+    if not name:
+        raise UsageError(t("Usage: {prog} --spawn <name> [--kind agy|claude|codex] [--model <m>] "
+                           "[--effort <e>] [--prompt '▶ ...']", prog=prog), 2)
+    kind = kind or default_kind()
+    if kind not in VALID_AGENTS:
+        raise UsageError(t("Invalid agent {agent!r} (allowed: agy, claude, codex).", agent=kind), 2)
+    require_enabled(kind, 2)
+    if is_reserved(name):
+        raise UsageError(t("The name {name!r} belongs to the board or the conductor and is not available "
+                           "for workers.", name=name), 2)
+    effort = normalize_effort(effort)
+    effective = effective_effort(kind, effort, model)
+    ctx = adapter.context()
+    if not ctx.get("window_id"):
+        raise HostError(adapter.no_context())
+    bus_dir = ctx["bus_dir"]
+    if not bus_dir:
+        raise HostError(t("There is no run for this window (no BUS_DIR, no binding in bindings/). Start "
+                          "`{prog}` as conductor first or pass the bus through the environment.", prog=prog))
+    if not dry_run():
+        require_installed(kind)
+    with spawn_lock(bus_dir):
+        res = adapter.spawn(ctx, name=name, kind=kind, direction=direction, anchor=anchor, cwd=cwd, prompt=prompt,
+                            model=model, effort=effort, launcher=launcher_path(), dry=dry_run())
+        window = res.get("window_id") or ctx["window_id"]
+        worker = {"block_id": res.get("block_id"), "window_id": window, "name": name, "agent": kind,
+                  "model": model, "effort": effort, "effective_effort": effective}
+        for key in ("adopted", "prompt_sent", "note", "dry_run", "host_argv", "worker_tab", "layout"):
+            if key in res:
+                worker[key] = res[key]
+        if not res.get("dry_run"):
+            now = time.time()
+
+            def add(reg):
+                if res.get("adopted") and not isinstance(reg.get(res["block_id"]), dict):
+                    # A block that was not created by this call counts only with the record its own
+                    # launcher left in this run's registry. Without it the id never becomes a worker.
+                    raise HostError(t("Block {block} was offered as the already running worker {name!r}, "
+                                      "but it has no record in this run's registry. It was not registered "
+                                      "and stays untouched.", block=res["block_id"], name=name))
+                entry = reg.get(res["block_id"]) if isinstance(reg.get(res["block_id"]), dict) else {}
+                entry.update(name=name, agent=kind, block_id=res["block_id"], window_id=window,
+                             model=model, effort=effort, effective_effort=effective)
+                entry.setdefault("created_at", now)
+                if res.get("worker_tab"):
+                    entry["worker_tab"] = True  # own tab "<topic> workers": the block is not in the conductor's window
+                if prompt and res.get("prompt_sent", True):
+                    entry["last_prompt_at"] = now
+                reg[res["block_id"]] = entry
+
+            registry_update(bus_dir, add)
+            if res.get("worker_tab") and runs.read_manifest(bus_dir) is not None and run_open(bus_dir):
+                runs.update_manifest(bus_dir, worker_window_id=window)
+    print(json.dumps({"result": {"worker": worker}}, ensure_ascii=False, indent=2))
+    return 0
+
+
+@contextlib.contextmanager
+def spawn_lock(bus_dir):
+    """Exclusive lock around looking at the window, the split and the registry entry of a spawn.
+
+    Parallel spawns see the workers of their predecessors that way. Without the lock four simultaneous
+    starts would all count fewer than three workers and end up together in the conductor's window. The
+    runtime directory itself is locked, no new file is created. In a dry run nothing is locked or created."""
+    fd = None
+    if bus_dir and not dry_run():
+        folder = os.path.dirname(runtime(bus_dir, "workers.json"))
+        try:
+            os.makedirs(folder, exist_ok=True)
+            fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY)
+            fcntl.flock(fd, fcntl.LOCK_EX)
+        except OSError:
+            pass  # go on without the lock: the spawn itself must not fail because of it
+    try:
+        yield
+    finally:
+        if fd is not None:
+            os.close(fd)
+
+
+PROMPT_WAIT_S = 10.0   # default deadline of --prompt --wait
+PROMPT_POLL_S = 0.25
+
+
+def parse_prompt(argv, prog, target_id):
+    """`--prompt [--wait] [--timeout SEC] <target> [--wait] [--timeout SEC] [--] <text...>`.
+
+    Options only count before the target or between target and text. From the first word of the text or
+    after `--` everything else is text and stays unchanged. --timeout implies --wait.
+    Returns (target, text, wait, timeout)."""
+    usage = t("Usage: {prog} --prompt <name|{target_id}> [--wait] [--timeout SECONDS] [--] <text>", prog=prog,
+              target_id=target_id)
+    target, text, wait, timeout, i = None, [], False, PROMPT_WAIT_S, 0
+    while i < len(argv):
+        a = argv[i]
+        if a == "--wait":
+            wait, i = True, i + 1
+        elif is_option(a, "--timeout"):
+            raw, i = option_value(argv, i, "--timeout")
+            try:
+                timeout = float(raw)
+            except ValueError:
+                raise UsageError(t("Invalid --timeout {value!r} (seconds expected).", value=raw), 2)
+            if not 0 < timeout <= 600:
+                raise UsageError(t("--timeout {value} must be greater than 0 and at most 600 seconds.",
+                                   value=raw), 2)
+            wait = True
+        elif target is None:
+            if a.startswith("-"):
+                raise UsageError(t("Unknown option for --prompt: {option}. {usage}", option=a, usage=usage), 2)
+            target, i = a, i + 1
+        else:
+            text = argv[i + 1:] if a == "--" else argv[i:]
+            break
+    if target is None or not text:
+        raise UsageError(usage, 2)
+    return target, " ".join(text), wait, timeout
+
+
+def wait_for_acceptance(adapter, ctx, block, text, before, timeout, sleep=time.sleep, now=time.monotonic):
+    """Waits after exactly one send for a fresh transition that can be attributed to this send.
+
+    The reference point is a proven idle state. If the block was already working or blocked before the
+    send, that state never counts: the block first has to come to rest verifiably, and only a transition
+    after that is valid. Nothing is ever sent here. Returns (accepted, reason, last state, waited)."""
+    reference = before if before.get("idle") else None
+    idle_afterwards = False
+    start = now()
+    after = before
+    while True:
+        try:
+            after = adapter.prompt_state(ctx, block, text)
+        except HostError as exc:
+            after = {"status": "error", "idle": False, "error": str(exc)}
+        if not after.get("error"):
+            if reference is not None:
+                evidence = adapter.prompt_transition(reference, after)
+                if evidence:
+                    return True, evidence, after, now() - start
+            elif after.get("idle"):
+                reference, idle_afterwards = after, True
+        rest = timeout - (now() - start)
+        if rest <= 0:
+            break
+        sleep(min(PROMPT_POLL_S, rest))
+    if before.get("error"):
+        reason = t("State before the send not readable ({error}): acceptance cannot be proven",
+                   error=before["error"])
+    elif after.get("error"):
+        reason = t("State after the send not readable ({error})", error=after["error"])
+    elif reference is None:
+        reason = t("The worker was already {status} before the send and shows no new transition until the "
+                   "deadline", status=before.get("status"))
+    elif idle_afterwards:
+        reason = t("The worker was {status} before the send, came to rest and has not started a new turn "
+                   "since", status=before.get("status"))
+    else:
+        reason = t("no fresh transition within the deadline (status {status})", status=after.get("status"))
+    return False, t("{reason}. The prompt was sent exactly once and nothing was repeated.", reason=reason), \
+        after, now() - start
+
+
+def cmd_prompt(adapter, prog, argv):
+    """Sends a follow-up prompt. With --wait only a proven, fresh transition counts as success."""
+    target, text, wait, timeout = parse_prompt(argv, prog, adapter.TARGET_ID)
+    ctx = adapter.context()
+    block = resolve_target(adapter, target, adapter.list_workers(ctx))
+    if not block:
+        raise no_worker(adapter, target)
+    before = None
+    if wait:
+        # Real state on the host, before the send and before last_prompt_at changes.
+        try:
+            before = adapter.prompt_state(ctx, block, text)
+        except HostError as exc:
+            before = {"status": "error", "idle": False, "error": str(exc)}
+    adapter.prompt(ctx, block, text)
+
+    def mark(reg):
+        if isinstance(reg.get(block), dict):
+            reg[block]["last_prompt_at"] = time.time()
+
+    if block in registry_load(ctx["bus_dir"]):
+        registry_update(ctx["bus_dir"], mark)
+    out = {"ok": True, "block_id": block, "prompt": text}
+    if wait:
+        accepted, reason, after, waited = wait_for_acceptance(adapter, ctx, block, text, before, timeout)
+        short = ("status", "state", "kind", "updated_at", "owner_pid", "foreground_pid", "foreground_name",
+                 "state_change_seq", "completion_seq", "error")
+        out.update(ok=accepted, accepted=accepted, sent=1, reason=reason, waited_s=round(waited, 2),
+                   timeout_s=timeout, before={k: before[k] for k in short if before.get(k) is not None},
+                   after={k: after[k] for k in short if after.get(k) is not None})
+        if not accepted:
+            print(t("{prog} --prompt --wait: acceptance not confirmed: {reason} Check with "
+                    "`{prog} --read {target}` first. A timeout is not a success and not a reason to close "
+                    "the worker.", prog=prog, reason=reason, target=target), file=sys.stderr)
+    print(json.dumps(out, ensure_ascii=False))
+    return 0 if out["ok"] else 1
+
+
+def cmd_send_key(adapter, prog, argv):
+    if len(argv) < 2:
+        raise UsageError(t("Usage: {prog} --send-key <name|{target_id}> <key...>", prog=prog,
+                           target_id=adapter.TARGET_ID), 2)
+    target, keys = argv[0], argv[1:]
+    ctx = adapter.context()
+    block = resolve_target(adapter, target, adapter.list_workers(ctx))
+    if not block:
+        raise no_worker(adapter, target)
+    adapter.send_keys(ctx, block, keys)
+    print(json.dumps({"ok": True, "block_id": block, "keys": keys}, ensure_ascii=False))
+    return 0
+
+
+def cmd_read(adapter, prog, argv):
+    if not argv:
+        raise UsageError(t("Usage: {prog} --read <name|{target_id}> [--lines N]", prog=prog,
+                           target_id=adapter.TARGET_ID), 2)
+    target, lines_n, i = argv[0], 40, 1
+    while i < len(argv):
+        if is_option(argv[i], "--lines") or argv[i] == "-n":
+            raw, i = option_value(argv, i, "--lines" if argv[i].startswith("--lines") else "-n")
+            try:
+                lines_n = int(raw)
+            except ValueError:
+                raise UsageError(t("--lines expects a number, not {value!r}.", value=raw), 2)
+        else:
+            i += 1
+    ctx = adapter.context()
+    block = resolve_target(adapter, target, adapter.list_workers(ctx))
+    if not block:
+        raise no_worker(adapter, target)
+    print("\n".join(adapter.read(ctx, block, lines_n)))
+    return 0
+
+
+# The phase of a Codex assistant message that closes a turn. Codex's own schema calls it
+# "final_answer"; "final" is accepted as well.
+CODEX_FINAL_PHASES = ("final_answer", "final")
+
+
+def transcript_messages(path, agent, since):
+    """Real user inputs since the handover, plus proven final answers. Errors block the closing.
+
+    Returns (late messages, errors). A late message is "answered" once a final answer of the agent
+    follows it in the session file."""
+    late, errors = [], []
+    with open(path, encoding="utf-8") as handle:
+        for number, line in enumerate(handle, 1):
+            if not line.strip():
+                continue
+            try:
+                obj = json.loads(line)
+                if not isinstance(obj, dict):
+                    raise ValueError()
+            except ValueError:
+                errors.append(t("Transcript line {number} is incomplete or invalid", number=number))
+                continue
+            kind = obj.get("type")
+            payload = obj.get("payload") or {}
+            message = obj.get("message") or {}
+            user, final, content = False, False, None
+            if agent == "agy":
+                user = kind == "USER_INPUT"
+                content = obj.get("content")
+                final = kind == "PLANNER_RESPONSE" and bool(content) and not obj.get("tool_calls")
+            elif agent == "codex" and isinstance(payload, dict):
+                # event_msg holds the real input once; response_item duplicates it as model input.
+                user = kind == "event_msg" and payload.get("type") == "user_message"
+                content = payload.get("message")
+                final = (kind == "response_item" and payload.get("type") == "message"
+                         and payload.get("role") == "assistant" and payload.get("phase") in CODEX_FINAL_PHASES)
+            elif agent == "claude" and isinstance(message, dict):
+                content = message.get("content")
+                user = (kind == "user" and message.get("role") == "user"
+                        and not obj.get("isMeta") and not obj.get("isCompactSummary")
+                        and (isinstance(content, str) or (isinstance(content, list) and content
+                             and all(isinstance(c, dict) and c.get("type") != "tool_result" for c in content))))
+                final = (kind == "assistant" and message.get("role") == "assistant"
+                         and message.get("stop_reason") == "end_turn")
+            if user:
+                stamp = obj.get("timestamp", obj.get("created_at", obj.get("createdAt")))
+                ts = _number(stamp) if isinstance(stamp, (int, float)) else timestamp(stamp)
+                if ts is not None and ts > 10 ** 11:
+                    ts /= 1000  # milliseconds
+                if ts is None:
+                    errors.append(t("User input without a timestamp in line {number}", number=number))
+                if ts is None or ts > since:
+                    late.append({"line": number, "timestamp": stamp, "text": content, "answered": False})
+            if final:
+                for item in late:
+                    item["answered"] = True
+    return late, errors
+
+
+def handover_check(adapter, ctx, previous=None):
+    """Whether the previous conductor may be closed: it has stopped working, has no unsent input in its
+    composer, and every user message that arrived after the handover file was written got an answer."""
+    bus = ctx.get("bus_dir")
+    previous = previous or (load_state(runtime(bus, "previous-conductor.json")) if bus else {})
+    block = previous.get("conductor_block_id")
+    out = {"old_block_id": block, "working": None, "pending_input": [], "late_messages": [],
+           "ready_to_close": False, "errors": []}
+    if not block:
+        out["errors"].append(t("No stored predecessor for this run"))
+        return out
+    old_ctx = dict(ctx, session_id=previous.get("session_id") or ctx.get("session_id"))
+    try:
+        state = adapter.handover_state(old_ctx, block)
+        out["working"] = state.get("status") == "working" or bool(state.get("working_visible"))
+        out["pending_input"] = state.get("pending_input") or []
+        if state.get("error") or state.get("status") not in ("idle", "done", "working"):
+            out["errors"].append(state.get("error") or t("Predecessor is not safely idle or done"))
+    except (HostError, AttributeError) as exc:
+        out["errors"].append(str(exc))
+    key = runs.ctx_key("conductor", "", block)
+    entry = runs.read_ctx(bus, key) or previous.get("context") or {}
+    if entry.get("block_id") != block:
+        entry = {}
+    stored = previous.get("context") or {}
+    if stored.get("session_id") and stored.get("session_id") != entry.get("session_id"):
+        out["errors"].append(t("The predecessor block now belongs to a different session"))
+    path = entry.get("rollout_path") or entry.get("transcript_path")
+    since = _number(previous.get("handover_mtime"))
+    if not path or since is None:
+        out["errors"].append(t("Session file or handover time is missing"))
+    else:
+        try:
+            out["late_messages"], errors = transcript_messages(path, entry.get("agent"), since)
+            out["errors"].extend(errors)
+            if entry.get("agent") not in VALID_AGENTS:
+                out["errors"].append(t("Unknown transcript format"))
+        except (OSError, UnicodeError) as exc:
+            out["errors"].append(t("Session file not readable: {error}", error=exc))
+    out["ready_to_close"] = (out["working"] is False and not out["pending_input"] and not out["errors"]
+                             and not any(not m["answered"] for m in out["late_messages"]))
+    return out
+
+
+def cmd_handover_check(adapter, prog, argv):
+    if argv not in ([], ["--json"]):
+        raise UsageError(t("Usage: {prog} --handover-check [--json]", prog=prog), 2)
+    out = handover_check(adapter, adapter.context())
+    if "--json" in argv:
+        print(json.dumps(out, ensure_ascii=False, indent=2))
+    else:
+        print("ready_to_close: %s | working: %s" % (str(out["ready_to_close"]).lower(), out["working"]))
+        for key in ("pending_input", "late_messages", "errors"):
+            print("%s: %s" % (key, json.dumps(out[key], ensure_ascii=False)))
+    return 0 if out["ready_to_close"] else 1
+
+
+def cmd_close(adapter, prog, argv):
+    """Closes only workers of this run and reports only real success."""
+    force = "--force" in argv
+    argv = [a for a in argv if a != "--force"]
+    if not argv:
+        raise UsageError(t("Usage: {prog} --close <name|{target_id}...> [--force]", prog=prog,
+                           target_id=adapter.TARGET_ID), 2)
+    ctx = adapter.context()
+    bus_dir = ctx["bus_dir"]
+    workers = adapter.list_workers(ctx)
+    live = adapter.live_ids(ctx)
+    reg = registry_load(bus_dir)
+    previous = load_state(runtime(bus_dir, "previous-conductor.json")) if bus_dir else {}
+    closed, already, failed = [], [], []
+    for target in argv:
+        if previous.get("conductor_block_id") and target == previous.get("conductor_block_id"):
+            if target == ctx.get("block_id") or (previous.get("session_id") and
+                                                 previous["session_id"] != ctx.get("session_id")):
+                failed.append({"target": target,
+                               "error": t("the own conductor block or a different session is protected")})
+                continue
+            try:
+                reason = adapter.protection_reason(ctx, target, previous_conductor=True)
+            except HostError as exc:
+                reason = str(exc)
+            if reason:
+                failed.append({"target": target, "error": reason})
+                continue
+            check = handover_check(adapter, ctx, previous)
+            if not force and not check["ready_to_close"]:
+                failed.append({"target": target, "error": t("handover still open; run --handover-check"),
+                               "handover_check": check})
+                continue
+            if dry_run():
+                failed.append({"target": target, "error": t("dry run: nothing closed")})
+                continue
+            try:
+                adapter.close(ctx, target)
+                closed.append(target)
+            except HostError as exc:
+                failed.append({"target": target, "error": str(exc)})
+            continue
+        worker = find_worker(target, workers)
+        block = None
+        if worker:
+            if belongs_to_run(worker, reg, bus_dir):
+                block = worker["block_id"]
+            else:
+                failed.append({"target": target, "error": t("not provably part of this run (not in "
+                                                            "workers.json, no task-/result-<name>.md in the bus)")})
+                continue
+        else:
+            block = next((b for b, e in reg.items()
+                          if target == b or (isinstance(e, dict) and target == e.get("name"))), None)
+            if block is None:
+                failed.append({"target": target, "error": t("not a worker of this run")})
+                continue
+            if block not in live:
+                already.append(block)
+                continue
+        # Live check of the target block, no matter whether it was found through the list or the registry:
+        # a registry entry never allows closing the board or the conductor.
+        try:
+            reason = adapter.protection_reason(ctx, block)
+        except HostError as exc:
+            reason = t("protection check failed: {error}", error=exc)
+        if reason:
+            failed.append({"target": target, "block_id": block, "error": reason})
+            continue
+        if dry_run():
+            failed.append({"target": target, "error": t("dry run: nothing closed")})
+            continue
+        try:
+            adapter.close(ctx, block)
+            closed.append(block)
+        except HostError as exc:
+            failed.append({"target": target, "block_id": block, "error": str(exc)})
+    gone = set(closed) | set(already)
+    if gone & set(reg):
+        registry_update(bus_dir, lambda r: [r.pop(b, None) for b in gone])
+    for item in failed:
+        print(t("Error: --close {target}: {error}", target=item["target"], error=item["error"]), file=sys.stderr)
+    print(json.dumps({"ok": not failed, "closed": closed, "already_closed": already, "failed": failed},
+                     ensure_ascii=False))
+    return 1 if failed else 0
+
+
+def cmd_successor(adapter, prog, argv):
+    """Opens the successor block with focus and starts the launcher there with --handover."""
+    kind, handover, model, effort, i = None, "", None, None, 0
+    while i < len(argv):
+        a = argv[i]
+        if is_option(a, "--kind", "--agent"):
+            value, i = option_value(argv, i, a.split("=", 1)[0])
+            kind = value.lower()
+        elif a in ("--agy", "--claude", "--codex"):
+            kind, i = a[2:], i + 1
+        elif is_option(a, "--handover", "--handoff"):
+            handover, i = option_value(argv, i, a.split("=", 1)[0])
+        elif is_option(a, "--model"):
+            model, i = option_value(argv, i, "--model")
+        elif is_option(a, "--effort"):
+            effort, i = option_value(argv, i, "--effort")
+        else:
+            raise UsageError(t("Unknown option for --successor: {option}", option=a), 2)
+    kind = kind or default_kind()
+    if kind not in VALID_AGENTS:
+        raise UsageError(t("Invalid agent {agent!r} (allowed: agy, claude, codex).", agent=kind), 2)
+    require_enabled(kind, 2)
+    effort = normalize_effort(effort)
+    ctx = adapter.context()
+    if not ctx.get("window_id"):
+        raise HostError(adapter.no_context())
+    if not ctx.get("bus_dir"):
+        raise HostError(t("There is no run for this window that a successor could take over."))
+    handover = handover or os.path.join(ctx["bus_dir"], protocol.HANDOVER_FILE)
+    if not dry_run():
+        require_installed(kind)
+        manifest = runs.read_manifest(ctx["bus_dir"]) or {}
+        block = manifest.get("conductor_block_id") or ctx.get("block_id")
+        if block != ctx.get("block_id"):
+            raise HostError(t("Only the current conductor may start a successor."))
+        try:
+            st = os.stat(handover)
+        except OSError as exc:
+            raise HostError(t("Handover file not readable: {error}", error=exc))
+        previous = {"conductor_block_id": block, "session_id": ctx.get("session_id"),
+                    "handover_file": os.path.abspath(handover), "handover_mtime": st.st_mtime,
+                    "handover_mtime_ns": st.st_mtime_ns,
+                    "context": runs.read_ctx(ctx["bus_dir"], runs.ctx_key("conductor", "", block))}
+        # Written before the start: the new client may check its predecessor at once.
+        write_atomic(runtime(ctx["bus_dir"], "previous-conductor.json"), json.dumps(previous, ensure_ascii=False))
+    res = adapter.successor(ctx, kind=kind, handover_file=handover, launcher=launcher_path(), model=model,
+                            effort=effort, cwd=os.getcwd(), dry=dry_run())
+    print(json.dumps({"result": dict(res, old_block_id=ctx.get("block_id"), agent=kind, handover_file=handover)},
+                     ensure_ascii=False, indent=2))
+    return 0
+
+
+# ---------------------------------------------------------------------------
+# PTY start
+# ---------------------------------------------------------------------------
+
+ESC = b"\x1b"
+CSI = ESC + b"["
+
+
+def write_all(fd, data):
+    view = memoryview(data)
+    while view:
+        try:
+            count = os.write(fd, view)
+            view = view[count:]
+        except InterruptedError:
+            continue
+
+
+def open_tty():
+    for fd in (0, 1, 2):
+        try:
+            if os.isatty(fd):
+                return os.open(os.ttyname(fd), os.O_RDWR)
+        except OSError:
+            pass
+    return os.open("/dev/tty", os.O_RDWR)
+
+
+def run_pty(initial_prompt, child_argv=None, status=None, kind=None, prog="ah01", model=None, effort=None):
+    """Runs the agent directly on the native TTY, without a scroll region and without a second PTY.
+
+    status is the status collector of the conductor (host_rex.RexStatus) or None: its poll() runs in a
+    thread while the agent lives and is stopped and closed before the launcher ends."""
+    kind = (kind or default_kind()).strip().lower()
+    if child_argv is None:
+        child_argv = build_agent_argv(kind, initial_prompt, model=model, effort=effort)
+    tty_fd = open_tty()
+    saved_termios = termios.tcgetattr(tty_fd)
+    child = None
+    previous_handlers = {}
+    terminating = None
+    child_result = None
+
+    def child_signal(signum):
+        nonlocal child_result
+        if not child or child_result is not None:
+            return
+        try:
+            os.kill(child, signum)
+        except ProcessLookupError:
+            try:
+                ended, result = os.waitpid(child, os.WNOHANG)
+                if ended:
+                    child_result = result
+            except ChildProcessError:
+                pass
+
+    def on_resize(signum, frame):
+        child_signal(signal.SIGWINCH)
+
+    def on_signal(signum, frame):
+        nonlocal terminating
+        terminating = signum
+        child_signal(signum)
+
+    try:
+        # Reset full-viewport scroll region (DECSTBM) and disable DECOM after ESC 8 restore.
+        write_all(tty_fd, ESC + b"7" + CSI + b"r" + ESC + b"8" + CSI + b"?6l")
+        for sig, handler in (
+            (signal.SIGWINCH, on_resize),
+            (signal.SIGINT, on_signal),
+            (signal.SIGTERM, on_signal),
+            (signal.SIGHUP, on_signal),
+        ):
+            previous_handlers[sig] = signal.signal(sig, handler)
+        child = os.fork()
+        if child == 0:
+            try:
+                for sig, handler in previous_handlers.items():
+                    signal.signal(sig, handler)
+                os.dup2(tty_fd, 0)
+                os.dup2(tty_fd, 1)
+                os.dup2(tty_fd, 2)
+                if tty_fd > 2:
+                    os.close(tty_fd)
+                os.execvp(child_argv[0], child_argv)
+            except BaseException as exc:
+                message = t("{prog}: {agent} could not start: {error}", prog=prog, agent=kind, error=exc)
+                os.write(2, (message + "\r\n").encode())
+                os._exit(127)
+        if status is not None:
+            threading.Thread(target=status.poll, daemon=True).start()
+        while child_result is None:
+            if terminating:
+                child_signal(terminating)
+                break
+            try:
+                ended, result = os.waitpid(child, os.WNOHANG)
+                if ended == child:
+                    child_result = result
+                    break
+            except ChildProcessError:
+                break
+            time.sleep(0.02)
+    finally:
+        if status is not None:
+            status.stop.set()
+            # The collector ends its event child and its thread here, before the launcher ends.
+            close = getattr(status, "close", None)
+            if close is not None:
+                close()
+        cleanup_error = None
+        if child and child_result is None:
+            try:
+                ended, result = os.waitpid(child, os.WNOHANG)
+                if ended:
+                    child_result = result
+                else:
+                    child_signal(signal.SIGHUP)
+                    deadline = time.monotonic() + 1
+                    while child_result is None and time.monotonic() < deadline:
+                        ended, result = os.waitpid(child, os.WNOHANG)
+                        if ended:
+                            child_result = result
+                        else:
+                            time.sleep(0.02)
+                    if child_result is None:
+                        child_signal(signal.SIGKILL)
+                        _, child_result = os.waitpid(child, 0)
+            except (ProcessLookupError, ChildProcessError):
+                pass
+            except BaseException as exc:
+                cleanup_error = exc
+        try:
+            try:
+                rows, _, _, _ = struct.unpack("HHHH", fcntl.ioctl(tty_fd, termios.TIOCGWINSZ, b"\0" * 8))
+                rows = max(1, rows)
+            except OSError:
+                rows = 24
+            cleanup = (
+                ESC + b"7" + CSI + b"r" + ESC + b"8" + CSI + b"?6l"
+                + CSI + b"0m" + CSI + b"?7h" + CSI + b"?25h"
+                + CSI + b"?1000l" + CSI + b"?1002l" + CSI + b"?1003l"
+                + CSI + b"?1006l" + CSI + b"?2004l"
+                + CSI + f"{rows};1H".encode() + b"\r\n"
+            )
+            write_all(tty_fd, cleanup)
+        finally:
+            termios.tcsetattr(tty_fd, termios.TCSANOW, saved_termios)
+            os.close(tty_fd)
+            for sig, handler in previous_handlers.items():
+                signal.signal(sig, handler)
+        if cleanup_error is not None:
+            raise cleanup_error
+    if terminating:
+        return 128 + terminating
+    code = os.waitstatus_to_exitcode(child_result) if child_result is not None else 1
+    return code if code >= 0 else 128 - code
+
+
+def real_python():
+    """Path of the real interpreter, so that the process can run under the name of the agent."""
+    try:
+        import ctypes
+        buf = ctypes.create_string_buffer(4096)
+        size = ctypes.c_uint32(4096)
+        ctypes.cdll.LoadLibrary(None)._NSGetExecutablePath(buf, ctypes.byref(size))
+        return buf.value.decode() or sys.executable
+    except Exception:
+        return sys.executable
+
+
+# ---------------------------------------------------------------------------
+# Start of a conductor or worker
+# ---------------------------------------------------------------------------
+
+def launcher_path():
+    """The command workers and successors are started with.
+
+    The own argv[0] if this process was called as `ah01` (so a second installation earlier on PATH never
+    takes over), otherwise $AH01_EXECUTABLE (set by the start, valid in the re-executed PTY process),
+    otherwise the `ah01` script next to the running interpreter (`python -m ah01` in a venv), and only
+    then the first `ah01` on PATH."""
+    own = os.path.abspath(sys.argv[0]) if sys.argv and sys.argv[0] else ""
+    if os.path.basename(own) == "ah01" and os.path.isfile(own):
+        return own
+    explicit = os.environ.get("AH01_EXECUTABLE")
+    if explicit:
+        return explicit
+    sibling = os.path.join(os.path.dirname(os.path.abspath(sys.executable or "")), "ah01")
+    if os.path.isfile(sibling):
+        return sibling
+    return shutil.which("ah01") or "ah01"
+
+
+def parse_start(argv, prog):
+    """Options of a start. Returns ('start', opts), ('help', None), ('quota', None) or ('watch', rest)."""
+    opts = {"kind": None, "handover": False, "handover_arg": "", "worker": "", "prompt": [], "model": None,
+            "effort": None, "bus": None, "continue": False, "resume": None, "fresh": False}
+    i = 0
+    while i < len(argv):
+        a = argv[i]
+        if a in ("-h", "--help"):
+            return "help", None
+        if a in ("--quota", "--status"):
+            return "quota", None
+        if a == "--watch":
+            return "watch", argv[i + 1:]
+        if a == "--worker" or a.startswith("--worker="):
+            if a == "--worker" and (i + 1 >= len(argv) or not argv[i + 1]):
+                raise UsageError(t("Error: --worker expects a worker name."), 1)
+            opts["worker"], i = (a.split("=", 1)[1], i + 1) if "=" in a else (argv[i + 1], i + 2)
+        elif a in ("--agy", "--claude", "--codex"):
+            opts["kind"], i = a[2:], i + 1
+        elif a in ("--agent", "--kind"):
+            if i + 1 >= len(argv) or not argv[i + 1]:
+                raise UsageError(t("Error: option '{option}' expects an agent name (agy, claude, codex).",
+                                   option=a), 1)
+            opts["kind"], i = validate_agent(argv[i + 1]), i + 2
+        elif a.startswith(("--agent=", "--kind=")):
+            opts["kind"], i = validate_agent(a.split("=", 1)[1]), i + 1
+        elif a in ("--handover", "--handoff"):
+            opts["handover"], i = True, i + 1
+            if i < len(argv) and not argv[i].startswith("--") and argv[i] != "-h":
+                opts["handover_arg"], i = argv[i], i + 1
+        elif a.startswith(("--handover=", "--handoff=")):
+            opts["handover"], opts["handover_arg"], i = True, a.split("=", 1)[1], i + 1
+        elif a in ("--continue", "--weiter"):
+            opts["continue"], i = True, i + 1
+        elif a == "--fresh":
+            opts["fresh"], i = True, i + 1
+        elif is_option(a, "--resume-session"):
+            if "=" not in a and i + 1 >= len(argv):
+                raise UsageError(t("Error: option '--resume-session' expects a conversation id."), 1)
+            value, i = option_value(argv, i, "--resume-session")
+            opts["resume"] = valid_conversation_id(value)
+            if not opts["resume"]:
+                raise UsageError(t("Error: invalid conversation id {value!r} for --resume-session.",
+                                   value=value), 1)
+        elif is_option(a, "--model"):
+            opts["model"], i = option_value(argv, i, "--model")
+        elif is_option(a, "--effort"):
+            opts["effort"], i = option_value(argv, i, "--effort")
+        elif is_option(a, "--bus"):
+            opts["bus"], i = option_value(argv, i, "--bus")
+        elif a == "--":
+            opts["prompt"] += argv[i + 1:]
+            break
+        elif a.startswith("--"):
+            raise UsageError(t("Error: unknown option '{option}'. Use '{prog} --help' for help.", option=a,
+                               prog=prog), 1)
+        else:
+            opts["prompt"].append(a)
+            i += 1
+    opts["effort"] = normalize_effort(opts["effort"])
+    if opts["kind"] is None:
+        opts["kind"] = default_kind()
+    return "start", opts
+
+
+def find_run(ctx, opts, env, state):
+    """Bus path for a start. Returns (bus_dir, new). With new=True start() creates a run.
+
+    --bus and an inherited bus always count. Without both: worker, --handover and --continue read the
+    binding of the window, a fresh conductor start always gets a new run."""
+    window = ctx["window_id"] or "default"
+    inherited = opts.get("bus") or env.get("BUS_DIR")
+    if inherited:
+        return inherited, False
+    if not (opts["worker"] or opts["handover"] or opts.get("continue")):
+        return None, True
+    binding = runs.read_binding(state, window)
+    if binding:
+        return binding["bus_dir"], False
+    if opts.get("continue"):
+        raise UsageError(t("Error: --continue finds no run for this window (no binding in {folder}). For a "
+                           "new piece of work start without --continue.",
+                           folder=os.path.join(state, "bindings")), 1)
+    if opts["handover_arg"]:
+        folder = os.path.dirname(os.path.abspath(os.path.expanduser(opts["handover_arg"])))
+        if runs.read_manifest(folder) is not None:
+            return folder, False
+    if opts["worker"]:
+        raise UsageError(t("Error: --worker needs a run. --bus <path> is missing and there is no binding "
+                           "for this window."), 1)
+    return None, True  # --handover without a known run: new run, the handover file names the rest
+
+
+def block_ids(adapter):
+    """Query `ids(session_id)` for all living blocks of a Rex session, only once per session.
+
+    An error of the host query stays an error (HostError) and never turns into an empty set."""
+    cache = {}
+
+    def ids(session_id):
+        if session_id not in cache:
+            try:
+                cache[session_id] = set(adapter.all_ids(session_id))
+            except HostError as exc:
+                cache[session_id] = exc
+            except Exception as exc:  # unknown error: unclear, so never "dead"
+                cache[session_id] = HostError(f"{type(exc).__name__}: {exc}")
+        if isinstance(cache[session_id], Exception):
+            raise cache[session_id]
+        return cache[session_id]
+
+    return ids
+
+
+def run_state(run_dir, manifest, ids, own_block=None):
+    """('alive' | 'dead' | 'unknown', reason). `dead` only if beyond doubt nothing lives any more.
+
+    Checked are the PIDs from manifest and registry, then on Rex the conductor block and all blocks from
+    workers.json, also in a separate worker tab. If the host query fails, the result stays `unknown`."""
+    reg = runs.read_registry(run_dir)
+    pids = [manifest.get("conductor_pid")] + [e.get("pid") for e in reg.values() if isinstance(e, dict)]
+    for pid in pids:
+        if pid and pid != os.getpid() and runs.pid_alive(pid):
+            return "alive", t("process {pid} is alive", pid=pid)
+    try:
+        living = ids(manifest.get("session_id") or "")
+    except HostError as exc:
+        return "unknown", t("Rex query failed: {error}", error=exc)
+    blocks = {b for b in reg if isinstance(b, str) and b} | {manifest.get("conductor_block_id") or ""}
+    blocks -= {"", own_block}
+    hits = sorted(blocks & living)
+    if hits:
+        return "alive", t("{block} still exists in Rex", block=hits[0])
+    return "dead", t("no process and no block of the run is alive")
+
+
+def close_if_dead(run_dir, state, ids, own_block=None, env=None):
+    """Archives an active run under runs/ if provably nothing lives any more. Otherwise None."""
+    try:
+        run_dir = runs.check_run_dir(run_dir, state)  # before the first read: never follow a symlink
+    except RunError:
+        return None
+    manifest = runs.read_manifest(run_dir)
+    if not manifest or manifest.get("status") != "active":
+        return None
+    if run_state(run_dir, manifest, ids, own_block)[0] != "dead":
+        return None
+    return runs.archive(run_dir, state, env)
+
+
+def sweep(ctx, state, ids, env=None, skip=None):
+    """Start sweep: archives runs that are unchanged for more than 24 hours and provably no longer alive."""
+    archived = []
+    for run_dir, _ in runs.stale_runs(state):
+        if skip and os.path.realpath(run_dir) == os.path.realpath(skip):
+            continue
+        try:
+            result = close_if_dead(run_dir, state, ids, ctx.get("block_id"), env)
+        except (OSError, RunError, ValueError):
+            continue  # a broken run directory never holds up the start
+        if result:
+            archived.append(result["run_id"])
+    return archived
+
+
+def conductor_conversation(bus_dir, kind, manifest=None):
+    """Stored conversation id of the conductor of this client from .ctx/ of the run, otherwise None.
+
+    If there are several conductor states (handover chain), the one of the conductor block from the
+    manifest counts, otherwise the one written last. States of another client never count."""
+    if not bus_dir:
+        return None
+    manifest = manifest if manifest is not None else (runs.read_manifest(bus_dir) or {})
+    folder = os.path.dirname(runs.ctx_path(bus_dir, "x"))
+    try:
+        names = [n[:-5] for n in os.listdir(folder) if n.startswith("_conductor-") and n.endswith(".json")]
+    except OSError:
+        return None
+    preferred = runs.ctx_key("conductor", "", manifest.get("conductor_block_id"))
+    candidates = []
+    for key in names:
+        entry = runs.read_ctx(bus_dir, key) or {}
+        conversation = valid_conversation_id(entry.get("session_id"))
+        if not conversation or entry.get("agent") != kind:
+            continue
+        try:
+            written = os.stat(os.path.join(folder, key + ".json")).st_mtime
+        except OSError:
+            written = 0.0
+        candidates.append((key == preferred, written, conversation))
+    return max(candidates)[2] if candidates else None
+
+
+def _invalidate_parked(adapter, state, ctx, reason):
+    """Marks a parked block as settled. The park state must never prevent a start."""
+    try:
+        from . import park
+        park.invalidate_parked_block(adapter, state, ctx, reason)
+    except Exception:
+        pass
+
+
+def conversation_for_start(adapter, prog, opts, ctx, kind, worker, bus_dir, state, dry):
+    """(conversation id, source) for a start without --resume-session and without --fresh, otherwise
+    (None, None).
+
+    'continue': `--continue` resumes the stored conversation of the conductor of the same client. If the
+    previous conductor process is still alive in another block, nothing is resumed: a conversation never
+    runs twice. 'park': the block is unsettled in the park manifest and the Rex server has been
+    restarted since."""
+    if opts.get("resume") or opts.get("fresh"):
+        if not dry:
+            _invalidate_parked(adapter, state, ctx, "explicit_resume" if opts.get("resume") else "fresh")
+        return (opts.get("resume"), "option") if opts.get("resume") else (None, None)
+    if opts.get("continue") and not worker and not opts.get("handover"):
+        manifest = runs.read_manifest(bus_dir) or {}
+        conversation = conductor_conversation(bus_dir, kind, manifest)
+        if conversation:
+            old_pid, old_block = manifest.get("conductor_pid"), manifest.get("conductor_block_id")
+            if old_block != ctx.get("block_id") and old_pid and old_pid != os.getpid() and runs.pid_alive(old_pid):
+                print(t("{prog}: the previous conductor process {pid} is still alive, the conversation "
+                        "{conversation} is not opened a second time. To force it: --resume-session "
+                        "{conversation}", prog=prog, pid=old_pid, conversation=conversation), file=sys.stderr)
+            else:
+                if not dry:
+                    _invalidate_parked(adapter, state, ctx, "continue")
+                print(t("{prog}: --continue resumes the conversation {conversation} (start empty: --fresh).",
+                        prog=prog, conversation=conversation), file=sys.stderr)
+                return conversation, "continue"
+    try:
+        from . import park
+        conversation = park.parked_conversation(adapter, state, ctx, kind, worker, bus_dir, consume=not dry)
+    except Exception:  # the park state must never prevent a start
+        conversation = None
+    if conversation:
+        print(t("{prog}: this block was parked, the conversation {conversation} is resumed (start empty: "
+                "--fresh).", prog=prog, conversation=conversation), file=sys.stderr)
+        return conversation, "park"
+    return None, None
+
+
+def show_board(board, cfg, ctx=None, launcher=None, dry=False, host=None, reopen=True):
+    """Shows the board of the run when a conductor starts. Returns True if nothing failed.
+
+    With viewer_command set in the configuration, that command runs and nothing else happens.
+    Otherwise, with auto_open on and inside a Rex window, the built-in board block is opened at the
+    top right, or the one that is already there is pointed at this file (never a second block).
+    reopen=False only looks after a board block that exists and opens none.
+    A dry run does nothing. Best effort throughout: no failure here may stop the start."""
+    if dry:
+        return False
+    viewer = [part.replace("{file}", board) for part in cfg.board_viewer]
+    if viewer:
+        if not shutil.which(viewer[0]):
+            return False
+        try:
+            subprocess.run(viewer, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                           stderr=subprocess.DEVNULL, timeout=15)
+        except (OSError, subprocess.SubprocessError):
+            return False
+        return True
+    if not cfg.board_auto_open or not ctx or not ctx.get("session_id") or not ctx.get("window_id"):
+        return False
+    try:
+        from . import board as board_pane
+        with open(os.devnull, "w", encoding="utf-8") as quiet:
+            return board_pane.open_or_toggle_pane_rex(toggle=False, explicit_file=board, launcher=launcher,
+                                                      host=host, ctx=ctx, err=quiet, create=reopen) == 0
+    except Exception:  # showing the board must never prevent the start
+        return False
+
+
+def hook_active(kind):
+    """Whether the hook of this client will really deliver the role card: registered and, for Codex,
+    switched on as well (see installer.hook_active). If that cannot be found out, the answer is no:
+    a card that arrives twice does no harm, a missing one leaves the agent without its role."""
+    try:
+        from . import installer
+        return bool(installer.hook_active(kind))
+    except Exception:
+        return False
+
+
+def start(adapter, prog, opts):
+    """Fixes the run, sets up environment and bus and starts the agent on the TTY."""
+    env = os.environ
+    if opts.get("bus"):
+        env["BUS_DIR"] = opts["bus"]  # passed explicitly by --spawn or --successor
+    ctx = adapter.start_context()
+    kind, worker = opts["kind"], opts["worker"]
+    require_enabled(kind, 1)
+    dry = dry_run()
+    if not dry:
+        require_installed(kind)
+    cfg = config.load()
+    lang = i18n.language()
+    state = runs.state_dir(env)
+    window = ctx["window_id"] or "default"
+    bus_dir, new = find_run(ctx, opts, env, state)
+
+    template, name, project_slug, root, old, run_id = None, None, None, None, None, None
+    ids = block_ids(adapter)
+    if new:
+        old = runs.read_binding(state, window)
+        if old and not dry:
+            # New piece of work in the same window: the old run is archived if nothing lives any more.
+            # If a worker is still alive, the run stays active and keeps its bus, only the binding moves.
+            # This happens before the template lookup: the run just ended already supplies the brief.
+            try:
+                close_if_dead(old["bus_dir"], state, ids, ctx.get("block_id"), env)
+            except (OSError, RunError, ValueError) as exc:
+                print(t("{prog}: old run not archived ({error})", prog=prog, error=exc), file=sys.stderr)
+        name, project_slug, root = runs.project(os.getcwd(), env.get("HOME"))
+        template = runs.template_for(state, project_slug, root)
+
+    # Resume a conversation: explicitly (--resume-session), through --continue or for a parked block.
+    # Read before the manifest is updated, it still names the previous conductor block.
+    if opts.get("resume") and opts["handover"]:
+        raise UsageError(t("Error: --resume-session resumes a conversation, --handover begins a new one. "
+                           "Pass only one of them."), 1)
+    resume_id, resume_source = opts.get("resume"), "option" if opts.get("resume") else None
+    if (resume_id or opts.get("fresh") or new) and not dry:
+        _invalidate_parked(adapter, state, ctx,
+                           "explicit_resume" if resume_id else ("fresh" if opts.get("fresh") else "new_run"))
+    elif not resume_id and not new and not opts.get("fresh"):
+        resume_id, resume_source = conversation_for_start(adapter, prog, opts, ctx, kind, worker, bus_dir, state,
+                                                          dry)
+        if resume_source == "park":
+            # Rex restarted the block with its old command after the server restart: the parked
+            # conversation goes on, start prompt and handover are not triggered a second time.
+            opts = dict(opts, prompt=[], handover=False, handover_arg="")
+
+    if new:
+        if dry:
+            run_id, bus_dir = runs.plan_run(state, project_slug)
+        else:
+            run_id, bus_dir = runs.create_run(state, project_slug)
+            if template:
+                runs.write_template(bus_dir, template)
+            previous_run = (template or {}).get("previous_run") or (old or {}).get("bus_dir")
+            runs.write_manifest(bus_dir, runs.new_manifest(
+                run_id, name, project_slug, root, ctx, os.getcwd(), kind, time.time(), previous_run=previous_run))
+            runs.write_binding(state, window, run_id, bus_dir, ctx.get("session_id"))
+    if not dry and not worker and runs.read_manifest(bus_dir) is not None:
+        fields = {"agent": kind, "conductor_pid": os.getpid(), "conductor_block_id": ctx.get("block_id") or "",
+                  "session_id": ctx.get("session_id") or "", "window_id": ctx.get("window_id") or "",
+                  "host": "rex"}
+        if (runs.read_manifest(bus_dir) or {}).get("status") == "archived":
+            # --continue or --handover on an archived run: active again, out of the index.
+            fields.update(status="active", archived_at=None, archived_ts=None)
+            runs.index_remove(state, os.path.basename(bus_dir))
+        manifest = runs.update_manifest(bus_dir, **fields)
+        if not new:
+            runs.write_binding(state, window, manifest.get("run_id") or os.path.basename(bus_dir), bus_dir,
+                               ctx.get("session_id"))
+
+    launcher = launcher_path()
+    board = protocol.bus_file(bus_dir, protocol.BOARD_FILE)
+    env["AH01_EXECUTABLE"] = launcher
+    env["AH01_AGENT"] = kind
+    env["AH01_LANG"] = lang
+    env["BUS_DIR"] = bus_dir
+    env["AH01_BOARD_FILE"] = board
+    env["WORK_DIR"] = runs.work_dir(bus_dir, env)
+    adapter.start_environment(ctx, launcher, worker)
+    handover_file = ""
+    if worker:
+        initial_prompt = " ".join(opts["prompt"])
+    elif opts["handover"]:
+        handover_file = opts["handover_arg"] or os.path.join(bus_dir, protocol.HANDOVER_FILE)
+        env["AH01_HANDOVER_FILE"] = handover_file
+        initial_prompt = protocol.HANDOVER_PROMPTS[lang]
+    else:
+        env.pop("AH01_HANDOVER_FILE", None)
+        # A pure resume sends nothing: no start prompt, no additional turn.
+        ready = "" if resume_id else protocol.START_PROMPTS[lang]
+        initial_prompt = " ".join(opts["prompt"]) if opts["prompt"] else ready
+
+    # Without a working hook nobody would tell the agent its role: then the card goes in front of the
+    # first prompt. A resumed conversation already has it, and without a prompt nothing is sent at all.
+    card_inlined = False
+    if initial_prompt and not resume_id and not hook_active(kind):
+        card = cards.initial_card("worker" if worker else "conductor", worker, bus_dir,
+                                  launcher=os.path.basename(launcher) or "ah01", handover_file=handover_file,
+                                  cfg=cfg, lang=lang)
+        initial_prompt = card + "\n\n" + initial_prompt
+        card_inlined = True
+
+    if dry:
+        agent_argv = build_agent_argv(kind, initial_prompt, opts["model"], opts["effort"], resume_id=resume_id)
+        print(json.dumps({
+            "resume_session": resume_id, "resume_source": resume_source,
+            "agent": kind, "handover": opts["handover"], "handover_file": handover_file,
+            "initial_prompt": initial_prompt, "card_inlined": card_inlined, "worker_mode": bool(worker),
+            "worker_name": worker, "host": adapter.NAME, "rex_session": env.get("REX_SESSION"),
+            "rex_window_id": env.get("REX_WINDOW_ID"), "rex_block": env.get("REX_BLOCK"),
+            "bus_dir": env.get("BUS_DIR"),
+            "role_env": {key: env.get(key) for key in
+                         ("AH01_ENV", "AH01_CONDUCTOR", "AH01_WORKER", "AH01_AGENT", "AH01_EXECUTABLE",
+                          "AH01_HANDOVER_FILE", "AH01_LANG")},
+            "board_file": env.get("AH01_BOARD_FILE"), "work_dir": env.get("WORK_DIR"), "run_id": run_id,
+            "new_run": new, "continue": bool(opts.get("continue")), "template": bool(template),
+            "previous_run": (template or {}).get("previous_run"),
+            "model": opts["model"], "effort": opts["effort"],
+            "effective_effort": effective_effort(kind, opts["effort"], opts["model"]),
+            "agent_argv": agent_argv,
+        }, ensure_ascii=False))
+        return 0
+
+    os.makedirs(bus_dir, exist_ok=True)
+    try:
+        os.makedirs(env["WORK_DIR"], mode=0o700, exist_ok=True)
+    except OSError:
+        pass
+    active = runtime(bus_dir, "active-handover.txt")
+    if not worker:
+        if opts["handover"]:
+            write_atomic(active, handover_file + "\n")
+        else:
+            try:
+                os.unlink(active)
+            except OSError:
+                pass
+    elif ctx.get("block_id"):
+        # The worker reports its PID in the registry: the start sweep recognises it without a host query.
+        def report_pid(reg):
+            entry = reg.get(ctx["block_id"])
+            reg[ctx["block_id"]] = dict(entry if isinstance(entry, dict) else {}, pid=os.getpid())
+
+        registry_update(bus_dir, report_pid)
+    adapter.start_mark(ctx, worker, os.path.basename(os.getcwd()))
+    if not worker:
+        if not opts["handover"]:
+            # First start, new piece of work or --continue: make sure the board exists and show it.
+            if not os.path.isfile(board):
+                write_atomic(board, "# Board\n")
+            show_board(board, cfg, ctx=ctx, launcher=launcher, host=adapter)
+        elif not cfg.board_viewer:
+            # A successor takes over the same run: the board block that is open stays as it is (no
+            # second one), and a board the user closed stays closed. An own viewer is not run again.
+            show_board(board, cfg, ctx=ctx, launcher=launcher, host=adapter, reopen=False)
+        write_atomic(runtime(bus_dir, "quota.json"),
+                     json.dumps(quota_report(cfg), ensure_ascii=False, indent=2) + "\n")
+        try:
+            sweep(ctx, state, ids, env, skip=bus_dir)
+        except Exception as exc:  # cleaning up must never prevent the start
+            print(t("{prog}: archiving old runs skipped ({error})", prog=prog,
+                    error=f"{type(exc).__name__}: {exc}"), file=sys.stderr)
+
+    payload = json.dumps({"kind": kind, "prompt": initial_prompt, "worker": worker, "model": opts["model"],
+                          "effort": opts["effort"], "prog": prog, "resume": resume_id})
+    script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "__main__.py")
+    sys.stdout.flush()
+    sys.stderr.flush()
+    # The process carries the name of the agent, so that Rex and its sidebar recognise it as
+    # agy, claude or codex.
+    os.execv(real_python(), [kind, script, "--pty-run", payload])
+    return 1
+
+
+def pty_main(payload, adapter=None):
+    """Second stage of a start: this process is already called like the agent and now runs it on the TTY."""
+    data = json.loads(payload)
+    prog = data.get("prog") or "ah01"
+    kind = validate_agent(data.get("kind"))
+    if adapter is None:
+        from . import host_rex
+        adapter = host_rex.RexHost()
+    status = adapter.status_sync(bool(data.get("worker")))
+    try:
+        child_argv = build_agent_argv(kind, data.get("prompt") or "", data.get("model"), data.get("effort"),
+                                      resume_id=valid_conversation_id(data.get("resume")))
+        return run_pty(data.get("prompt") or "", child_argv=child_argv, status=status, kind=kind, prog=prog,
+                       model=data.get("model"), effort=data.get("effort"))
+    except (OSError, RuntimeError, ValueError) as exc:
+        print(f"{prog}: {exc}", file=sys.stderr)
+        return 1
+
+
+# ---------------------------------------------------------------------------
+# Archiving
+# ---------------------------------------------------------------------------
+
+def cmd_archive(adapter, prog, argv):
+    """`--archive [<run-id-or-directory>] [--force]`: archives a run and prints the result as JSON."""
+    target, force = None, False
+    for arg in argv:
+        if arg == "--force":
+            force = True
+        elif arg.startswith("-") or target is not None:
+            raise UsageError(t("Usage: {prog} --archive [<run-id-or-directory>] [--force]", prog=prog), 2)
+        else:
+            target = arg
+    state = runs.state_dir()
+    try:
+        ctx = adapter.context()
+    except HostError:
+        ctx = {}
+    if target:
+        run_dir = target if (os.sep in target or os.path.isdir(target)) else os.path.join(runs.runs_dir(state), target)
+        run_dir = os.path.abspath(os.path.expanduser(run_dir))
+    else:
+        run_dir = ctx.get("bus_dir")
+
+    def finish(ok, **fields):
+        out = dict({"ok": ok, "bus_dir": run_dir}, **fields)
+        if not ok:
+            print(t("Error: --archive: {error}", error=out.get("error")), file=sys.stderr)
+        print(json.dumps(out, ensure_ascii=False, indent=2))
+        return 0 if ok else 1
+
+    if not run_dir:
+        return finish(False, error=t("There is no run for this window. Pass a run id or a directory."))
+    # Before the first file access: the run directory itself must be a real directory directly under
+    # runs/. A symlink there is rejected, its target is never read.
+    try:
+        run_dir = runs.check_run_dir(run_dir, state)
+    except RunError as exc:
+        return finish(False, error=str(exc))
+    manifest = runs.read_manifest(run_dir)
+    if manifest is None:
+        return finish(False, error=t("{run_dir} has no readable manifest.", run_dir=run_dir))
+    state_now, reason = run_state(run_dir, manifest, block_ids(adapter), ctx.get("block_id"))
+    if state_now != "dead" and not force:
+        return finish(False, run_id=manifest.get("run_id"), status=manifest.get("status"), state=state_now,
+                      error=t("The run is not archived: {reason}. Only when no process and no block of the "
+                              "run is alive any more (or with --force).", reason=reason))
+    if dry_run():
+        return finish(True, run_id=manifest.get("run_id"), status=manifest.get("status"), state=state_now,
+                      dry_run=True)
+    try:
+        result = runs.archive(run_dir, state)
+    except (RunError, OSError) as exc:
+        return finish(False, run_id=manifest.get("run_id"), error=str(exc))
+    return finish(True, state=state_now, **{k: v for k, v in result.items() if k != "bus_dir"})
+
+
+# ---------------------------------------------------------------------------
+# Command line
+# ---------------------------------------------------------------------------
+
+VERBS = {
+    "--list": "list", "--workers": "list", "--spawn": "spawn", "--start": "spawn", "--prompt": "prompt",
+    "--send-key": "send-key", "--send-keys": "send-key", "--read": "read", "--close": "close",
+    "--watch": "watch", "--models": "models", "--quota": "quota", "--status": "quota",
+    "--successor": "successor", "--nachfolger": "successor",
+    "--handover-check": "handover-check", "--handoff-check": "handover-check",
+    "--archive": "archive", "--park": "park", "--resume-all": "resume-all",
+}
+
+
+def usage_text(prog):
+    return t("""Usage: {prog} [AGENT] [--model M] [--effort E] [--handover [PATH] | --continue] [--fresh]
+            [--resume-session ID] [PROMPT...]
+       {prog} --spawn <NAME> [--kind agy|claude|codex] [--model M] [--effort E]
+            [--direction right|below|left|above] [--block BLOCK_ID] [--cwd DIR] [--prompt TEXT]
+       {prog} --list | --workers
+       {prog} --watch [NAME|BLOCK_ID ...] [--timeout SECONDS]
+       {prog} --read <NAME|BLOCK_ID> [--lines N]
+       {prog} --prompt <NAME|BLOCK_ID> [--wait] [--timeout SECONDS] [--] <TEXT>
+       {prog} --send-key <NAME|BLOCK_ID> <KEY...>
+       {prog} --close <NAME|BLOCK_ID...> [--force]
+       {prog} --successor [--agent agy|claude|codex] [--model M] [--effort E] [--handover PATH]
+       {prog} --handover-check [--json]
+       {prog} --quota | --models
+       {prog} --archive [RUN_ID|DIR] [--force]
+       {prog} --park [--no-stop] [--force] [--dry-run] [--file PATH] [--json]
+       {prog} --resume-all [--file PATH] [--session LABEL|ID] [--dry-run] [--json]
+       {prog} --board [FILE] | --board --open-pane|--toggle-pane|--path [FILE]
+       {prog} --board list [FILE] | add [-s SECTION] TEXT | check QUERY | uncheck QUERY | edit | --help
+       {prog} --doctor | --init | --config | --install-skill | --uninstall-skill | --install-hooks
+       {prog} --uninstall-hooks | --version | --help
+
+Without a command, {prog} starts the conductor in the current Rex block. Every fresh start creates a new
+run in the state directory (default ~/.local/state/ah01/runs/<run-id>/). That directory is the bus: it is
+exported as $BUS_DIR and holds brief.md, board.md, task-<name>.md, result-<name>.md and handover.md.
+$WORK_DIR (/tmp/ah01-work/<run-id>) is for builds, clones and other scratch material.
+--handover, --successor and --continue go on with the same run.
+
+Agent (default: default_conductor from config.toml, or the first installed of agy, claude, codex):
+  --agy | --claude | --codex   Antigravity, Claude Code or Codex
+  --agent <NAME>, --kind <NAME>  the same, as an option with a value
+  --model <NAME>               model for conductor, --spawn and --successor (list: {prog} --models)
+  --effort <LEVEL>             low, medium, high, xhigh, max or ultra. ultra means max plus ultracode for
+                               claude, max for agy, and ultra for codex where the model offers it.
+  Recommended conductors are agy and claude. Codex is a strong worker and reviewer (backend, shell,
+  security and code review) but is not recommended as a native conductor.
+  Only agents listed in enabled_agents of config.toml can be started.
+
+Workers:
+  --spawn <NAME>             Opens a visible worker block without taking focus, starts the agent there and
+                             enters it in the registry of the run. The conductor keeps at least 60 % width.
+                             From the fourth concurrent worker on, workers go to a tab "<topic> workers".
+  --list, --workers          All workers with status, model, effort and context as JSON. Read only.
+                             Status: working, idle, done, blocked, unknown or error (query failed).
+                             context_percent is measured, never estimated; context_status is ok or unknown.
+  --watch [TARGET ...]       Watches workers (without TARGET: all workers of the run) and returns at once with
+                             exit 0 and a JSON overview on: a question or confirmation dialog in the visible
+                             text, QUESTION (in the block or as first line of result-<name>.md), done or
+                             blocked, working -> idle, a new result-<name>.md (stable for 2 s), worker
+                             context at the rotation threshold from config.toml, or a new compaction.
+                             --timeout SECONDS (default 300, at most 3600); on expiry: exit 124.
+  --read <TARGET> [--lines N]  The last N visible lines of a worker (default 40).
+  --prompt <TARGET> <TEXT>   Sends text and Enter to a worker. Multi-line text goes as one paste.
+                             --wait confirms acceptance: success (exit 0, accepted true) is only a fresh
+                             transition after the send, for example idle -> working. If it does not come
+                             (--timeout SECONDS, default 10): exit 1. The text is never sent a second time.
+                             Put text that starts with -- behind a separate --.
+  --send-key <TARGET> <KEY...>  Sends keys (for example esc, enter, y, ctrl+c) to a worker.
+  --close <TARGET...>        Closes workers of this run. Board and conductor blocks are never closed.
+
+Board:
+  --board [FILE]             The live board in this terminal: the Markdown checklist of the run (board.md)
+                             in up to three columns. It reloads when the file changes, follows the item
+                             marked with ⟳ and ticks items off with Space or a click. `- [ ]` is open,
+                             `- [x]` done (hidden until you press x), `- [?]` a question for the user.
+  --board --open-pane [FILE] Opens the board block at the top right of this Rex window, or points the one
+                             that is there at FILE. A conductor does this itself when it starts (auto_open
+                             under [board] in config.toml). --toggle-pane shows or hides the block.
+  --board list | add [-s SECTION] TEXT | check QUERY | uncheck QUERY | edit | --path
+                             Read and change the board from the command line. All keys and the file
+                             lookup: {prog} --board --help
+
+Context handover:
+  --successor                Opens the successor block with focus and starts {prog} --handover there in the
+                             same run. Default: the same agent and $BUS_DIR/handover.md.
+                             Aliases: --nachfolger; for the file option --handoff.
+  --handover [PATH]          Takes over as conductor from PATH (default $BUS_DIR/handover.md). Alias: --handoff.
+  --handover-check [--json]  Checks the predecessor: still working, unsent input, late user messages.
+                             --close <old conductor block> stays locked until ready_to_close; --force skips
+                             that lock. Alias: --handoff-check.
+  --continue                 After a crash or a closed block: attaches to the last run of this window and
+                             resumes the stored conversation of the conductor. --fresh starts an empty
+                             conversation in the same run instead. Alias: --weiter.
+  --resume-session <ID>      Resumes exactly this conversation (agy --conversation, claude --resume,
+                             codex resume). Without PROMPT nothing is sent.
+
+Sessions and runs:
+  --park                     Before shutting down: saves all Rex sessions, windows, blocks, directories and
+                             the conversation ids of all agents to park/rex-park.json in the state directory
+                             and then stops the Rex server. If an agent is still working, Rex is not stopped
+                             (exit 1) unless --force is given. --no-stop only saves, --dry-run changes nothing.
+  --resume-all               After the restart: resumes exactly the parked conversation in every parked
+                             block, with its run and role. Missing sessions, windows and blocks are created.
+                             Blocks where an agent already runs stay untouched, and no old command is ever
+                             run in a shell block. Can be called repeatedly.
+  --archive [TARGET]         Archives a run: only the protocol files stay, everything else moves to $WORK_DIR,
+                             and the run is listed in index.md. Refused while anything of the run is alive.
+  --bus <PATH>               Sets the bus directory explicitly (--spawn and --successor always pass it).
+  --quota, --status          Weekly usage, configured limit and recommendation per agent (JSON).
+  --models                   Models and effort levels of agy, claude and codex (JSON).
+
+Setup:
+  --doctor [--json]          Checks Rex, Python, the agent CLIs, config, skill and hooks.
+  --init [--lang en|de] [--agents a,b] [--conductor auto|agy|claude|codex]
+         [--quota-limit AGENT=PERCENT|none ...] [--handover-threshold PERCENT]
+         [--worker-rotation PERCENT] [--install-skill] [--install-hooks]
+                             Writes config.toml without asking anything.
+  --config [--json]          Shows the active configuration, including the editable [roles] list
+                             (which agent is preferred for which kind of task).
+  --install-skill [--target claude|codex|agy|all] [--dir PATH] [--lang en|de]
+                             Installs the handbook (SKILL.md, REVIEW_PROFILES.md) as a skill.
+  --uninstall-skill [--target claude|codex|agy|all]
+                             Removes the installed handbook again: only where --install-skill put it,
+                             and only files that still are the packaged handbook. Files of your own
+                             and edited ones stay. --target names an agent yourself.
+  --install-hooks [--target claude|codex|agy|all]
+                             Registers the role and context hook with the agent CLIs.
+  --uninstall-hooks [--target claude|codex|agy|all]
+                             Removes only ah01's own hook command, other hooks stay.
+  --lang en|de               Language of this call (otherwise config.toml, default English).
+  --version, --help
+
+Examples:
+  {prog}
+  {prog} --claude --model opus --effort high "Coordinate the release"
+  {prog} --spawn builder --kind claude --prompt "▶ Build the importer"
+  {prog} --spawn reviewer --kind codex --effort high --prompt "▶ Review the importer"
+  {prog} --watch --timeout 300
+  {prog} --read builder --lines 40
+  {prog} --prompt builder --wait "▶ Please add item 2"
+  {prog} --close builder
+  {prog} --successor
+  {prog} --park
+  {prog} --resume-all
+""", prog=prog)
+
+
+def main(argv=None, prog="ah01", adapter=None):
+    argv = list(sys.argv[1:] if argv is None else argv)
+    try:
+        return _main(argv, prog, adapter)
+    except UsageError as exc:
+        print(str(exc), file=sys.stderr)
+        return exc.code
+    except HostError as exc:
+        print(t("Error: {message}", message=exc), file=sys.stderr)
+        return 1
+
+
+def _main(argv, prog, adapter=None):
+    if argv[:1] == ["--pty-run"] and len(argv) == 2:
+        return pty_main(argv[1], adapter)
+    if argv[:1] == ["--board"]:
+        from . import board
+        return board.main(argv[1:])
+    verb, rest, opts = None, argv[1:], None
+    if argv:
+        verb = VERBS.get(argv[0])
+    if verb is None:
+        kind, opts = parse_start(argv, prog)
+        if kind == "help":
+            print(usage_text(prog), end="")
+            return 0
+        if kind == "quota":
+            verb = "quota"
+        elif kind == "watch":
+            verb, rest = "watch", opts
+    if verb == "quota":
+        return cmd_quota()
+    if verb == "models":
+        return cmd_models(resolve_bus_dir())
+    if verb in ("park", "resume-all"):
+        from . import park
+        return park.main(verb, prog, rest)
+    if adapter is None:
+        from . import host_rex
+        adapter = host_rex.RexHost()
+    if verb is None:
+        return start(adapter, prog, opts)
+    if verb == "archive":
+        return cmd_archive(adapter, prog, rest)
+    if verb == "watch":
+        return cmd_watch(adapter, prog, rest)
+    if verb == "list":
+        return cmd_list(adapter)
+    if verb == "spawn":
+        return cmd_spawn(adapter, prog, rest)
+    if verb == "prompt":
+        return cmd_prompt(adapter, prog, rest)
+    if verb == "send-key":
+        return cmd_send_key(adapter, prog, rest)
+    if verb == "read":
+        return cmd_read(adapter, prog, rest)
+    if verb == "close":
+        return cmd_close(adapter, prog, rest)
+    if verb == "handover-check":
+        return cmd_handover_check(adapter, prog, rest)
+    return cmd_successor(adapter, prog, rest)

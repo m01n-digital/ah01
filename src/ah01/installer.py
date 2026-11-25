@@ -1,0 +1,683 @@
+"""Installing the handbook as a skill and registering the hook with the three agent CLIs.
+
+Both steps are optional: the cards point to the handbook inside the package, and without a registered
+hook the launcher puts the role card in front of the first prompt. Installing adds what the launcher
+cannot do: context warnings, the handover instruction, and the session binding that --park reads.
+
+Where things go
+    skill   claude: <claude dir>/skills/ah01/   codex: <codex home>/skills/ah01/
+            agy:    ~/.gemini/config/skills/ah01/
+    hooks   claude: <claude dir>/settings.json  (SessionStart, UserPromptSubmit, statusLine)
+            codex:  <codex home>/hooks.json     (UserPromptSubmit)
+            agy:    ~/.gemini/config/hooks.json (PreInvocation)
+
+<claude dir> is $CLAUDE_CONFIG_DIR or ~/.claude, <codex home> is $CODEX_HOME or ~/.codex.
+A skill file that is already there is compared and kept byte for byte, whatever its encoding, and it
+is never replaced when it cannot be read or its copy cannot be written. Which skill folders this
+installer wrote to is noted in <state dir>/installed-skills.json: `--uninstall-skill` only looks
+there, and only takes files that still are the packaged handbook.
+A config file is never rewritten when it cannot be parsed, and the first change keeps a copy next to
+it (<file>.bak-ah01, readable by the owner only; a copy that an older version left more open is closed
+on the next run, its content stays). A rewritten file keeps its permission bits, and of the hooks in
+it only ah01's own command is ever replaced or removed: a command counts as ah01's own only when the
+program it runs is ah01 in one of the forms this installer writes, never because the text shows up
+among the arguments of another program.
+"""
+import json
+import os
+import re
+import shlex
+import shutil
+import stat
+import sys
+
+from . import agents, cards, runs
+from .i18n import t
+
+SKILL_NAME = "ah01"
+INSTALLED_FILES = ("SKILL.md", "REVIEW_PROFILES.md")
+RECEIPT_NAME = "installed-skills.json"   # in the state directory: the skill folders --install-skill wrote to
+RECEIPT_VERSION = 1
+HOOK_TIMEOUT_S = 5
+PYTHON_NAME = re.compile(r"(?:python|pypy)[0-9.]*\Z")
+AGY_HOOK_KEY = "ah01"
+BACKUP_MODE = 0o600
+
+
+def _home(env):
+    return env.get("HOME") or os.path.expanduser("~")
+
+
+def claude_dir(env=None):
+    env = os.environ if env is None else env
+    return env.get("CLAUDE_CONFIG_DIR") or os.path.join(_home(env), ".claude")
+
+
+def codex_home(env=None):
+    env = os.environ if env is None else env
+    return env.get("CODEX_HOME") or os.path.join(_home(env), ".codex")
+
+
+def agy_config_dir(env=None):
+    env = os.environ if env is None else env
+    return os.path.join(_home(env), ".gemini", "config")
+
+
+def launcher_command():
+    """The command a client config should call: this ah01, by absolute path."""
+    own = os.path.abspath(sys.argv[0]) if sys.argv and sys.argv[0] else ""
+    if os.path.basename(own) == "ah01" and os.path.isfile(own):
+        return shlex.quote(own)
+    explicit = os.environ.get("AH01_EXECUTABLE")
+    if explicit and os.path.isfile(explicit):
+        return shlex.quote(explicit)
+    sibling = os.path.join(os.path.dirname(os.path.abspath(sys.executable or "")), "ah01")
+    if os.path.isfile(sibling):
+        return shlex.quote(sibling)
+    found = shutil.which("ah01")
+    if found:
+        return shlex.quote(found)
+    return f"{shlex.quote(sys.executable)} -m ah01"
+
+
+def _own_arguments(command):
+    """The arguments ah01 is called with, if `command` runs ah01 in one of the two forms
+    launcher_command() writes: `<path>/ah01 ...` or `<python> -m ah01 ...`. Otherwise None.
+
+    The command line is split like a shell does it and only its first word decides which program
+    runs. `logger "ah01 --hook --client claude"` therefore is a call of logger, not of ah01."""
+    if not isinstance(command, str):
+        return None
+    try:
+        words = shlex.split(command)
+    except ValueError:
+        return None
+    if not words:
+        return None
+    program = os.path.basename(words[0])
+    if program == "ah01":
+        return words[1:]
+    if PYTHON_NAME.match(program) and words[1:3] == ["-m", "ah01"]:
+        return words[3:]
+    return None
+
+
+def own_hook_client(command):
+    """The client (agy, claude, codex) if `command` is exactly the hook call this installer writes,
+    `<ah01> --hook --client <client>`. None for anything else, also for a call with more arguments."""
+    arguments = _own_arguments(command)
+    if arguments is None or len(arguments) != 3 or arguments[:2] != ["--hook", "--client"]:
+        return None
+    return arguments[2] if arguments[2] in agents.VALID_AGENTS else None
+
+
+def own_statusline(command):
+    """For the status line call this installer writes: (True, wrapped command or ""), where the
+    wrapped command is the one behind --pass-to. (False, "") for anything else."""
+    arguments = _own_arguments(command)
+    if arguments == ["--statusline"]:
+        return True, ""
+    if arguments is not None and len(arguments) == 3 and arguments[:2] == ["--statusline", "--pass-to"]:
+        return True, arguments[2]
+    return False, ""
+
+
+# ---------------------------------------------------------------------------
+# Skill
+# ---------------------------------------------------------------------------
+
+def skill_dir(kind, env=None):
+    base = {"claude": claude_dir, "codex": codex_home, "agy": agy_config_dir}[kind](env)
+    return os.path.join(base, "skills", SKILL_NAME)
+
+
+def packaged_skill(lang=None):
+    """{installed file name: packaged source path} in the given language."""
+    return {"SKILL.md": cards.skill_file(lang), "REVIEW_PROFILES.md": cards.review_profiles_file(lang)}
+
+
+def _read(path):
+    try:
+        with open(path, encoding="utf-8") as handle:
+            return handle.read()
+    except (OSError, UnicodeError):
+        return None
+
+
+def _read_bytes(path):
+    """The bytes of a file, or None if it cannot be read. Says nothing about whether it exists."""
+    try:
+        with open(path, "rb") as handle:
+            return handle.read()
+    except OSError:
+        return None
+
+
+def _mode(path):
+    """Permission bits of an existing file, or None."""
+    try:
+        return stat.S_IMODE(os.stat(path).st_mode)
+    except OSError:
+        return None
+
+
+def _write(path, content, mode=None):
+    """Replaces `path` atomically with `content` (text, written as UTF-8, or bytes as they are). An
+    existing file keeps its permission bits, so a config that is private (0600) stays private. A new
+    file gets `mode`, or what the umask allows. If both are there, the stricter of the two wins: `mode`
+    is an upper limit, and a file that already exists with more open bits never widens it again. The
+    temporary file is created owner-only and gets its final bits before it takes the place of the old
+    file, so the new content is never readable more widely."""
+    data = content.encode("utf-8") if isinstance(content, str) else content
+    keep = _mode(path)
+    if keep is not None and mode is not None:
+        final = keep & mode
+    else:
+        final = keep if keep is not None else mode
+    tmp = f"{path}.{os.getpid()}.tmp"
+    try:
+        os.unlink(tmp)
+    except OSError:
+        pass
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600 if final is not None else 0o666)
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
+            handle.flush()
+            if final is not None:
+                os.fchmod(handle.fileno(), final)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def _packaged_bytes(lang=None):
+    """{installed file name: bytes of the packaged file}. OSError if a packaged file is missing."""
+    found = {}
+    for name, source in packaged_skill(lang).items():
+        data = _read_bytes(source)
+        if data is None:
+            raise OSError(t("The packaged file {path} is missing.", path=source))
+        found[name] = data
+    return found
+
+
+def install_skill_to(target_dir, lang=None, force=False):
+    """Copies SKILL.md and REVIEW_PROFILES.md into target_dir.
+
+    A target that is a symlink is not written through unless `force` is set: it usually points to a
+    skill that someone maintains elsewhere. An existing file with different content is kept as
+    <name>.bak, byte for byte and never with wider permission bits. A <name>.bak that is already
+    there is never replaced by a file that ah01 ships itself: after a change of language the copy
+    still holds the text that was there before ah01 came. Whether a file exists and whether
+    it can be read are two questions: a file that is there but cannot be read, is no regular file, or
+    cannot be copied to <name>.bak is never replaced, the call ends with an OSError instead. Returns
+    dict(dir, status, files, note): status is installed, updated, unchanged or skipped."""
+    target_dir = os.path.abspath(os.path.expanduser(target_dir))
+    if os.path.islink(target_dir) and not force:
+        return {"dir": target_dir, "status": "skipped", "files": [],
+                "note": t("{path} is a symlink to {target}. Left untouched (use --force to write through it).",
+                          path=target_dir, target=os.path.realpath(target_dir))}
+    if os.path.lexists(target_dir) and not os.path.isdir(target_dir):
+        return {"dir": target_dir, "status": "skipped", "files": [],
+                "note": t("{path} exists and is not a directory.", path=target_dir)}
+    packaged = _packaged_bytes(lang)
+    shipped = [_packaged_bytes(code) for code in ("en", "de")]
+    os.makedirs(target_dir, exist_ok=True)
+    changed, existed = [], False
+    for name, data in packaged.items():
+        target = os.path.join(target_dir, name)
+        if os.path.lexists(target):
+            if not os.path.isfile(target):
+                raise OSError(t("{path} exists and is not a regular file. Left untouched.", path=target))
+            try:
+                with open(target, "rb") as handle:
+                    old = handle.read()
+            except OSError as exc:
+                raise OSError(t("{path} exists and cannot be read ({error}). Left untouched.", path=target,
+                                error=exc.strerror or exc))
+            if old == data:
+                continue
+            existed = True
+            # A packaged text can be had again at any time. The copy that is already there may be the
+            # only one of the user's own file: it stays.
+            replaceable = any(files.get(name) == old for files in shipped)
+            if not (replaceable and os.path.lexists(target + ".bak")):
+                # The copy is never more open than the file, also when an older .bak with wider bits
+                # is already there: _write enforces the stricter of the two modes.
+                try:
+                    _write(target + ".bak", old, mode=_mode(target))
+                except OSError as exc:
+                    raise OSError(t("{path} cannot be kept as {backup} ({error}). Left untouched.",
+                                    path=target, backup=target + ".bak", error=exc.strerror or exc))
+        _write(target, data)
+        changed.append(name)
+    status = "unchanged" if not changed else ("updated" if existed else "installed")
+    return {"dir": target_dir, "status": status, "files": changed, "note": ""}
+
+
+def skill_status(kind, env=None, lang=None):
+    """State of the installed skill of one client: missing, current or differs. A SKILL.md that is
+    there counts as installed, also when it cannot be read or is no UTF-8 text: then it differs."""
+    folder = skill_dir(kind, env)
+    if not os.path.lexists(os.path.join(folder, "SKILL.md")):
+        return {"dir": folder, "status": "missing"}
+    found = {name: _read_bytes(os.path.join(folder, name)) for name in INSTALLED_FILES}
+    try:
+        packaged = [_packaged_bytes(code) for code in ("en", "de")]
+    except OSError:
+        packaged = []
+    return {"dir": folder, "status": "current" if found in packaged else "differs"}
+
+
+# -- The receipt: where --install-skill wrote to ------------------------------
+
+def receipt_file(env=None):
+    return os.path.join(runs.state_dir(env), RECEIPT_NAME)
+
+
+def read_receipt(env=None):
+    """{skill folder: agent} of the folders --install-skill wrote to. Empty if nothing is noted or the
+    file cannot be read."""
+    try:
+        with open(receipt_file(env), encoding="utf-8") as handle:
+            data = json.load(handle)
+    except (OSError, ValueError):
+        return {}
+    skills = data.get("skills") if isinstance(data, dict) else None
+    if not isinstance(skills, dict):
+        return {}
+    return {folder: entry.get("agent") for folder, entry in skills.items()
+            if isinstance(folder, str) and os.path.isabs(folder) and isinstance(entry, dict)
+            and entry.get("agent") in agents.VALID_AGENTS}
+
+
+def _write_receipt(noted, env=None):
+    path = receipt_file(env)
+    if not noted:
+        try:
+            os.unlink(path)
+        except FileNotFoundError:
+            pass
+        return
+    data = {"schema_version": RECEIPT_VERSION,
+            "skills": {folder: {"agent": noted[folder]} for folder in sorted(noted)}}
+    runs.write_atomic(path, json.dumps(data, ensure_ascii=False, indent=2) + "\n", mode=0o600)
+
+
+def install_skill_for(kind, lang=None, force=False, env=None):
+    """Installs the skill for one client and notes its folder in the receipt, so --uninstall-skill
+    later knows that ah01 itself put the handbook there."""
+    result = install_skill_to(skill_dir(kind, env), lang, force)
+    if result["status"] in ("installed", "updated", "unchanged"):
+        noted = read_receipt(env)
+        if noted.get(result["dir"]) != kind:
+            noted[result["dir"]] = kind
+            try:
+                _write_receipt(noted, env)
+            except OSError as exc:
+                result["note"] = t("The installation could not be noted in {path} ({error}). To remove this "
+                                   "skill later, name the agent: ah01 --uninstall-skill --target {kind}",
+                                   path=receipt_file(env), error=exc.strerror or exc, kind=kind)
+    return result
+
+
+def uninstall_skill_from(target_dir):
+    """Takes ah01's handbook out of one skill folder. Only a file that is byte for byte the packaged
+    handbook (English or German) goes: an edited file, a file of your own, a file of another version
+    and the .bak copies stay. A folder that is a symlink is not entered. The folder itself goes only
+    if it is empty afterwards. Returns dict(dir, status, files, kept, note): status is removed (at
+    least one file went), kept (files are there, none is the packaged one), missing or skipped."""
+    target_dir = os.path.abspath(os.path.expanduser(target_dir))
+    result = {"dir": target_dir, "status": "missing", "files": [], "kept": [], "note": ""}
+    if os.path.islink(target_dir):
+        return dict(result, status="skipped",
+                    note=t("{path} is a symlink to {target}. Left untouched: that skill is maintained elsewhere.",
+                           path=target_dir, target=os.path.realpath(target_dir)))
+    if not os.path.isdir(target_dir):
+        return result
+    packaged = [_packaged_bytes(code) for code in ("en", "de")]
+    for name in INSTALLED_FILES:
+        path = os.path.join(target_dir, name)
+        if not os.path.lexists(path):
+            continue
+        content = None if os.path.islink(path) or not os.path.isfile(path) else _read_bytes(path)
+        if content is not None and any(content == version[name] for version in packaged):
+            os.unlink(path)
+            result["files"].append(name)
+        else:
+            result["kept"].append(name)
+    try:
+        os.rmdir(target_dir)   # only an empty folder goes
+    except OSError:
+        pass
+    if result["files"]:
+        result["status"] = "removed"
+    elif result["kept"]:
+        result["status"] = "kept"
+    if result["kept"]:
+        result["note"] = t("Kept, because it is not the packaged handbook: {names}", names=", ".join(result["kept"]))
+    return result
+
+
+def uninstall_skills(kinds=None, env=None):
+    """Removes the installed skill. Without `kinds` only from the folders the receipt names: the ones
+    --install-skill wrote to. With `kinds` from the skill folder of these clients, noted or not: then
+    the caller has chosen them. Returns {label: result of uninstall_skill_from}; an empty dict means
+    that nothing is noted. A folder that was dealt with leaves the receipt."""
+    noted = read_receipt(env)
+    if kinds is None:
+        todo = [(folder, noted[folder]) for folder in sorted(noted)]
+    else:
+        todo = []
+        for kind in kinds:
+            folders = [skill_dir(kind, env)] + [folder for folder in sorted(noted) if noted[folder] == kind]
+            todo += [(os.path.abspath(folder), kind) for folder in dict.fromkeys(map(os.path.abspath, folders))]
+    results, labels = {}, {}
+    for folder, kind in todo:
+        labels[kind] = labels.get(kind, 0) + 1
+        label = kind if labels[kind] == 1 else f"{kind} ({labels[kind]})"
+        try:
+            results[label] = uninstall_skill_from(folder)
+        except OSError as exc:
+            results[label] = {"dir": folder, "status": "error", "files": [], "kept": [], "note": str(exc)}
+            continue
+        if results[label]["status"] != "skipped":
+            noted.pop(folder, None)
+    if todo:
+        try:
+            _write_receipt(noted, env)
+        except OSError:
+            pass
+    return results
+
+
+# ---------------------------------------------------------------------------
+# Hooks
+# ---------------------------------------------------------------------------
+
+def hook_file(kind, env=None):
+    if kind == "claude":
+        return os.path.join(claude_dir(env), "settings.json")
+    if kind == "codex":
+        return os.path.join(codex_home(env), "hooks.json")
+    return os.path.join(agy_config_dir(env), "hooks.json")
+
+
+def _load_json(path):
+    """(data, error). A missing file is an empty object, an unreadable one is an error."""
+    try:
+        with open(path, encoding="utf-8") as handle:
+            data = json.load(handle)
+    except FileNotFoundError:
+        return {}, None
+    except (OSError, ValueError) as exc:
+        return None, str(exc)
+    if not isinstance(data, dict):
+        return None, "not a JSON object"
+    return data, None
+
+
+def _protect_backup(path):
+    """Closes an existing <file>.bak-ah01 that is open to others: an older version of this installer
+    created the copy with the bits of the config (often 0644), and it holds the whole client config.
+    Only the permission bits change, never the content. Returns the backup path if it was closed."""
+    backup = os.path.realpath(path) + ".bak-ah01"
+    try:
+        info = os.lstat(backup)
+    except OSError:
+        return None
+    if not stat.S_ISREG(info.st_mode) or not stat.S_IMODE(info.st_mode) & ~BACKUP_MODE:
+        return None
+    os.chmod(backup, BACKUP_MODE)
+    return backup
+
+
+def _backup(path):
+    """Keeps the first version of a config file as <file>.bak-ah01. The copy holds the whole client
+    config, so it is created readable by the owner only (0600), whatever the original allows. A copy
+    that already exists is never overwritten; one that is open to others is closed."""
+    backup = path + ".bak-ah01"
+    if os.path.lexists(backup):
+        _protect_backup(path)
+        return
+    if not os.path.isfile(path):
+        return
+    try:
+        fd = os.open(backup, os.O_WRONLY | os.O_CREAT | os.O_EXCL, BACKUP_MODE)
+    except FileExistsError:
+        return
+    with os.fdopen(fd, "wb") as copy, open(path, "rb") as source:
+        shutil.copyfileobj(source, copy)
+
+
+def _backup_notes(path):
+    """Closes an open backup of an earlier run before anything else happens, and says so."""
+    closed = _protect_backup(path)
+    if not closed:
+        return []
+    return [t("The existing backup {path} was readable by others. It is now readable by you only "
+              "(mode 0600), its content is unchanged.", path=closed)]
+
+
+def _save_json(path, data):
+    """Writes a client config. A config that is a symlink is written through, the link itself stays."""
+    path = os.path.realpath(path)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    _backup(path)
+    _write(path, json.dumps(data, ensure_ascii=False, indent=2) + "\n")
+
+
+def _is_own_command(entry):
+    """True for a single hook entry whose command is ah01's own hook call (see own_hook_client)."""
+    return isinstance(entry, dict) and own_hook_client(entry.get("command")) is not None
+
+
+def _without_own(entries):
+    """The entries of one event without ah01's command. A group ({"hooks": [...]}) only loses that one
+    command and keeps its other members; it goes only when nothing else was in it. Entries without an
+    ah01 command are returned as they are."""
+    kept = []
+    for entry in entries:
+        if _is_own_command(entry):
+            continue
+        if isinstance(entry, dict) and isinstance(entry.get("hooks"), list):
+            inner = [hook for hook in entry["hooks"] if not _is_own_command(hook)]
+            if len(inner) != len(entry["hooks"]):
+                if not inner:
+                    continue
+                entry = dict(entry, hooks=inner)
+        kept.append(entry)
+    return kept
+
+
+def _remove_own(data, kind):
+    """Takes ah01's hook commands out of a parsed client config, in place. Only an event list or an
+    Antigravity group that became empty through that is dropped; everything else stays as it is."""
+    if kind == "agy":
+        for key in list(data):
+            group = data[key]
+            if not isinstance(group, dict) or not isinstance(group.get("PreInvocation"), list):
+                continue
+            kept = _without_own(group["PreInvocation"])
+            if kept == group["PreInvocation"]:
+                continue
+            if kept:
+                group["PreInvocation"] = kept
+            else:
+                del group["PreInvocation"]
+                if not group:
+                    del data[key]
+        return
+    hooks = data.get("hooks") if isinstance(data.get("hooks"), dict) else {}
+    for event in list(hooks):
+        if not isinstance(hooks[event], list):
+            continue
+        kept = _without_own(hooks[event])
+        if kept == hooks[event]:
+            continue
+        if kept:
+            hooks[event] = kept
+        else:
+            del hooks[event]
+
+
+def _commands(data, kind):
+    """All hook command strings of the events ah01 uses, for one client's config data."""
+    found = []
+    if kind == "agy":
+        groups = [group.get("PreInvocation") for group in data.values() if isinstance(group, dict)]
+    else:
+        hooks = data.get("hooks") if isinstance(data.get("hooks"), dict) else {}
+        groups = [hooks.get(event) for event in ("SessionStart", "UserPromptSubmit")]
+    for group in groups:
+        for entry in group if isinstance(group, list) else []:
+            if not isinstance(entry, dict):
+                continue
+            for inner in [entry] + [h for h in entry.get("hooks") or [] if isinstance(h, dict)]:
+                if isinstance(inner.get("command"), str):
+                    found.append(inner["command"])
+    return found
+
+
+def hook_registered(kind, env=None):
+    """True if the client's config calls `ah01 --hook --client <kind>`. Never raises."""
+    try:
+        data, error = _load_json(hook_file(kind, env))
+        if error or not data:
+            return False
+        return any(own_hook_client(command) == kind for command in _commands(data, kind))
+    except Exception:
+        return False
+
+
+def codex_hooks_enabled(env=None):
+    """True/False from `hooks = ...` under [features] in Codex's config.toml, None if not stated."""
+    text = _read(os.path.join(codex_home(env), "config.toml"))
+    if text is None:
+        return None
+    section = re.search(r"(?ms)^\[features\]\s*$(.*?)(?=^\[|\Z)", text)
+    match = re.search(r"(?m)^\s*hooks\s*=\s*(true|false)\b", section.group(1)) if section else None
+    return None if match is None else match.group(1) == "true"
+
+
+def hook_active(kind, env=None):
+    """True if the client's hook is registered and will run. Codex only runs hooks with `hooks = true`
+    under [features]: a registered hook with the feature off or not stated does nothing."""
+    if not hook_registered(kind, env):
+        return False
+    return kind != "codex" or codex_hooks_enabled(env) is True
+
+
+def statusline_state(env=None):
+    """How Claude Code's status line relates to the tap: ours, other (someone else's command), none."""
+    data, error = _load_json(hook_file("claude", env))
+    line = (data or {}).get("statusLine") if not error else None
+    command = line.get("command") if isinstance(line, dict) else None
+    if not isinstance(command, str) or not command.strip():
+        return "none"
+    return "ours" if own_statusline(command)[0] else "other"
+
+
+def _entry(kind, launcher):
+    return {"type": "command", "command": f"{launcher} --hook --client {kind}", "timeout": HOOK_TIMEOUT_S}
+
+
+def install_hooks_for(kind, env=None, launcher=None, wrap_statusline=False):
+    """Registers the hook of one client. Idempotent: an existing ah01 command is replaced, everything
+    else in the file stays, including other hooks that share a group with it. Returns dict(file,
+    status, notes): status is installed, unchanged or error."""
+    path = hook_file(kind, env)
+    launcher = launcher or launcher_command()
+    notes = _backup_notes(path)
+    data, error = _load_json(path)
+    if error:
+        return {"file": path, "status": "error", "notes": notes + [
+            t("{path} could not be parsed ({error}). Left untouched.", path=path, error=error)]}
+    before = json.dumps(data, sort_keys=True)
+    _remove_own(data, kind)
+    if kind == "agy":
+        group = data.get(AGY_HOOK_KEY)
+        if not isinstance(group, dict):
+            group = data[AGY_HOOK_KEY] = {}
+        entries = group.get("PreInvocation") if isinstance(group.get("PreInvocation"), list) else []
+        group["PreInvocation"] = entries + [_entry(kind, launcher)]
+    else:
+        hooks = data.get("hooks")
+        if not isinstance(hooks, dict):
+            hooks = data["hooks"] = {}
+        for event in (("SessionStart", "UserPromptSubmit") if kind == "claude" else ("UserPromptSubmit",)):
+            group = hooks.get(event) if isinstance(hooks.get(event), list) else []
+            hooks[event] = group + [{"hooks": [_entry(kind, launcher)]}]
+        if kind == "claude":
+            notes += _install_statusline(data, launcher, wrap_statusline)
+        elif codex_hooks_enabled(env) is not True:
+            notes.append(t("Codex runs hooks only when its config.toml has `hooks = true` under [features]. "
+                           "Codex also asks once to trust a new hook."))
+    if json.dumps(data, sort_keys=True) == before:
+        return {"file": path, "status": "unchanged", "notes": notes}
+    _save_json(path, data)
+    return {"file": path, "status": "installed", "notes": notes}
+
+
+def _install_statusline(data, launcher, wrap):
+    """Sets Claude Code's status line to the tap when there is none. An existing status line of
+    someone else is only wrapped on request, and then keeps running through --pass-to."""
+    line = data.get("statusLine")
+    command = line.get("command") if isinstance(line, dict) else None
+    ours, wrapped = own_statusline(command)
+    if ours:
+        data["statusLine"] = dict(line, command=f"{launcher} --statusline"
+                                  + (f" --pass-to {shlex.quote(wrapped)}" if wrapped else ""))
+        return []
+    if isinstance(command, str) and command.strip():
+        if not wrap:
+            return [t("Claude Code already has a status line. It was left as it is, so the context level of "
+                      "Claude sessions stays unknown. To keep your status line and measure the context, run "
+                      "`ah01 --install-hooks --target claude --wrap-statusline`.")]
+        data["statusLine"] = dict(line, command=f"{launcher} --statusline --pass-to {shlex.quote(command)}")
+        return [t("The existing status line now runs through `ah01 --statusline --pass-to`.")]
+    data["statusLine"] = {"type": "command", "command": f"{launcher} --statusline"}
+    return []
+
+
+def uninstall_hooks_for(kind, env=None):
+    """Removes ah01's own hook commands from one client's config; other hooks stay, also those in the
+    same group. A wrapped status line gets its original command back. Returns dict(file, status):
+    removed, unchanged or error."""
+    path = hook_file(kind, env)
+    notes = _backup_notes(path)
+    data, error = _load_json(path)
+    if error:
+        return {"file": path, "status": "error", "notes": notes + [
+            t("{path} could not be parsed ({error}). Left untouched.", path=path, error=error)]}
+    before = json.dumps(data, sort_keys=True)
+    _remove_own(data, kind)
+    if kind != "agy":
+        line = data.get("statusLine")
+        command = line.get("command") if isinstance(line, dict) else None
+        ours, wrapped = own_statusline(command)
+        if ours:
+            if wrapped:
+                data["statusLine"] = dict(line, command=wrapped)
+            else:
+                del data["statusLine"]
+    if json.dumps(data, sort_keys=True) == before:
+        return {"file": path, "status": "unchanged", "notes": notes}
+    _save_json(path, data)
+    return {"file": path, "status": "removed", "notes": notes}
+
+
+def targets(value, enabled=agents.VALID_AGENTS):
+    """Agents named by a --target value: one agent, a comma separated list, or "all" (= enabled)."""
+    names = [part.strip().lower() for part in str(value or "all").split(",") if part.strip()]
+    if not names or "all" in names:
+        return list(enabled)
+    unknown = [name for name in names if name not in agents.VALID_AGENTS]
+    if unknown:
+        raise ValueError(t("Unknown target {names} (allowed: claude, codex, agy, all).", names=", ".join(unknown)))
+    return list(dict.fromkeys(names))

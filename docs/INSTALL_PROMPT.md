@@ -1,0 +1,126 @@
+# Install ah01 by prompt
+
+ah01 can be installed and configured completely with non-interactive commands, so any of the three agents can do it for you. Paste the prompt below into Claude Code, Codex or Antigravity inside a Rex terminal. Edit the wish list first. Where you leave "default", the agent passes no flag and ah01 uses its default.
+
+## The prompt
+
+```text
+Install and configure ah01 (multi-agent conductor for the Rex terminal) on this machine.
+
+Source: https://github.com/timposant/ah01   (clone it to ~/src/ah01 unless it is already there)
+
+My wishes (use the default where I wrote "default"):
+- Agents to enable: default            (default: every one of claude, codex, agy that is installed)
+- Conductor: default                   (default: auto = agy, else claude. Do not pick codex unless I say so.)
+- Weekly quota limits: default         (default: claude 70, codex 85, agy none)
+- Handover threshold: default          (default: 64 percent context)
+- Worker rotation threshold: default   (default: 60 percent context)
+- Language: en                         (en or de)
+
+Steps:
+1. Check the prerequisites and tell me what is missing: `rex` on PATH, Python 3.10 or newer,
+   and which of the CLIs `claude`, `codex`, `agy` are installed. If I left the conductor on
+   "default" and neither `agy` nor `claude` is installed and enabled (only `codex` is), the
+   automatic choice would fall on codex: stop and ask me first, and tell me that agy or claude
+   is the recommended conductor. Pass `--conductor codex` in step 4 only after I agreed. If I
+   do not agree, do not configure anything.
+2. Install from the checkout with `./install.sh` (it uses uv, pipx or a private venv).
+3. If `./install.sh` stops with exit code 1 because a command named `ah01` already exists, stop and
+   ask me. Do not judge that command by what it prints, and never pass `--force` on your own.
+4. Configure in one call, with my wishes as flags, for example:
+   ah01 --init --lang en --agents claude,codex --conductor claude --quota-limit claude=75 \
+        --quota-limit codex=85 --handover-threshold 65 --worker-rotation 60 \
+        --install-skill --install-hooks
+   Leave out every flag where I wrote "default". If the call ends with exit code 1, a skill or hook
+   target was not installed: tell me which one (add `--json` and read "failed") and do not go on.
+5. If step 4 reports that Claude Code already has a status line of its own (a note in its output,
+   with `--json` under "hooks" -> "claude" -> "notes"), ah01 has left it alone and cannot measure
+   the context of Claude sessions: the context warnings and the handover at the threshold would be
+   missing without any notice. Ask me whether ah01 may wrap my status line. Only if I agree, run
+   ah01 --install-hooks --target claude --wrap-statusline
+   It keeps my status line and runs it through `ah01 --statusline --pass-to`.
+6. Run `ah01 --doctor --json` and fix what it reports as failed. Report warnings to me. If
+   "warnings" names `codex_hooks_feature`, the Codex hook is registered but Codex does not run
+   it, because `hooks = true` is missing under `[features]` in `~/.codex/config.toml`: Codex
+   sessions then get no context warnings and no handover instruction, and their role card only
+   arrives with the first prompt. Explain that to me and ask before you touch that file. Only
+   if I agree, set `hooks = true` under `[features]` there, leave everything else in the file as
+   it is, and run the doctor again.
+7. Tell me exactly which files you created or changed (config, skills, hook entries in the agents'
+   config files, Codex's config.toml if I agreed to that), and that Codex will ask once to trust
+   the new hook.
+
+Do not start a conductor and do not run `ah01 --park`. Ask me before anything that is not on this list.
+```
+
+## What the wishes turn into
+
+| Wish | Flag of `ah01 --init` | Default |
+|---|---|---|
+| Agents to enable | `--agents claude,codex,agy` | on first setup: every installed agent |
+| Conductor | `--conductor auto\|agy\|claude\|codex` | `auto`: agy, then claude, then codex. With only codex available the prompt makes the agent ask you first (step 1) |
+| Weekly quota limit | `--quota-limit claude=75` (repeatable, `agy=none` for no limit) | claude 70, codex 85, agy none |
+| Handover threshold | `--handover-threshold 65` | 64 |
+| Worker rotation threshold | `--worker-rotation 60` | 60 |
+| Language | `--lang en\|de` | en |
+| Handbook as a skill for the enabled agents | `--install-skill` | not installed |
+| Hook entries for the enabled agents | `--install-hooks` | not installed |
+
+The live board needs no setup: it opens at the top right of the window when a conductor starts. To switch that off, or to name the Markdown editor behind its key `e`, edit `[board]` in the config file (`auto_open`, `editor_command`, `viewer_command`); the README describes the three settings.
+
+`ah01 --init` never asks a question and can be repeated: values you do not pass keep what the config file says, and a changed file is kept as `config.toml.bak`. The rewritten file keeps the permission bits of your config and the backup is readable by you only (at most mode 0600), so a private file stays private under any umask. `--json` prints the result as JSON.
+
+If a skill or hook target could not be installed (for example a config file of an agent that cannot be parsed, or a skill directory that is a symlink), `--init` ends with exit code 1, and `--json` reports `"ok": false` and names the targets under `"failed"` (such as `hooks.claude`). The config itself is written all the same, and the file that could not be parsed stays exactly as it was.
+
+`./install.sh` replaces an existing `ah01` only when it is an unchanged earlier installation of this package. That takes two things: a launcher in a Python environment whose package metadata names the distribution `ah01` with the console script `ah01 = ah01.cli:main`, and a launcher file that still has the SHA-256 the installer recorded for it (`RECORD` in that package metadata). It checks the command found on PATH and the file at the place it installs to, each time the real file behind any symlink, and it only reads files. Anything else makes it stop with exit code 1 and leaves the file untouched unless you pass `--force`: a program that merely prints a version line starting with `ah01`, and equally a launcher inside such an environment that was edited or exchanged afterwards.
+
+## Choosing the conductor
+
+Recommended conductors are **agy** and **claude**. **codex** is an excellent worker and reviewer (backend, shell, security and code review, image generation), but it is not recommended as a native conductor: in practice it only conducted well together with the Pi harness, which ah01 does not drive. `--conductor codex` is accepted and prints a short note. The automatic choice never prefers codex over an installed agy or claude. If codex is the only agent that is installed and enabled, `auto` does resolve to codex: the prompt therefore makes the agent stop and ask you before it configures that (step 1).
+
+## What gets written
+
+| Step | Files |
+|---|---|
+| `./install.sh` | the `ah01` command (uv tool, pipx, or `~/.local/share/ah01-venv` plus a link in `~/.local/bin`) |
+| `ah01 --init` | `~/.config/ah01/config.toml` (or `$XDG_CONFIG_HOME/ah01/config.toml`, or `$AH01_CONFIG`) |
+| `--install-skill` | `SKILL.md` and `REVIEW_PROFILES.md` in `~/.claude/skills/ah01/`, `~/.codex/skills/ah01/`, `~/.gemini/config/skills/ah01/`, for the enabled agents. A file that is already there is kept as `<name>.bak` first, byte for byte and with permission bits no wider than its own. The folders written to are recorded in `~/.local/state/ah01/installed-skills.json` (mode 0600), which is what `ah01 --uninstall-skill` goes by. |
+| `--install-hooks` | one entry each in `~/.claude/settings.json`, `~/.codex/hooks.json`, `~/.gemini/config/hooks.json`, for the enabled agents. The first change keeps `<file>.bak-ah01` (mode 0600); the config file keeps its own permission bits. A `.bak-ah01` that an older version left readable by others is set to 0600 on the next run, its content stays. |
+
+Three things the agent should tell you after `--install-hooks`:
+
+- Codex runs hooks only with `hooks = true` under `[features]` in `~/.codex/config.toml` (`$CODEX_HOME/config.toml`), and asks once to trust a new hook. `--install-hooks` registers the hook but never edits that file. `ah01 --doctor` shows a registered hook without the switch as the warning `codex_hooks_feature`: Codex sessions then get no context warnings and no handover instruction, and the role card only arrives with the first prompt. The prompt makes the agent explain that and ask you before it sets `hooks = true` (step 6).
+- If Claude Code already has a status line, ah01 leaves it alone and the context level of Claude sessions stays unknown: no context warnings for Claude, and no handover at the threshold. The prompt therefore makes the agent ask you (step 5). With your consent it runs `ah01 --install-hooks --target claude --wrap-statusline`, which keeps your status line and adds the measurement. `ah01 --doctor` shows the open case as the warning `statusline_claude`.
+- A skill directory that is a symlink is skipped (exit code 1 of `--install-skill`), because it points to a skill someone maintains elsewhere. `--force` writes through it.
+- A `SKILL.md` or `REVIEW_PROFILES.md` that cannot be read, is no regular file, or cannot be copied to `<name>.bak` is never replaced: that target fails (exit code 1) and the file stays exactly as it was.
+
+## Verifying
+
+```bash
+ah01 --doctor          # human-readable
+ah01 --doctor --json   # for the agent: "ok", "failed", "warnings", "checks"
+```
+
+Exit code 0 means no check failed. Warnings (an enabled agent that is not installed, a hook that is not registered, a Codex hook that is registered while `hooks = true` is missing, codex as conductor) do not fail the check.
+
+## Removing it again
+
+```bash
+ah01 --uninstall-hooks         # removes only ah01's own hook command, other hooks stay
+ah01 --uninstall-skill         # removes only the handbook copies ah01 installed, see below
+uv tool uninstall ah01         # or: pipx uninstall ah01, or remove the venv and the link
+```
+
+Run the first two while `ah01` is still installed.
+
+`ah01 --uninstall-skill` goes by the record `--install-skill` keeps in `~/.local/state/ah01/installed-skills.json`: it only looks at the skill folders ah01 itself wrote to. There it skips a folder that is a symlink (a skill somebody maintains elsewhere), compares `SKILL.md` and `REVIEW_PROFILES.md` byte for byte with the packaged handbook in English and German, and deletes only an exact match. A file of your own, an edited one, one of another version and the `.bak` copies stay. The folder goes only if it is empty afterwards, and its entry leaves the record.
+
+A handbook in the folder of an agent ah01 never installed for is not touched, even if it is byte for byte the packaged file: the same content proves the version, not who put it there. Without a record nothing is deleted, and the command tells you to name the agent yourself:
+
+```bash
+ah01 --uninstall-skill --target claude     # or codex, agy, all: the same comparison, in the folder you chose
+```
+
+Never remove a skill folder recursively: it can hold files of your own and the `.bak` copies the installer made of files it replaced. A folder that is not empty afterwards stays, look at what is left. The config files keep their first version as `<file>.bak-ah01`.
+
+Runs, park files and board state stay in `~/.local/state/ah01/` until you delete them.

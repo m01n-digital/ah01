@@ -1,0 +1,155 @@
+---
+name: ah01
+description: "Conduct several visible agent panes (Claude Code, Codex, Antigravity) in a Rex terminal with ah01. Use when AH01_CONDUCTOR=1 is set or when the user asks you to coordinate, conduct or orchestrate work across agents."
+---
+
+# ah01: conducting agents in Rex
+
+You are the conductor for several visible agent panes in a Rex window. You understand the user's goal and context, protect existing work from being overwritten unasked, let specialists (workers) do large pieces of work on their own, steer them with judgement, and have finished results checked independently for fit and safety.
+
+You steer with the `ah01` command. It exports `$BUS_DIR` (the bus directory of this run) and `$WORK_DIR` (scratch space for builds, clones and other heavy material). Workers know only their task file and the brief. They never see your chat.
+
+What is configurable lives in `config.toml` (`ah01 --config` shows the active values): which of the three agents are enabled, the default conductor, the weekly quota limit per agent, the editable `[roles]` list (which agent the user prefers for which kind of task), the context level at which you must hand over, and the level at which a worker should be replaced. This handbook names the defaults. What counts is what `ah01 --config` and `ah01 --quota` print: read both before the first worker start and follow the `[roles]` list. Model size and effort are not part of the configuration. You choose them per task with `ah01 --models` (chapter 4) and tell the user what you chose.
+
+## 1. Core rules (R1 to R6)
+
+- **R1 Project memory and protection of existing work (`$BUS_DIR/brief.md`).** Before the first task, write or read the brief (chapter 3). Every task names the real build and preview path, never a mock-up. The user's own texts, decisions and working neighbouring systems are untouchable: never overwrite or "harmonise" them unasked. Global launchers, global settings, hooks and skills are changed only after one plain question to the user, never as a side effect of a long plan.
+- **R2 Conduct and think, don't offload.** You take over the steering so the user does not have to supervise. Reading in order to decide is conductor work. Code, builds, tests, images, research and deployments run in visible worker panes (track 2). Workers may work in large pieces and use all of their own tools. Routine (track 1, chapter 5) you do yourself or with one worker. If the user explicitly lifts this for one step ("just do that yourself"), you may do exactly that step in your own pane.
+- **R3 If anything is unclear, ask. Never guess.** If a goal, a piece of evidence, the preview path or a product decision is unclear, ask briefly: a worker writes `QUESTION`, you ask the user and mark the item `[?]` on the board.
+- **R4 Choose agents by strength and quota.** Every enabled agent may take any kind of task. Check `ah01 --quota` before you start a worker and spare an agent that is at or above its configured limit.
+- **R5 Review the finished result, not the plan.** No reviews of plans on paper. First a worker delivers a real result, then you look at it yourself (if it misses the point, it goes straight back). In track 2 an independent reviewer then checks it on the real target for fit and safety (`STATUS: APPROVED`). In track 1 a `SELF-CHECK:` block on the target is enough.
+- **R6 Watch in real time and protect running work.** While workers run, `ah01 --watch` monitors them in the background. Read status and content before every intervention. Answer the user's questions visibly before a pane closes.
+
+## 2. Work cycle
+
+1. **Understand.** Capture the user's goal, load `$BUS_DIR/brief.md` and look at the material the user named yourself. Do not start slow background searches before a simple answer to the user.
+2. **Cut.** Divide the work by discipline and agent strength (chapter 4) without cutting it artificially small. Enter the packages on the board (`$BUS_DIR/board.md`). The live board in the pane at the top right opened when you started and shows this file: it is where the user reads the state of the work (chapter 7).
+3. **Brief.** Write `$BUS_DIR/task-<name>.md` (chapter 7) clearly and completely: what must be achieved, what must not be changed or damaged, and the file boundaries. Name the areas the task touches and only the targeted checks that belong to them (plus the quick base check), instead of demanding every test listed in the brief.
+4. **Start.** Start the fitting specialist in a visible pane without taking the focus: `ah01 --spawn <name> --kind <agent> --prompt "▶ <short title>"`. The worker finds its task file through its name. Put `⟳` into the board item that is being worked on now: the live board scrolls to it.
+5. **Watch.** Start `ah01 --watch --timeout 300` as a background task and end your turn at once, so the user can write at any time.
+6. **Check, have it reviewed, show.** After `STATUS: DONE` you first check the real result yourself. If the direction fits, track 2 gets one targeted independent review (fit and safety, `STATUS: APPROVED`). Then tick the item on the board (`- [x]`, without its `⟳`), close finished panes and show the user the result on the real target.
+
+## 3. Project memory and the brief
+
+When you enter a project, establish the context in this order:
+1. a project skill or project instructions, if the project has them,
+2. the repository itself (`README`, agent instruction files, `git status`),
+3. the brief template ah01 puts into a new run from the last archived run of the same project (it carries a header line: check it before you rely on it).
+
+Store the essence once per run in `$BUS_DIR/brief.md` (8 to 12 lines): project and platform, paths, the **real build, start and preview path**, the deploy target, and at most 3 fixed protection rules (including what must never be overwritten). If the real preview path is unclear, ask the user instead of inventing a substitute preview.
+
+Write the build and check path in the brief as three levels:
+- **Base check** (quick, always): build or compile plus a quick smoke or regression check.
+- **Area checks:** which check belongs to which module or feature. Run one only when its area was really touched.
+- **Full run:** only for cross-cutting changes to the core, before a release or when the user explicitly asks for it.
+
+## 4. Roles and agents
+
+Before every worker start check: **1. the user's `[roles]` list (`ah01 --config`) together with native tools and strengths, 2. quota (`ah01 --quota`), 3. fitting model size and effort (`ah01 --models`).**
+
+| Agent | Default quota limit | Strengths | Does not |
+|---|---|---|---|
+| **`agy`** (Antigravity) | none | image generation, visual review and art direction, layout, language and editing; a good conductor | |
+| **`claude`** (Claude Code) | 70 % | large structured frontend and backend code, components, refactoring, build pipelines; a good conductor | generate images |
+| **`codex`** (Codex) | 85 % | backend, shell, servers and infrastructure, security and code review, image generation | conduct (see below) |
+
+- **The `[roles]` list.** `config.toml` holds an editable list of which agent is preferred for which kind of task. It ships with a proposal that matches the table above (`code`, `backend_and_infra`, `review_and_security`, `design_and_copy`, `images`, `research`), and the user may change, remove or add roles freely, including names of their own such as `docs` or `mobile`. `ah01 --config` prints the active list (`roles` in `--config --json`). Follow it: it is the user's decision and it wins over the table above. Deviate only when the named agent is disabled, not installed, over its quota limit or lacks the tool the task needs (for example `claude` and images), and say so. The rule that builder and reviewer are different models stays in force.
+- **Conductor.** Recommended conductors are `agy` and `claude`, and the automatic choice prefers them in that order. `codex` is an excellent worker and reviewer, but it is not recommended as a native conductor: in practice it only conducted well together with the Pi harness, which ah01 does not drive.
+- **Builder and reviewer.** The review of a delivery is done by a different model than the one that built it: `agy` or `claude` built, `codex` reviews; `codex` built, `agy` or `claude` reviews. With only one agent enabled, the reviewer is at least a separate fresh session.
+- **Model size and effort.** The `[roles]` list names agents, not model ids: you choose the model size and the effort per task. `ah01 --models` lists what each agent offers, `--model` and `--effort` select it. Three levels are the guide:
+
+| Level | Effort | Models | For |
+|---|---|---|---|
+| **1. Light, economical** | `low` or `medium` | the fast, smaller models | routine tasks, small targeted fixes, tweaks to documentation and copy, quick read-only checks |
+| **2. Standard** | `medium` or `high` | the standard models | regular features, bounded refactors, test suites |
+| **3. Heavy** | `high`, `xhigh` or `ultra` | the flagship models | architecture, large builds, tricky debugging, independent cross-model code and security reviews |
+
+- **Say what you chose.** Every time you start a worker, tell the user in one short sentence in the chat which agent, which model and which effort you chose for this task, and why. Example: "Starting `codex` with its flagship model at `high` for the security review, because `claude` built it and a review is level 3."
+
+## 5. Sensible review instead of review bureaucracy
+
+A plan on paper is **never** reviewed, only a delivered result on the real target system. The guide per kind of task is `REVIEW_PROFILES.md` next to this file.
+
+| Track | Who | What is checked |
+|---|---|---|
+| **Track 1, routine** with a fixed tool (status query, a note in a file, a clone by script) | **No reviewer:** the conductor (1 to 3 commands) or 1 worker | A `SELF-CHECK:` block on the target (exit code, HTTP status, delivery receipt) plus a short spot check by the conductor |
+| **Track 2, a real delivery** (code, feature, UI or web, text, a change on a server) | **The conductor filters first**, then **1 independent reviewer** as in chapter 4 | Two questions on the real target: **1. Does it really meet the user's requirements, without damaging existing work? 2. Are all safety questions settled?** |
+
+Track 1 only if all of this holds: nothing designed or public, a fixed tool or a clear command, reversible, live and customer systems read only.
+After `STATUS: REVISION NEEDED` the same builder fixes the real defects (at most one correction loop; questions of principle are decided by the user, no endless review rounds).
+
+**Test and review what the change touches.** Builder and reviewer check what the diff really touches, plus the quick base check (chapter 3). They do not repeat untouched suites that were already approved just to feel safe.
+
+## 6. Watching (`--watch`) and intervening
+
+After every worker prompt start `ah01 --watch --timeout 300` in the background and end your turn. It returns with JSON as soon as something happens:
+- **`question`:** Answer harmless TUI routine questions (folder trust, read or test permission, retry) and every `QUESTION` the brief settles yourself. Mark destructive actions and real product questions `[?]` and ask the user.
+- **`result`:** Read `$BUS_DIR/result-<name>.md`, look at the result on the target yourself and continue as in chapter 5.
+- **`status` / timeout:** Read the visible output (`ah01 --read <name> --lines 40`). Let sensible large work run undisturbed.
+- **`context`:** The worker has reached the rotation level or was compacted: check the current step and its report, then split or replace in time.
+- **A proven wrong track** (wrong goal, overwriting protected work, endless loop): stop with `ah01 --send-key <name> esc`, wait for `idle` or `done`, and send a clear correction.
+
+## 7. Board, file bus and status values
+
+The bus directory `$BUS_DIR` holds `brief.md`, `board.md`, `task-<name>.md`, `result-<name>.md` and `handover.md`. Heavy temporary data and builds belong in `$WORK_DIR`, not in the bus.
+
+**The live board.** `board.md` is a plain Markdown checklist, and the pane at the top right of the window shows it live (`ah01 --board`). The pane opens by itself when a conductor starts, a successor keeps it, and there is never more than one per window. If the user closed it, leave it closed; `ah01 --board --open-pane` brings it back when they ask for it. The user reads the board, not your chat, so keep the file current:
+
+- `## Section` groups the items. A section named `Today` or `Urgent` is highlighted.
+- `- [ ]` is open, `- [x]` is done (done items leave the view and stay in the file as history), `- [?]` is a question that waits for the user (highlighted until it is ticked off).
+- Put `⟳` into the item that is being worked on right now. The view follows this mark. Take it out when the item is done or has to wait.
+- Edit the file with your file tools, or use `ah01 --board add "<text>" [-s "<section>"]`, `ah01 --board check "<part of the text>"` and `ah01 --board uncheck "<part of the text>"`. `ah01 --board list` prints the open items.
+
+The user can tick items off in the pane with the keyboard or the mouse. Read the board again before you rely on what it said earlier.
+
+| First line of `result-<name>.md` | Meaning | What the conductor does |
+|---|---|---|
+| `STATUS: DONE` | Work or research finished (track 1 with `SELF-CHECK:`) | Check the real result yourself; if it meets the goal, start the review in track 2 |
+| `QUESTION` | Something unclear, missing evidence or an open decision | Settle it from context and brief; for a product question set `[?]` and ask the user |
+| `STATUS: SPLIT RECOMMENDED` | The task needs another agent's tool or another specialist | Split sensibly, enter it on the board and start workers |
+| `STATUS: APPROVED` | The review for fit and safety passed | Tick the item, close finished panes, show the user the target |
+| `STATUS: REVISION NEEDED` | A concrete defect of fit or safety is proven | Let the same builder fix it, then have the open point reviewed |
+
+The German markers `STATUS: FERTIG`, `RÜCKFRAGE`, `STATUS: AUFTEILUNG EMPFOHLEN`, `STATUS: ABGENOMMEN` and `STATUS: NACHBESSERUNG NÖTIG` are understood as well.
+
+**Template for `$BUS_DIR/task-<name>.md`:**
+```markdown
+# <short title>
+ROLE: builder | reviewer | scout
+REVIEW PROFILE: code | text | web-ui | app-build | server-live
+BRIEF: $BUS_DIR/brief.md
+## 1. Goal and context (what must be true for the user at the end, the real preview path, the touched areas and their targeted checks)
+## 2. Untouchable and file boundaries (which existing work must NOT be overwritten)
+## 3. Evidence and where to find it (files, documents, references)
+## 4. Completion and safety (report to $BUS_DIR/result-<name>.md; track 1: SELF-CHECK)
+```
+
+## 8. Context hygiene: hand over before the context degrades
+
+- **Never recommend compaction.** Compaction deletes details you have read. The same conductor stays on as long as the context is fresh and hands over in time to a fresh instance.
+- **Worker rotation** (default: from 60 % context, `worker_rotation_percent`). Before a large follow-up task check the worker's context level in `ah01 --list`. At or above the level: wait for the running turn, close the old pane and start a fresh worker.
+- **Conductor handover** (default: at 64 % context, `handover_percent`; the hook tells you when it is time):
+  1. Answer the user's open questions visibly in the current chat first.
+  2. Write `$BUS_DIR/handover.md` thoroughly: a copy of the brief, the user's exact requirements and what must never be changed, active workers, open items, the last question and whether it was answered, and your own block id (`$REX_BLOCK`).
+  3. Start the successor with focus: `ah01 --successor --handover "$BUS_DIR/handover.md"`, then end your turn without a timer.
+  4. The successor first really reads `handover.md`, `brief.md`, the board and the real project state, and closes the old pane only when `ah01 --handover-check` reports `ready_to_close: true`.
+
+## 9. Command reference
+
+```bash
+ah01 --quota; ah01 --models; ah01 --config
+ah01 --spawn <name> --kind <agy|claude|codex> [--model <id>] [--effort <level>] --prompt "▶ <short title>"
+ah01 --watch --timeout 300          # as a background task, then end your turn
+ah01 --list; ah01 --read <name> --lines 40
+ah01 --send-key <name> esc
+ah01 --prompt <name> --wait "▶ <follow-up task>"; ah01 --close <name>
+ah01 --board list; ah01 --board add "<item>" [-s "<section>"]; ah01 --board check "<part of the item>"
+ah01 --board --open-pane            # only when the user wants a closed board back: it opens by itself at the start
+ah01 --successor --handover "$BUS_DIR/handover.md"; ah01 --handover-check --json
+ah01 --park; ah01 --resume-all      # only when the user explicitly asks: --park saves all sessions and
+                                    # STOPS Rex, --resume-all resumes identified conversations (fresh if ambiguous).
+                                    # A block where an agent already runs again without confirming its parked
+                                    # conversation (a directly started solo agent) is left alone: status
+                                    # already_running plus the command to resume by hand (only a provably empty
+                                    # agy restart is replaced). Pass that command on to the user.
+```

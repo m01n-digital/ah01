@@ -1,0 +1,553 @@
+"""config.toml: location, defaults, validation, the conductor choice and ah01 --init."""
+import json
+import os
+import stat
+import unittest
+from unittest import mock
+
+from tests.helpers import IsolatedCase
+
+from ah01 import agents, config
+
+SAMPLE = '''
+# a comment
+language = "de"
+enabled_agents = ["claude", "codex"]   # trailing comment
+default_conductor = "claude"
+
+[quota_limits]
+claude = 75
+codex = "none"
+
+[context]
+handover_percent = 66
+worker_rotation_percent = 55
+
+[quota]
+fetch_claude_usage = false
+
+[board]
+auto_open = false
+editor_command = ["code", "--goto", "{file}"]
+viewer_command = ["glow", "{file}"]
+'''
+
+
+class LocationTest(IsolatedCase):
+    def test_explicit_file_wins(self):
+        self.assertEqual(config.config_path(), self.config_file)
+
+    def test_xdg_config_home(self):
+        del os.environ["AH01_CONFIG"]
+        self.assertEqual(config.config_path(), os.path.join(self.tmp, "config", "ah01", "config.toml"))
+
+    def test_home_fallback(self):
+        del os.environ["AH01_CONFIG"]
+        del os.environ["XDG_CONFIG_HOME"]
+        self.assertEqual(config.config_path(), os.path.join(self.home, ".config", "ah01", "config.toml"))
+
+
+class LoadTest(IsolatedCase):
+    def test_defaults_without_a_file(self):
+        cfg = config.load()
+        self.assertFalse(cfg.exists)
+        self.assertEqual(cfg.language, "en")
+        self.assertEqual(cfg.enabled_agents, agents.VALID_AGENTS)
+        self.assertEqual(cfg.conductor, "auto")
+        self.assertEqual(cfg.quota_limits, {"claude": 70, "codex": 85, "agy": None})
+        self.assertEqual((cfg.handover_percent, cfg.worker_rotation_percent), (64, 60))
+        self.assertEqual((cfg.board_auto_open, cfg.board_editor, cfg.board_viewer), (True, (), ()))
+        self.assertEqual(cfg.roles, config.DEFAULT_ROLES)
+        self.assertEqual(cfg.warnings, ())
+
+    def test_values_from_the_file(self):
+        self.write(self.config_file, SAMPLE)
+        cfg = config.load()
+        self.assertTrue(cfg.exists)
+        self.assertEqual(cfg.language, "de")
+        self.assertEqual(cfg.enabled_agents, ("claude", "codex"))
+        self.assertFalse(cfg.is_enabled("agy"))
+        self.assertEqual(cfg.conductor, "claude")
+        self.assertEqual(cfg.quota_limit("claude"), 75)
+        self.assertIsNone(cfg.quota_limit("codex"))
+        self.assertEqual((cfg.handover_percent, cfg.worker_rotation_percent), (66, 55))
+        self.assertFalse(cfg.fetch_claude_usage)
+        self.assertFalse(cfg.board_auto_open)
+        self.assertEqual(cfg.board_editor, ("code", "--goto", "{file}"))
+        self.assertEqual(cfg.board_viewer, ("glow", "{file}"))
+        self.assertEqual(cfg.warnings, ())
+        shown = cfg.as_dict()
+        self.assertEqual((shown["board_auto_open"], shown["board_editor_command"], shown["board_viewer_command"]),
+                         (False, ["code", "--goto", "{file}"], ["glow", "{file}"]))
+
+    def test_board_settings_that_make_no_sense_fall_back_with_a_warning(self):
+        self.write(self.config_file, '[board]\nauto_open = "yes"\neditor_command = "vim {file}"\n'
+                                     'viewer_command = ["glow", 3]\n')
+        cfg = config.load()
+        self.assertEqual((cfg.board_auto_open, cfg.board_editor, cfg.board_viewer), (True, (), ()))
+        self.assertEqual(len(cfg.warnings), 3)
+        for name in ("board.auto_open", "board.editor_command", "board.viewer_command"):
+            self.assertTrue(any(name in warning for warning in cfg.warnings), name)
+        self.write(self.config_file, '[board]\neditor_command = []\nviewer_command = []\nauto_open = true\n')
+        cfg = config.load()
+        self.assertEqual((cfg.board_auto_open, cfg.board_editor, cfg.board_viewer, cfg.warnings), (True, (), (), ()))
+
+    def test_inline_table_for_quota_limits(self):
+        self.write(self.config_file, 'quota_limits = { claude = 60, codex = 90, agy = 50 }\n')
+        self.assertEqual(config.load().quota_limits, {"claude": 60, "codex": 90, "agy": 50})
+
+    def test_bad_values_fall_back_with_a_warning(self):
+        self.write(self.config_file, 'language = "fr"\nenabled_agents = ["claude", "gpt"]\n'
+                                     'default_conductor = "agy"\n[context]\nhandover_percent = 150\n')
+        cfg = config.load()
+        self.assertEqual(cfg.language, "en")
+        self.assertEqual(cfg.enabled_agents, ("claude",))
+        self.assertEqual(cfg.conductor, "auto")  # agy is not enabled
+        self.assertEqual(cfg.handover_percent, 64)
+        self.assertEqual(len(cfg.warnings), 4)
+
+    def test_broken_file_never_raises(self):
+        self.write(self.config_file, "this is = = not toml [\n")
+        cfg = config.load()
+        self.assertEqual(cfg.enabled_agents, agents.VALID_AGENTS)
+        self.assertEqual(len(cfg.warnings), 1)
+
+    def test_reload_after_a_change(self):
+        self.write(self.config_file, 'language = "de"\n')
+        self.assertEqual(config.load().language, "de")
+        self.write(self.config_file, 'language = "en"\n# longer file\n')
+        self.assertEqual(config.load().language, "en")
+
+    def test_minimal_parser_agrees_with_tomllib(self):
+        for text in (SAMPLE, config.render(config.load()),
+                     'a = [\n  "x",  # one\n  "y",\n]\nq = { claude = 70, agy = "none" }\n[t.u]\nk = true\n'):
+            self.assertEqual(config.parse_minimal_toml(text), config.parse_toml(text))
+
+    def test_minimal_parser_reads_free_text_and_quoted_keys(self):
+        text = ('[roles]\ncode = "claude [large] {x} # no comment, a = b"  # a comment\n'
+                '"data science" = "agy"\n"a=b" = \'c "d"\'\nMobile-2 = ["agy", "codex, [x"]\n'
+                'path = "C:\\\\x\\\\"\nquote = "say \\"hi\\" \\u00e4"\n[t."u.v"]\nk = { "p q" = 1 }\n')
+        parsed = config.parse_minimal_toml(text)
+        self.assertEqual(parsed["roles"], {"code": "claude [large] {x} # no comment, a = b",
+                                           "data science": "agy", "a=b": 'c "d"',
+                                           "Mobile-2": ["agy", "codex, [x"], "path": "C:\\x\\",
+                                           "quote": 'say "hi" ä'})
+        if config._toml is not None:
+            self.assertEqual(parsed, config._toml.loads(text))
+
+    def test_minimal_parser_reports_the_line(self):
+        with self.assertRaises(ValueError) as caught:
+            config.parse_minimal_toml('language = "en"\nnonsense\n')
+        self.assertIn("line 2", str(caught.exception))
+
+
+class BrokenFileTest(IsolatedCase):
+    """A config.toml with wrong types or a key that is set twice: never a crash, and the same warning
+    and the same values whichever parser reads it (tomllib from Python 3.11 on, the built-in one on 3.10)."""
+
+    WRONG_TYPES = {
+        "enabled_agents = true\n": "enabled_agents = True is not a list of agent names",
+        "enabled_agents = 5\n": "enabled_agents = 5 is not a list of agent names",
+        "enabled_agents = 1.5\n": "enabled_agents = 1.5 is not a list of agent names",
+        "[enabled_agents]\nclaude = true\n": "is not a list of agent names",
+        "enabled_agents = [true, 7, [\"claude\"]]\n": "enabled_agents: unknown agent(s) True, 7, ['claude'] ignored",
+        "language = true\n": "language = True is unknown",
+        "language = [\"de\"]\n": "language = ['de'] is unknown",
+        "default_conductor = true\n": "default_conductor = True is unknown",
+        "default_conductor = 3\n": "default_conductor = 3 is unknown",
+        "quota_limits = true\n": "quota_limits = True is not a table",
+        "context = 5\n": "context = 5 is not a table",
+        "quota = [1, 2]\n": "quota = [1, 2] is not a table",
+        "board = \"yes\"\n": "board = 'yes' is not a table",
+        "roles = true\n": "roles = True is not a table",
+        "[context]\nhandover_percent = true\n": "context.handover_percent = True is not a percentage",
+        "[context]\nworker_rotation_percent = false\n": "context.worker_rotation_percent = False is not a percentage",
+        "[context]\nhandover_percent = [64]\n": "context.handover_percent = [64] is not a percentage",
+        "[context]\nagy_window_tokens = true\n": "context.agy_window_tokens = True is not a token count",
+        "[quota_limits]\nclaude = true\ncodex = [1]\n": "quota_limits.claude = True is not a percentage",
+        "[quota]\nfetch_claude_usage = 1\n": "quota.fetch_claude_usage = 1 is not true or false",
+        "[board]\nauto_open = \"no\"\neditor_command = true\n": "board.auto_open = 'no' is not true or false",
+    }
+    DUPLICATES = (
+        '[roles]\ncode = "claude"\ncode = "codex"\n',                # the case of the review
+        'language = "de"\nlanguage = "en"\n',                         # top level
+        'language = "de"\n"language" = "en"\n',                       # the same key, once quoted
+        '[context]\nhandover_percent = 60\n\n[quota]\n\n[context]\nworker_rotation_percent = 50\n',  # a table twice
+        '[roles]\ncode = "claude"\n[roles]\ndocs = "agy"\n',
+        'quota_limits = { claude = 70, claude = 80 }\n',              # inside an inline table
+        '[quota_limits]\nclaude = 70\n\n[quota_limits]\ncodex = 80\n',
+    )
+
+    def parsers(self):
+        """(name, switch) per parser this Python has: the switch makes config.load use that parser."""
+        found = [("built-in", mock.patch.object(config, "_toml", None))]
+        if config._toml is not None:
+            found.append(("tomllib", mock.patch.object(config, "_toml", config._toml)))
+        return found
+
+    def load_with(self, switch, text):
+        self.write(self.config_file, text)
+        config._cache.clear()
+        with switch:
+            return config.load()
+
+    def test_wrong_types_never_crash_and_fall_back_with_a_warning(self):
+        defaults = config.Config(path=self.config_file)
+        for text, warning in self.WRONG_TYPES.items():
+            seen = []
+            for name, switch in self.parsers():
+                cfg = self.load_with(switch, text)
+                self.assertTrue(any(warning in line for line in cfg.warnings), (name, text, cfg.warnings))
+                self.assertEqual((cfg.language, cfg.enabled_agents, cfg.conductor, cfg.handover_percent,
+                                  cfg.worker_rotation_percent, cfg.agy_window_tokens, cfg.fetch_claude_usage,
+                                  cfg.board_auto_open, cfg.board_editor, cfg.roles),
+                                 (defaults.language, defaults.enabled_agents, defaults.conductor,
+                                  defaults.handover_percent, defaults.worker_rotation_percent,
+                                  defaults.agy_window_tokens, defaults.fetch_claude_usage,
+                                  defaults.board_auto_open, defaults.board_editor, defaults.roles), (name, text))
+                self.assertEqual(cfg.quota_limits, defaults.quota_limits, (name, text))
+                json.dumps(cfg.as_dict())
+                seen.append((cfg.as_dict(), cfg.warnings))
+            self.assertTrue(all(entry == seen[0] for entry in seen), f"the parsers disagree on {text!r}")
+
+    def test_wrong_type_does_not_stop_the_commands(self):
+        for text in ("enabled_agents = true\n", "[context]\nhandover_percent = true\n"):
+            self.write(self.config_file, text)
+            shown = self.cli("--config", "--json")
+            self.assertEqual((shown.returncode, shown.stderr), (0, ""), text)
+            data = json.loads(shown.stdout)
+            self.assertEqual((data["enabled_agents"], data["handover_percent"]), (["agy", "claude", "codex"], 64))
+            self.assertEqual(len(data["warnings"]), 1)
+            self.assertIn("Warning: ", self.cli("--config").stdout)
+            self.assertEqual(self.cli("--doctor", "--json").stderr, "")
+
+    def test_key_or_table_that_is_set_twice_is_a_parse_error_for_both_parsers(self):
+        for text in self.DUPLICATES:
+            with self.assertRaises(ValueError, msg=text):
+                config.parse_minimal_toml(text)
+            if config._toml is not None:
+                with self.assertRaises(ValueError, msg=text):
+                    config._toml.loads(text)
+            seen = []
+            for name, switch in self.parsers():
+                cfg = self.load_with(switch, text)
+                self.assertEqual(len(cfg.warnings), 1, (name, text))
+                self.assertIn("could not be read", cfg.warnings[0])
+                self.assertRegex(cfg.warnings[0], r"\((line \d+: )?(duplicate key '\w+'|the table \[\w+\] is defined twice)\)")
+                self.assertIn("Defaults are in use.", cfg.warnings[0])
+                self.assertTrue(cfg.exists)
+                seen.append(cfg.as_dict())
+            # Not the last of the two values and not the first: the defaults, and word for word the same
+            # warning, whichever parser read the file.
+            self.assertEqual(dict(seen[0], warnings=[]),
+                             dict(config.Config(path=self.config_file, exists=True).as_dict(), warnings=[]))
+            self.assertTrue(all(entry == seen[0] for entry in seen), (text, [entry["warnings"] for entry in seen]))
+
+    def test_other_parse_errors_read_the_same_for_both_parsers_too(self):
+        for text in ('language = "en"\nnonsense\n', 'language = \n', '[context\nhandover_percent = 1\n'):
+            seen = [self.load_with(switch, text).warnings for _, switch in self.parsers()]
+            self.assertEqual(len(seen[0]), 1, text)
+            self.assertTrue(all(entry == seen[0] for entry in seen), (text, seen))
+
+    def test_duplicate_key_names_its_line(self):
+        with self.assertRaises(ValueError) as caught:
+            config.parse_minimal_toml('[roles]\ncode = "claude"\ndocs = "agy"\ncode = "codex"\n')
+        self.assertEqual(str(caught.exception), "line 4: duplicate key 'code'")
+        with self.assertRaises(ValueError) as caught:
+            config.parse_minimal_toml('[roles]\na = "b"\n\n[roles]\n')
+        self.assertEqual(str(caught.exception), "line 4: the table [roles] is defined twice")
+
+    def test_what_is_no_duplicate_still_reads_the_same(self):
+        for text in ('[roles]\ncode = "a"\n\n[context]\ncode = 1\n',            # the same name in two tables
+                     '[a.b]\nx = 1\n\n[a]\ny = 2\n\n[a.c]\nx = 3\n',          # a parent table opened later
+                     'x = { a = 1, b = { a = 2 } }\n', SAMPLE):
+            parsed = config.parse_minimal_toml(text)
+            if config._toml is not None:
+                self.assertEqual(parsed, config._toml.loads(text), text)
+        with self.assertRaises(ValueError):
+            config.parse_minimal_toml('[a.b]\nx = 1\n\n[a]\nb = 2\n')     # b already is a table of a
+
+
+class RolesTest(IsolatedCase):
+    def parsers(self):
+        """Both ways a file is read: tomllib where Python has it, and the parser of Python 3.10."""
+        return [config.parse_minimal_toml] + ([config._toml.loads] if config._toml is not None else [])
+
+    def test_missing_table_means_the_default_proposal(self):
+        self.write(self.config_file, 'language = "de"\n')
+        cfg = config.load()
+        self.assertEqual((cfg.roles, cfg.warnings), (config.DEFAULT_ROLES, ()))
+        self.assertEqual(list(cfg.roles), ["code", "backend_and_infra", "review_and_security",
+                                           "design_and_copy", "images", "research"])
+        self.assertEqual(cfg.as_dict()["roles"], config.DEFAULT_ROLES)
+        cfg.roles["code"] = "changed"   # a copy: the defaults of the module stay what they are
+        self.assertTrue(config.DEFAULT_ROLES["code"].startswith("claude"))
+
+    def test_user_roles_replace_the_proposal_with_any_names(self):
+        text = ('[roles]\ncode = "codex"\nmobile = "claude (Swift, Kotlin)"\ndocs = ["agy", "claude"]\n'
+                'Data-Science_2 = "any"\n"release notes" = "agy"\n')
+        expected = {"code": "codex", "mobile": "claude (Swift, Kotlin)", "docs": "agy, claude",
+                    "Data-Science_2": "any", "release notes": "agy"}
+        for parse in self.parsers():
+            cfg = config.from_data(parse(text), self.config_file)
+            self.assertEqual((cfg.roles, list(cfg.roles), cfg.warnings), (expected, list(expected), ()), parse)
+        self.write(self.config_file, text)
+        self.assertEqual(config.load().as_dict()["roles"], expected)
+
+    def test_invalid_values_are_ignored_with_a_warning(self):
+        text = ('[roles]\ncode = "claude"\nnumber = 3\nflag = true\nempty = ""\nblank = "   "\n'
+                'nothing = []\nmixed = ["agy", 2]\nhollow = ["agy", ""]\ntable = { a = "b" }\n')
+        for parse in self.parsers():
+            cfg = config.from_data(parse(text), self.config_file)
+            self.assertEqual(cfg.roles, {"code": "claude"}, parse)
+            self.assertEqual(len(cfg.warnings), 8, cfg.warnings)
+            for name in ("number", "flag", "empty", "blank", "nothing", "mixed", "hollow", "table"):
+                self.assertTrue(any(w.startswith(f"roles.{name} = ") and w.endswith("Ignored.")
+                                    for w in cfg.warnings), name)
+
+    def test_nothing_valid_falls_back_to_the_proposal_with_a_warning(self):
+        for text, count in (('[roles]\n', 1), ('[roles]\ncode = 1\ndocs = false\n', 3), ('roles = "claude"\n', 1),
+                            ('roles = ["claude"]\n', 1), ('roles = 5\n', 1)):
+            for parse in self.parsers():
+                cfg = config.from_data(parse(text), self.config_file)
+                self.assertEqual(cfg.roles, config.DEFAULT_ROLES, text)
+                self.assertEqual(len(cfg.warnings), count, cfg.warnings)
+                self.assertIn("using the default roles", cfg.warnings[-1])
+
+    def test_line_breaks_and_control_characters_become_one_line(self):
+        cfg = config.from_data({"roles": {"docs": "agy\n  and\tclaude\x00", " spaced\nname ": ["a\nb", "c"]}},
+                               self.config_file)
+        self.assertEqual((cfg.roles, cfg.warnings), ({"docs": "agy and claude", "spaced name": "a b, c"}, ()))
+
+    def test_written_file_explains_the_list_and_reads_back(self):
+        config.init()
+        with open(self.config_file, encoding="utf-8") as handle:
+            text = handle.read()
+        lines = text.splitlines()
+        start = lines.index("[roles]")
+        self.assertEqual(lines[start + 1:start + 7],
+                         [f'{name} = "{value}"' for name, value in config.DEFAULT_ROLES.items()])
+        comment = " ".join(line.lstrip("# ") for line in lines[start - 4:start])
+        for word in ("This list is yours", "add roles of your own", "`ah01 --config`", "Model size and effort",
+                     "per task", "`ah01 --models`"):
+            self.assertIn(word, comment)
+        for parse in self.parsers():
+            cfg = config.from_data(parse(text), self.config_file)
+            self.assertEqual((cfg.roles, cfg.warnings), (config.DEFAULT_ROLES, ()))
+
+    def test_special_names_and_values_are_quoted_and_survive_a_round_trip(self):
+        roles = {"plain_Key-1": 'say "hi" \\ back', "data science": "agy # not a comment", "a.b": "x = y",
+                 'q"uote': "[bracket", "ümlaut": "ä, ö"}
+        text = config.render(config.Config(path=self.config_file, roles=roles))
+        self.assertIn('plain_Key-1 = "say \\"hi\\" \\\\ back"', text.splitlines())
+        self.assertIn('"data science" = "agy # not a comment"', text.splitlines())
+        self.assertIn('"a.b" = "x = y"', text.splitlines())
+        for parse in self.parsers():
+            cfg = config.from_data(parse(text), self.config_file)
+            self.assertEqual((cfg.roles, list(cfg.roles), cfg.warnings), (roles, list(roles), ()), parse)
+
+
+class ConductorTest(IsolatedCase):
+    def setUp(self):
+        super().setUp()
+        self._candidates = agents._CANDIDATES
+        agents._CANDIDATES = {kind: () for kind in agents.VALID_AGENTS}  # only self.bin counts
+
+    def tearDown(self):
+        agents._CANDIDATES = self._candidates
+        super().tearDown()
+
+    def test_auto_prefers_agy_then_claude_and_never_codex_first(self):
+        for name in ("codex", "claude"):
+            self.fake_bin(name)
+        self.assertEqual(config.default_conductor(), "claude")
+        self.fake_bin("agy")
+        self.assertEqual(config.default_conductor(), "agy")
+
+    def test_auto_takes_codex_only_when_nothing_else_is_installed(self):
+        self.fake_bin("codex")
+        self.assertEqual(config.default_conductor(), "codex")
+
+    def test_auto_without_any_cli_names_the_first_enabled(self):
+        self.write(self.config_file, 'enabled_agents = ["codex", "claude"]\n')
+        self.assertEqual(config.default_conductor(), "claude")
+
+    def test_configured_conductor_wins(self):
+        self.fake_bin("agy")
+        self.write(self.config_file, 'default_conductor = "codex"\n')
+        self.assertEqual(config.default_conductor(), "codex")
+
+
+class InitTest(IsolatedCase):
+    def test_creates_the_file_and_is_idempotent(self):
+        first = config.init(language="de", enabled=["claude", "codex"], conductor="claude",
+                            quota_limits={"claude": 75, "agy": None}, handover=65, rotation=58)
+        self.assertTrue(first["created"])
+        self.assertTrue(os.path.isfile(self.config_file))
+        cfg = config.load()
+        self.assertEqual((cfg.language, cfg.enabled_agents, cfg.conductor), ("de", ("claude", "codex"), "claude"))
+        self.assertEqual((cfg.quota_limit("claude"), cfg.handover_percent, cfg.worker_rotation_percent), (75, 65, 58))
+        self.assertEqual(cfg.warnings, ())
+        again = config.init()
+        self.assertFalse(again["changed"])
+        self.assertIsNone(again["backup"])
+
+    def test_update_keeps_other_values_and_a_backup(self):
+        config.init(enabled=["claude", "codex"], handover=70)
+        result = config.init(rotation=50)
+        self.assertTrue(result["changed"])
+        self.assertFalse(result["created"])
+        self.assertTrue(os.path.isfile(self.config_file + ".bak"))
+        cfg = config.load()
+        self.assertEqual((cfg.enabled_agents, cfg.handover_percent, cfg.worker_rotation_percent),
+                         (("claude", "codex"), 70, 50))
+
+    def mode(self, path):
+        return stat.S_IMODE(os.stat(path).st_mode)
+
+    def raw(self, path):
+        with open(path, "rb") as handle:
+            return handle.read()
+
+    def test_private_config_and_its_backup_stay_private_under_an_open_umask(self):
+        old_umask = os.umask(0o022)
+        self.addCleanup(os.umask, old_umask)
+        config.init(enabled=["claude", "codex"])
+        self.assertEqual(self.mode(self.config_file), 0o644)          # a new file follows the umask
+        os.chmod(self.config_file, 0o600)
+        before = self.raw(self.config_file)
+        result = config.init(language="de")
+        self.assertTrue(result["changed"])
+        self.assertEqual(result["backup"], self.config_file + ".bak")
+        self.assertEqual(self.mode(self.config_file), 0o600)
+        self.assertEqual(self.mode(self.config_file + ".bak"), 0o600)
+        self.assertEqual(self.raw(self.config_file + ".bak"), before)
+        self.assertEqual(config.load().language, "de")
+        self.assertEqual([name for name in os.listdir(os.path.dirname(self.config_file)) if name.endswith(".tmp")], [])
+        # The same through the command line, as the review did it.
+        shown = self.cli("--init", "--lang", "en", "--handover-threshold", "70")
+        self.assertEqual(shown.returncode, 0, shown.stderr)
+        self.assertEqual((self.mode(self.config_file), self.mode(self.config_file + ".bak")), (0o600, 0o600))
+
+    def test_backup_is_owner_only_and_never_reopened_through_an_older_copy(self):
+        old_umask = os.umask(0o022)
+        self.addCleanup(os.umask, old_umask)
+        config.init()
+        backup = self.config_file + ".bak"
+        for config_mode, old_backup_mode, expected in ((0o644, None, 0o600), (0o644, 0o644, 0o600),
+                                                       (0o640, 0o600, 0o600), (0o600, 0o644, 0o600),
+                                                       (0o600, 0o400, 0o400), (0o400, None, 0o400)):
+            if os.path.lexists(backup):
+                os.unlink(backup)
+            if old_backup_mode is not None:
+                self.write(backup, "an older copy\n")
+                os.chmod(backup, old_backup_mode)
+            os.chmod(self.config_file, config_mode)
+            before = self.raw(self.config_file)
+            rotation = 40 + len(before) % 7 if config.load().worker_rotation_percent != 40 + len(before) % 7 else 39
+            self.assertTrue(config.init(rotation=rotation)["changed"])
+            self.assertEqual(self.mode(self.config_file), config_mode, (config_mode, old_backup_mode))
+            self.assertEqual(self.mode(backup), expected, (config_mode, old_backup_mode))
+            self.assertEqual(self.raw(backup), before)
+
+    def test_backup_never_appears_with_wider_bits_on_its_way(self):
+        # The copy is created owner-only and renamed into place: no moment in which it is readable by others.
+        old_umask = os.umask(0o022)
+        self.addCleanup(os.umask, old_umask)
+        config.init()
+        os.chmod(self.config_file, 0o600)
+        seen = []
+        real_replace = os.replace
+
+        def watching(source, target):
+            seen.append((os.path.basename(target), stat.S_IMODE(os.stat(source).st_mode)))
+            return real_replace(source, target)
+
+        with mock.patch.object(os, "replace", watching):
+            config.init(rotation=41)
+        self.assertEqual(seen, [("config.toml.bak", 0o600), ("config.toml", 0o600)])
+
+    def test_config_in_another_encoding_is_kept_byte_for_byte(self):
+        os.makedirs(os.path.dirname(self.config_file))
+        with open(self.config_file, "wb") as handle:
+            handle.write(b'language = "de"  # ge\xe4ndert\n')
+        os.chmod(self.config_file, 0o600)
+        result = config.init(language="de")
+        self.assertTrue(result["changed"])
+        self.assertEqual(self.raw(self.config_file + ".bak"), b'language = "de"  # ge\xe4ndert\n')
+        self.assertEqual((self.mode(self.config_file), self.mode(self.config_file + ".bak")), (0o600, 0o600))
+
+    @unittest.skipIf(os.geteuid() == 0, "root reads every file")
+    def test_config_that_cannot_be_read_is_never_replaced(self):
+        config.init()
+        before = self.raw(self.config_file)
+        os.chmod(self.config_file, 0)
+        try:
+            with self.assertRaises(OSError):
+                config.init(language="de")
+            shown = self.cli("--init", "--handover-threshold", "70")
+            self.assertEqual((shown.returncode, shown.stdout), (1, ""))
+            self.assertIn("The config file was not written", shown.stderr)
+            self.assertIn("Left untouched", shown.stderr)
+            self.assertNotIn("Traceback", shown.stderr)
+            self.assertFalse(os.path.exists(self.config_file + ".bak"))
+        finally:
+            os.chmod(self.config_file, 0o600)
+        self.assertEqual(self.raw(self.config_file), before)
+
+    def test_written_file_names_the_board_settings_and_reads_back(self):
+        config.init()
+        with open(self.config_file, encoding="utf-8") as handle:
+            text = handle.read()
+        for line in ("[board]", "auto_open = true", "editor_command = []", "viewer_command = []"):
+            self.assertIn(line, text.splitlines(), line)
+        cfg = config.load()
+        self.assertEqual((cfg.board_auto_open, cfg.board_editor, cfg.board_viewer, cfg.warnings), (True, (), (), ()))
+        self.assertEqual(config.from_data(config.parse_minimal_toml(text), self.config_file), cfg)
+
+    def test_update_keeps_the_board_settings(self):
+        self.write(self.config_file, '[board]\nauto_open = false\neditor_command = ["my editor", "{file}"]\n'
+                                     'viewer_command = ["glow", "-p", "{file}"]\n')
+        result = config.init(rotation=50)
+        self.assertTrue(result["changed"])
+        cfg = config.load()
+        self.assertEqual((cfg.board_auto_open, cfg.board_editor, cfg.board_viewer),
+                         (False, ("my editor", "{file}"), ("glow", "-p", "{file}")))
+        self.assertEqual(cfg.worker_rotation_percent, 50)
+        self.assertFalse(config.init()["changed"])
+
+    def test_update_keeps_the_roles_of_the_user(self):
+        config.init(enabled=["claude", "codex"])
+        with open(self.config_file, encoding="utf-8") as handle:
+            text = handle.read()
+        start, end = text.index("[roles]"), text.index("[context]")
+        own = '[roles]\ncode = "codex (everything)"\nmobile = "claude"\n"data science" = ["agy", "codex"]\n\n'
+        self.write(self.config_file, text[:start] + own + text[end:])
+        expected = {"code": "codex (everything)", "mobile": "claude", "data science": "agy, codex"}
+        self.assertEqual(config.load().roles, expected)
+        result = config.init(rotation=50, language="de")
+        self.assertTrue(result["changed"])
+        self.assertEqual((result["config"].roles, list(result["config"].roles)), (expected, list(expected)))
+        with open(self.config_file, encoding="utf-8") as handle:
+            written = handle.read()
+        self.assertIn('code = "codex (everything)"\nmobile = "claude"\n"data science" = "agy, codex"\n', written)
+        self.assertNotIn("backend_and_infra", written)
+        self.assertFalse(config.init()["changed"])   # the canonical form is stable
+        self.assertEqual(config.load().roles, expected)
+
+    def test_rejects_nonsense(self):
+        for kwargs in ({"enabled": ["gpt"]}, {"conductor": "gpt"}, {"language": "fr"}, {"handover": 0},
+                       {"rotation": 100}, {"quota_limits": {"claude": 500}},
+                       {"enabled": ["claude"], "conductor": "codex"}):
+            with self.assertRaises(ValueError, msg=str(kwargs)):
+                config.init(**kwargs)
+        self.assertFalse(os.path.exists(self.config_file))
+
+    def test_conductor_falls_back_to_auto_when_disabled_later(self):
+        config.init(enabled=["claude", "codex"], conductor="codex")
+        config.init(enabled=["claude"])
+        self.assertEqual(config.load().conductor, "auto")
+
+
+if __name__ == "__main__":
+    unittest.main()

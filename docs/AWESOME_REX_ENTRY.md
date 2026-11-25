@@ -1,0 +1,63 @@
+# Entry for beejmaxx/awesome-rex
+
+Ready to copy. The repository is published at https://github.com/timposant/ah01.
+
+## One-line entry
+
+```markdown
+- [ah01](https://github.com/timposant/ah01) - Multi-agent conductor for Rex: one agent conducts Claude Code, Codex and Antigravity workers in visible panes over a plain file bus, with a built-in live checklist board, cross-model review, context handover and `--park`/`--resume-all` to carry identified agent conversations across a Rex restart.
+```
+
+A shorter variant, if the list prefers short lines:
+
+```markdown
+- [ah01](https://github.com/timposant/ah01) - Conduct Claude Code, Codex and Antigravity in visible Rex panes: file bus, live checklist board, cross-model review, context handover, park and resume.
+```
+
+## Pull request
+
+**Title**
+
+```text
+Add ah01 (multi-agent conductor for Rex)
+```
+
+**Body**
+
+```markdown
+Adds ah01 to the list.
+
+ah01 turns a Rex window into a small agent team: one agent conducts, workers run in visible
+blocks next to it, and everything they exchange is a handful of Markdown files in a run directory
+(brief, board, task, result, handover).
+
+What it does with Rex:
+- starts workers with `rex split` without taking the focus, keeps the conductor block wide and
+  moves a fourth worker into its own window
+- opens a built-in live checklist board at the top right of the window: the Markdown board of the
+  run in up to three columns, reloading on every change, with items ticked off by key or mouse
+  and questions for the user highlighted
+- reads worker status from program status records and the event stream, and wakes the conductor
+  on a question, a result or a low context level
+- `ah01 --park` records every session, window and block, plus the conversation id of each agent
+  it can attribute unambiguously, and stops the server; `ah01 --resume-all` rebuilds missing
+  blocks and resumes every identified conversation in its own block. Where the id is ambiguous
+  (for example two agents of the same client in one folder) it is deliberately left empty: the
+  park report names the block, and on resume it starts a fresh session instead of a guessed,
+  possibly wrong conversation. A block where an agent is already running again without
+  confirming its parked conversation (a solo agent started directly as the block's command) is
+  never typed into: `--resume-all` reports it as `already_running` and prints the command to
+  resume by hand (only a provably empty agy restart is replaced automatically)
+
+It uses only the public `rex` CLI. Python 3.10+, no dependencies, MIT. English and German.
+
+Meant for people who run at least two of Claude Code, Codex and Antigravity on large plans:
+it is built for agentic engineering with real build paths and independent review, not for
+one-shot prompting.
+```
+
+## Before opening the pull request
+
+- The repository is public and the README renders.
+- The link in the entry points to it.
+- The entry sits in the section and in the order the list's contribution rules ask for.

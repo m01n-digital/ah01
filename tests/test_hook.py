@@ -1,0 +1,580 @@
+"""The hook in an isolated environment: cards, deduplication, thresholds, isolation, pane binding."""
+import io
+import json
+import os
+import sys
+import unittest
+from unittest import mock
+
+from tests.helpers import IsolatedCase
+
+from ah01 import hook, protocol, runs
+
+
+def context(out):
+    """The injected text of a claude/codex answer ('' for an empty answer)."""
+    return (out.get("hookSpecificOutput") or {}).get("additionalContext", "")
+
+
+def message(out):
+    """The injected text of an agy answer ('' for an empty answer)."""
+    steps = out.get("injectSteps") or []
+    return steps[0]["ephemeralMessage"] if steps else ""
+
+
+class HookCase(IsolatedCase):
+    BLOCK = "block:1"
+
+    def setUp(self):
+        super().setUp()
+        self.bus = os.path.join(self.state, "runs", "20260101-0900-demo-ab12")
+        os.makedirs(self.bus)
+        os.environ.update(REX_BLOCK=self.BLOCK, REX_WINDOW_ID="window:1", REX_SESSION="session:1",
+                          AH01_EXECUTABLE=os.path.join(self.bin, "ah01"))
+        self.hook_state = os.path.join(self.state, "hook-state")
+
+    def conductor(self):
+        os.environ.update(AH01_CONDUCTOR="1", BUS_DIR=self.bus)
+
+    def worker(self, name="builder", task="# Build it\nROLE: builder\n"):
+        os.environ.update(AH01_WORKER=name, BUS_DIR=self.bus)
+        os.environ.pop("AH01_CONDUCTOR", None)
+        if task is not None:
+            self.write(os.path.join(self.bus, f"task-{name}.md"), task)
+
+    def pane_file(self, block=None):
+        return os.path.join(self.hook_state, "pane-" + hook.safe_name(block or self.BLOCK) + ".json")
+
+    def read_json(self, path):
+        with open(path, encoding="utf-8") as handle:
+            return json.load(handle)
+
+    def ctx(self, role, name, percent, agent="claude", session="s1"):
+        entry = runs.ctx_entry(agent, role, name, self.BLOCK, session, used=percent * 2000, limit=200000,
+                               source="claude_statusline")
+        self.assertTrue(runs.write_ctx(self.bus, runs.ctx_key(role, name, self.BLOCK), entry))
+
+    @staticmethod
+    def prompt(text="hello", session="s1", event="UserPromptSubmit", **extra):
+        return dict({"hook_event_name": event, "session_id": session, "prompt": text, "cwd": "/work"}, **extra)
+
+
+class ClientRoleTests(HookCase):
+    def test_no_role_returns_nothing_but_binds_the_block(self):
+        self.assertEqual(hook.run_client(self.prompt(), "claude"), {})
+        binding = self.read_json(self.pane_file())
+        self.assertEqual((binding["agent"], binding["session_id"], binding["cwd"]), ("claude", "s1", "/work"))
+        self.assertIsInstance(binding["seen"], float)
+
+    def test_no_block_means_no_binding(self):
+        del os.environ["REX_BLOCK"]
+        self.assertEqual(hook.run_client(self.prompt(), "claude"), {})
+        self.assertFalse(os.path.exists(self.hook_state))
+
+    def test_role_without_bus_is_no_role(self):
+        os.environ["AH01_CONDUCTOR"] = "1"
+        self.assertEqual(hook.run_client(self.prompt(), "claude"), {})
+
+    def test_conductor_card_once_per_session(self):
+        self.conductor()
+        self.write(runs.runtime_path(self.bus, "quota.json"),
+                   json.dumps({"claude": {"weekly_percent": 12.4}, "codex": {"weekly_percent": 40}}))
+        first = hook.run_client(self.prompt(), "claude")
+        text = context(first)
+        self.assertEqual(first["hookSpecificOutput"]["hookEventName"], "UserPromptSubmit")
+        self.assertIn(f"[AH01 | Bus: {self.bus} | Board: board.md | Quota: ", text)
+        self.assertIn("claude 12% (limit 70)", text)
+        self.assertIn("codex 40% (limit 85)", text)
+        self.assertIn("You are the conductor.", text)
+        self.assertIn("`ah01 --watch`", text)
+        self.assertNotIn(protocol.START_PROMPTS["en"], text)
+        self.assertEqual(hook.run_client(self.prompt("next"), "claude"), {})
+        # a new session in the same block gets its own card
+        self.assertIn("You are the conductor.", context(hook.run_client(self.prompt(session="s2"), "claude")))
+
+    def test_get_ready_line_only_for_the_start_prompt(self):
+        self.conductor()
+        for session, text in (("en", protocol.START_PROMPTS["en"]), ("de", protocol.START_PROMPTS["de"])):
+            card = context(hook.run_client(self.prompt(text, session=session), "claude"))
+            self.assertIn("2 lines only (quota, ready)", card)
+        self.assertNotIn("2 lines only", context(hook.run_client(self.prompt("plain", session="other"), "claude")))
+
+    def test_session_start_event_delivers_the_card(self):
+        self.conductor()
+        out = hook.run_client({"hook_event_name": "SessionStart", "session_id": "s1"}, "claude")
+        self.assertEqual(out["hookSpecificOutput"]["hookEventName"], "SessionStart")
+        self.assertIn("You are the conductor.", context(out))
+        self.assertEqual(hook.run_client(self.prompt(), "claude"), {})
+
+    def test_german_card(self):
+        self.conductor()
+        os.environ["AH01_LANG"] = "de"
+        text = context(hook.run_client(self.prompt(protocol.START_PROMPTS["de"]), "claude"))
+        self.assertIn("Du bist der Dirigent.", text)
+        self.assertIn("nur 2 Zeilen", text)
+
+    def test_worker_card_names_task_and_report(self):
+        self.worker()
+        text = context(hook.run_client(self.prompt(), "codex"))
+        self.assertIn(f"[WORKER builder | Task: {self.bus}/task-builder.md | Report: {self.bus}/result-builder.md]",
+                      text)
+        self.assertNotIn("[REVIEW MODE]", text)
+        self.assertEqual(hook.run_client(self.prompt("again"), "codex"), {})
+
+    def test_worker_without_task_file_gets_no_card_until_it_exists(self):
+        self.worker(task=None)
+        self.assertEqual(hook.run_client(self.prompt(), "claude"), {})
+        self.write(os.path.join(self.bus, "task-builder.md"), "ROLE: builder\n")
+        self.assertIn("[WORKER builder", context(hook.run_client(self.prompt("go"), "claude")))
+
+    def test_reviewer_gets_the_review_addendum(self):
+        cases = (("check", "# Review\nROLE: reviewer\nAgainst task-builder.md\n", "task-builder.md"),
+                 ("pruefer", "# Review\n**ROLLE:** reviewer\n", "task-<builder>.md or handover.md"),
+                 ("api-reviewer", "# Review without a role line\n", "task-<builder>.md or handover.md"))
+        for session, (name, task, hint) in enumerate(cases):
+            self.worker(name, task)
+            text = context(hook.run_client(self.prompt(session=f"r{session}"), "claude"))
+            self.assertIn("[REVIEW MODE]", text, name)
+            self.assertIn(f"against {hint} and brief.md", text, name)
+            self.assertIn("STATUS: APPROVED or STATUS: REVISION NEEDED", text, name)
+
+    def test_review_addendum_keeps_the_review_on_what_the_change_touches(self):
+        from ah01 import cards
+        for lang, mode, rule in (
+                ("en", "[REVIEW MODE]", "check the areas the change really touches, without repeating untouched, "
+                                        "already approved suites by reflex."),
+                ("de", "[REVIEW-MODUS]", "prüfe die tatsächlich berührten Bereiche, ohne unberührte, bereits "
+                                         "abgenommene Alt-Suiten aus Reflex zu wiederholen.")):
+            os.environ["AH01_LANG"] = lang
+            self.worker("check", "# Review\nROLE: reviewer\nAgainst task-builder.md\n")
+            text = context(hook.run_client(self.prompt(session=f"scope-{lang}"), "claude"))
+            addendum = text[text.index(mode):]
+            self.assertIn(rule, addendum, lang)
+            self.assertEqual(addendum, cards.reviewer_addendum(
+                "task-builder.md", os.path.join(self.bus, "result-check.md"), lang), lang)
+            self.assertEqual(len(addendum.splitlines()), 6, "the card stays short")
+
+    def test_hook_card_and_inlined_card_of_a_worker_are_the_same_text(self):
+        from ah01 import cards
+        cases = (("check", "# Review\nROLE: reviewer\nAgainst task-builder.md\n"),
+                 ("pruefer", "# Review\n**ROLLE:** reviewer\n"), ("api-reviewer", "# Review without a role line\n"),
+                 ("api-auditor", "ROLE: builder\n"), ("builder", "# Build it\nROLE: builder\n"))
+        for lang in ("en", "de"):
+            os.environ["AH01_LANG"] = lang
+            for number, (name, task) in enumerate(cases):
+                self.worker(name, task)
+                from_hook = context(hook.run_client(self.prompt(session=f"{lang}{number}"), "codex"))
+                inlined = cards.initial_card("worker", name, self.bus, lang=lang)
+                self.assertEqual(from_hook, inlined, (lang, name))
+                for key in ("approved", "revision"):
+                    self.assertEqual(protocol.marker(key, lang) in inlined,
+                                     name in ("check", "pruefer", "api-reviewer"), (lang, name, key))
+
+    def german_bus(self):
+        """An existing German-language run: only steckbrief.md and offen.md are there."""
+        self.write(os.path.join(self.bus, "steckbrief.md"), "# Steckbrief\n")
+        self.write(os.path.join(self.bus, "offen.md"), "# Offen\n")
+        os.environ["AH01_LANG"] = "de"
+
+    def test_worker_and_reviewer_cards_name_the_brief_that_exists(self):
+        self.german_bus()
+        self.worker()
+        text = context(hook.run_client(self.prompt(), "claude"))
+        self.assertIn("der Auftrag, steckbrief.md daneben", text)
+        self.assertNotIn("brief.md daneben", text.replace("steckbrief.md", ""))
+        self.worker("pruefer", "# Review\n**ROLLE:** reviewer\n")
+        text = context(hook.run_client(self.prompt(session="r1"), "codex"))
+        self.assertIn("und steckbrief.md:", text)
+        self.assertNotIn(" brief.md", text)
+
+    def test_conductor_and_handover_cards_name_the_files_that_exist(self):
+        self.german_bus()
+        self.conductor()
+        handover = self.write(os.path.join(self.bus, "handover.md"), "# Handover\n")
+        os.environ["AH01_HANDOVER_FILE"] = handover
+        text = context(hook.run_client(self.prompt(protocol.HANDOVER_PROMPTS["de"]), "claude"))
+        self.assertIn("| Board: offen.md |", text)
+        self.assertIn("den Steckbrief (steckbrief.md) klären", text)
+        self.assertIn("dazu im Bus steckbrief.md und offen.md", text)
+        self.assertNotIn(" brief.md", text)
+        self.assertNotIn("(brief.md)", text)
+        self.assertNotIn("board.md", text)
+
+    def test_cards_of_a_new_bus_keep_the_primary_names(self):
+        from ah01 import cards
+        self.assertEqual(cards.brief_name(self.bus), "brief.md")
+        self.assertEqual(cards.brief_name(""), "brief.md")
+        for lang in ("en", "de"):
+            card = cards.initial_card("worker", "scout", self.bus, lang=lang)
+            self.assertIn("brief.md", card)
+            self.assertNotIn("steckbrief.md", card)
+        self.write(os.path.join(self.bus, "steckbrief.md"), "# Steckbrief\n")
+        for lang in ("en", "de"):
+            self.assertIn("steckbrief.md", cards.initial_card("worker", "scout", self.bus, lang=lang))
+            self.assertIn("(steckbrief.md)", cards.initial_card("conductor", "", self.bus, lang=lang))
+        self.write(os.path.join(self.bus, "brief.md"), "# Brief\n")
+        self.assertEqual(cards.brief_name(self.bus), "brief.md", "the primary name wins when both exist")
+
+    def test_builder_role_line_beats_the_reviewer_suffix(self):
+        self.worker("api-reviewer", "ROLE: builder\n")
+        self.assertNotIn("[REVIEW MODE]", context(hook.run_client(self.prompt(), "claude")))
+
+    def test_reviewer_hint_from_the_builder_task_next_to_it(self):
+        self.write(os.path.join(self.bus, "task-api.md"), "ROLE: builder\n")
+        self.worker("api-reviewer", "# Review\n")
+        self.assertIn("against task-api.md and brief.md", context(hook.run_client(self.prompt(), "claude")))
+
+    def test_changed_task_sends_the_card_again(self):
+        self.worker()
+        self.assertTrue(context(hook.run_client(self.prompt(), "claude")))
+        self.assertEqual(hook.run_client(self.prompt("two"), "claude"), {})
+        self.write(os.path.join(self.bus, "task-builder.md"), "# Build it differently\nROLE: builder\nMore.\n")
+        self.assertIn("[WORKER builder", context(hook.run_client(self.prompt("three"), "claude")))
+
+    def test_newer_task_variant_wins(self):
+        self.worker()
+        newer = self.write(os.path.join(self.bus, "task-builder-fix.md"), "ROLE: builder\n")
+        base = os.stat(os.path.join(self.bus, "task-builder.md"))
+        os.utime(newer, ns=(base.st_atime_ns, base.st_mtime_ns + 10**9))
+        self.assertIn(f"Task: {newer}", context(hook.run_client(self.prompt(), "claude")))
+
+    def test_isolated_session_gets_no_card_and_no_binding(self):
+        self.worker()
+        os.environ["AH01_ISOLATED"] = "1"
+        self.assertEqual(hook.run_client(self.prompt(), "claude"), {})
+        self.assertFalse(os.path.exists(self.pane_file()))
+        del os.environ["AH01_ISOLATED"]
+        self.assertIn("[WORKER builder", context(hook.run_client(self.prompt(), "claude")))
+
+    def test_isolated_session_never_overwrites_the_workers_context_state(self):
+        self.worker()
+        self.ctx("worker", "builder", 30, session="worker-session")
+        os.environ["AH01_ISOLATED"] = "1"
+        self.assertEqual(hook.run_client(self.prompt(session="sub-session"), "claude"), {})
+        entry = runs.read_ctx(self.bus, "builder")
+        self.assertEqual((entry["session_id"], entry["status"]), ("worker-session", "ok"))
+
+    def test_recognize_client(self):
+        self.assertEqual(hook.recognize_client("claude", {"transcript_path": "/h/.codex/sessions/r.jsonl"}), "codex")
+        self.assertEqual(hook.recognize_client("claude", {"transcript_path": "/h/.claude/projects/x.jsonl"}), "claude")
+        self.assertEqual(hook.recognize_client("claude", {}), "claude")
+        os.environ["CODEX_THREAD_ID"] = "t1"
+        self.assertEqual(hook.recognize_client("claude", {}), "codex")
+        self.assertEqual(hook.recognize_client("agy", {}), "agy")
+
+
+class HandoverTests(HookCase):
+    def test_handover_file_from_the_environment_is_announced_once(self):
+        self.conductor()
+        handover = self.write(os.path.join(self.bus, "handover.md"), "# Handover\n")
+        os.environ["AH01_HANDOVER_FILE"] = handover
+        text = context(hook.run_client(self.prompt(protocol.HANDOVER_PROMPTS["en"]), "claude"))
+        self.assertIn("You are the conductor.", text)
+        self.assertIn(f"[HANDOVER ACTIVE]: Read {handover} now", text)
+        self.assertIn("`ah01 --handover-check --json`", text)
+        self.assertEqual(hook.run_client(self.prompt("next"), "claude"), {})
+
+    def test_updated_handover_is_announced_to_the_successor_again(self):
+        self.conductor()
+        handover = self.write(os.path.join(self.bus, "handover.md"), "# Handover\n")
+        os.environ["AH01_HANDOVER_FILE"] = handover
+        self.assertIn("[HANDOVER ACTIVE]", context(hook.run_client(self.prompt(), "claude")))
+        st = os.stat(handover)
+        os.utime(handover, ns=(st.st_atime_ns, st.st_mtime_ns + 10**9))
+        self.assertIn("[HANDOVER ACTIVE]", context(hook.run_client(self.prompt("two"), "claude")))
+        self.assertEqual(hook.run_client(self.prompt("three"), "claude"), {})
+
+    def test_launcher_signal_file_is_consumed(self):
+        self.conductor()
+        handover = self.write(os.path.join(self.bus, "handover.md"), "# Handover\n")
+        signal = self.write(runs.runtime_path(self.bus, "active-handover.txt"), handover + "\n")
+        text = context(hook.run_client({"hook_event_name": "SessionStart", "session_id": "s1"}, "claude"))
+        self.assertIn(f"[HANDOVER ACTIVE]: Read {handover} now", text)
+        self.assertFalse(os.path.exists(signal))
+
+    def test_explicit_handover_prompt_falls_back_to_the_bus_file(self):
+        self.conductor()
+        text = context(hook.run_client(self.prompt(protocol.HANDOVER_PROMPTS["de"]), "claude"))
+        self.assertIn(f"Read {self.bus}/handover.md now", text)
+
+    def test_no_handover_without_a_signal(self):
+        self.conductor()
+        self.write(os.path.join(self.bus, "handover.md"), "# Old handover\n")
+        self.assertNotIn("[HANDOVER ACTIVE]", context(hook.run_client(self.prompt(), "claude")))
+
+
+class ThresholdTests(HookCase):
+    def test_conductor_handover_notice_once(self):
+        self.conductor()
+        self.ctx("conductor", "", 70)
+        text = context(hook.run_client(self.prompt(), "claude"))
+        self.assertIn("You are the conductor.", text)
+        self.assertIn("[SYSTEM INSTRUCTION (AH01 HANDOVER AT ~70% / 140k TOKENS)]", text)
+        self.assertIn(f"{os.environ['AH01_EXECUTABLE']} --successor --agent <agent> --handover {self.bus}/handover.md",
+                      text)
+        self.assertNotIn("SYSTEM WARNING", text)
+        self.assertEqual(hook.run_client(self.prompt("next"), "claude"), {})
+
+    def test_handover_threshold_comes_from_the_config(self):
+        self.conductor()
+        self.write(self.config_file, "[context]\nhandover_percent = 80\n")
+        self.ctx("conductor", "", 70)
+        text = context(hook.run_client(self.prompt(), "claude"))
+        self.assertIn("You are the conductor.", text)
+        self.assertNotIn("HANDOVER AT", text)
+        self.ctx("conductor", "", 81)
+        text = context(hook.run_client(self.prompt("next"), "claude"))
+        self.assertIn("AH01 HANDOVER AT ~81%", text)
+        self.assertIn("[SYSTEM WARNING: the context is at about 162k / 200k tokens (~81%).", text)
+
+    def test_notice_is_armed_again_below_the_threshold(self):
+        self.conductor()
+        self.ctx("conductor", "", 70)
+        self.assertIn("HANDOVER AT", context(hook.run_client(self.prompt(), "claude")))
+        self.ctx("conductor", "", 20)
+        self.assertEqual(hook.run_client(self.prompt("after compaction"), "claude"), {})
+        self.ctx("conductor", "", 66)
+        self.assertIn("HANDOVER AT ~66%", context(hook.run_client(self.prompt("later"), "claude")))
+
+    def test_worker_rotation_notice(self):
+        self.worker()
+        self.ctx("worker", "builder", 58)
+        self.assertNotIn("WORKER CONTEXT", context(hook.run_client(self.prompt(), "claude")))
+        self.ctx("worker", "builder", 62)
+        text = context(hook.run_client(self.prompt("next"), "claude"))
+        self.assertIn("[WORKER CONTEXT ~62% / 124k TOKENS]", text)
+        self.assertIn(f"write {self.bus}/result-builder.md in time", text)
+        self.write(self.config_file, "[context]\nworker_rotation_percent = 50\n")
+        self.worker("second")
+        self.ctx("worker", "second", 52, session="s9")
+        self.assertIn("WORKER CONTEXT ~52%", context(hook.run_client(self.prompt(session="s9"), "claude")))
+
+    def test_warning_levels(self):
+        self.write(self.config_file, "[context]\nhandover_percent = 99\n")
+        self.conductor()
+        self.ctx("conductor", "", 78)
+        self.assertIn('"[Context: ~78% (156k/200k tokens)]"', context(hook.run_client(self.prompt(), "claude")))
+        self.assertEqual(hook.run_client(self.prompt("same level"), "claude"), {})
+        self.ctx("conductor", "", 93)
+        self.assertIn("compaction is imminent", context(hook.run_client(self.prompt("higher"), "claude")))
+        self.assertEqual(hook.run_client(self.prompt("still high"), "claude"), {})
+
+    def test_no_notice_at_session_start_or_for_another_session(self):
+        self.conductor()
+        self.ctx("conductor", "", 70, session="measured")
+        out = hook.run_client({"hook_event_name": "SessionStart", "session_id": "measured"}, "claude")
+        self.assertNotIn("HANDOVER AT", context(out))
+        # a different session in the same block does not inherit the measurement, the entry is rebound
+        self.assertNotIn("HANDOVER AT", context(hook.run_client(self.prompt(session="fresh"), "claude")))
+        entry = runs.read_ctx(self.bus, runs.ctx_key("conductor", "", self.BLOCK))
+        self.assertEqual((entry["session_id"], entry["status"]), ("fresh", "unknown"))
+
+    def test_unknown_state_gives_no_notice(self):
+        self.conductor()
+        text = context(hook.run_client(self.prompt(), "claude"))
+        self.assertNotIn("HANDOVER", text)
+        entry = runs.read_ctx(self.bus, runs.ctx_key("conductor", "", self.BLOCK))
+        self.assertEqual((entry["agent"], entry["session_id"], entry["status"]), ("claude", "s1", "unknown"))
+
+    def test_codex_measurement_from_the_rollout_file(self):
+        try:
+            from ah01 import core  # noqa: F401
+        except ImportError:
+            self.skipTest("core.py is not available")
+        self.conductor()
+        rollout = self.write(os.path.join(self.home, ".codex", "sessions", "rollout-1.jsonl"), json.dumps({
+            "timestamp": "2026-01-01T09:00:00.000Z", "type": "event_msg",
+            "payload": {"type": "token_count", "info": {"last_token_usage": {"total_tokens": 140000},
+                                                         "model_context_window": 200000}}}) + "\n")
+        client = hook.recognize_client("claude", {"transcript_path": rollout})
+        self.assertEqual(client, "codex")
+        text = context(hook.run_client(self.prompt(session="c1", transcript_path=rollout), client))
+        self.assertIn("AH01 HANDOVER AT ~70% / 140k TOKENS", text)
+        entry = runs.read_ctx(self.bus, runs.ctx_key("conductor", "", self.BLOCK))
+        self.assertEqual((entry["agent"], entry["source"], entry["percent_used"]), ("codex", "codex_rollout", 70.0))
+
+
+class AgyTests(HookCase):
+    def transcript(self, *steps):
+        path = os.path.join(self.tmp, "transcript.jsonl")
+        with open(path, "w", encoding="utf-8") as handle:
+            for step in steps:
+                handle.write(json.dumps(step) + "\n")
+        return path
+
+    @staticmethod
+    def call(conv="conv-1", invocation=0, text="go", **extra):
+        return dict({"conversationId": conv, "rootConversationId": conv, "invocationNum": invocation,
+                     "initialNumSteps": 10 + invocation, "lastUserInput": text}, **extra)
+
+    USER = {"type": "USER_INPUT", "content": "go"}
+
+    def test_turn_deduplication_with_invocation_num(self):
+        self.conductor()
+        path = self.transcript(self.USER)
+        self.assertIn("You are the conductor.", message(hook.run_agy(self.call(invocation=0, transcriptPath=path))))
+        self.assertEqual(hook.run_agy(self.call(invocation=1, transcriptPath=path)), {})
+        self.assertEqual(hook.run_agy(self.call(invocation=2, transcriptPath=path)), {})
+        again = message(hook.run_agy(self.call(invocation=0, transcriptPath=path)))
+        self.assertIn("You are the conductor.", again)
+        self.assertNotIn("Read it once in full.", again)  # a turn card, not the first card of the session
+
+    def test_first_card_asks_to_read_the_handbook_and_get_ready(self):
+        self.conductor()
+        text = message(hook.run_agy(self.call(text=protocol.START_PROMPTS["en"], transcriptPath=self.transcript(self.USER))))
+        self.assertIn("Read it once in full.", text)
+        self.assertIn("2 lines only", text)
+        later = message(hook.run_agy(self.call(text=protocol.START_PROMPTS["en"], transcriptPath=self.transcript(self.USER))))
+        self.assertNotIn("2 lines only", later)
+
+    def test_turn_key_from_the_transcript_without_invocation_num(self):
+        self.conductor()
+        payload = {"conversationId": "conv-2", "rootConversationId": "conv-2", "lastUserInput": "go"}
+        path = self.transcript(self.USER)
+        self.assertTrue(message(hook.run_agy(dict(payload, transcriptPath=path))))
+        self.assertEqual(hook.run_agy(dict(payload, transcriptPath=path)), {})
+        path = self.transcript(self.USER, {"type": "PLANNER_RESPONSE", "input_tokens": 1000}, self.USER)
+        self.assertTrue(message(hook.run_agy(dict(payload, transcriptPath=path))))
+
+    def test_handover_notice_and_context_state_from_the_transcript(self):
+        self.conductor()
+        path = self.transcript(self.USER, {"type": "PLANNER_RESPONSE", "input_tokens": 150000,
+                                           "cache_read_tokens": 30000, "tool_calls": [{"name": "x"}]})
+        text = message(hook.run_agy(self.call(transcriptPath=path)))
+        self.assertIn("You are the conductor.", text)
+        self.assertIn("[SYSTEM INSTRUCTION (AH01 HANDOVER AT ~67% / 180k TOKENS)]", text)
+        self.assertNotIn("SYSTEM WARNING", text)
+        entry = runs.read_ctx(self.bus, runs.ctx_key("conductor", "", self.BLOCK))
+        self.assertEqual((entry["agent"], entry["source"], entry["used"], entry["limit"], entry["percent_used"]),
+                         ("agy", "agy_transcript", 180000, 270000, 66.7))
+        self.assertEqual(hook.run_agy(self.call(invocation=1, transcriptPath=path)), {})
+
+    def test_agy_window_and_threshold_come_from_the_config(self):
+        self.write(self.config_file, "[context]\nhandover_percent = 50\nagy_window_tokens = 400000\n")
+        self.conductor()
+        path = self.transcript(self.USER, {"type": "PLANNER_RESPONSE", "input_tokens": 180000})
+        self.assertNotIn("HANDOVER AT", message(hook.run_agy(self.call(transcriptPath=path))))
+        path = self.transcript(self.USER, {"type": "PLANNER_RESPONSE", "input_tokens": 210000})
+        self.assertIn("AH01 HANDOVER AT ~52% / 210k TOKENS", message(hook.run_agy(self.call(transcriptPath=path))))
+
+    def test_compaction_notice_and_rearming(self):
+        self.conductor()
+        high = {"type": "PLANNER_RESPONSE", "input_tokens": 250000}
+        text = message(hook.run_agy(self.call(transcriptPath=self.transcript(self.USER, high))))
+        self.assertIn("HANDOVER AT ~93%", text)
+        self.assertIn("compaction is imminent", text)
+        compacted = self.transcript(self.USER, high, {"type": "CHECKPOINT"})
+        text = message(hook.run_agy(self.call(invocation=1, transcriptPath=compacted)))
+        self.assertIn("compaction #1", text)
+        self.assertIn("Read it once in full.", text)  # the card comes again after a compaction
+        self.assertEqual(hook.run_agy(self.call(invocation=2, transcriptPath=compacted)), {})
+        refilled = self.transcript(self.USER, high, {"type": "CHECKPOINT"},
+                                   {"type": "PLANNER_RESPONSE", "input_tokens": 210000})
+        text = message(hook.run_agy(self.call(invocation=3, transcriptPath=refilled)))
+        self.assertIn("HANDOVER AT ~78%", text)
+        self.assertIn('"[Context: ~78% (210k/270k tokens)]"', text)
+
+    def test_worker_card_and_rotation_notice(self):
+        self.worker()
+        path = self.transcript(self.USER, {"type": "PLANNER_RESPONSE", "input_tokens": 165000})
+        text = message(hook.run_agy(self.call(transcriptPath=path)))
+        self.assertIn("[WORKER builder | Task:", text)
+        self.assertIn("[WORKER CONTEXT ~61% / 165k TOKENS]", text)
+
+    def test_session_without_role_gets_only_warnings_and_binds_the_block(self):
+        path = self.transcript(self.USER, {"type": "PLANNER_RESPONSE", "input_tokens": 216000})
+        text = message(hook.run_agy(self.call(transcriptPath=path)))
+        self.assertIn('"[Context: ~80% (216k/270k tokens)]"', text)
+        self.assertNotIn("conductor", text)
+        self.assertNotIn("HANDOVER", text)
+        binding = self.read_json(self.pane_file())
+        self.assertEqual((binding["agent"], binding["session_id"]), ("agy", "conv-1"))
+
+    def test_native_subagent_gets_no_card_and_keeps_the_binding(self):
+        self.conductor()
+        path = self.transcript(self.USER)
+        self.assertTrue(message(hook.run_agy(self.call(transcriptPath=path))))
+        sub = {"conversationId": "sub-1", "rootConversationId": "conv-1", "parentConversationId": "conv-1",
+               "invocationNum": 0, "lastUserInput": ""}
+        self.assertEqual(hook.run_agy(sub), {})
+        self.assertEqual(hook.run_agy(dict(sub, invocationNum=1, parentConversationId="", rootConversationId="")), {})
+        binding = self.read_json(self.pane_file())
+        self.assertEqual(binding["session_id"], "conv-1")
+        self.assertIn("subagent_seen", binding)
+
+    def test_subagent_recognised_by_its_first_transcript_step(self):
+        self.conductor()
+        path = self.transcript({"type": "SYSTEM_MESSAGE", "content": "[Message] sender=conv-1 do this"})
+        self.assertEqual(hook.run_agy({"conversationId": "sub-2", "invocationNum": 0, "transcriptPath": path}), {})
+
+    def test_incomplete_start_data_next_to_an_active_main_session(self):
+        self.conductor()
+        self.assertTrue(message(hook.run_agy(self.call(transcriptPath=self.transcript(self.USER)))))
+        missing = os.path.join(self.tmp, "not-yet.jsonl")
+        unclear = {"conversationId": "sub-3", "invocationNum": 0, "transcriptPath": missing, "lastUserInput": ""}
+        self.assertEqual(hook.run_agy(unclear), {})
+        # not sticky: with a transcript that starts with USER_INPUT it is a main session and gets its card
+        with open(missing, "w", encoding="utf-8") as handle:
+            handle.write(json.dumps(self.USER) + "\n")
+        self.assertIn("You are the conductor.", message(hook.run_agy(dict(unclear, invocationNum=1))))
+        self.assertEqual(self.read_json(self.pane_file())["session_id"], "sub-3")
+
+    def test_isolated_agy_session_gets_only_warnings_and_rotation(self):
+        self.worker()
+        os.environ["AH01_ISOLATED"] = "1"
+        path = self.transcript(self.USER, {"type": "PLANNER_RESPONSE", "input_tokens": 216000})
+        text = message(hook.run_agy(self.call(transcriptPath=path)))
+        self.assertIn("[WORKER CONTEXT ~80% / 216k TOKENS]", text)
+        self.assertIn(f"{self.bus}/result-builder.md", text)
+        self.assertIn('"[Context: ~80%', text)
+        self.assertNotIn("[WORKER builder", text)
+        self.assertFalse(os.path.exists(self.pane_file()))
+        self.assertIsNone(runs.read_ctx(self.bus, "builder"))
+
+    def test_probe_log(self):
+        self.conductor()
+        os.environ["AH01_HOOK_PROBE"] = "1"
+        hook.run_agy(self.call(transcriptPath=self.transcript(self.USER)))
+        with open(os.path.join(self.hook_state, "probe.log"), encoding="utf-8") as handle:
+            line = json.loads(handle.readline())
+        self.assertEqual((line["conversationId"], line["role"], line["card"], line["isolated"]),
+                         ("conv-1", "conductor", True, False))
+
+
+class MainTests(HookCase):
+    def run_main(self, argv, stdin):
+        out = io.StringIO()
+        with mock.patch.object(sys, "stdin", io.StringIO(stdin)), mock.patch.object(sys, "stdout", out):
+            code = hook.main(argv)
+        return code, json.loads(out.getvalue())
+
+    def test_main_for_claude_and_agy(self):
+        self.conductor()
+        code, out = self.run_main(["--client", "claude"], json.dumps(self.prompt()))
+        self.assertEqual(code, 0)
+        self.assertIn("You are the conductor.", context(out))
+        code, out = self.run_main(["--client=agy"], json.dumps({"conversationId": "c", "invocationNum": 0}))
+        self.assertEqual(code, 0)
+        self.assertIn("You are the conductor.", message(out))
+
+    def test_broken_input_and_internal_errors_end_in_an_empty_answer(self):
+        self.conductor()
+        self.assertEqual(self.run_main(["--client", "claude"], "not json"), (0, {"hookSpecificOutput": mock.ANY}))
+        self.assertEqual(self.run_main(["--client", "claude"], "[1, 2]")[0], 0)
+        with mock.patch.object(hook, "run_client", side_effect=RuntimeError("boom")):
+            self.assertEqual(self.run_main(["--client", "codex"], json.dumps(self.prompt())), (0, {}))
+        with mock.patch.object(hook, "run_agy", side_effect=RuntimeError("boom")):
+            self.assertEqual(self.run_main(["--client", "agy"], "{}"), (0, {}))
+
+    def test_cli_entry_if_available(self):
+        """`ah01 --hook --client claude` through the real entry point, once cli.py routes it."""
+        if not os.path.isfile(os.path.join(os.path.dirname(hook.__file__), "cli.py")):
+            self.skipTest("cli.py is not available")
+        done = self.cli("--hook", "--client", "claude", stdin=json.dumps(self.prompt()),
+                        env={"AH01_CONDUCTOR": "1", "BUS_DIR": self.bus, "REX_BLOCK": self.BLOCK})
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn("You are the conductor.", context(json.loads(done.stdout)))
+
+
+if __name__ == "__main__":
+    unittest.main()

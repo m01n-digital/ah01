@@ -1,0 +1,197 @@
+"""`ah01 --doctor`: what is installed, what is configured, and what is missing.
+
+Read only. The same facts are available as JSON (`--json`) for scripts and for an agent that
+installs ah01 on request. Exit code 1 if a check failed, 0 otherwise (warnings do not fail).
+"""
+import json
+import os
+import platform
+import shutil
+import sys
+
+from . import __version__, agents, config, i18n, installer, runs
+from .i18n import t
+
+MIN_PYTHON = (3, 10)
+OK, WARN, FAIL, INFO = "ok", "warn", "fail", "info"
+MARKS = {OK: "[ok]  ", WARN: "[warn]", FAIL: "[fail]", INFO: "[info]"}
+
+
+def _check(name, status, detail, hint=""):
+    return {"name": name, "status": status, "detail": detail, "hint": hint}
+
+
+def _writable(folder):
+    """True if `folder` or its nearest existing parent can be written to."""
+    probe = folder
+    while probe and not os.path.exists(probe):
+        parent = os.path.dirname(probe)
+        if parent == probe:
+            break
+        probe = parent
+    return os.access(probe, os.W_OK)
+
+
+def collect(env=None):
+    """All facts as one dict. `checks` is the ordered list the text report prints."""
+    env = os.environ if env is None else env
+    cfg = config.load(env)
+    checks = []
+
+    version = sys.version_info
+    python_ok = version >= MIN_PYTHON
+    python = {"version": platform.python_version(), "executable": sys.executable, "ok": python_ok}
+    checks.append(_check("python", OK if python_ok else FAIL,
+                         t("Python {version} ({path})", version=python["version"], path=sys.executable),
+                         "" if python_ok else t("ah01 needs Python 3.10 or newer.")))
+
+    rex_path = shutil.which("rex", path=env.get("PATH"))
+    in_session = bool(env.get("REX_SESSION"))
+    rex = {"path": rex_path, "in_session": in_session}
+    if rex_path:
+        checks.append(_check("rex", OK, t("rex found: {path}", path=rex_path)))
+    else:
+        checks.append(_check("rex", FAIL, t("rex is not on PATH."),
+                             t("Install Rex and make sure `rex` is on PATH. ah01 only runs inside a Rex terminal.")))
+    checks.append(_check("rex_session", OK if in_session else INFO,
+                         t("Running inside a Rex session.") if in_session
+                         else t("Not inside a Rex session (start ah01 from a Rex terminal to conduct).")))
+
+    found = agents.installed_agents(env)
+    agent_info = {}
+    usable = []
+    for kind in agents.VALID_AGENTS:
+        enabled = cfg.is_enabled(kind)
+        agent_info[kind] = {"title": agents.AGENT_TITLES[kind], "installed": bool(found[kind]),
+                            "path": found[kind], "enabled": enabled, "quota_limit": cfg.quota_limit(kind)}
+        if found[kind] and enabled:
+            usable.append(kind)
+            checks.append(_check(f"agent_{kind}", OK, t("{kind} found: {path}", kind=kind, path=found[kind])))
+        elif found[kind]:
+            checks.append(_check(f"agent_{kind}", INFO,
+                                 t("{kind} found ({path}) but not in enabled_agents.", kind=kind, path=found[kind])))
+        elif enabled:
+            checks.append(_check(f"agent_{kind}", WARN, t("{kind} is enabled but its CLI was not found.", kind=kind),
+                                 t("Install the {title} CLI or remove {kind} from enabled_agents "
+                                   "(ah01 --init --agents ...).", title=agents.AGENT_TITLES[kind], kind=kind)))
+        else:
+            checks.append(_check(f"agent_{kind}", INFO, t("{kind} not installed, not enabled.", kind=kind)))
+    if not usable:
+        checks.append(_check("agents", FAIL, t("No enabled agent CLI is installed."),
+                             t("Install at least one of claude, codex, agy. Two are needed for cross-model review.")))
+    elif len(usable) == 1:
+        checks.append(_check("agents", WARN,
+                             t("Only one agent is usable ({kind}). Cross-model review needs two.", kind=usable[0]),
+                             t("ah01 is built for at least two of the three agents.")))
+    else:
+        checks.append(_check("agents", OK, t("Usable agents: {kinds}", kinds=", ".join(usable))))
+
+    conductor = config.default_conductor(cfg, env)
+    conductor_info = {"configured": cfg.conductor, "effective": conductor,
+                      "recommended": conductor in agents.RECOMMENDED_CONDUCTORS}
+    if conductor == "codex":
+        checks.append(_check("conductor", WARN, t("Default conductor: codex."),
+                             t("Codex is a strong worker and reviewer but not recommended as a native conductor. "
+                               "Recommended conductors: agy or claude.")))
+    else:
+        checks.append(_check("conductor", OK if found.get(conductor) else WARN,
+                             t("Default conductor: {kind} ({mode}).", kind=conductor,
+                               mode="auto" if cfg.conductor == config.AUTO else "config"),
+                             "" if found.get(conductor) else t("The conductor's CLI is not installed.")))
+
+    if cfg.warnings:
+        checks.append(_check("config", WARN, t("Config {path}: {count} problem(s).", path=cfg.path,
+                                               count=len(cfg.warnings)), " ".join(cfg.warnings)))
+    elif cfg.exists:
+        checks.append(_check("config", OK, t("Config: {path}", path=cfg.path)))
+    else:
+        checks.append(_check("config", INFO, t("No config file, defaults in use ({path}).", path=cfg.path),
+                             t("Create one with `ah01 --init`.")))
+
+    skills, hooks = {}, {}
+    for kind in agents.VALID_AGENTS:
+        if not cfg.is_enabled(kind):
+            continue
+        skill = installer.skill_status(kind, env)
+        skills[kind] = skill
+        if skill["status"] == "current":
+            checks.append(_check(f"skill_{kind}", OK, t("Skill for {kind}: {path}", kind=kind, path=skill["dir"])))
+        elif skill["status"] == "differs":
+            checks.append(_check(f"skill_{kind}", INFO,
+                                 t("Skill for {kind} at {path} differs from the packaged handbook.",
+                                   kind=kind, path=skill["dir"]),
+                                 t("Update it with `ah01 --install-skill --target {kind}` if it is ah01's own copy.",
+                                   kind=kind)))
+        else:
+            checks.append(_check(f"skill_{kind}", INFO, t("Skill for {kind}: not installed.", kind=kind),
+                                 t("Optional: `ah01 --install-skill --target {kind}`. The cards point to the "
+                                   "handbook inside the package either way.", kind=kind)))
+        registered = installer.hook_registered(kind, env)
+        hooks[kind] = {"file": installer.hook_file(kind, env), "registered": registered}
+        if registered:
+            checks.append(_check(f"hook_{kind}", OK, t("Hook for {kind}: registered in {path}", kind=kind,
+                                                       path=hooks[kind]["file"])))
+        else:
+            checks.append(_check(f"hook_{kind}", WARN, t("Hook for {kind}: not registered.", kind=kind),
+                                 t("Without the hook {kind} gets its role card with the first prompt, but no "
+                                   "context warnings and no handover instruction. Register it with "
+                                   "`ah01 --install-hooks --target {kind}`.", kind=kind)))
+    if "claude" in hooks:
+        state = installer.statusline_state(env)
+        hooks["claude"]["statusline"] = state
+        if state != "ours" and hooks["claude"]["registered"]:
+            checks.append(_check("statusline_claude", WARN,
+                                 t("Claude Code's status line does not run through `ah01 --statusline`."),
+                                 t("The context level of Claude sessions stays unknown. "
+                                   "`ah01 --install-hooks --target claude` sets it; add --wrap-statusline to keep "
+                                   "an existing status line.")))
+    if "codex" in hooks:
+        enabled = installer.codex_hooks_enabled(env)
+        hooks["codex"]["hooks_feature"] = enabled
+        if hooks["codex"]["registered"] and enabled is not True:
+            checks.append(_check("codex_hooks_feature", WARN,
+                                 t("Codex's config.toml does not say `hooks = true` under [features]."),
+                                 t("Codex only runs hooks when that feature is switched on.")))
+
+    state = runs.state_dir(env)
+    state_ok = _writable(state)
+    checks.append(_check("state_dir", OK if state_ok else FAIL, t("State directory: {path}", path=state),
+                         "" if state_ok else t("The state directory cannot be written to.")))
+
+    failed = [c["name"] for c in checks if c["status"] == FAIL]
+    warned = [c["name"] for c in checks if c["status"] == WARN]
+    return {"ok": not failed, "version": __version__, "language": i18n.language(env), "python": python,
+            "rex": rex, "agents": agent_info, "usable_agents": usable, "conductor": conductor_info,
+            "config": cfg.as_dict(), "skills": skills, "hooks": hooks,
+            "launcher": installer.launcher_command(), "state_dir": state,
+            "failed": failed, "warnings": warned, "checks": checks}
+
+
+def report(result):
+    """The human-readable report: one line per check, hints indented below."""
+    lines = [t("ah01 {version} doctor", version=result["version"]), ""]
+    for check in result["checks"]:
+        lines.append(f"{MARKS[check['status']]} {check['detail']}")
+        if check["hint"]:
+            lines.append(f"       {check['hint']}")
+    lines.append("")
+    if result["failed"]:
+        lines.append(t("Result: {count} check(s) failed.", count=len(result["failed"])))
+    elif result["warnings"]:
+        lines.append(t("Result: usable, with {count} warning(s).", count=len(result["warnings"])))
+    else:
+        lines.append(t("Result: everything is in place."))
+    return "\n".join(lines)
+
+
+def main(argv, env=None, out=None):
+    out = sys.stdout if out is None else out
+    if [arg for arg in argv if arg != "--json"]:
+        sys.stderr.write(t("Usage: ah01 --doctor [--json]") + "\n")
+        return 2
+    result = collect(env)
+    if "--json" in argv:
+        out.write(json.dumps(result, ensure_ascii=False, indent=2) + "\n")
+    else:
+        out.write(report(result) + "\n")
+    return 0 if result["ok"] else 1

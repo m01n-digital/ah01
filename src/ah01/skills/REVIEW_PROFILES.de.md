@@ -1,0 +1,54 @@
+# Prüfprofile für ah01-Worker und unabhängige Reviewer
+
+Jeder Auftrag (`task-<name>.md`) nennt im Kopf ein `PRÜFPROFIL:`. Builder und Reviewer nutzen den Vorspann und den passenden Abschnitt als praxisnahen Leitfaden am echten Zielsystem. Keine theoretischen Papier-Prüfungen vorab.
+
+Im Review stehen immer zwei echte Fragen im Zentrum: (1) Erfüllt das fertige Ergebnis wirklich die Anforderungen des Nutzers, ohne bestehende Arbeit zu überschreiben oder zu beschädigen? (2) Sind alle Sicherheitsfragen (Datenverlust, Zugriffe, Server, Geheimnisse) geklärt? Bei Unklarheit `RÜCKFRAGE` schreiben.
+
+**Prüfgegenstand (alle Spuren):** das Zielsystem und alles, was ein Mensch nutzt oder bekommt (Seite, App, Daten, Anleitung, Mail). Einweg- und Prüfskripte eines Laufs sind Mittel, keine Lieferung: Für sie werden keine Mock-Server, Attrappen oder künstlichen Fixtures gebaut. Ein Mangel an ihnen zählt nur, wenn er einen falschen Zielzustand erzeugt oder verdeckt; dann wird der Zielzustand direkt gemessen. Sonst steht er als `HINWEIS` unter dem Urteil und blockiert `STATUS: ABGENOMMEN` nicht.
+
+**Umfang (änderungsbezogen prüfen):** Geprüft wird, was die Änderung tatsächlich berührt (`git diff` und Auftrag), plus der schnelle Basis-Check aus `brief.md`. Bereichs-Checks für unberührte, bereits abgenommene Teile bleiben im normalen Tagesgeschäft aus. Der volle Gesamtlauf läuft nur bei übergreifenden Umbauten am Kern, vor einem Release oder auf ausdrücklichen Wunsch des Nutzers.
+
+**Nachprüfung:** Geprüft werden nur die offenen Mängel, ohne neuen Suchlauf. Ist derselbe Punkt nach zwei Runden noch offen, legt der Dirigent ihn dem Nutzer mit Aufwand und Risiko vor, statt eine dritte Runde zu starten.
+
+**Spur 1 (Routine, kein Reviewer):** Builder oder Dirigent wenden das Profil als Selbst-Check am Zielsystem an und schreiben einen Block `SELBST-CHECK:` in den Bericht (Befehl, Ergebnis, Exit-Code, HTTP-Status oder Zustellnachweis). Schlägt ein Punkt fehl, wird die Aufgabe Spur 2.
+
+## Profil: code
+- Prüfe den echten Arbeitsbaum mit `git status` und `git diff` auf Vollständigkeit, Dateigrenzen und unbeabsichtigte Nebenwirkungen.
+- Führe die zum geänderten Bereich passenden Unit-, Integrations- oder CLI-Tests laut Auftrag plus den schnellen Basis-Check aus dem Steckbrief (`$BUS_DIR/brief.md`) real aus, statt Testergebnisse aus dem Code abzuleiten oder pauschal alle unberührten Alt-Suiten zu wiederholen.
+- Kontrolliere bei Code, der bleibt (Repository, Werkzeug, Hook, Skill), Randfälle, Fehlerpfade, Rückwärtskompatibilität und saubere Ressourcen- und State-Behandlung, und zwar für Fälle, die im echten Einsatz vorkommen können.
+- Stelle sicher, dass keine Debug-Artefakte, ungeprüften Platzhalter, toten Codepfade oder fremden Dateiänderungen zurückbleiben.
+- Verifiziere bei Skripten, Hooks und CLI-Werkzeugen zusätzlich die ausführbaren Berechtigungen, Exit-Codes und echte Kommandozeilen-Aufrufe.
+- Vergleiche das Verhalten mit den Abnahmekriterien im Auftrag und dokumentiere die ausgeführten Prüfkommandos im Bericht.
+
+## Profil: text
+- Lies den gesamten Text Wort für Wort als kritischer Redakteur, einschließlich Überschriften, Unterzeilen, Listen, Bildunterschriften und Metatexten.
+- Belege jede Tatsachenbehauptung, jedes Datum, jeden Eigennamen und jeden Fachbegriff gegen die im Auftrag genannten Quellen und die echten Projektdateien.
+- Entferne Diktat-Hörfehler, gesprochene Regie-Zurufe und interne Klammer-Bemerkungen aus dem Text.
+- Achte auf natürliche, souveräne Sprache ohne Floskeln und ohne hölzernes Behörden- oder Werbedeutsch.
+- Prüfe, ob Tonalität, Anrede und Länge genau zum Verwendungszweck passen (Dokumentation, Referenzartikel, Mail).
+- Verlasse dich nie allein auf Regex-, Hash- oder String-Suchen: Technische Skript-Checks ersetzen kein vollständiges Lektorat.
+
+## Profil: web-ui
+- Öffne und prüfe die echte Browser-Ansicht in mehreren Viewport-Breiten (Desktop und Mobil), statt nur den Quelltext zu lesen. Nach einer gezielten Änderung an einzelnen Seiten oder Komponenten prüfst du genau diese Ansichten und unmittelbar betroffene Nachbarn, statt jedes Mal alle unveränderten Seiten durchzuklicken; wiederkehrende Prüfskripte filterst du darauf.
+- Triff den gestalterischen Charakter der vereinbarten Referenz (Layout-Rhythmus, Typografie, Flächenwirkung, Header und Footer, interaktive Elemente).
+- Sieh dir jedes eingebundene Bild bei 100 % Zoom mit eigenen Augen an: sauberer Zuschnitt, sichtbare Details.
+- Nimm nur sauber zugeschnittene Bilder ab: keine angeschnittenen Teile eines Nachbarbilds oder fremden Elements am Rand und keine Rahmen oder Ränder, die aus der Quelle übrig geblieben sind.
+- Dulde keine Mockup- oder Vorlagen-Reste, keine fremden Designer- oder Vorlagennamen, keine Platzhaltertexte und keine Wasserzeichen.
+- Achte darauf, dass kein Bild versehentlich doppelt vorkommt und dass Bildgrößen und Proportionen zum Inhalt passen: Detailreiche Bilder bekommen genug Platz, statt in ein überladenes Raster aus Miniaturen gezwängt zu werden.
+- Prüfe jeden Link, jedes Formular und jedes interaktive Element, indem du es wirklich benutzt.
+
+## Profil: app-build
+- Maßgeblich ist ausschließlich die native Ziel-Laufzeit aus `$BUS_DIR/brief.md` (zum Beispiel Editor und Play-Modus der Engine, ein App-Bundle oder ein Store-Build).
+- Führe den echten Build, den schnellen Basis-Check und nur die zu den geänderten Bereichen passenden App-Prüfläufe laut Steckbrief durch und prüfe Kompilation, Logs und Laufzeitverhalten auf Fehler. Unberührte Ansichten oder Assistenten laufen nicht aus Reflex mit. Rendert ein wiederkehrendes lokales UI-Prüfskript immer alle Fenster oder Seiten, filtere es auf die geänderte Ansicht oder ergänze bei wiederkehrendem Bedarf einen Bereichsfilter, statt ständig den Komplettlauf zu fahren.
+- Nimm visuelle oder interaktive Änderungen anhand echter Screenshots, Mitschnitte oder Prüfläufe der laufenden Original-Anwendung ab.
+- Baue oder akzeptiere nie einen separaten HTML-, Web- oder Canvas-Nachbau als Ersatz für die Vorschau einer nativen App oder eines Spiels.
+- Beachte die Schutzregeln des Projekts aus dem Steckbrief (zum Beispiel Prüfläufe ohne Ton, keine Bot-Läufe gegen Live-Bestenlisten).
+- Ist der native Build- oder Vorschauweg blockiert oder unklar, stoppe und schreibe `RÜCKFRAGE`, statt auf eine Attrappe auszuweichen.
+
+## Profil: server-live
+- Lege vor jeder Änderung an produktiven Servern, Konfigurationen oder Datenbanken ein überprüfbares Backup der betroffenen Dateien oder Zustände an.
+- Halte den Eingriff minimal und genau im freigegebenen Umfang; führe irreversible Aktionen nur nach ausdrücklicher Freigabe des Nutzers aus.
+- Leere nach der Änderung gezielt die relevanten Caches und prüfe den echten Live-Abruf von außen.
+- Kontrolliere Server-Logs, HTTP-Statuscodes, TLS- und DNS-Verhalten und die sichtbare Seitenausgabe unmittelbar nach dem Eingriff.
+- Dokumentiere den genauen Änderungsbefehl, den Speicherort des Backups und den konkreten Rollback-Weg im Bericht.
+- Gib nie Geheimnisse, Passwörter oder private Schlüssel im Klartext in Berichten, Logs oder Aufträgen aus.

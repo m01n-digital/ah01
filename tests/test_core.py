@@ -1,0 +1,1290 @@
+"""Tests of core.py: bus resolution, registry, question detection, layout plan, option parsing, watch
+loop, worker verbs, handover check, quota, start (dry run) and archiving.
+
+Rex is never called: every test passes a FakeAdapter that implements the RexHost methods it needs.
+"""
+import contextlib
+import io
+import json
+import os
+import signal
+import sqlite3
+import time
+import unittest
+from unittest import mock
+
+from tests.helpers import IsolatedCase
+
+from ah01 import core, protocol, runs
+
+
+class FakeAdapter:
+    """The part of RexHost that core.py uses, answered from plain attributes."""
+
+    NAME = "rex"
+    TARGET_ID = "BLOCK_ID"
+
+    def __init__(self, bus_dir=None, workers=None, session="session:1", window="window:1",
+                 block="block:conductor"):
+        self.ctx = {"host": "rex", "session_id": session, "window_id": window, "block_id": block,
+                    "bus_dir": bus_dir}
+        self.workers = list(workers or [])
+        self.tails = {}          # block -> visible lines
+        self.states = []         # successive answers of prompt_state, the last one repeats
+        self.handover = {"status": "idle", "pending_input": [], "working_visible": False}
+        self.protected = {}      # block -> reason
+        self.live = None         # None: every listed worker is alive
+        self.session_ids = set()  # answer of all_ids, or an Exception to raise
+        self.closed, self.prompts, self.keys, self.spawned, self.successors = [], [], [], [], []
+        self.observed = 0
+        self.on_observe = None
+
+    def no_context(self):
+        return "No active Rex session found."
+
+    def context(self):
+        return dict(self.ctx)
+
+    start_context = context
+
+    def list_workers(self, ctx):
+        return [dict(w) for w in self.workers]
+
+    def observe(self, ctx):
+        self.observed += 1
+        if self.on_observe:
+            self.on_observe(self.observed)
+        return self.list_workers(ctx)
+
+    def watch_precondition(self, ctx, targets):
+        return None
+
+    def read(self, ctx, block_id, lines=40):
+        rows = list(self.tails.get(block_id, []))
+        return rows[-lines:] if lines else rows
+
+    @staticmethod
+    def is_raw_id(target):
+        return target.startswith("block:")
+
+    def live_ids(self, ctx):
+        return set(self.live) if self.live is not None else {w["block_id"] for w in self.workers}
+
+    def all_ids(self, session_id):
+        if isinstance(self.session_ids, Exception):
+            raise self.session_ids
+        return set(self.session_ids)
+
+    def protection_reason(self, ctx, block_id, previous_conductor=False):
+        return self.protected.get(block_id)
+
+    def close(self, ctx, block_id):
+        self.closed.append(block_id)
+
+    def send_keys(self, ctx, block_id, keys):
+        self.keys.append((block_id, list(keys)))
+
+    def prompt(self, ctx, block_id, text):
+        self.prompts.append((block_id, text))
+
+    def prompt_state(self, ctx, block_id, text=""):
+        state = self.states.pop(0) if len(self.states) > 1 else self.states[0]
+        if isinstance(state, Exception):
+            raise state
+        return dict(state)
+
+    @staticmethod
+    def prompt_transition(before, after):
+        if after.get("status") == "working" and before.get("status") != "working":
+            return "status record changed to working"
+        return None
+
+    def handover_state(self, ctx, block_id):
+        return dict(self.handover)
+
+    def spawn(self, ctx, **kwargs):
+        self.spawned.append(kwargs)
+        if kwargs["dry"]:
+            return {"block_id": None, "dry_run": True, "host_argv": ["rex", "split"]}
+        return {"block_id": "block:new", "prompt_sent": bool(kwargs["prompt"])}
+
+    def successor(self, ctx, **kwargs):
+        self.successors.append(kwargs)
+        if kwargs["dry"]:
+            return {"block_id": None, "dry_run": True, "host_argv": ["rex", "split"]}
+        return {"block_id": "block:next"}
+
+    def start_environment(self, ctx, launcher, worker):
+        os.environ.update(REX_SESSION=ctx["session_id"], REX_WINDOW_ID=ctx["window_id"],
+                          REX_BLOCK=ctx["block_id"], AH01_ENV="1")
+        core.set_role(os.environ, worker)
+
+    def start_mark(self, ctx, worker, folder):
+        pass
+
+    def status_sync(self, worker_mode):
+        return None
+
+
+def worker(name, block=None, status="working", **extra):
+    info = {"block_id": block or f"block:{name}", "window_id": "window:1", "name": name, "label": name,
+            "agent": "claude", "agent_status": status, "blocked_kind": "", "state_change_seq": 1,
+            "completion_seq": 1, "revision": 1}
+    info.update(extra)
+    return info
+
+
+class CoreCase(IsolatedCase):
+    def setUp(self):
+        super().setUp()
+        self._handlers = {sig: signal.getsignal(sig) for sig in (signal.SIGTERM, signal.SIGINT)}
+
+    def tearDown(self):
+        for sig, handler in self._handlers.items():
+            signal.signal(sig, handler)
+        super().tearDown()
+
+    def make_run(self, slug="demo", **fields):
+        """A real run directory with manifest. Returns (run_id, bus_dir)."""
+        run_id, bus_dir = runs.create_run(self.state, slug)
+        ctx = {"session_id": "session:1", "window_id": "window:1", "block_id": "block:conductor"}
+        manifest = runs.new_manifest(run_id, slug, slug, None, ctx, self.tmp, "claude", time.time())
+        manifest.update(conductor_pid=None)
+        manifest.update(fields)
+        runs.write_manifest(bus_dir, manifest)
+        return run_id, bus_dir
+
+    def configure(self, text):
+        self.write(self.config_file, text)
+
+    def run_json(self, func, *args, **kwargs):
+        """Calls func, returns (exit code or return value, parsed stdout, stderr)."""
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            try:
+                code = func(*args, **kwargs)
+            except SystemExit as exc:
+                code = exc.code
+        text = out.getvalue()
+        return code, (json.loads(text) if text.strip() else None), err.getvalue()
+
+
+class BusAndRegistry(CoreCase):
+    def test_explicit_bus_wins(self):
+        os.environ["BUS_DIR"] = "/somewhere/inherited"
+        self.assertEqual(core.resolve_bus_dir(explicit="/explicit"), "/explicit")
+
+    def test_inherited_bus(self):
+        os.environ["BUS_DIR"] = "/somewhere/inherited"
+        self.assertEqual(core.resolve_bus_dir(window_id="window:1"), "/somewhere/inherited")
+
+    def test_binding_of_the_window(self):
+        run_id, bus_dir = self.make_run()
+        runs.write_binding(self.state, "window:1", run_id, bus_dir, "session:1")
+        self.assertEqual(core.resolve_bus_dir(window_id="window:1"), bus_dir)
+        self.assertIsNone(core.resolve_bus_dir(window_id="window:2"))
+
+    def test_no_run(self):
+        self.assertIsNone(core.resolve_bus_dir())
+        self.assertIsNone(core.resolve_bus_dir(window_id="window:9"))
+        self.assertFalse(os.path.exists(self.state), "resolving a bus creates nothing")
+
+    def test_registry_update_and_dry_run(self):
+        _, bus_dir = self.make_run()
+        self.assertTrue(core.registry_update(bus_dir, lambda reg: reg.update({"block:a": {"name": "a"}})))
+        self.assertEqual(core.registry_load(bus_dir), {"block:a": {"name": "a"}})
+        self.assertTrue(os.path.isfile(os.path.join(bus_dir, ".runtime", "workers.json")))
+        os.environ["AH01_DRY_RUN"] = "1"
+        self.assertFalse(core.registry_update(bus_dir, lambda reg: reg.clear()))
+        self.assertEqual(core.registry_load(bus_dir), {"block:a": {"name": "a"}})
+
+    def test_run_open(self):
+        _, bus_dir = self.make_run()
+        self.assertTrue(core.run_open(bus_dir))
+        runs.update_manifest(bus_dir, status="archived")
+        self.assertFalse(core.run_open(bus_dir))
+        self.assertFalse(core.run_open(None))
+
+    def test_roles_and_labels(self):
+        env = {"AH01_CONDUCTOR": "1"}
+        core.set_role(env, "builder")
+        self.assertEqual(env, {"AH01_WORKER": "builder"})
+        core.set_role(env, "")
+        self.assertEqual(env, {"AH01_CONDUCTOR": "1"})
+        for label in ("board", "Board", "ah01", "ah01 · release", "conductor", "Dirigent"):
+            self.assertTrue(core.is_reserved(label), label)
+        for label in ("", "builder", "ah01-reviewer", "boarding"):
+            self.assertFalse(core.is_reserved(label), label)
+        self.assertTrue(core.is_conductor_label("ah01 · topic · ●builder"))
+        self.assertFalse(core.is_conductor_label("ah01x"))
+
+    def test_belongs_to_run(self):
+        _, bus_dir = self.make_run()
+        self.write(os.path.join(bus_dir, "task-scout.md"), "# task\n")
+        self.assertTrue(core.belongs_to_run({"block_id": "block:a"}, {"block:a": {}}, bus_dir))
+        self.assertTrue(core.belongs_to_run({"block_id": "block:x", "name": "scout"}, {}, bus_dir))
+        self.assertFalse(core.belongs_to_run({"block_id": "block:x", "name": "other"}, {}, bus_dir))
+
+
+class Questions(CoreCase):
+    def test_protocol_word_in_both_languages(self):
+        for word in protocol.QUESTION_WORDS:
+            digest, labels = core.find_question(["some output", f"{word}: which database?"])
+            self.assertIsNotNone(digest, word)
+            self.assertIn("QUESTION", labels)
+            self.assertIsNotNone(core.find_question(["text", f"## {word}"])[0], word)
+
+    def test_quoted_word_is_no_question(self):
+        self.assertEqual(core.find_question(["Put `QUESTION: ...` at the top of the report."]), (None, []))
+        self.assertEqual(core.find_question(['The rule says "Do you want to proceed" is a prompt.']), (None, []))
+
+    def test_closed_code_fence_masks_the_dialog_text(self):
+        tail = ["Here is the script:", "```", "read -p 'Do you want to continue? [y/N]'", "```", "Done."]
+        self.assertEqual(core.find_question(tail), (None, []))
+
+    def test_open_fence_ends_at_a_real_dialog(self):
+        quoted = ["```", "echo 'Do you want to continue?'", "still streaming"]
+        self.assertIsNone(core.find_question(quoted)[0])
+        dialog = quoted + ["Do you want to run this command?", "❯ 1. Yes", "  2. No"]
+        digest, labels = core.find_question(dialog)
+        self.assertIsNotNone(digest)
+        self.assertIn("Do you want to", labels)
+
+    def test_ticking_status_line_does_not_change_the_fingerprint(self):
+        def screen(seconds, target):
+            return [f"• Working ({seconds}s • esc to interrupt)", "", f"Do you want to deploy {target}?",
+                    "❯ 1. Yes", "  2. No"]
+
+        first = core.find_question(screen(12, "release-1"))[0]
+        self.assertEqual(first, core.find_question(screen(47, "release-1"))[0])
+        self.assertNotEqual(first, core.find_question(screen(12, "release-2"))[0])
+
+    def test_result_info_reads_markers_of_both_languages(self):
+        _, bus_dir = self.make_run()
+        cases = {"STATUS: DONE": "done", "STATUS: FERTIG": "done", "**STATUS: APPROVED**": "approved",
+                 "STATUS: ABGENOMMEN": "approved", "STATUS: REVISION NEEDED": "revision",
+                 "STATUS: NACHBESSERUNG NÖTIG": "revision", "STATUS: SPLIT RECOMMENDED": "split",
+                 "QUESTION: which one?": "question", "# RÜCKFRAGE": "question"}
+        for line, key in cases.items():
+            self.write(os.path.join(bus_dir, "result-w.md"), f"\n{line}\n\nbody\n")
+            info = core.result_info(bus_dir, "w")
+            self.assertEqual(info["status_key"], key, line)
+            self.assertEqual(info["question"], key == "question", line)
+            self.assertEqual(info["first_line"], line)
+        self.assertEqual(core.result_info(bus_dir, "missing")["exists"], False)
+        self.assertIsNone(core.result_info(bus_dir, ""))
+
+
+class Layout(CoreCase):
+    @staticmethod
+    def rect(x, y, w, h):
+        return {"x": x, "y": y, "w": w, "h": h}
+
+    def test_first_worker_goes_right_of_the_conductor(self):
+        plan = core.plan_split({"c": self.rect(0, 0, 1, 1)}, "c")
+        self.assertEqual((plan["anchor"], plan["direction"], plan["new_share"], plan["kind"]),
+                         ("c", "right", 0.35, "standard"))
+
+    def test_first_worker_below_the_board(self):
+        rects = {"c": self.rect(0, 0, 0.65, 1), "b": self.rect(0.65, 0, 0.35, 1)}
+        plan = core.plan_split(rects, "c", board="b")
+        self.assertEqual((plan["anchor"], plan["direction"], plan["new_share"]), ("b", "below", 0.75))
+
+    def test_equal_stack_is_equalized(self):
+        rects = {"c": self.rect(0, 0, 0.65, 1), "w1": self.rect(0.65, 0, 0.35, 0.5),
+                 "w2": self.rect(0.65, 0.5, 0.35, 0.5)}
+        plan = core.plan_split(rects, "c")
+        self.assertEqual((plan["anchor"], plan["direction"], plan["new_share"], plan["kind"]),
+                         ("w2", "below", 0.5, "standard"))
+        self.assertEqual(plan["equalize"], [("w1", "w2", 0.6667)])
+
+    def test_unequal_stack_is_left_alone(self):
+        rects = {"c": self.rect(0, 0, 0.65, 1), "w1": self.rect(0.65, 0, 0.35, 0.7),
+                 "w2": self.rect(0.65, 0.7, 0.35, 0.3)}
+        self.assertEqual(core.plan_split(rects, "c")["equalize"], [])
+
+    def test_manual_layout_only_appends(self):
+        # Conductor on the right: rearranged by hand, the worker goes below the rightmost column's last block.
+        rects = {"c": self.rect(0.5, 0, 0.5, 1), "x": self.rect(0, 0, 0.5, 1)}
+        plan = core.plan_split(rects, "c")
+        self.assertEqual((plan["anchor"], plan["direction"], plan["kind"]), ("x", "below", "manual"))
+        # Narrow conductor with blocks only to its left: a split to the right would push it below 60 %.
+        rects = {"c": self.rect(0.4, 0, 0.6, 1), "x": self.rect(0, 0, 0.4, 1)}
+        self.assertEqual(core.plan_split(rects, "c")["kind"], "manual")
+
+    def board_plan(self, rects, **kwargs):
+        plan = core.plan_split(rects, "c", what="board", **kwargs)
+        self.assertEqual(plan["equalize"], [])   # the board never rearranges the workers
+        return plan["anchor"], plan["direction"], plan["new_share"], plan["kind"]
+
+    def test_board_next_to_a_lone_conductor_takes_the_right_column(self):
+        self.assertEqual(self.board_plan({"c": self.rect(0, 0, 1, 1)}), ("c", "right", 0.35, "standard"))
+        self.assertEqual(self.board_plan({}), ("c", "right", 0.35, "standard"))
+
+    def test_board_goes_on_top_of_the_right_column_with_a_quarter_of_its_height(self):
+        one = {"c": self.rect(0, 0, 0.65, 1), "w1": self.rect(0.65, 0, 0.35, 1)}
+        self.assertEqual(self.board_plan(one), ("w1", "above", 0.25, "standard"))
+        two = {"c": self.rect(0, 0, 0.65, 1), "w1": self.rect(0.65, 0, 0.35, 0.5),
+               "w2": self.rect(0.65, 0.5, 0.35, 0.5)}
+        self.assertEqual(self.board_plan(two), ("w1", "above", 0.5, "standard"))   # 25 % of the column
+        uneven = {"c": self.rect(0, 0, 0.65, 1), "w1": self.rect(0.65, 0, 0.35, 0.8),
+                  "w2": self.rect(0.65, 0.8, 0.35, 0.2)}
+        self.assertEqual(self.board_plan(uneven), ("w1", "above", 0.3125, "standard"))
+        three = {"c": self.rect(0, 0, 0.65, 1), "w1": self.rect(0.65, 0, 0.35, 0.34),
+                 "w2": self.rect(0.65, 0.34, 0.35, 0.33), "w3": self.rect(0.65, 0.67, 0.35, 0.33)}
+        self.assertEqual(self.board_plan(three), ("w1", "above", 0.5, "standard"))  # never more than half a block
+
+    def test_board_in_a_layout_rearranged_by_hand_is_only_appended_on_top(self):
+        # Conductor on the right: the board goes on top of the rightmost column of the other blocks.
+        moved = {"c": self.rect(0.5, 0, 0.5, 1), "x": self.rect(0, 0, 0.5, 0.5), "y": self.rect(0, 0.5, 0.5, 0.5)}
+        self.assertEqual(self.board_plan(moved), ("x", "above", 0.5, "manual"))
+        # Two columns right of the conductor: the rightmost one, its topmost block.
+        columns = {"c": self.rect(0, 0, 0.5, 1), "m": self.rect(0.5, 0, 0.25, 1), "r": self.rect(0.75, 0, 0.25, 1)}
+        self.assertEqual(self.board_plan(columns), ("r", "above", 0.25, "manual"))
+        # A narrow conductor with blocks only to its left: it is never split below 60 %.
+        narrow = {"c": self.rect(0.4, 0, 0.6, 1), "x": self.rect(0, 0, 0.4, 1)}
+        self.assertEqual(self.board_plan(narrow), ("x", "above", 0.25, "manual"))
+
+    def test_worker_plan_is_unchanged_by_the_new_parameter(self):
+        rects = {"c": self.rect(0, 0, 0.65, 1), "b": self.rect(0.65, 0, 0.35, 0.25),
+                 "w1": self.rect(0.65, 0.25, 0.35, 0.75)}
+        self.assertEqual(core.plan_split(rects, "c", "b"), core.plan_split(rects, "c", board="b", what="worker"))
+        plan = core.plan_split(rects, "c", "b")
+        self.assertEqual((plan["anchor"], plan["direction"], plan["new_share"]), ("w1", "below", 0.5))
+        # Board first, then the first worker: together they give the layout of the README.
+        board = core.plan_split({"c": self.rect(0, 0, 1, 1)}, "c", what="board")
+        self.assertEqual((board["direction"], board["new_share"]), ("right", 0.35))
+        first = core.plan_split({"c": self.rect(0, 0, 0.65, 1), "b": self.rect(0.65, 0, 0.35, 1)}, "c", board="b")
+        self.assertEqual((first["anchor"], first["direction"], first["new_share"]), ("b", "below", 0.75))
+
+    def test_conductor_stays_wide(self):
+        rects = {"c": self.rect(0, 0, 1, 1)}
+        self.assertTrue(core.conductor_stays_wide(rects, "c", "c", "right", 0.35))
+        self.assertFalse(core.conductor_stays_wide(rects, "c", "c", "right", 0.5))
+        self.assertTrue(core.conductor_stays_wide(rects, "c", "other", "right", 0.9))
+
+
+class Parsing(CoreCase):
+    def test_start_options(self):
+        self.configure('default_conductor = "claude"\n')
+        kind, opts = core.parse_start(["--model", "opus", "--effort=high", "Coordinate", "the", "release"], "ah01")
+        self.assertEqual(kind, "start")
+        self.assertEqual((opts["kind"], opts["model"], opts["effort"]), ("claude", "opus", "high"))
+        self.assertEqual(opts["prompt"], ["Coordinate", "the", "release"])
+        self.assertEqual(core.parse_start(["--codex"], "ah01")[1]["kind"], "codex")
+        self.assertEqual(core.parse_start(["--agent=agy", "--", "--not-an-option"], "ah01")[1]["prompt"],
+                         ["--not-an-option"])
+
+    def test_inherited_agent_wins_over_the_config(self):
+        self.configure('default_conductor = "claude"\n')
+        os.environ["AH01_AGENT"] = "codex"
+        self.assertEqual(core.parse_start([], "ah01")[1]["kind"], "codex")
+
+    def test_aliases(self):
+        self.configure('default_conductor = "claude"\n')
+        for flag in ("--handover", "--handoff"):
+            opts = core.parse_start([flag, "/bus/handover.md"], "ah01")[1]
+            self.assertTrue(opts["handover"])
+            self.assertEqual(opts["handover_arg"], "/bus/handover.md")
+        self.assertEqual(core.parse_start(["--handoff=/x.md"], "ah01")[1]["handover_arg"], "/x.md")
+        for flag in ("--continue", "--weiter"):
+            self.assertTrue(core.parse_start([flag], "ah01")[1]["continue"])
+        for flag, verb in (("--successor", "successor"), ("--nachfolger", "successor"),
+                           ("--handover-check", "handover-check"), ("--handoff-check", "handover-check")):
+            self.assertEqual(core.VERBS[flag], verb)
+
+    def test_other_kinds_and_errors(self):
+        self.configure('default_conductor = "claude"\n')
+        self.assertEqual(core.parse_start(["--help"], "ah01"), ("help", None))
+        self.assertEqual(core.parse_start(["--status"], "ah01"), ("quota", None))
+        self.assertEqual(core.parse_start(["--claude", "--watch", "a", "--timeout", "5"], "ah01"),
+                         ("watch", ["a", "--timeout", "5"]))
+        for argv in (["--bogus"], ["--agent", "gpt"], ["--resume-session", "-bad id"], ["--worker"],
+                     ["--effort", "extreme"]):
+            with self.assertRaises(core.UsageError, msg=argv):
+                core.parse_start(argv, "ah01")
+        with self.assertRaises(core.UsageError) as caught:
+            core.parse_start(["--domaene", "b"], "ah01")
+        self.assertEqual(caught.exception.code, 1)
+
+    def test_prompt_options(self):
+        self.assertEqual(core.parse_prompt(["scout", "do", "this"], "ah01", "BLOCK_ID"),
+                         ("scout", "do this", False, core.PROMPT_WAIT_S))
+        self.assertEqual(core.parse_prompt(["--wait", "scout", "--timeout=15", "--", "--force", "it"], "ah01",
+                                           "BLOCK_ID"), ("scout", "--force it", True, 15.0))
+        self.assertEqual(core.parse_prompt(["scout", "keep", "--wait", "as text"], "ah01", "BLOCK_ID")[1],
+                         "keep --wait as text")
+        for argv in (["scout"], ["--bogus", "scout", "x"], ["scout", "--timeout", "0", "x"],
+                     ["scout", "--timeout", "abc", "x"]):
+            with self.assertRaises(core.UsageError, msg=argv):
+                core.parse_prompt(argv, "ah01", "BLOCK_ID")
+
+    def test_option_helpers(self):
+        self.assertEqual(core.option_value(["--model", "opus"], 0, "--model"), ("opus", 2))
+        self.assertEqual(core.option_value(["--model=opus"], 0, "--model"), ("opus", 1))
+        with self.assertRaises(core.UsageError):
+            core.option_value(["--model"], 0, "--model")
+        self.assertTrue(core.is_option("--kind=codex", "--kind", "--agent"))
+        self.assertFalse(core.is_option("--kindness", "--kind"))
+
+
+class AgentCommand(CoreCase):
+    def test_resume_forms(self):
+        self.assertEqual(core.build_agent_argv("claude", "", resume_id="abc")[1:], ["--resume", "abc"])
+        self.assertEqual(core.build_agent_argv("agy", "", resume_id="abc")[1:], ["--conversation", "abc"])
+        self.assertEqual(core.build_agent_argv("codex", "", resume_id="abc")[1:], ["resume", "--no-daemon", "abc"])
+
+    def test_prompt_and_flags(self):
+        self.assertEqual(core.build_agent_argv("agy", "go", model="gemini-4-carbon", effort="xhigh")[1:],
+                         ["--model", "gemini-4-carbon-high", "--effort", "xhigh", "-i", "go"])
+        self.assertEqual(core.build_agent_argv("claude", "go", model="opus", effort="ultra")[1:],
+                         ["--model", "opus", "--effort", "max", "--settings", '{"ultracode":true}', "go"])
+        self.assertEqual(core.agent_flags("codex", "some-model", "high"),
+                         ["--no-daemon", "-m", "some-model", "-c", 'model_reasoning_effort="high"'])
+        self.assertEqual(core.effective_effort("agy", "ultra"), "max")
+
+    def test_binary_is_taken_from_path(self):
+        path = self.fake_bin("claude")
+        self.assertEqual(core.build_agent_argv("claude")[0], path)
+
+    def test_conversation_ids(self):
+        self.assertEqual(core.valid_conversation_id(" 019a-bc "), "019a-bc")
+        for bad in ("", None, "-x", "a b", "unknown", "x" * 300):
+            self.assertIsNone(core.valid_conversation_id(bad), bad)
+
+    def test_timestamp(self):
+        self.assertAlmostEqual(core.timestamp("2026-01-02T03:04:05.12345Z"), 1767323045.12345, places=4)
+        self.assertIsNone(core.timestamp("yesterday"))
+        self.assertIsNone(core.timestamp(None))
+
+
+class Quota(CoreCase):
+    def test_limits_and_enabled_agents_come_from_the_config(self):
+        self.configure('enabled_agents = ["claude", "agy"]\n[quota_limits]\nclaude = 75\n')
+        with mock.patch.object(core, "claude_weekly", return_value=80), \
+                mock.patch.object(core, "codex_weekly", side_effect=AssertionError("codex is disabled")):
+            report = core.quota_report()
+        self.assertEqual(report["codex"], {"enabled": False})
+        self.assertEqual(report["claude"]["threshold_percent"], 75)
+        self.assertIs(report["claude"]["allow_normal_use"], False)
+        self.assertEqual(report["claude"]["recommendation"], "SPARE (80% >= 75%)")
+        self.assertEqual(report["agy"], {"enabled": True, "weekly_percent": None, "threshold_percent": None,
+                                         "allow_normal_use": True,
+                                         "recommendation": "FREE (no limit configured)"})
+
+    def test_below_limit_unknown_and_german(self):
+        self.configure('[quota_limits]\nagy = 50\n')
+        with mock.patch.object(core, "claude_weekly", return_value=12.5), \
+                mock.patch.object(core, "codex_weekly", return_value=None):
+            report = core.quota_report()
+            os.environ["AH01_LANG"] = "de"
+            german = core.quota_report()
+        self.assertIs(report["claude"]["allow_normal_use"], True)
+        self.assertEqual(report["claude"]["recommendation"], "FREE (below 70%)")
+        self.assertIsNone(report["codex"]["allow_normal_use"])
+        self.assertEqual(report["codex"]["recommendation"], "UNKNOWN (no current usage data)")
+        self.assertIsNone(report["agy"]["allow_normal_use"], "a limit without a measurement is unknown")
+        self.assertEqual(german["claude"]["recommendation"], "FREI (unter 70%)")
+
+    def test_claude_weekly_reads_local_cache_without_a_request(self):
+        self.configure("[quota]\nfetch_claude_usage = false\n")
+        reset = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + 86400))
+        self.write(os.path.join(self.home, ".cache", "ccstatusline", "usage.json"),
+                   json.dumps({"weeklyUsage": 42, "weeklyResetAt": reset}))
+        with mock.patch("urllib.request.urlopen", side_effect=AssertionError("no request")), \
+                mock.patch("subprocess.run", side_effect=AssertionError("no keychain")):
+            self.assertEqual(core.claude_weekly(), 42)
+            os.utime(os.path.join(self.home, ".cache", "ccstatusline", "usage.json"),
+                     (time.time() - 600, time.time() - 600))
+            self.assertEqual(core.claude_weekly(), 42, "an older sample still counts, nothing is fetched")
+
+    def test_publish_refreshes_every_measured_agent_and_keeps_other_keys(self):
+        _, bus_dir = self.make_run()
+        target = core.runtime(bus_dir, "quota.json")
+        self.write(target, '{\n  "claude": {"weekly_percent": 1},\n  "codex": {"weekly_percent": 7},\n'
+                           '  "note": "kept"\n}\n')
+        core.publish_quota(bus_dir, {"claude": {"weekly_percent": 30}, "codex": {"weekly_percent": 94}})
+        with open(target, encoding="utf-8") as handle:
+            data = json.load(handle)
+        self.assertEqual(data, {"claude": {"weekly_percent": 30}, "codex": {"weekly_percent": 94}, "note": "kept"})
+        self.write(target, "not json")
+        core.publish_quota(bus_dir, {"claude": {"weekly_percent": 50}})
+        with open(target, encoding="utf-8") as handle:
+            self.assertEqual(handle.read(), "not json", "a snapshot that cannot be read is left alone")
+
+    def test_codex_weekly_window_is_chosen_by_its_duration(self):
+        short, week = {"used_percent": 12, "window_minutes": 300}, {"used_percent": 94, "window_minutes": 10080}
+        self.assertEqual(core.codex_weekly_window({"primary": short, "secondary": week}), 94)
+        self.assertEqual(core.codex_weekly_window({"primary": week, "secondary": short}), 94)
+        self.assertEqual(core.codex_weekly_window({"primary": week, "secondary": None}), 94)
+        day = {"used_percent": 40, "window_minutes": 1440}
+        self.assertEqual(core.codex_weekly_window({"primary": day, "secondary": week}), 94)
+        self.assertIsNone(core.codex_weekly_window({"primary": short, "secondary": None}),
+                          "a 5 hour window is never reported as the week")
+        self.assertIsNone(core.codex_weekly_window({"primary": {"used_percent": 12}}), "no duration, no claim")
+        for nothing in (None, {}, [], "x"):
+            self.assertIsNone(core.codex_weekly_window(nothing))
+
+    def codex_rollout(self, limits):
+        """A Codex home whose newest thread points to a rollout file with this rate_limits record."""
+        home = os.environ["CODEX_HOME"]
+        rollout = self.write(os.path.join(home, "sessions", "rollout-1.jsonl"), "\n".join([
+            json.dumps({"type": "event_msg", "payload": {"type": "token_count", "rate_limits": {
+                "primary": {"used_percent": 1, "window_minutes": 10080}}}}),
+            json.dumps({"type": "event_msg", "payload": {"type": "token_count", "rate_limits": limits}}),
+        ]) + "\n")
+        con = sqlite3.connect(os.path.join(home, "state_5.sqlite"))
+        con.execute("CREATE TABLE threads (rollout_path TEXT, updated_at INTEGER)")
+        con.execute("INSERT INTO threads VALUES (?, ?)", (rollout, 1))
+        con.commit()
+        con.close()
+
+    def test_quota_judges_codex_by_the_weekly_window(self):
+        self.configure('enabled_agents = ["codex"]\n[quota_limits]\ncodex = 85\n')
+        self.codex_rollout({"primary": {"used_percent": 12.0, "window_minutes": 300, "resets_at": 1},
+                            "secondary": {"used_percent": 94.0, "window_minutes": 10080, "resets_at": 2}})
+        self.assertEqual(core.codex_weekly(), 94.0)
+        report = core.quota_report()["codex"]
+        self.assertEqual((report["weekly_percent"], report["allow_normal_use"]), (94.0, False))
+        self.assertEqual(report["recommendation"], "SPARE (94.0% >= 85%)")
+
+    def test_quota_command_updates_codex_in_the_snapshot_of_the_card(self):
+        from ah01 import cards
+        self.configure('enabled_agents = ["codex"]\n[quota_limits]\ncodex = 85\n')
+        _, bus_dir = self.make_run()
+        self.write(core.runtime(bus_dir, "quota.json"), json.dumps({"codex": {"weekly_percent": 12}}))
+        self.assertEqual(cards.quota_line(bus_dir), "codex 12% (limit 85)")
+        self.codex_rollout({"primary": {"used_percent": 12.0, "window_minutes": 300},
+                            "secondary": {"used_percent": 94.0, "window_minutes": 10080}})
+        os.environ["BUS_DIR"] = bus_dir
+        code, out, _ = self.run_json(core.cmd_quota)
+        self.assertEqual((code, out["codex"]["weekly_percent"]), (0, 94.0))
+        self.assertEqual(cards.quota_line(bus_dir), "codex 94% (limit 85)")
+
+
+class Watch(CoreCase):
+    def setUp(self):
+        super().setUp()
+        os.environ["AH01_WATCH_INTERVAL"] = "0.05"
+        _, self.bus = self.make_run()
+        self.adapter = FakeAdapter(self.bus, [worker("builder")])
+
+    def result(self, text, age=5.0):
+        path = self.write(os.path.join(self.bus, "result-builder.md"), text)
+        stamp = time.time() - age
+        os.utime(path, (stamp, stamp))
+
+    def test_question_as_first_line_of_an_existing_result(self):
+        for word in protocol.QUESTION_WORDS:
+            self.result(f"{word}: which port?\n")
+            try:
+                os.unlink(core.runtime(self.bus, ".watch-state.json"))
+            except OSError:
+                pass
+            code, out, _ = self.run_json(core.cmd_watch, self.adapter, "ah01", ["--timeout", "2"])
+            self.assertEqual(code, 0, word)
+            self.assertEqual(out["outcome"], "event")
+            self.assertEqual([(trig["type"], trig["name"], trig["block_id"]) for trig in out["triggers"]],
+                             [("question", "builder", "block:builder")])
+            self.assertIn("--send-key", out["hint"])
+            self.assertEqual(out["workers"][0]["result"]["status_key"], "question")
+
+    def test_reported_question_is_not_reported_twice(self):
+        self.result("QUESTION: which port?\n")
+        self.assertEqual(self.run_json(core.cmd_watch, self.adapter, "ah01", ["--timeout", "2"])[0], 0)
+        code, out, _ = self.run_json(core.cmd_watch, self.adapter, "ah01", ["--timeout", "0.2"])
+        self.assertEqual((code, out["outcome"]), (124, "timeout"))
+        self.assertEqual(out["workers"][0]["open_question"], "result-builder.md: QUESTION: which port?")
+
+    def test_new_result_file(self):
+        def write_result(call):
+            if call == 2:
+                self.result("STATUS: DONE\n\nall good\n", age=3.0)
+
+        self.adapter.on_observe = write_result
+        code, out, _ = self.run_json(core.cmd_watch, self.adapter, "ah01", ["builder", "--timeout", "3"])
+        self.assertEqual(code, 0)
+        self.assertEqual(out["triggers"][0]["type"], "result")
+        self.assertIn("STATUS: DONE", out["triggers"][0]["detail"])
+        self.assertEqual((out["workers"][0]["result"]["first_line"], out["workers"][0]["result"]["status_key"]),
+                         ("STATUS: DONE", "done"))
+
+    def test_question_in_the_visible_text_needs_a_second_look(self):
+        self.adapter.tails["block:builder"] = ["working on it", "Do you want to overwrite config.toml?",
+                                                "❯ 1. Yes", "  2. No"]
+        code, out, _ = self.run_json(core.cmd_watch, self.adapter, "ah01", ["--timeout", "3"])
+        self.assertEqual(code, 0)
+        self.assertGreaterEqual(self.adapter.observed, 2, "a question is confirmed in the next tick")
+        self.assertEqual(out["triggers"][0]["type"], "question")
+        self.assertEqual(out["workers"][0]["visible_tail"][-1], "  2. No")
+
+    def test_status_events_and_gone_block(self):
+        self.adapter.workers = [worker("builder", status="done")]
+        code, out, _ = self.run_json(core.cmd_watch, self.adapter, "ah01", ["--timeout", "2"])
+        self.assertEqual((code, out["triggers"][0]["type"], out["triggers"][0]["detail"]),
+                         (0, "status", "agent_status done"))
+        self.adapter.workers = [worker("builder")]
+        self.adapter.observed = 0
+
+        def vanish(call):
+            if call == 2:
+                self.adapter.workers = []
+
+        self.adapter.on_observe = vanish
+        code, out, _ = self.run_json(core.cmd_watch, self.adapter, "ah01", ["--timeout", "2"])
+        self.assertEqual((code, out["triggers"][0]["type"], out["workers"][0]["status"]),
+                         (0, "block_gone", "closed"))
+
+    def test_query_error_is_never_an_event(self):
+        self.adapter.workers = [worker("builder", status="done", query_error="process: timeout")]
+        code, out, _ = self.run_json(core.cmd_watch, self.adapter, "ah01", ["--timeout", "0.2"])
+        self.assertEqual((code, out["outcome"]), (124, "timeout"))
+        self.assertEqual(out["workers"][0]["status"], "error")
+
+    def test_context_at_the_rotation_threshold_from_the_config(self):
+        self.configure("[context]\nworker_rotation_percent = 40\n")
+        entry = runs.ctx_entry("claude", "worker", "builder", "block:builder", "sess-1", percent=41,
+                               source="claude_statusline")
+        self.assertTrue(runs.write_ctx(self.bus, runs.ctx_key("worker", "builder", "block:builder"), entry))
+        code, out, _ = self.run_json(core.cmd_watch, self.adapter, "ah01", ["--timeout", "2"])
+        self.assertEqual(code, 0)
+        self.assertEqual(out["triggers"][0]["type"], "context")
+        self.assertEqual(out["triggers"][0]["detail"]["threshold_percent"], 40)
+        code, out, _ = self.run_json(core.cmd_watch, self.adapter, "ah01", ["--timeout", "0.2"])
+        self.assertEqual(code, 124, "reported once per session")
+
+    def test_timeout_and_usage_errors(self):
+        code, out, _ = self.run_json(core.cmd_watch, self.adapter, "ah01", ["--timeout", "0.2"])
+        self.assertEqual((code, out["outcome"], out["triggers"]), (124, "timeout", []))
+        self.assertEqual(out["workers"][0]["result"], {"state": "missing"})
+        code, out, err = self.run_json(core.cmd_watch, self.adapter, "ah01", ["--timeout", "9999"])
+        self.assertEqual((code, out["outcome"]), (2, "error"))
+        self.assertIn("ah01 --watch:", err)
+        code, out, _ = self.run_json(core.cmd_watch, self.adapter, "ah01", ["nobody"])
+        self.assertEqual((code, out["outcome"]), (2, "error"))
+        self.adapter.workers = []
+        code, out, _ = self.run_json(core.cmd_watch, self.adapter, "ah01", [])
+        self.assertEqual((code, out["outcome"], out["window_id"]), (2, "no_workers", "window:1"))
+
+
+class Acceptance(CoreCase):
+    IDLE = {"status": "idle", "idle": True}
+    WORKING = {"status": "working", "idle": False}
+
+    def clock(self):
+        ticks = iter(x * 0.25 for x in range(1000))
+        return lambda: next(ticks)
+
+    def test_fresh_transition_is_accepted(self):
+        adapter = FakeAdapter()
+        adapter.states = [dict(self.IDLE), dict(self.WORKING)]
+        accepted, reason, after, _ = core.wait_for_acceptance(adapter, {}, "block:w", "go", dict(self.IDLE), 5,
+                                                              sleep=lambda s: None, now=self.clock())
+        self.assertTrue(accepted)
+        self.assertEqual(reason, "status record changed to working")
+        self.assertEqual(after["status"], "working")
+
+    def test_working_before_the_send_never_counts(self):
+        adapter = FakeAdapter()
+        adapter.states = [dict(self.WORKING)]
+        accepted, reason, _, _ = core.wait_for_acceptance(adapter, {}, "block:w", "go", dict(self.WORKING), 2,
+                                                          sleep=lambda s: None, now=self.clock())
+        self.assertFalse(accepted)
+        self.assertIn("already working before the send", reason)
+        self.assertIn("sent exactly once", reason)
+
+    def test_rest_after_the_send_becomes_the_reference(self):
+        adapter = FakeAdapter()
+        adapter.states = [dict(self.WORKING), dict(self.IDLE), dict(self.WORKING)]
+        accepted, _, _, _ = core.wait_for_acceptance(adapter, {}, "block:w", "go", dict(self.WORKING), 5,
+                                                     sleep=lambda s: None, now=self.clock())
+        self.assertTrue(accepted)
+
+    def test_unreadable_state(self):
+        adapter = FakeAdapter()
+        adapter.states = [core.HostError("capture: timeout")]
+        accepted, reason, after, _ = core.wait_for_acceptance(adapter, {}, "block:w", "go", dict(self.IDLE), 1,
+                                                              sleep=lambda s: None, now=self.clock())
+        self.assertFalse(accepted)
+        self.assertEqual(after["status"], "error")
+        self.assertIn("capture: timeout", reason)
+
+    def test_cmd_prompt_sends_once_and_marks_the_registry(self):
+        _, bus = self.make_run()
+        core.registry_update(bus, lambda reg: reg.update({"block:builder": {"name": "builder"}}))
+        adapter = FakeAdapter(bus, [worker("builder", status="idle")])
+        adapter.states = [dict(self.IDLE), dict(self.WORKING)]
+        code, out, _ = self.run_json(core.cmd_prompt, adapter, "ah01", ["builder", "--wait", "▶ add item 2"])
+        self.assertEqual(code, 0)
+        self.assertEqual(adapter.prompts, [("block:builder", "▶ add item 2")])
+        self.assertEqual((out["accepted"], out["sent"], out["block_id"]), (True, 1, "block:builder"))
+        self.assertIn("last_prompt_at", core.registry_load(bus)["block:builder"])
+        adapter.states = [dict(self.WORKING)]
+        code, out, err = self.run_json(core.cmd_prompt, adapter, "ah01",
+                                       ["builder", "--timeout", "0.3", "again"])
+        self.assertEqual((code, out["accepted"]), (1, False))
+        self.assertEqual(len(adapter.prompts), 2, "never sent a second time")
+        self.assertIn("acceptance not confirmed", err)
+
+    def test_read_and_send_key(self):
+        adapter = FakeAdapter(None, [worker("builder")])
+        adapter.tails["block:builder"] = [f"line {n}" for n in range(50)]
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(core.cmd_read(adapter, "ah01", ["builder", "--lines", "2"]), 0)
+        self.assertEqual(out.getvalue(), "line 48\nline 49\n")
+        code, result, _ = self.run_json(core.cmd_send_key, adapter, "ah01", ["block:raw", "esc"])
+        self.assertEqual((code, adapter.keys), (0, [("block:raw", ["esc"])]))
+        with self.assertRaises(core.HostError):
+            core.cmd_read(adapter, "ah01", ["nobody"])
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(core.main(["--read"], adapter=adapter), 2)
+        self.assertIn("Usage: ah01 --read", err.getvalue())
+
+
+class Handover(CoreCase):
+    def setUp(self):
+        super().setUp()
+        _, self.bus = self.make_run()
+        self.adapter = FakeAdapter(self.bus, block="block:new")
+        self.transcript = os.path.join(self.tmp, "session.jsonl")
+        self.handover_time = time.time() - 100
+        entry = runs.ctx_entry("claude", "conductor", "", "block:old", "sess-old", percent=66,
+                               source="claude_statusline", transcript_path=self.transcript)
+        runs.write_ctx(self.bus, runs.ctx_key("conductor", "", "block:old"), entry)
+        self.previous = {"conductor_block_id": "block:old", "session_id": "session:1",
+                         "handover_file": os.path.join(self.bus, "handover.md"),
+                         "handover_mtime": self.handover_time, "context": entry}
+        self.write(core.runtime(self.bus, "previous-conductor.json"), json.dumps(self.previous))
+
+    def lines(self, *objects):
+        self.write(self.transcript, "".join(json.dumps(obj) + "\n" for obj in objects))
+
+    @staticmethod
+    def user(text, ts):
+        return {"type": "user", "timestamp": ts, "message": {"role": "user", "content": text}}
+
+    @staticmethod
+    def final():
+        return {"type": "assistant", "message": {"role": "assistant", "stop_reason": "end_turn",
+                                                 "content": [{"type": "text", "text": "ok"}]}}
+
+    def iso(self, offset):
+        return time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(self.handover_time + offset)) + ".000Z"
+
+    def test_ready_when_idle_and_late_message_answered(self):
+        self.lines(self.user("before the handover", self.iso(-50)), self.final(),
+                   self.user("one more thing", self.iso(20)), self.final())
+        out = core.handover_check(self.adapter, self.adapter.context())
+        self.assertEqual(out["errors"], [])
+        self.assertEqual([(m["text"], m["answered"]) for m in out["late_messages"]], [("one more thing", True)])
+        self.assertIs(out["working"], False)
+        self.assertTrue(out["ready_to_close"])
+        code, result, _ = self.run_json(core.cmd_handover_check, self.adapter, "ah01", ["--json"])
+        self.assertEqual((code, result["old_block_id"]), (0, "block:old"))
+
+    def test_blocked_by_unanswered_late_message(self):
+        self.lines(self.final(), self.user("are you still there?", self.iso(30)))
+        out = core.handover_check(self.adapter, self.adapter.context())
+        self.assertFalse(out["ready_to_close"])
+        self.assertEqual(out["late_messages"][0]["answered"], False)
+
+    def test_blocked_by_pending_input_working_and_errors(self):
+        self.lines(self.final())
+        self.adapter.handover = {"status": "idle", "pending_input": ["half a sentence"], "working_visible": False}
+        self.assertFalse(core.handover_check(self.adapter, self.adapter.context())["ready_to_close"])
+        self.adapter.handover = {"status": "working", "pending_input": [], "working_visible": True}
+        out = core.handover_check(self.adapter, self.adapter.context())
+        self.assertIs(out["working"], True)
+        self.assertFalse(out["ready_to_close"])
+        self.adapter.handover = {"status": "unknown", "pending_input": [], "error": "composer not recognised"}
+        out = core.handover_check(self.adapter, self.adapter.context())
+        self.assertEqual(out["errors"], ["composer not recognised"])
+        os.unlink(self.transcript)
+        self.adapter.handover = {"status": "idle", "pending_input": []}
+        out = core.handover_check(self.adapter, self.adapter.context())
+        self.assertFalse(out["ready_to_close"])
+        self.assertEqual(len(out["errors"]), 1)
+
+    def test_no_predecessor(self):
+        os.unlink(core.runtime(self.bus, "previous-conductor.json"))
+        out = core.handover_check(self.adapter, self.adapter.context())
+        self.assertFalse(out["ready_to_close"])
+        self.assertEqual(out["errors"], ["No stored predecessor for this run"])
+        text = io.StringIO()
+        with contextlib.redirect_stdout(text):
+            self.assertEqual(core.cmd_handover_check(self.adapter, "ah01", []), 1)
+        self.assertIn("ready_to_close: false", text.getvalue())
+
+    def test_transcript_formats_of_codex_and_agy(self):
+        self.write(self.transcript, "\n".join(json.dumps(obj) for obj in [
+            {"type": "event_msg", "timestamp": self.iso(10), "payload": {"type": "user_message", "message": "hi"}},
+            {"type": "response_item", "payload": {"type": "message", "role": "assistant", "phase": "final"}},
+        ]) + "\n")
+        late, errors = core.transcript_messages(self.transcript, "codex", self.handover_time)
+        self.assertEqual(([m["answered"] for m in late], errors), ([True], []))
+        self.write(self.transcript, json.dumps({"type": "USER_INPUT", "content": "hi",
+                                                "timestamp": (self.handover_time + 5) * 1000}) + "\n{broken\n")
+        late, errors = core.transcript_messages(self.transcript, "agy", self.handover_time)
+        self.assertEqual([m["answered"] for m in late], [False])
+        self.assertEqual(len(errors), 1)
+
+    def codex_transcript(self, phase):
+        self.write(self.transcript, "\n".join(json.dumps(obj) for obj in [
+            {"type": "event_msg", "timestamp": self.iso(10), "payload": {"type": "user_message", "message": "hi"}},
+            {"type": "response_item", "payload": {"type": "message", "role": "assistant", "phase": phase,
+                                                  "content": [{"type": "output_text", "text": "done"}]}},
+        ]) + "\n")
+        return core.transcript_messages(self.transcript, "codex", self.handover_time)
+
+    def test_codex_final_answer_phase_closes_a_late_message(self):
+        late, errors = self.codex_transcript("final_answer")  # the name in Codex's own schema
+        self.assertEqual(([m["answered"] for m in late], errors), ([True], []))
+        late, _ = self.codex_transcript("commentary")
+        self.assertEqual([m["answered"] for m in late], [False], "an interim message is no answer")
+
+    def test_handover_check_is_ready_after_a_codex_final_answer(self):
+        entry = runs.ctx_entry("codex", "conductor", "", "block:old", "sess-old", percent=66,
+                               source="codex_rollout", rollout_path=self.transcript)
+        runs.write_ctx(self.bus, runs.ctx_key("conductor", "", "block:old"), entry)
+        self.write(core.runtime(self.bus, "previous-conductor.json"), json.dumps(dict(self.previous, context=entry)))
+        self.codex_transcript("final_answer")
+        out = core.handover_check(self.adapter, self.adapter.context())
+        self.assertEqual(out["errors"], [])
+        self.assertEqual([m["answered"] for m in out["late_messages"]], [True])
+        self.assertTrue(out["ready_to_close"])
+
+    def test_close_of_the_old_conductor_is_locked_until_ready(self):
+        self.lines(self.final(), self.user("late and unanswered", self.iso(30)))
+        code, out, err = self.run_json(core.cmd_close, self.adapter, "ah01", ["block:old"])
+        self.assertEqual((code, out["closed"], self.adapter.closed), (1, [], []))
+        self.assertIn("--handover-check", out["failed"][0]["error"])
+        self.assertFalse(out["failed"][0]["handover_check"]["ready_to_close"])
+        code, out, _ = self.run_json(core.cmd_close, self.adapter, "ah01", ["block:old", "--force"])
+        self.assertEqual((code, out["closed"], self.adapter.closed), (0, ["block:old"], ["block:old"]))
+
+    def test_own_block_and_foreign_session_stay_protected(self):
+        self.lines(self.final())
+        own = FakeAdapter(self.bus, block="block:old")
+        code, out, _ = self.run_json(core.cmd_close, own, "ah01", ["block:old", "--force"])
+        self.assertEqual((code, own.closed), (1, []))
+        foreign = FakeAdapter(self.bus, session="session:2", block="block:new")
+        code, out, _ = self.run_json(core.cmd_close, foreign, "ah01", ["block:old", "--force"])
+        self.assertEqual((code, foreign.closed), (1, []))
+
+    def test_successor_records_the_predecessor(self):
+        os.unlink(core.runtime(self.bus, "previous-conductor.json"))
+        self.fake_bin("claude")
+        runs.update_manifest(self.bus, conductor_block_id="block:new")
+        with self.assertRaises(core.HostError):
+            core.cmd_successor(self.adapter, "ah01", ["--agent", "claude"])  # no handover file yet
+        handover = self.write(os.path.join(self.bus, "handover.md"), "# handover\n")
+        code, out, _ = self.run_json(core.cmd_successor, self.adapter, "ah01", ["--agent", "claude",
+                                                                               "--effort", "high"])
+        self.assertEqual(code, 0)
+        self.assertEqual((out["result"]["block_id"], out["result"]["old_block_id"], out["result"]["agent"]),
+                         ("block:next", "block:new", "claude"))
+        sent = self.adapter.successors[0]
+        self.assertEqual((sent["kind"], sent["handover_file"], sent["effort"]), ("claude", handover, "high"))
+        stored = core.load_state(core.runtime(self.bus, "previous-conductor.json"))
+        self.assertEqual((stored["conductor_block_id"], stored["handover_file"]), ("block:new", handover))
+        other = FakeAdapter(self.bus, block="block:someone-else")
+        with self.assertRaises(core.HostError):
+            core.cmd_successor(other, "ah01", ["--agent", "claude", "--handoff", handover])
+
+
+class Close(CoreCase):
+    def setUp(self):
+        super().setUp()
+        _, self.bus = self.make_run()
+        core.registry_update(self.bus, lambda reg: reg.update({
+            "block:builder": {"name": "builder"}, "block:gone": {"name": "gone"}}))
+        self.adapter = FakeAdapter(self.bus, [worker("builder"), worker("stranger")])
+
+    def test_closes_a_registered_worker_and_cleans_the_registry(self):
+        code, out, _ = self.run_json(core.cmd_close, self.adapter, "ah01", ["builder", "gone"])
+        self.assertEqual(code, 0)
+        self.assertEqual(out, {"ok": True, "closed": ["block:builder"], "already_closed": ["block:gone"],
+                               "failed": []})
+        self.assertEqual(core.registry_load(self.bus), {})
+
+    def test_refuses_blocks_that_do_not_belong_to_the_run(self):
+        code, out, err = self.run_json(core.cmd_close, self.adapter, "ah01", ["stranger", "nobody"])
+        self.assertEqual((code, self.adapter.closed), (1, []))
+        self.assertEqual(len(out["failed"]), 2)
+        self.assertIn("--close stranger", err)
+
+    def test_task_file_makes_a_block_part_of_the_run(self):
+        self.write(os.path.join(self.bus, "task-stranger.md"), "# task\n")
+        code, out, _ = self.run_json(core.cmd_close, self.adapter, "ah01", ["stranger"])
+        self.assertEqual((code, out["closed"]), (0, ["block:stranger"]))
+
+    def test_protection_reason_and_dry_run(self):
+        self.adapter.protected["block:builder"] = "the block carries a board or conductor label"
+        code, out, _ = self.run_json(core.cmd_close, self.adapter, "ah01", ["builder"])
+        self.assertEqual((code, self.adapter.closed), (1, []))
+        self.assertEqual(out["failed"][0]["block_id"], "block:builder")
+        self.adapter.protected.clear()
+        os.environ["AH01_DRY_RUN"] = "1"
+        code, out, _ = self.run_json(core.cmd_close, self.adapter, "ah01", ["builder"])
+        self.assertEqual((code, self.adapter.closed), (1, []))
+        self.assertIn("block:builder", core.registry_load(self.bus))
+
+
+class Spawn(CoreCase):
+    def setUp(self):
+        super().setUp()
+        _, self.bus = self.make_run()
+        self.adapter = FakeAdapter(self.bus)
+
+    def test_dry_run_writes_nothing(self):
+        os.environ["AH01_DRY_RUN"] = "1"
+        code, out, _ = self.run_json(core.cmd_spawn, self.adapter, "ah01",
+                                     ["scout", "--kind", "codex", "--effort", "ultra", "--prompt", "▶ look"])
+        self.assertEqual(code, 0)
+        info = out["result"]["worker"]
+        self.assertEqual((info["name"], info["agent"], info["dry_run"], info["block_id"]),
+                         ("scout", "codex", True, None))
+        self.assertEqual(core.registry_load(self.bus), {})
+        self.assertFalse(os.path.exists(os.path.join(self.bus, ".runtime")))
+        sent = self.adapter.spawned[0]
+        self.assertEqual((sent["name"], sent["kind"], sent["prompt"], sent["dry"]),
+                         ("scout", "codex", "▶ look", True))
+
+    def test_real_spawn_registers_the_worker(self):
+        self.fake_bin("claude")
+        code, out, _ = self.run_json(core.cmd_spawn, self.adapter, "ah01",
+                                     ["builder", "--claude", "--model=opus", "--prompt", "▶ build"])
+        self.assertEqual(code, 0)
+        entry = core.registry_load(self.bus)["block:new"]
+        self.assertEqual((entry["name"], entry["agent"], entry["model"], entry["window_id"]),
+                         ("builder", "claude", "opus", "window:1"))
+        self.assertIn("last_prompt_at", entry)
+
+    def test_adopted_block_is_registered_only_with_its_record_in_this_run(self):
+        self.fake_bin("claude")
+        self.adapter.spawn = lambda ctx, **kwargs: {"block_id": "block:found", "adopted": True, "prompt_sent": False}
+        with self.assertRaises(core.HostError) as caught:
+            core.cmd_spawn(self.adapter, "ah01", ["builder", "--claude", "--prompt", "▶ build"])
+        self.assertIn("block:found", str(caught.exception))
+        self.assertIn("no record in this run's registry", str(caught.exception))
+        self.assertEqual(core.registry_load(self.bus), {}, "an unconfirmed block id never becomes a worker")
+        # With the record its own launcher left (only a PID), the same block is registered.
+        core.registry_update(self.bus, lambda reg: reg.update({"block:found": {"pid": 4711}}))
+        code, out, _ = self.run_json(core.cmd_spawn, self.adapter, "ah01", ["builder", "--claude"])
+        self.assertEqual(code, 0)
+        entry = core.registry_load(self.bus)["block:found"]
+        self.assertEqual((entry["name"], entry["agent"], entry["pid"]), ("builder", "claude", 4711))
+        self.assertTrue(out["result"]["worker"]["adopted"])
+
+    def test_refusals(self):
+        self.configure('enabled_agents = ["claude"]\n')
+        for argv in (["board", "--kind", "claude"], ["ah01", "--kind", "claude"], ["--kind", "claude"],
+                     ["scout", "--kind", "gpt"], ["scout", "--bogus"]):
+            with self.assertRaises(core.UsageError, msg=argv):
+                core.cmd_spawn(self.adapter, "ah01", argv)
+        with self.assertRaises(core.UsageError) as caught:
+            core.cmd_spawn(self.adapter, "ah01", ["scout", "--kind", "codex"])
+        self.assertIn(self.config_file, str(caught.exception))
+        with self.assertRaises(core.HostError) as caught:
+            core.cmd_spawn(self.adapter, "ah01", ["scout", "--kind", "claude"])
+        self.assertIn("ah01 --doctor", str(caught.exception))
+        self.assertEqual(self.adapter.spawned, [], "nothing is split when the CLI is missing")
+        with self.assertRaises(core.HostError):
+            core.cmd_spawn(FakeAdapter(None), "ah01", ["scout", "--kind", "claude"])
+
+    def test_list_reports_context_and_query_errors(self):
+        self.adapter.workers = [worker("builder", status="idle")]
+        code, out, _ = self.run_json(core.cmd_list, self.adapter)
+        self.assertEqual(code, 0)
+        agent = out["result"]["agents"][0]
+        self.assertEqual((agent["name"], agent["context_status"], agent["context_percent"]),
+                         ("builder", "unknown", None))
+        self.assertEqual((out["result"]["window_id"], out["result"]["bus_dir"]), ("window:1", self.bus))
+        core.registry_update(self.bus, lambda reg: reg.update({"block:builder": {"name": "builder",
+                                                                                  "agent": "claude"}}))
+        self.adapter.list_workers = mock.Mock(side_effect=core.HostError("rex is down"))
+        code, out, err = self.run_json(core.cmd_list, self.adapter)
+        self.assertEqual(code, 1)
+        self.assertEqual(out["result"]["agents"][0]["agent_status"], "error")
+        self.assertIn("rex is down", err)
+
+
+class Start(CoreCase):
+    def setUp(self):
+        super().setUp()
+        os.environ["AH01_DRY_RUN"] = "1"
+        self.project = os.path.join(self.tmp, "work", "demo-project")
+        os.makedirs(os.path.join(self.project, ".git"))
+        os.chdir(self.project)
+        self.adapter = FakeAdapter()
+
+    def start(self, *argv):
+        kind, opts = core.parse_start(list(argv), "ah01")
+        self.assertEqual(kind, "start")
+        return self.run_json(core.start, self.adapter, "ah01", opts)
+
+    def test_fresh_conductor_plans_a_run_and_writes_nothing(self):
+        code, out, _ = self.start("--claude", "--model", "opus", "Coordinate the release")
+        self.assertEqual(code, 0)
+        self.assertTrue(out["new_run"])
+        self.assertRegex(out["run_id"], r"^\d{8}-\d{4}-demo-project-[0-9a-f]{4}$")
+        self.assertEqual(out["bus_dir"], os.path.join(self.state, "runs", out["run_id"]))
+        self.assertEqual(out["board_file"], os.path.join(out["bus_dir"], "board.md"))
+        self.assertEqual(out["work_dir"], os.path.join(self.tmp, "work", out["run_id"]))
+        self.assertEqual(out["agent_argv"][1:3], ["--model", "opus"])
+        self.assertEqual(out["role_env"]["AH01_CONDUCTOR"], "1")
+        self.assertIsNone(out["role_env"]["AH01_WORKER"])
+        self.assertEqual(out["role_env"]["AH01_AGENT"], "claude")
+        self.assertFalse(os.path.exists(self.state), "a dry run creates no run")
+
+    def test_card_goes_in_front_of_the_prompt_without_a_hook(self):
+        code, out, _ = self.start("--claude", "Coordinate the release")
+        self.assertTrue(out["card_inlined"])
+        self.assertTrue(out["initial_prompt"].startswith("[AH01 | Bus: "))
+        self.assertTrue(out["initial_prompt"].endswith("\n\nCoordinate the release"))
+        self.assertEqual(out["agent_argv"][-1], out["initial_prompt"])
+        with mock.patch.object(core, "hook_active", return_value=True):
+            code, out, _ = self.start("--claude")
+        self.assertFalse(out["card_inlined"])
+        self.assertEqual(out["initial_prompt"], protocol.START_PROMPTS["en"])
+
+    def test_codex_with_a_registered_but_disabled_hook_still_gets_the_card(self):
+        from ah01 import installer
+        installer.install_hooks_for("codex", launcher="/opt/tools/bin/ah01")
+        toml = os.path.join(installer.codex_home(), "config.toml")
+        bus = os.path.join(self.tmp, "bus")
+        argv = ("--worker", "scout", "--kind", "codex", "--bus", bus, "--", "▶ look around")
+        for text in ("[features]\nhooks = false\n", "model = \"x\"\n", None):
+            if text is None:
+                os.unlink(toml)
+            else:
+                self.write(toml, text)
+            code, out, _ = self.start(*argv)
+            self.assertTrue(out["card_inlined"], repr(text))
+            self.assertTrue(out["initial_prompt"].startswith("[WORKER scout | Task: "), repr(text))
+            self.assertTrue(out["initial_prompt"].endswith("\n\n▶ look around"), repr(text))
+        self.write(toml, "[features]\nhooks = true\n")
+        code, out, _ = self.start(*argv)
+        self.assertFalse(out["card_inlined"], "registered and switched on: the hook delivers the card")
+        self.assertEqual(out["initial_prompt"], "▶ look around")
+
+    def codex_reviewer(self, name, task, hooks_line):
+        """Dry run of a Codex worker whose hook is registered but will not run (or is switched on)."""
+        from ah01 import installer
+        installer.install_hooks_for("codex", launcher="/opt/tools/bin/ah01")
+        toml = os.path.join(installer.codex_home(), "config.toml")
+        if hooks_line is None:
+            if os.path.exists(toml):
+                os.unlink(toml)
+        else:
+            self.write(toml, hooks_line)
+        bus = os.path.join(self.tmp, "bus")
+        self.write(os.path.join(bus, f"task-{name}.md"), task)
+        code, out, _ = self.start("--worker", name, "--kind", "codex", "--bus", bus, "--", "▶ review it")
+        self.assertEqual(code, 0)
+        return bus, out
+
+    def test_codex_reviewer_without_a_working_hook_gets_the_review_card_inlined(self):
+        from ah01 import cards
+        task = "# Review of the cart\nROLE: reviewer\nCheck against task-cart.md\n"
+        for hooks_line in ("[features]\nhooks = false\n", "model = \"x\"\n", None):
+            bus, out = self.codex_reviewer("check", task, hooks_line)
+            prompt = out["initial_prompt"]
+            self.assertIs(out["card_inlined"], True, repr(hooks_line))
+            self.assertTrue(prompt.startswith(f"[WORKER check | Task: {bus}/task-check.md | "), repr(hooks_line))
+            self.assertIn("[REVIEW MODE]", prompt, repr(hooks_line))
+            self.assertIn("against task-cart.md and brief.md", prompt, repr(hooks_line))
+            self.assertIn("STATUS: APPROVED or STATUS: REVISION NEEDED", prompt, repr(hooks_line))
+            self.assertTrue(prompt.endswith("\n\n▶ review it"), repr(hooks_line))
+            # Exactly the card the hook builds for this task, nothing of its own.
+            self.assertEqual(prompt, cards.task_worker_card("check", bus, os.path.join(bus, "task-check.md"))
+                             + "\n\n▶ review it")
+        bus, out = self.codex_reviewer("check", task, "[features]\nhooks = true\n")
+        self.assertIs(out["card_inlined"], False, "the working hook delivers the review card itself")
+        self.assertEqual(out["initial_prompt"], "▶ review it")
+
+    def test_inlined_reviewer_card_follows_the_german_role_line_and_language(self):
+        os.environ["AH01_LANG"] = "de"
+        bus, out = self.codex_reviewer("pruefer", "# Abnahme\n**ROLLE:** reviewer\n", "[features]\nhooks = false\n")
+        prompt = out["initial_prompt"]
+        self.assertIs(out["card_inlined"], True)
+        self.assertIn("[REVIEW-MODUS]", prompt)
+        self.assertIn("STATUS: ABGENOMMEN oder STATUS: NACHBESSERUNG NÖTIG", prompt)
+        self.assertIn("gegen task-<builder>.md bzw. handover.md und brief.md", prompt)
+
+    def test_inlined_worker_card_reads_the_role_like_the_hook(self):
+        # The role line decides, the name only counts without one, and the newest task variant is the task.
+        bus, out = self.codex_reviewer("api-reviewer", "ROLE: builder\n", "[features]\nhooks = false\n")
+        self.assertNotIn("[REVIEW MODE]", out["initial_prompt"])
+        bus, out = self.codex_reviewer("api-check", "# no role line\n", "[features]\nhooks = false\n")
+        self.assertIn("[REVIEW MODE]", out["initial_prompt"])
+        bus, out = self.codex_reviewer("scout", "ROLE: scout\n", "[features]\nhooks = false\n")
+        self.assertNotIn("[REVIEW MODE]", out["initial_prompt"])
+        newer = self.write(os.path.join(bus, "task-scout-round2.md"), "ROLE: reviewer\nAgainst task-api.md\n")
+        stamp = os.stat(os.path.join(bus, "task-scout.md")).st_mtime + 5
+        os.utime(newer, (stamp, stamp))
+        code, out, _ = self.start("--worker", "scout", "--kind", "codex", "--bus", bus, "--", "▶ go")
+        self.assertTrue(out["initial_prompt"].startswith(f"[WORKER scout | Task: {newer} | "))
+        self.assertIn("against task-api.md and brief.md", out["initial_prompt"])
+
+    def test_start_prompt_follows_the_language(self):
+        os.environ["AH01_LANG"] = "de"
+        with mock.patch.object(core, "hook_active", return_value=True):
+            code, out, _ = self.start("--agy")
+        self.assertEqual(out["initial_prompt"], protocol.START_PROMPTS["de"])
+        self.assertEqual(out["role_env"]["AH01_LANG"], "de")
+        self.assertEqual(out["agent_argv"][-2:], ["-i", protocol.START_PROMPTS["de"]])
+
+    def test_disabled_agent_is_rejected(self):
+        self.configure('enabled_agents = ["claude"]\n')
+        kind, opts = core.parse_start(["--codex"], "ah01")
+        with self.assertRaises(core.UsageError) as caught:
+            core.start(self.adapter, "ah01", opts)
+        self.assertEqual(caught.exception.code, 1)
+        self.assertIn("enabled_agents", str(caught.exception))
+
+    def test_missing_cli_stops_a_real_start_before_a_run_exists(self):
+        del os.environ["AH01_DRY_RUN"]
+        kind, opts = core.parse_start(["--agy"], "ah01")
+        with mock.patch("ah01.agents.find_agent_binary", return_value=None):
+            with self.assertRaises(core.HostError):
+                core.start(self.adapter, "ah01", opts)
+        self.assertFalse(os.path.exists(os.path.join(self.state, "runs")))
+
+    def test_worker_uses_the_bus_it_is_given(self):
+        bus = os.path.join(self.tmp, "bus")
+        with mock.patch.object(core, "hook_active", return_value=True):
+            code, out, _ = self.start("--worker", "scout", "--kind", "codex", "--bus", bus, "--", "▶ look around")
+        self.assertEqual((out["bus_dir"], out["new_run"], out["worker_name"]), (bus, False, "scout"))
+        self.assertEqual(out["role_env"]["AH01_WORKER"], "scout")
+        self.assertIsNone(out["role_env"]["AH01_CONDUCTOR"])
+        self.assertEqual(out["agent_argv"][1:], ["--no-daemon", "▶ look around"])
+        code, out, _ = self.start("--worker", "scout", "--kind", "codex", "--bus", bus, "--", "▶ look around")
+        self.assertIn("[WORKER scout | Task: " + os.path.join(bus, "task-scout.md"), out["initial_prompt"])
+
+    def test_handover_and_continue_use_the_window_binding(self):
+        del os.environ["AH01_DRY_RUN"]
+        run_id, bus = self.make_run("demo-project")
+        runs.write_binding(self.state, "window:1", run_id, bus, "session:1")
+        os.environ["AH01_DRY_RUN"] = "1"
+        with mock.patch.object(core, "hook_active", return_value=True):
+            code, out, _ = self.start("--claude", "--handover")
+        self.assertEqual((out["bus_dir"], out["new_run"]), (bus, False))
+        self.assertEqual(out["handover_file"], os.path.join(bus, "handover.md"))
+        self.assertEqual(out["initial_prompt"], protocol.HANDOVER_PROMPTS["en"])
+        self.assertEqual(out["role_env"]["AH01_HANDOVER_FILE"], out["handover_file"])
+        del os.environ["AH01_DRY_RUN"]
+        entry = runs.ctx_entry("claude", "conductor", "", "block:conductor", "conv-123", percent=10,
+                               source="claude_statusline")
+        runs.write_ctx(bus, runs.ctx_key("conductor", "", "block:conductor"), entry)
+        os.environ["AH01_DRY_RUN"] = "1"
+        code, out, err = self.start("--claude", "--continue")
+        self.assertEqual((out["resume_session"], out["resume_source"]), ("conv-123", "continue"))
+        self.assertEqual(out["initial_prompt"], "", "a pure resume sends nothing")
+        self.assertEqual(out["agent_argv"][-2:], ["--resume", "conv-123"])
+        self.assertIn("conv-123", err)
+        code, out, _ = self.start("--claude", "--continue", "--fresh")
+        self.assertIsNone(out["resume_session"])
+
+    def test_continue_without_a_run_and_conflicting_options(self):
+        kind, opts = core.parse_start(["--claude", "--continue"], "ah01")
+        with self.assertRaises(core.UsageError):
+            core.start(self.adapter, "ah01", opts)
+        kind, opts = core.parse_start(["--claude", "--handover", "--resume-session", "abc"], "ah01")
+        with self.assertRaises(core.UsageError):
+            core.start(self.adapter, "ah01", opts)
+        kind, opts = core.parse_start(["--worker", "scout", "--kind", "claude"], "ah01")
+        with self.assertRaises(core.UsageError):
+            core.start(self.adapter, "ah01", opts)
+
+    def test_help_in_both_languages(self):
+        text = core.usage_text("ah01")
+        for word in ("Usage: ah01", "--successor", "--handover-check", "--install-skill", "--doctor",
+                     "not recommended as a native conductor"):
+            self.assertIn(word, text)
+        os.environ["AH01_LANG"] = "de"
+        german = core.usage_text("ah01")
+        self.assertIn("Aufruf: ah01", german)
+        self.assertIn("als nativer Dirigent nicht empfohlen", german)
+        # --config is where the conductor finds the editable [roles] list.
+        self.assertIn("Shows the active configuration, including the editable [roles] list", text)
+        self.assertIn("einschließlich der editierbaren\n", german)
+        self.assertIn("[roles]-Liste (welcher Agent für welche Aufgabenart bevorzugt wird)", german)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(core.main(["--help"]), 0)
+        self.assertEqual(out.getvalue(), german)
+
+
+class Archive(CoreCase):
+    def test_dead_run_is_archived_with_the_allow_list(self):
+        run_id, bus = self.make_run()
+        self.write(os.path.join(bus, "board.md"), "# Import pipeline\n")
+        self.write(os.path.join(bus, "brief.md"), "# Brief: demo\n")
+        self.write(os.path.join(bus, "result-builder.md"), "STATUS: DONE\n")
+        self.write(os.path.join(bus, "scratch.log"), "noise\n")
+        core.registry_update(bus, lambda reg: reg.update({"block:builder": {"name": "builder"}}))
+        adapter = FakeAdapter(None)
+        code, out, _ = self.run_json(core.cmd_archive, adapter, "ah01", [run_id])
+        self.assertEqual(code, 0)
+        self.assertEqual((out["ok"], out["status"], out["state"], out["run_id"]), (True, "archived", "dead", run_id))
+        self.assertEqual(out["kept"], [".session.json", "board.md", "brief.md", "result-builder.md"])
+        self.assertEqual(sorted(item["from"] for item in out["moved"]), [".runtime", "scratch.log"])
+        self.assertTrue(os.path.isfile(os.path.join(out["work_dir"], "scratch.log")))
+        self.assertEqual(runs.read_manifest(bus)["topic"], "Import pipeline")
+        with open(os.path.join(self.state, "index.md"), encoding="utf-8") as handle:
+            self.assertIn(run_id, handle.read())
+
+    def test_living_run_is_refused_unless_forced(self):
+        run_id, bus = self.make_run()
+        adapter = FakeAdapter(None, block="block:elsewhere")
+        adapter.session_ids = {"block:conductor"}
+        code, out, err = self.run_json(core.cmd_archive, adapter, "ah01", [bus])
+        self.assertEqual((code, out["ok"], out["state"]), (1, False, "alive"))
+        self.assertEqual(runs.read_manifest(bus)["status"], "active")
+        adapter.session_ids = core.HostError("rex ls: timeout")
+        code, out, _ = self.run_json(core.cmd_archive, adapter, "ah01", [bus])
+        self.assertEqual((code, out["state"]), (1, "unknown"))
+        code, out, _ = self.run_json(core.cmd_archive, adapter, "ah01", [bus, "--force"])
+        self.assertEqual((code, out["status"]), (0, "archived"))
+
+    def test_rejects_directories_outside_runs_and_bad_usage(self):
+        outside = os.path.join(self.tmp, "elsewhere")
+        os.makedirs(outside)
+        adapter = FakeAdapter(None)
+        code, out, _ = self.run_json(core.cmd_archive, adapter, "ah01", [outside])
+        self.assertEqual((code, out["ok"]), (1, False))
+        code, out, _ = self.run_json(core.cmd_archive, adapter, "ah01", [])
+        self.assertEqual((code, out["ok"]), (1, False))
+        with self.assertRaises(core.UsageError):
+            core.cmd_archive(adapter, "ah01", ["a", "b"])
+
+    def test_run_state_and_sweep(self):
+        run_id, bus = self.make_run()
+        adapter = FakeAdapter(None)
+        ids = core.block_ids(adapter)
+        manifest = runs.read_manifest(bus)
+        self.assertEqual(core.run_state(bus, manifest, ids)[0], "dead")
+        self.assertEqual(core.run_state(bus, dict(manifest, conductor_pid=os.getppid()), ids)[0], "alive")
+        self.assertEqual(core.run_state(bus, dict(manifest, conductor_pid=os.getpid()), ids)[0], "dead",
+                         "the own process does not keep a run alive")
+        old = time.time() - 2 * 24 * 3600
+        for path in (bus, os.path.join(bus, ".session.json")):
+            os.utime(path, (old, old))
+        self.assertEqual(core.sweep({"block_id": "block:x"}, self.state, ids), [run_id])
+        self.assertEqual(runs.read_manifest(bus)["status"], "archived")
+
+    def test_conductor_conversation_prefers_the_manifest_block(self):
+        _, bus = self.make_run()
+        for block, session, agent in (("block:conductor", "conv-a", "claude"), ("block:later", "conv-b", "claude"),
+                                      ("block:other", "conv-c", "codex")):
+            entry = runs.ctx_entry(agent, "conductor", "", block, session)
+            runs.write_ctx(bus, runs.ctx_key("conductor", "", block), entry)
+        self.assertEqual(core.conductor_conversation(bus, "claude"), "conv-a")
+        self.assertEqual(core.conductor_conversation(bus, "codex"), "conv-c")
+        self.assertIsNone(core.conductor_conversation(bus, "agy"))
+
+
+if __name__ == "__main__":
+    unittest.main()

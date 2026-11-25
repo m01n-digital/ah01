@@ -1,0 +1,639 @@
+"""config.toml: which agents are used, who conducts, quota limits, roles, context thresholds, language.
+
+Location: $AH01_CONFIG, otherwise $XDG_CONFIG_HOME/ah01/config.toml, otherwise ~/.config/ah01/config.toml.
+A missing file means defaults. A broken file never stops ah01: the defaults apply and the problem is
+listed in Config.warnings (shown by `ah01 --config` and `ah01 --doctor`).
+"""
+import os
+import re
+import stat
+from dataclasses import dataclass, field
+
+from . import agents
+from .i18n import t
+
+try:  # Python 3.11+
+    import tomllib as _toml
+except ImportError:  # Python 3.10
+    _toml = None
+
+DEFAULT_LANGUAGE = "en"
+DEFAULT_QUOTA_LIMITS = {"claude": 70, "codex": 85, "agy": None}  # weekly usage in percent, None = no limit
+# Which agent is preferred for which kind of task. A proposal: [roles] in config.toml replaces it, with
+# any role names the user likes. Values are free text, the conductor reads them with `ah01 --config`.
+DEFAULT_ROLES = {
+    "code": "claude (large structured code, components, refactoring, build pipelines)",
+    "backend_and_infra": "codex (backend, shell, servers, DNS, infrastructure)",
+    "review_and_security": "codex (cross-model code & security review; claude or agy when codex built)",
+    "design_and_copy": "agy (visual review, art direction, layout, natural writing, editing)",
+    "images": "agy, codex (claude does not generate images)",
+    "research": "any enabled agent with free quota",
+}
+DEFAULT_HANDOVER_PERCENT = 64
+DEFAULT_WORKER_ROTATION_PERCENT = 60
+DEFAULT_AGY_WINDOW_TOKENS = 270000
+AUTO = "auto"
+_NO_LIMIT = ("", "none", "off", "no", "null", "unlimited")
+
+
+@dataclass(frozen=True)
+class Config:
+    path: str
+    exists: bool = False
+    language: str = DEFAULT_LANGUAGE
+    enabled_agents: tuple = agents.VALID_AGENTS
+    conductor: str = AUTO                      # "auto" or one of the agents
+    quota_limits: dict = field(default_factory=lambda: dict(DEFAULT_QUOTA_LIMITS))
+    roles: dict = field(default_factory=lambda: dict(DEFAULT_ROLES))  # role name -> preferred agent(s)
+    handover_percent: int = DEFAULT_HANDOVER_PERCENT
+    worker_rotation_percent: int = DEFAULT_WORKER_ROTATION_PERCENT
+    agy_window_tokens: int = DEFAULT_AGY_WINDOW_TOKENS
+    fetch_claude_usage: bool = True
+    board_auto_open: bool = True               # open the built-in board block when a conductor starts
+    board_editor: tuple = ()                   # command of the Markdown editor behind the key e
+    board_viewer: tuple = ()                   # an own viewer command; replaces the built-in board
+    warnings: tuple = ()
+
+    def is_enabled(self, kind):
+        return kind in self.enabled_agents
+
+    def quota_limit(self, kind):
+        """Weekly limit in percent above which an agent should be spared, or None for no limit."""
+        return self.quota_limits.get(kind)
+
+    def as_dict(self):
+        return {"path": self.path, "exists": self.exists, "language": self.language,
+                "enabled_agents": list(self.enabled_agents), "default_conductor": self.conductor,
+                "quota_limits": dict(self.quota_limits), "roles": dict(self.roles),
+                "handover_percent": self.handover_percent,
+                "worker_rotation_percent": self.worker_rotation_percent,
+                "agy_window_tokens": self.agy_window_tokens, "fetch_claude_usage": self.fetch_claude_usage,
+                "board_auto_open": self.board_auto_open, "board_editor_command": list(self.board_editor),
+                "board_viewer_command": list(self.board_viewer), "warnings": list(self.warnings)}
+
+
+# ---------------------------------------------------------------------------
+# Location
+# ---------------------------------------------------------------------------
+
+def config_path(env=None):
+    env = os.environ if env is None else env
+    explicit = env.get("AH01_CONFIG")
+    if explicit:
+        return os.path.abspath(os.path.expanduser(explicit))
+    base = env.get("XDG_CONFIG_HOME") or os.path.join(env.get("HOME") or os.path.expanduser("~"), ".config")
+    return os.path.join(base, "ah01", "config.toml")
+
+
+# ---------------------------------------------------------------------------
+# Reading
+# ---------------------------------------------------------------------------
+
+_ESCAPES = {"n": "\n", "t": "\t", "r": "\r", "b": "\b", "f": "\f"}
+
+
+def _unescape(text):
+    """The content of a basic TOML string (between the double quotes)."""
+    def one(match):
+        code = match.group(1)
+        if code[0] in "uU":
+            return chr(int(code[1:], 16))
+        return _ESCAPES.get(code, code)
+    return re.sub(r"\\(u[0-9A-Fa-f]{4}|U[0-9A-Fa-f]{8}|.)", one, text)
+
+
+def _bare(text):
+    """The positions of text that are outside of quoted strings, as (index, character)."""
+    quote, escaped = "", False
+    for index, char in enumerate(text):
+        if quote:
+            if escaped:
+                escaped = False
+            elif char == "\\" and quote == '"':
+                escaped = True
+            elif char == quote:
+                quote = ""
+        elif char in "\"'":
+            quote = char
+        else:
+            yield index, char
+
+
+def _mini_key(text):
+    """A key as written in the file: bare, or quoted when it has other characters."""
+    text = text.strip()
+    if len(text) >= 2 and text[0] == text[-1] and text[0] in "\"'":
+        return _unescape(text[1:-1]) if text[0] == '"' else text[1:-1]
+    return text
+
+
+def _mini_pair(text):
+    """key = value, split at the first equals sign outside of quotes. None without one."""
+    for index, char in _bare(text):
+        if char == "=":
+            return _mini_key(text[:index]), text[index + 1:]
+    return None
+
+
+def _mini_value(text):
+    text = text.strip()
+    if not text:
+        raise ValueError("missing value")
+    if text[0] == '"' and text[-1] == '"' and len(text) >= 2:
+        return _unescape(text[1:-1])
+    if text[0] == "'" and text[-1] == "'" and len(text) >= 2:
+        return text[1:-1]
+    if text[0] == "[" and text[-1] == "]":
+        return [_mini_value(part) for part in _mini_split(text[1:-1])]
+    if text[0] == "{" and text[-1] == "}":
+        table = {}
+        for part in _mini_split(text[1:-1]):
+            pair = _mini_pair(part)
+            if pair is None:
+                raise ValueError(f"expected key = value in {part!r}")
+            if pair[0] in table:
+                raise ValueError(f"duplicate key {pair[0]!r}")
+            table[pair[0]] = _mini_value(pair[1])
+        return table
+    if text in ("true", "false"):
+        return text == "true"
+    try:
+        return int(text.replace("_", ""))
+    except ValueError:
+        return float(text)
+
+
+def _mini_split(text):
+    """Splits a comma separated list, respecting quotes and nested brackets."""
+    parts, depth, start = [], 0, 0
+    for index, char in _bare(text):
+        if char in "[{":
+            depth += 1
+        elif char in "]}":
+            depth -= 1
+        elif char == "," and depth == 0:
+            parts.append(text[start:index])
+            start = index + 1
+    parts.append(text[start:])
+    return [part for part in (p.strip() for p in parts) if part]
+
+
+def _strip_comment(line):
+    for index, char in _bare(line):
+        if char == "#":
+            return line[:index]
+    return line
+
+
+def parse_minimal_toml(text):
+    """The subset of TOML that config.toml uses: tables, strings, integers, booleans, arrays and inline
+    tables. Used on Python 3.10, which has no tomllib.
+
+    A key that is set twice in one table and a [table] that is opened twice are errors, as in
+    tomllib: a file with such a line is rejected on every Python version, and never read with the
+    last of the two values."""
+    data, table, pending, declared = {}, None, "", set()
+    for number, raw in enumerate(text.splitlines(), 1):
+        line = _strip_comment(raw).strip()
+        if pending:
+            line = pending + " " + line
+            pending = ""
+        if not line:
+            continue
+        plain = "".join(char for _, char in _bare(line))  # brackets inside a string do not count
+        if plain.count("[") + plain.count("{") > plain.count("]") + plain.count("}"):
+            pending = line  # array or inline table continues on the next line
+            continue
+        pair = _mini_pair(line)
+        if line.startswith("[") and line.endswith("]") and pair is None:
+            table, name = data, line[1:-1]
+            dots = [index for index, char in _bare(name) if char == "."]  # a dot in a quoted name is no level
+            path = tuple(_mini_key(name[a + 1:b]) for a, b in zip([-1] + dots, dots + [len(name)]))
+            if not name.startswith("["):  # [[array of tables]] may repeat, config.toml has none
+                if path in declared:
+                    raise ValueError(f"line {number}: the table {line} is defined twice")
+                declared.add(path)
+            for part in path:
+                table = table.setdefault(part, {})
+                if not isinstance(table, dict):
+                    raise ValueError(f"line {number}: {line} is not a table")
+            continue
+        if pair is None:
+            raise ValueError(f"line {number}: expected key = value")
+        target = data if table is None else table
+        if pair[0] in target:
+            raise ValueError(f"line {number}: duplicate key {pair[0]!r}")
+        try:
+            target[pair[0]] = _mini_value(pair[1])
+        except ValueError as exc:
+            raise ValueError(f"line {number}: {exc}")
+    if pending:
+        raise ValueError("unclosed bracket at the end of the file")
+    return data
+
+
+def parse_toml(text):
+    """Parses config.toml with tomllib where Python has it, otherwise with the built-in parser. A file
+    that tomllib rejects is also given to the built-in parser: where that rejects it too (a key that
+    is set twice, a line without a value), its message is the one reported, so the warning reads the
+    same on every Python version."""
+    if _toml is None:
+        return parse_minimal_toml(text)
+    try:
+        return _toml.loads(text)
+    except ValueError:
+        parse_minimal_toml(text)
+        raise
+
+
+def _percent(value, default, name, warnings):
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not 1 <= value <= 99:
+        if value is not None:
+            warnings.append(f"{name} = {value!r} is not a percentage between 1 and 99, using {default}.")
+        return default
+    return int(value)
+
+
+def _limit(value, default, kind, warnings):
+    """A quota limit from the file: a percentage, or no limit (false, 0, "none")."""
+    if value is None:
+        return default
+    if value is False or value == 0 or (isinstance(value, str) and value.strip().lower() in _NO_LIMIT):
+        return None
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not 1 <= value <= 100:
+        warnings.append(f"quota_limits.{kind} = {value!r} is not a percentage between 1 and 100, "
+                        f"using {default}.")
+        return default
+    return int(value)
+
+
+def _command(value, name, example, warnings):
+    """A command from the file: a list of strings (program and arguments), empty or missing = none."""
+    if not value:
+        return ()
+    if not isinstance(value, (list, tuple)) or not all(isinstance(part, str) and part for part in value):
+        warnings.append(f"{name} must be a list of strings, e.g. {example}. Ignored.")
+        return ()
+    return tuple(value)
+
+
+def _role_text(value):
+    """One line of text from a role name or value: line breaks and control characters become spaces."""
+    return " ".join("".join(char if char.isprintable() else " " for char in value).split())
+
+
+def _roles(raw, warnings):
+    """[roles] from the file: every valid entry of the user, with any role names. A value is a non-empty
+    string or a list of non-empty strings (joined with commas). No table means the default proposal."""
+    if raw is None:
+        return dict(DEFAULT_ROLES)
+    if not isinstance(raw, dict):
+        warnings.append(f"roles = {raw!r} is not a table of role = agent entries, using the default roles.")
+        return dict(DEFAULT_ROLES)
+    roles = {}
+    for key, value in raw.items():
+        name = _role_text(str(key))
+        if isinstance(value, str):
+            text = _role_text(value)
+        elif isinstance(value, (list, tuple)) and value and all(
+                isinstance(part, str) and _role_text(part) for part in value):
+            text = ", ".join(_role_text(part) for part in value)
+        else:
+            text = ""
+        if not name or not text:
+            warnings.append(f"roles.{name or repr(key)} = {value!r} must be a non-empty string or a list "
+                            f"of non-empty strings. Ignored.")
+            continue
+        roles[name] = text
+    if not roles:
+        warnings.append("roles has no valid entry, using the default roles.")
+        return dict(DEFAULT_ROLES)
+    return roles
+
+
+def _table(data, name, warnings):
+    """A table of the file as a dict. Anything else in its place (true, a number, a list) is reported
+    and counts as an empty table, so its settings fall back to their defaults."""
+    value = data.get(name)
+    if isinstance(value, dict):
+        return value
+    if value is not None:
+        warnings.append(f"{name} = {value!r} is not a table, using the defaults.")
+    return {}
+
+
+def _word(value, default):
+    """A single word from the file, in lower case. Missing or empty means the default. Anything that
+    is no string (true, a number, a list) becomes "", which the caller reports as unknown."""
+    if value is None or value == "":
+        return default
+    return value.strip().lower() if isinstance(value, str) else ""
+
+
+def from_data(data, path, exists=True):
+    """Builds a validated Config from parsed TOML. Unknown keys are ignored, bad values are replaced
+    by the default and reported in warnings. Every value is checked for its type before it is used:
+    no content of the file, whatever stands where, makes this raise."""
+    warnings = []
+    data = data if isinstance(data, dict) else {}
+
+    language = _word(data.get("language"), DEFAULT_LANGUAGE)
+    if language not in ("en", "de"):
+        warnings.append(f"language = {data.get('language')!r} is unknown (en or de), using en.")
+        language = DEFAULT_LANGUAGE
+
+    raw_agents = data.get("enabled_agents")
+    if raw_agents is None:
+        enabled = agents.VALID_AGENTS
+    elif not isinstance(raw_agents, (str, list, tuple)):
+        warnings.append(f"enabled_agents = {raw_agents!r} is not a list of agent names, "
+                        f"all three agents stay enabled.")
+        enabled = agents.VALID_AGENTS
+    else:
+        names = [raw_agents] if isinstance(raw_agents, str) else list(raw_agents)
+
+        def agent_name(entry):
+            return entry.strip().lower() if isinstance(entry, str) else ""
+
+        enabled = tuple(dict.fromkeys(agent_name(n) for n in names if agent_name(n) in agents.VALID_AGENTS))
+        unknown = [str(n) for n in names if agent_name(n) not in agents.VALID_AGENTS]
+        if unknown:
+            warnings.append(f"enabled_agents: unknown agent(s) {', '.join(unknown)} ignored "
+                            f"(allowed: {', '.join(agents.VALID_AGENTS)}).")
+        if not enabled:
+            warnings.append("enabled_agents is empty, all three agents stay enabled.")
+            enabled = agents.VALID_AGENTS
+
+    conductor = _word(data.get("default_conductor"), AUTO)
+    if conductor != AUTO and conductor not in agents.VALID_AGENTS:
+        warnings.append(f"default_conductor = {data.get('default_conductor')!r} is unknown, using auto.")
+        conductor = AUTO
+    elif conductor != AUTO and conductor not in enabled:
+        warnings.append(f"default_conductor = {conductor!r} is not in enabled_agents, using auto.")
+        conductor = AUTO
+
+    raw_limits = _table(data, "quota_limits", warnings)
+    limits = {kind: _limit(raw_limits.get(kind), DEFAULT_QUOTA_LIMITS[kind], kind, warnings)
+              for kind in agents.VALID_AGENTS}
+
+    roles = _roles(data.get("roles"), warnings)
+
+    context = _table(data, "context", warnings)
+    handover = _percent(context.get("handover_percent"), DEFAULT_HANDOVER_PERCENT,
+                        "context.handover_percent", warnings)
+    rotation = _percent(context.get("worker_rotation_percent"), DEFAULT_WORKER_ROTATION_PERCENT,
+                        "context.worker_rotation_percent", warnings)
+    window = context.get("agy_window_tokens")
+    if isinstance(window, bool) or not isinstance(window, int) or window < 1000:
+        if window is not None:
+            warnings.append(f"context.agy_window_tokens = {window!r} is not a token count, "
+                            f"using {DEFAULT_AGY_WINDOW_TOKENS}.")
+        window = DEFAULT_AGY_WINDOW_TOKENS
+
+    quota = _table(data, "quota", warnings)
+    fetch = quota.get("fetch_claude_usage", True)
+    if not isinstance(fetch, bool):
+        warnings.append(f"quota.fetch_claude_usage = {fetch!r} is not true or false, using true.")
+        fetch = True
+
+    board = _table(data, "board", warnings)
+    auto_open = board.get("auto_open", True)
+    if not isinstance(auto_open, bool):
+        warnings.append(f"board.auto_open = {auto_open!r} is not true or false, using true.")
+        auto_open = True
+    editor = _command(board.get("editor_command"), "board.editor_command", '["code", "{file}"]', warnings)
+    viewer = _command(board.get("viewer_command"), "board.viewer_command", '["glow", "{file}"]', warnings)
+
+    return Config(path=path, exists=exists, language=language, enabled_agents=tuple(enabled),
+                  conductor=conductor, quota_limits=limits, roles=roles, handover_percent=handover,
+                  worker_rotation_percent=rotation, agy_window_tokens=window, fetch_claude_usage=fetch,
+                  board_auto_open=auto_open, board_editor=editor, board_viewer=viewer,
+                  warnings=tuple(warnings))
+
+
+_cache = {}
+
+
+def load(env=None):
+    """The active configuration. Cached per file state, so repeated calls cost one os.stat."""
+    path = config_path(env)
+    try:
+        st = os.stat(path)
+        stamp = (st.st_mtime_ns, st.st_size)
+    except OSError:
+        stamp = None
+    cached = _cache.get(path)
+    if cached and cached[0] == stamp:
+        return cached[1]
+    if stamp is None:
+        cfg = Config(path=path)
+    else:
+        try:
+            with open(path, encoding="utf-8") as handle:
+                cfg = from_data(parse_toml(handle.read()), path)
+        except (OSError, ValueError) as exc:  # tomllib.TOMLDecodeError is a ValueError
+            cfg = Config(path=path, exists=True,
+                         warnings=(f"{path} could not be read ({exc}). Defaults are in use.",))
+    _cache[path] = (stamp, cfg)
+    return cfg
+
+
+def default_conductor(cfg=None, env=None):
+    """The agent that conducts when none is named.
+
+    A configured default_conductor wins. With "auto" it is the first enabled and installed agent in the
+    order agy, claude, codex: Codex is a strong worker and reviewer but not recommended as conductor."""
+    cfg = load(env) if cfg is None else cfg
+    if cfg.conductor != AUTO:
+        return cfg.conductor
+    order = [kind for kind in agents.CONDUCTOR_PREFERENCE if kind in cfg.enabled_agents]
+    for kind in order:
+        if agents.find_agent_binary(kind, env):
+            return kind
+    return order[0]
+
+
+# ---------------------------------------------------------------------------
+# Writing (ah01 --init)
+# ---------------------------------------------------------------------------
+
+def _toml_string(value):
+    text = str(value).replace("\\", "\\\\").replace('"', '\\"')
+    text = re.sub(r"[\x00-\x1f\x7f]", lambda m: f"\\u{ord(m.group()):04x}", text)
+    return '"' + text + '"'
+
+
+def _toml_key(name):
+    """A key for the file: bare when TOML allows it, quoted otherwise."""
+    return name if re.fullmatch(r"[A-Za-z0-9_-]+", name) else _toml_string(name)
+
+
+def render(cfg):
+    """config.toml in its canonical form, with a comment for every setting."""
+    limits = []
+    for kind in agents.VALID_AGENTS:
+        limit = cfg.quota_limits.get(kind)
+        limits.append(f"{kind} = {limit}" if limit is not None else f'{kind} = "none"')
+    return "\n".join([
+        "# ah01 configuration. Written by `ah01 --init`, safe to edit by hand.",
+        "# Show the active values: ah01 --config",
+        "",
+        '# Language of CLI output, hook cards and the installed skill: "en" or "de".',
+        f"language = {_toml_string(cfg.language)}",
+        "",
+        "# The agent CLIs ah01 may start: any of \"agy\", \"claude\", \"codex\".",
+        "enabled_agents = [" + ", ".join(_toml_string(kind) for kind in cfg.enabled_agents) + "]",
+        "",
+        '# Who conducts when you just type `ah01`. "auto" picks the first installed agent in the order',
+        "# agy, claude, codex. Recommended conductors are agy and claude. Codex is a strong worker and",
+        "# reviewer but not recommended as a native conductor.",
+        f"default_conductor = {_toml_string(cfg.conductor)}",
+        "",
+        "# Weekly usage in percent above which an agent is spared for workers. \"none\" = no limit.",
+        "[quota_limits]",
+        *limits,
+        "",
+        "# Which agent is preferred for which kind of task. This list is yours: change the entries, remove",
+        "# them or add roles of your own (for example docs or mobile). A value is free text or a list of",
+        "# agents. The conductor reads the list with `ah01 --config` and follows it. Model size and effort",
+        "# are not fixed here: the conductor chooses them per task (`ah01 --models`).",
+        "[roles]",
+        *(f"{_toml_key(name)} = {_toml_string(value)}" for name, value in cfg.roles.items()),
+        "",
+        "[context]",
+        "# Context usage in percent at which the conductor must hand over to a fresh successor.",
+        f"handover_percent = {cfg.handover_percent}",
+        "# Context usage in percent at which a worker should finish up and be replaced by a fresh one.",
+        f"worker_rotation_percent = {cfg.worker_rotation_percent}",
+        "# Context window of the Antigravity model in tokens (its transcript reports tokens, not percent).",
+        f"agy_window_tokens = {cfg.agy_window_tokens}",
+        "",
+        "[quota]",
+        "# Ask Anthropic's usage endpoint for the weekly Claude usage, with the login Claude Code already",
+        "# stored on this machine. false = only read locally cached values.",
+        f"fetch_claude_usage = {'true' if cfg.fetch_claude_usage else 'false'}",
+        "",
+        "[board]",
+        "# The built-in live board (`ah01 --board`) opens at the top right of the window when a conductor",
+        "# starts. false = open it yourself with `ah01 --board --open-pane`.",
+        f"auto_open = {'true' if cfg.board_auto_open else 'false'}",
+        "# The Markdown editor behind the key e in the board, as a list: program and arguments. {file} is",
+        "# replaced by the path of the board file; without it the path is appended. Empty = $VISUAL or",
+        "# $EDITOR, otherwise the system's default program for the file.",
+        "editor_command = [" + ", ".join(_toml_string(part) for part in cfg.board_editor) + "]",
+        "# An own viewer instead of the built-in board: this command runs once when a conductor starts",
+        "# ({file} is replaced by the path of board.md), and the built-in board block is not opened.",
+        "viewer_command = [" + ", ".join(_toml_string(part) for part in cfg.board_viewer) + "]",
+        "",
+    ])
+
+
+def init(env=None, language=None, enabled=None, conductor=None, quota_limits=None, handover=None,
+         rotation=None):
+    """Creates or updates config.toml without asking anything.
+
+    Values that are not passed keep what the existing file says (or the default). The [roles] list is
+    only ever edited in the file and is carried over as it is. An existing file that changes is kept as
+    config.toml.bak, byte for byte. The rewritten file keeps the permission bits of the old one, and
+    the copy is readable by the owner at most: a private config (0600) and its copy stay private under
+    any umask. Raises ValueError for values that make no sense, OSError if the file cannot be read or
+    written.
+    Returns dict(path, created, changed, backup, config)."""
+    current = load(env)
+    path = current.path
+    language = current.language if language is None else str(language).strip().lower()
+    if language not in ("en", "de"):
+        raise ValueError(t("Unknown language {value!r} (en or de).", value=language))
+    if enabled is None:
+        enabled = current.enabled_agents
+    else:
+        enabled = tuple(dict.fromkeys(str(kind).strip().lower() for kind in enabled if str(kind).strip()))
+        unknown = [kind for kind in enabled if kind not in agents.VALID_AGENTS]
+        if unknown or not enabled:
+            raise ValueError(t("Unknown agent(s) {names} (allowed: agy, claude, codex).",
+                               names=", ".join(unknown) or "-"))
+    if conductor is None:
+        conductor = current.conductor if current.conductor in enabled else AUTO
+    else:
+        conductor = str(conductor).strip().lower()
+        if conductor != AUTO and conductor not in agents.VALID_AGENTS:
+            raise ValueError(t("Unknown conductor {value!r} (auto, agy, claude, codex).", value=conductor))
+        if conductor != AUTO and conductor not in enabled:
+            raise ValueError(t("The conductor {value!r} is not among the enabled agents ({names}).",
+                               value=conductor, names=", ".join(enabled)))
+    limits = dict(current.quota_limits)
+    for kind, value in (quota_limits or {}).items():
+        if kind not in agents.VALID_AGENTS:
+            raise ValueError(t("Unknown agent {value!r} in a quota limit.", value=kind))
+        if value is not None and not 1 <= value <= 100:
+            raise ValueError(t("The quota limit for {kind} must be between 1 and 100, or none.", kind=kind))
+        limits[kind] = value
+    if handover is not None and not 1 <= handover <= 99:
+        raise ValueError(t("The handover threshold must be between 1 and 99 percent."))
+    if rotation is not None and not 1 <= rotation <= 99:
+        raise ValueError(t("The worker rotation threshold must be between 1 and 99 percent."))
+    new = Config(path=path, exists=True, language=language, enabled_agents=enabled, conductor=conductor,
+                 quota_limits=limits, roles=dict(current.roles),
+                 handover_percent=current.handover_percent if handover is None else int(handover),
+                 worker_rotation_percent=current.worker_rotation_percent if rotation is None else int(rotation),
+                 agy_window_tokens=current.agy_window_tokens, fetch_claude_usage=current.fetch_claude_usage,
+                 board_auto_open=current.board_auto_open, board_editor=current.board_editor,
+                 board_viewer=current.board_viewer)
+    data = render(new).encode("utf-8")
+    old = None
+    if os.path.lexists(path):
+        # What is there is read as bytes: a file in another encoding is kept as it is, and a file that
+        # cannot be read is never replaced, because it could not be kept as config.toml.bak.
+        try:
+            with open(path, "rb") as handle:
+                old = handle.read()
+        except OSError as exc:
+            raise OSError(t("{path} exists and cannot be read ({error}). Left untouched.", path=path,
+                            error=exc.strerror or exc))
+    backup = None
+    if old == data:
+        return {"path": path, "created": False, "changed": False, "backup": None, "config": new}
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    keep = _mode(path) if old is not None else None
+    if old is not None:
+        # The copy holds the whole config: readable by the owner at most, never more open than the
+        # config itself, and never more open than a copy that is already there.
+        backup = path + ".bak"
+        limit, previous = (0o600 if keep is None else keep & 0o600), _mode(backup)
+        _replace(backup, old, limit if previous is None else limit & previous)
+    _replace(path, data, keep)
+    _cache.pop(path, None)
+    return {"path": path, "created": old is None, "changed": True, "backup": backup, "config": load(env)}
+
+
+def _mode(path):
+    """Permission bits of an existing file, or None."""
+    try:
+        return stat.S_IMODE(os.stat(path).st_mode)
+    except OSError:
+        return None
+
+
+def _replace(path, data, mode=None):
+    """Replaces `path` atomically with the bytes `data`. With `mode` the file has exactly these
+    permission bits from the moment it appears: the temporary file is created owner-only and gets its
+    final bits before it takes the place of the old file. Without `mode` (a new file) the umask decides."""
+    tmp = f"{path}.{os.getpid()}.tmp"
+    try:
+        os.unlink(tmp)
+    except OSError:
+        pass
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666 if mode is None else 0o600)
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
+            handle.flush()
+            if mode is not None:
+                os.fchmod(handle.fileno(), mode)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
