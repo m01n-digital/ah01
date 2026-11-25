@@ -159,7 +159,7 @@ ah01 is built for the three major CLI agents: `claude` (Claude Code), `codex` (C
 
 With a single agent ah01 still works (using a separate fresh session for review), but cross-model review, which is the point, is gone.
 
-**Conductor recommendation.** Let `agy` or `claude` conduct. `codex` is an outstanding worker and reviewer (backend, shell, infrastructure, security and code review, image generation), but it is not recommended as a native conductor: in practice it only conducted well together with the Pi harness, which ah01 does not drive. Automatic selection therefore prefers `agy`, then `claude`. `ah01 --init --conductor codex` is accepted and prints a note.
+**Conductor recommendation.** Let `agy` or `claude` conduct. `codex` is an outstanding worker and reviewer (backend, shell, infrastructure, security and code review, image generation), but it is not recommended as a native conductor: its native harness handles quiet background-process monitoring (`ah01 --watch` and waiting reactively on worker panes) poorly; in practice it only conducted well together with the Pi harness, which took over that part and which ah01 does not drive. Automatic selection therefore prefers `agy`, then `claude`. `ah01 --init --conductor codex` is accepted and prints a note.
 
 ## The live board
 

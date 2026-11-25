@@ -78,7 +78,7 @@ If a skill or hook target could not be installed (for example a config file of a
 
 ## Choosing the conductor
 
-Recommended conductors are **agy** and **claude**. **codex** is an excellent worker and reviewer (backend, shell, security and code review, image generation), but it is not recommended as a native conductor: in practice it only conducted well together with the Pi harness, which ah01 does not drive. `--conductor codex` is accepted and prints a short note. The automatic choice never prefers codex over an installed agy or claude. If codex is the only agent that is installed and enabled, `auto` does resolve to codex: the prompt therefore makes the agent stop and ask you before it configures that (step 1).
+Recommended conductors are **agy** and **claude**. **codex** is an excellent worker and reviewer (backend, shell, security and code review, image generation), but it is not recommended as a native conductor: its native harness handles quiet background-process monitoring (`ah01 --watch` and waiting reactively on worker panes) poorly; in practice it only conducted well together with the Pi harness, which took over that part and which ah01 does not drive. `--conductor codex` is accepted and prints a short note. The automatic choice never prefers codex over an installed agy or claude. If codex is the only agent that is installed and enabled, `auto` does resolve to codex: the prompt therefore makes the agent stop and ask you before it configures that (step 1).
 
 ## What gets written
 
