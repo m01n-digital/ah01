@@ -35,7 +35,12 @@ def _writable(folder):
 
 def _rex_knows_block(rex_path, env):
     """Whether the running Rex server knows the block this process sits in: True or False, None when
-    Rex gives no usable answer. `--autostart=false`: the doctor never starts a Rex server."""
+    Rex gives no usable answer (no running server, an error, no JSON). `--autostart=false`: the doctor
+    never starts a Rex server.
+
+    With REX_BLOCK set, Rex has to answer with exactly that block. A session id alone proves nothing
+    then: Rex also names the inherited REX_SESSION for a block it does not know. Without REX_BLOCK
+    the session Rex names is all there is to compare."""
     try:
         proc = subprocess.run([rex_path, "--autostart=false", "whoami", "--json"], env=dict(env),
                               capture_output=True, text=True, timeout=3.0, stdin=subprocess.DEVNULL)
@@ -44,6 +49,9 @@ def _rex_knows_block(rex_path, env):
         return None
     if not isinstance(who, dict):
         return None
+    block = (env.get("REX_BLOCK") or "").strip()
+    if block:
+        return who.get("block_id") == block
     return bool(who.get("block_id") or who.get("session_id"))
 
 
@@ -71,10 +79,18 @@ def collect(env=None):
     else:
         checks.append(_check("rex", FAIL, t("rex is not on PATH."),
                              t("Install Rex and make sure `rex` is on PATH. ah01 only runs inside a Rex terminal.")))
+    # Three answers for a terminal that carries the Rex variables: Rex confirmed the block (True), Rex
+    # answered and does not know it (False), or nothing could be asked (None). Only the first one is a
+    # confirmed session.
     if in_session and verified is False:
         checks.append(_check("rex_session", INFO,
                              t("The Rex variables of this terminal are set, but the running Rex server does not "
                                "know its block."),
+                             t("Start ah01 from a pane of the running Rex terminal to conduct.")))
+    elif in_session and verified is None:
+        checks.append(_check("rex_session", INFO,
+                             t("The Rex variables of this terminal are set, but no running Rex server "
+                               "confirmed them (not verified)."),
                              t("Start ah01 from a pane of the running Rex terminal to conduct.")))
     else:
         checks.append(_check("rex_session", OK if in_session else INFO,

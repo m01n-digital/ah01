@@ -101,8 +101,8 @@ class ConductorStartTest(FlowCase):
         # as an appended system prompt, and the first prompt stays as short as it was typed.
         self.assertEqual((plan["card_delivery"], plan["card_inlined"]), ("system_prompt", False))
         self.assertEqual(plan["initial_prompt"], "Plan the release")
-        flag, card, prompt = plan["agent_argv"][-3:]
-        self.assertEqual((flag, prompt), ("--append-system-prompt", "Plan the release"))
+        flag, card, boundary, prompt = plan["agent_argv"][-4:]
+        self.assertEqual((flag, boundary, prompt), ("--append-system-prompt", "--", "Plan the release"))
         self.assertTrue(card.startswith("[AH01 | Bus: " + plan["bus_dir"]))
         self.assertIn("You are the conductor", card)
         self.assertFalse(os.path.exists(self.state))
@@ -136,8 +136,9 @@ class ConductorStartTest(FlowCase):
         self.assertEqual(plan["agent"], "claude")  # auto: agy is disabled, claude before codex
         self.assertEqual(plan["card_delivery"], "system_prompt")
         self.assertEqual(plan["initial_prompt"], protocol.START_PROMPTS["de"])
-        self.assertEqual(plan["agent_argv"][-3], "--append-system-prompt")
-        self.assertIn("Du bist der Dirigent", plan["agent_argv"][-2])
+        self.assertEqual(plan["agent_argv"][-4], "--append-system-prompt")
+        self.assertIn("Du bist der Dirigent", plan["agent_argv"][-3])
+        self.assertEqual(plan["agent_argv"][-2:], ["--", protocol.START_PROMPTS["de"]])
         self.assertEqual(plan["role_env"]["AH01_LANG"], "de")
 
     def test_disabled_agent_is_refused(self):
@@ -299,8 +300,8 @@ class WorkerVerbTest(FlowCase):
         plan = json.loads(result.stdout)
         self.assertEqual((plan["card_delivery"], plan["card_inlined"], plan["initial_prompt"]),
                          ("system_prompt", False, "▶ Review the cart"))
-        flag, card, prompt = plan["agent_argv"][-3:]
-        self.assertEqual((flag, prompt), ("--append-system-prompt", "▶ Review the cart"))
+        flag, card, boundary, prompt = plan["agent_argv"][-4:]
+        self.assertEqual((flag, boundary, prompt), ("--append-system-prompt", "--", "▶ Review the cart"))
         self.assertTrue(card.startswith("[WORKER check | Task: "))
         self.assertIn("STATUS: APPROVED or STATUS: REVISION NEEDED", card)
 
@@ -374,6 +375,40 @@ class WorkerVerbTest(FlowCase):
         self.assertIn("--focus=true", plan["host_argv"])
         german_alias = self.cli("--nachfolger", "--agent", "claude", env=self.rex_env(AH01_DRY_RUN="1"))
         self.assertEqual(german_alias.returncode, 0, german_alias.stderr)
+
+    def test_successor_after_a_tab_move_splits_in_the_session_and_run_of_today(self):
+        # The case of the review: the tab moved, REX_SESSION and REX_WINDOW_ID are left over, the old
+        # and the new window each have a binding of their own, and no BUS_DIR is inherited. The
+        # successor used to be planned for the old session and with the handover of the old run.
+        today = self.make_run()                                           # bound to WINDOW
+        old_id, old = runs.create_run(self.state, "before")
+        runs.write_binding(self.state, "window:before", old_id, old, "session:before")
+        for bus in (today, old):
+            self.write(os.path.join(bus, "handover.md"), "# handover\n")
+        env = self.rex_env(AH01_DRY_RUN="1", REX_SESSION="session:before", REX_WINDOW_ID="window:before")
+        self.assertNotIn("BUS_DIR", env)
+        result = self.cli("--successor", "--claude", env=env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        plan = json.loads(result.stdout)["result"]
+        argv = plan["host_argv"]
+        self.assertEqual(argv[argv.index("-s") + 1], SESSION, "the split goes to the session the block is in today")
+        self.assertEqual(argv[argv.index("-b") + 1], CONDUCTOR)
+        self.assertNotIn("session:before", argv)
+        command = argv[argv.index("--") + 1:]
+        self.assertEqual(command[command.index("--bus") + 1], today)
+        self.assertEqual(command[command.index("--handover") + 1], os.path.join(today, "handover.md"))
+        self.assertEqual(plan["handover_file"], os.path.join(today, "handover.md"))
+        self.assertIn("--autostart=false whoami --json", self.calls())
+        # An inherited BUS_DIR names the run explicitly: it stays, whatever window the block is in.
+        result = self.cli("--successor", "--claude", env=dict(env, BUS_DIR=old))
+        argv = json.loads(result.stdout)["result"]["host_argv"]
+        command = argv[argv.index("--") + 1:]
+        self.assertEqual((argv[argv.index("-s") + 1], command[command.index("--bus") + 1]), (SESSION, old))
+        # Rex does not know the block (or names another one): nothing of the inherited place is replaced.
+        self.set_whoami("block:other", session_id="session:x", window_id="window:x")
+        argv = json.loads(self.cli("--successor", "--claude", env=env).stdout)["result"]["host_argv"]
+        command = argv[argv.index("--") + 1:]
+        self.assertEqual((argv[argv.index("-s") + 1], command[command.index("--bus") + 1]), ("session:before", old))
 
     def test_handover_check_aliases_answer_without_a_predecessor(self):
         self.make_run()

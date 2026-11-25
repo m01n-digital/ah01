@@ -57,35 +57,58 @@ SESSION_HINT_PERCENT = 80  # from here on the 5 hour window is worth a note, als
 
 
 def session_hint(info, limit, german=False, now=None):
-    """The short note on the 5 hour window of one agent for the quota line, or "".
+    """The short note on the 5 hour window and on a limit the client reported, for the quota line of
+    one agent, or "".
 
-    It only appears when the window matters: its usage is at SESSION_HINT_PERCENT or at the configured
-    session limit, or the client reported a limit as reached. The reset time follows when the
-    snapshot names it. A window whose reset has passed is no longer mentioned."""
+    The 5 hour window only appears when it matters: its usage is at SESSION_HINT_PERCENT or at the
+    configured session limit, or the client reported that very window as full. Its reset time follows
+    when the snapshot names it. A window whose reset has passed is no longer mentioned.
+
+    A reported limit is named by what it belongs to (rate_limit_scope) and only ever with the reset of
+    that: `weekly limit` with the end of the week, `workspace limit` without a time, because no window
+    ends it. It stays in the line until the snapshot's rate_limit_until has passed, whatever the
+    5 hour window does in the meantime. A snapshot without these two fields (written by an older
+    version) is read as before: the reported limit counts as one of the 5 hour window."""
     now = time.time() if now is None else now
     reset_at = runs.epoch(info.get("session_reset_at"))
-    if reset_at is not None and now >= reset_at:
-        return ""
+    window_open = reset_at is None or now < reset_at
     try:
         percent = float(info.get("session_percent"))
     except (TypeError, ValueError):
         percent = None
     if percent is not None and not math.isfinite(percent):
         percent = None
+    reached = info.get("rate_limit_reached") is True
+    scope = info.get("rate_limit_scope") if reached else None
+    scope = scope if scope in ("week", "5h", "workspace") else ""
+    until = runs.epoch(info.get("rate_limit_until"))
+    if reached and (now >= until if until is not None else not scope and not window_open):
+        reached = False  # the snapshot is from before the end of that limit
     high = percent is not None and percent >= min(SESSION_HINT_PERCENT, limit or SESSION_HINT_PERCENT)
-    if not high and info.get("rate_limit_reached") is not True:
-        return ""
-    text = f"5h {int(round(percent))}%" if percent is not None else ("Rate-Limit" if german else "rate limit")
-    if reset_at is not None:
-        text += f" {'Reset' if german else 'resets'} {runs.clock(reset_at, now)}"
-    return text
+    resets = "Reset" if german else "resets"
+    parts = []
+    window_named = window_open and percent is not None and (high or (reached and scope in ("5h", "")))
+    if window_named:
+        parts.append(f"5h {int(round(percent))}%" + (f" {resets} {runs.clock(reset_at, now)}" if reset_at else ""))
+    if reached and scope == "workspace":
+        parts.append("Workspace-Limit" if german else "workspace limit")
+    elif reached and scope == "week":
+        week_reset = runs.epoch(info.get("weekly_reset_at"))
+        parts.append(("Wochenlimit" if german else "weekly limit")
+                     + (f" {resets} {runs.clock(week_reset, now)}" if week_reset and now < week_reset else ""))
+    elif reached and not window_named:
+        if scope == "5h":
+            parts.append("5h-Limit" if german else "5h limit")
+        else:
+            parts.append("Rate-Limit" if german else "rate limit")
+    return ", ".join(parts)
 
 
 def quota_line(bus_dir, launcher="ah01", cfg=None, lang=None):
     """One line with the weekly usage and the configured limit of every enabled agent, from the quota
-    snapshot of the run (.runtime/quota.json). A short note on the 5 hour window follows where that
-    window is high or at its limit (session_hint), for example `claude 37% (limit 70, 5h 94% resets
-    16:00)`."""
+    snapshot of the run (.runtime/quota.json). A short note follows where the 5 hour window is high or
+    at its limit, or where the client reported a limit (session_hint), for example `claude 37% (limit
+    70, 5h 94% resets 16:00)` or `codex 96% (limit 85, workspace limit)`."""
     cfg = config.load() if cfg is None else cfg
     german = _lang(lang) == "de"
     try:

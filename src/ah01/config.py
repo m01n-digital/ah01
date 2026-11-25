@@ -198,10 +198,18 @@ def parse_minimal_toml(text):
     """The subset of TOML that config.toml uses: tables, strings, integers, booleans, arrays and inline
     tables. Used on Python 3.10, which has no tomllib.
 
-    A key that is set twice in one table and a [table] that is opened twice are errors, as in
-    tomllib: a file with such a line is rejected on every Python version, and never read with the
-    last of the two values."""
+    A key that is set twice in one table, a [table] that is opened twice and a [table] that opens an
+    inline table again (`limits = {a = 1}` followed by `[limits]`) are errors, as in tomllib: a file
+    with such a line is rejected on every Python version, and never read with the last of the two
+    values or with both tables merged."""
     data, table, pending, declared = {}, None, "", set()
+    current, sealed = (), set()  # path of the open table; paths of inline tables, which are complete
+
+    def seal(path, value):
+        if isinstance(value, dict):
+            sealed.add(path)
+            for key, inner in value.items():
+                seal(path + (key,), inner)
     for number, raw in enumerate(text.splitlines(), 1):
         line = _strip_comment(raw).strip()
         if pending:
@@ -222,10 +230,13 @@ def parse_minimal_toml(text):
                 if path in declared:
                     raise ValueError(f"line {number}: the table {line} is defined twice")
                 declared.add(path)
-            for part in path:
+            for depth, part in enumerate(path, 1):
+                if path[:depth] in sealed:
+                    raise ValueError(f"line {number}: {line} opens an inline table again")
                 table = table.setdefault(part, {})
                 if not isinstance(table, dict):
                     raise ValueError(f"line {number}: {line} is not a table")
+            current = path
             continue
         if pair is None:
             raise ValueError(f"line {number}: expected key = value")
@@ -236,6 +247,7 @@ def parse_minimal_toml(text):
             target[pair[0]] = _mini_value(pair[1])
         except ValueError as exc:
             raise ValueError(f"line {number}: {exc}")
+        seal(current + (pair[0],), target[pair[0]])
     if pending:
         raise ValueError("unclosed bracket at the end of the file")
     return data
@@ -264,16 +276,20 @@ def _percent(value, default, name, warnings):
 
 
 def _limit(value, default, kind, warnings, table="quota_limits"):
-    """A limit from [quota_limits] or [session_limits]: a percentage, or no limit (false, 0, "none")."""
+    """A limit from [quota_limits] or [session_limits]: a whole percentage, or no limit (false, 0,
+    "none"). The limit is shown and compared as a whole number, so a fraction (89.9) is reported and
+    never cut off silently."""
     if value is None:
         return default
-    if value is False or value == 0 or (isinstance(value, str) and value.strip().lower() in _NO_LIMIT):
+    if value is False or (type(value) is int and value == 0) or (
+            isinstance(value, str) and value.strip().lower() in _NO_LIMIT):
         return None
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or not 1 <= value <= 100:
-        warnings.append(f"{table}.{kind} = {value!r} is not a percentage between 1 and 100, "
+    if type(value) is not int or not 1 <= value <= 100:
+        whole = "whole " if type(value) is float else ""
+        warnings.append(f"{table}.{kind} = {value!r} is not a {whole}percentage between 1 and 100, "
                         f"using {default if default is not None else 'none'}.")
         return default
-    return int(value)
+    return value
 
 
 def _command(value, name, example, warnings):

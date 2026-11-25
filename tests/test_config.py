@@ -239,7 +239,60 @@ class BrokenFileTest(IsolatedCase):
             self.assertEqual(cfg.session_limits, {"claude": 90, "codex": 77, "agy": None}, name)
             self.assertEqual(cfg.warnings, (
                 "session_limits.agy = 101 is not a percentage between 1 and 100, using none.",
-                "session_limits.claude = 0.5 is not a percentage between 1 and 100, using 90."), name)
+                "session_limits.claude = 0.5 is not a whole percentage between 1 and 100, using 90."), name)
+
+    def test_inline_table_that_is_opened_again_is_a_parse_error_for_both_parsers(self):
+        # tomllib rejects a [table] header for a table that an inline table already completed. The
+        # built-in parser of Python 3.10 used to merge the two and took both limits without a word.
+        for text, line in (
+                ('session_limits = {claude = 81}\n[session_limits]\ncodex = 75\n', 2),
+                ('quota_limits = { claude = 50 }\n\n[quota_limits]\ncodex = 60\n', 3),
+                ('[context]\nlimits = { a = 1 }\n[context.limits]\nb = 2\n', 3),          # below a table
+                ('x = { inner = { a = 1 } }\n[x.inner]\nb = 2\n', 2),                     # a nested inline table
+                ('x = { a = 1 }\n[x.deeper]\nb = 2\n', 2)):                               # a child of one
+            with self.assertRaises(ValueError, msg=text) as caught:
+                config.parse_minimal_toml(text)
+            self.assertRegex(str(caught.exception), rf"^line {line}: \[[\w.]+\] opens an inline table again$")
+            if config._toml is not None:
+                with self.assertRaises(ValueError, msg=text):
+                    config._toml.loads(text)
+            seen = []
+            for name, switch in self.parsers():
+                cfg = self.load_with(switch, text)
+                self.assertEqual(len(cfg.warnings), 1, (name, text))
+                self.assertIn("could not be read", cfg.warnings[0])
+                self.assertIn("opens an inline table again", cfg.warnings[0])
+                self.assertIn("Defaults are in use.", cfg.warnings[0])
+                self.assertEqual((cfg.session_limits, cfg.quota_limits),
+                                 (config.DEFAULT_SESSION_LIMITS, config.DEFAULT_QUOTA_LIMITS), (name, text))
+                seen.append(cfg.as_dict())
+            self.assertTrue(all(entry == seen[0] for entry in seen), (text, [entry["warnings"] for entry in seen]))
+        # An inline table on its own, and a table next to one, are still fine.
+        for text in ('session_limits = {claude = 81}\n[quota_limits]\ncodex = 75\n',
+                     '[a]\nx = { b = 1 }\n[a.y]\nb = 2\n'):
+            parsed = config.parse_minimal_toml(text)
+            if config._toml is not None:
+                self.assertEqual(parsed, config._toml.loads(text), text)
+
+    def test_fraction_of_a_limit_is_reported_and_never_cut_off(self):
+        # 89.9 used to be taken as 89 without a warning. A limit is a whole percentage.
+        for table, default in (("quota_limits", 70), ("session_limits", 90)):
+            for name, switch in self.parsers():
+                cfg = self.load_with(switch, f"[{table}]\nclaude = 89.9\ncodex = 90.0\nagy = 0.0\n")
+                limits = cfg.quota_limits if table == "quota_limits" else cfg.session_limits
+                defaults = config.DEFAULT_QUOTA_LIMITS if table == "quota_limits" else config.DEFAULT_SESSION_LIMITS
+                self.assertEqual(limits, defaults, (name, table))
+                self.assertEqual(limits["claude"], default)
+                self.assertEqual(cfg.warnings, (
+                    f"{table}.agy = 0.0 is not a whole percentage between 1 and 100, using none.",
+                    f"{table}.claude = 89.9 is not a whole percentage between 1 and 100, using {default}.",
+                    f"{table}.codex = 90.0 is not a whole percentage between 1 and 100, "
+                    f"using {defaults['codex']}."), (name, table))
+                # Whole numbers, 0, false and "none" keep their meaning, and stay whole numbers.
+                cfg = self.load_with(switch, f'[{table}]\nclaude = 89\ncodex = 0\nagy = "none"\n')
+                limits = cfg.quota_limits if table == "quota_limits" else cfg.session_limits
+                self.assertEqual((limits, cfg.warnings), ({"claude": 89, "codex": None, "agy": None}, ()), name)
+                self.assertIs(type(limits["claude"]), int)
 
     def test_wrong_type_does_not_stop_the_commands(self):
         for text in ("enabled_agents = true\n", "[context]\nhandover_percent = true\n"):

@@ -445,15 +445,21 @@ SESSION_WINDOW_S = 5 * 3600  # length of the rolling short-term window of Claude
 
 
 def claude_usage(cfg=None, fetch=True):
-    """Claude usage as {"weekly_percent", "session_percent", "session_reset_at"}: the week and the
-    rolling 5 hour window in percent, and the end of that window in Unix seconds. A value without a
-    current measurement is None.
+    """Claude usage as {"weekly_percent", "weekly_reset_at", "session_percent", "session_reset_at"}:
+    the week and the rolling 5 hour window in percent, and the end of each window in Unix seconds. A
+    value without a current measurement is None.
 
     Sources: the cache of the ccstatusline status line (if the user runs it), ah01's own cache and,
     if `quota.fetch_claude_usage` is on, Anthropic's usage endpoint with the login Claude Code stored
     on this machine. Both windows come from the same answer (seven_day and five_hour), so the 5 hour
     window never costs a request of its own. The own cache is shared by all pollers under a lock and
     carries the retry deadline, so a rate limit (HTTP 429) backs off for everyone.
+
+    The two windows are measurements of their own: each one is taken from the newest source that has
+    a current value for it, and the own cache keeps each with the time it was seen (observedAt for the
+    week, sessionObservedAt for the 5 hour window). A week that has reset therefore never takes a
+    5 hour value with it that is still open, a request that fails or is skipped leaves both as they
+    were, and an answer of the endpoint that is usable for only one of the windows renews that one.
 
     A 5 hour value counts while its window is open: sessionResetAt lies in the future and the window
     had already begun when the value was seen. Claude names no reset as long as nothing of the window
@@ -470,22 +476,23 @@ def claude_usage(cfg=None, fetch=True):
     config_hash = hashlib.sha256(config_dir.encode()).hexdigest()[:16]
 
     def weekly(data, observed):
+        """(percent, reset in Unix seconds) of the week in a sample, or (None, None)."""
         if not isinstance(data, dict) or type(observed) not in (int, float):
-            return None
+            return None, None
         if not math.isfinite(observed) or observed > now + 60:
-            return None
+            return None, None
         value = data.get("weeklyUsage")
         if type(value) not in (int, float) or not math.isfinite(value) or not 0 <= value <= 100:
-            return None
+            return None, None
         try:
             reset = datetime.datetime.fromisoformat(data.get("weeklyResetAt", "").replace("Z", "+00:00"))
             if reset.tzinfo is not None:
                 reset_at = reset.timestamp()
                 if reset_at - 7 * 86400 <= min(observed, now) and now < reset_at:
-                    return value
+                    return value, reset_at
         except (AttributeError, TypeError, ValueError, OverflowError):
             pass
-        return None
+        return None, None
 
     def session(data, observed):
         """(percent, reset in Unix seconds) of the 5 hour window in a sample, or (None, None)."""
@@ -504,19 +511,26 @@ def claude_usage(cfg=None, fetch=True):
             return value, reset_at
         return None, None
 
-    samples = []  # (observed, data) with a current weekly value
-    sources = []  # (observed, data) of every source that could be read: the 5 hour window is judged on its own
+    # Every readable source in the format of the own cache: observedAt is the time its week was seen,
+    # sessionObservedAt the time its 5 hour window was seen (a cache from before that key: observedAt).
+    sources = []
 
-    def usage(value):
-        """The answer: the weekly value as chosen, the 5 hour window from the newest sample that has one."""
-        for observed, data in sorted(sources, key=lambda entry: entry[0], reverse=True):
-            percent, reset_at = session(data, observed)
-            if percent is not None:
-                return {"weekly_percent": value, "session_percent": percent, "session_reset_at": reset_at}
-        return {"weekly_percent": value, "session_percent": None, "session_reset_at": None}
+    def newest(read, key):
+        """(observed, percent, reset, data) of the newest source with a current value of one window:
+        read is weekly or session, key names the time that window was seen. None if no source has one."""
+        best = None
+        for source in sources:
+            observed = source.get(key, source.get("observedAt"))
+            percent, reset_at = read(source, observed)
+            if percent is not None and (best is None or observed > best[0]):
+                best = (observed, percent, reset_at, source)
+        return best
 
-    def newest_weekly():
-        return max(samples, key=lambda entry: entry[0], default=(0, {}))[1].get("weeklyUsage")
+    def usage():
+        """The answer: every window from the newest source that has a current value for it."""
+        week, five = newest(weekly, "observedAt"), newest(session, "sessionObservedAt")
+        return {"weekly_percent": week[1] if week else None, "weekly_reset_at": week[2] if week else None,
+                "session_percent": five[1] if five else None, "session_reset_at": five[2] if five else None}
 
     cc_dir = os.path.expanduser("~/.cache/ccstatusline")
     usage_path = os.path.join(cc_dir, "usage-" + config_hash + ".json")
@@ -527,10 +541,8 @@ def claude_usage(cfg=None, fetch=True):
         with open(usage_path, encoding="utf-8") as source:
             data = json.load(source)
             observed = os.fstat(source.fileno()).st_mtime
-        if isinstance(data, dict):
-            sources.append((observed, data))
-        if weekly(data, observed) is not None:
-            samples.append((observed, data))
+        if isinstance(data, dict):  # the status line writes both windows at once: the file time counts
+            sources.append(dict(data, observedAt=observed, sessionObservedAt=observed))
     except (OSError, ValueError, AttributeError):
         pass
     try:
@@ -549,7 +561,7 @@ def claude_usage(cfg=None, fetch=True):
             try:
                 fcntl.flock(cache, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
-                return usage(newest_weekly())
+                return usage()
             cache.seek(0)
             try:
                 state = json.load(cache)
@@ -557,29 +569,30 @@ def claude_usage(cfg=None, fetch=True):
                     state = {}
             except ValueError:
                 state = {}
-            observed = state.get("observedAt")
-            if type(observed) in (int, float) and math.isfinite(observed):
-                sources.append((observed, state))
-            if weekly(state, observed) is not None:
-                samples.append((observed, state))
-            observed, sample = max(samples, key=lambda entry: entry[0], default=(0, {}))
-            value = sample.get("weeklyUsage")
-            if value is not None and now - observed < 120:
-                return usage(value)
+            sources.append(state)
+            week = newest(weekly, "observedAt")
+            if week is not None and now - week[0] < 120:
+                return usage()
             if not fetch or not cfg.fetch_claude_usage:
-                return usage(value)  # only locally cached values, no request
+                return usage()  # only locally cached values, no request
             retry_deadlines.append(state.get("retryAt"))
             retry_at = max((v for v in retry_deadlines if type(v) in (int, float) and math.isfinite(v)), default=0)
             if retry_at > now:
-                return usage(value)
+                return usage()
             failures = state.get("rateLimitFailures", 0)
             failures = min(failures, 3) if type(failures) is int and failures >= 0 else 0
-            # The 5 hour fields travel with the weekly sample they were seen with: one observedAt for both.
-            session_reset = sample.get("sessionResetAt")
-            state = {"weeklyUsage": value, "weeklyResetAt": sample.get("weeklyResetAt"), "observedAt": observed,
-                     "sessionUsage": _number(sample.get("sessionUsage")),
-                     "sessionResetAt": session_reset if isinstance(session_reset, str) else None,
+            # The cache takes over the current value of each window with the time it was seen. A window
+            # without a current value is stored empty, and never empties the other one.
+            five = newest(session, "sessionObservedAt")
+            session_reset = five[3].get("sessionResetAt") if five else None
+            state = {"weeklyUsage": week[1] if week else None,
+                     "weeklyResetAt": week[3].get("weeklyResetAt") if week else None,
+                     "observedAt": week[0] if week else None,
+                     "sessionUsage": five[1] if five else None,
+                     "sessionResetAt": session_reset if isinstance(session_reset, str) and session_reset else None,
+                     "sessionObservedAt": five[0] if five else None,
                      "retryAt": now + 120, "rateLimitFailures": failures}
+            sources[:] = [state]  # it now holds the best of all sources, and what the request adds
 
             def save():
                 cache.seek(0)
@@ -595,28 +608,31 @@ def claude_usage(cfg=None, fetch=True):
                         credentials = json.load(source)
                 except (OSError, ValueError):
                     if sys.platform != "darwin" or os.environ.get("CLAUDE_CONFIG_DIR"):
-                        return usage(value)
+                        return usage()
                     result = subprocess.run(
                         ["/usr/bin/security", "find-generic-password", "-s", "Claude Code-credentials", "-w"],
                         capture_output=True, text=True, timeout=0.5, check=True)
                     credentials = json.loads(result.stdout)
                 token = credentials.get("claudeAiOauth", {}).get("accessToken")
                 if not isinstance(token, str) or not token:
-                    return usage(value)
+                    return usage()
                 request = urllib.request.Request("https://api.anthropic.com/api/oauth/usage", headers={
                     "Authorization": "Bearer " + token, "anthropic-beta": "oauth-2025-04-20"})
                 with urllib.request.urlopen(request, timeout=0.75) as response:
                     answer = json.load(response)
-                week, five = answer.get("seven_day") or {}, answer.get("five_hour") or {}
-                session_reset = five.get("resets_at")
-                fresh = {"weeklyUsage": week.get("utilization"), "weeklyResetAt": week.get("resets_at"),
-                         "sessionUsage": _number(five.get("utilization")),
-                         "sessionResetAt": session_reset if isinstance(session_reset, str) else None}
-                value_now = weekly(fresh, now)
-                if value_now is not None:
-                    state.update(fresh, observedAt=now, rateLimitFailures=0)
-                    sources.append((now, state))
-                    value = value_now
+                week_now, five_now = answer.get("seven_day"), answer.get("five_hour")
+                week_now = week_now if isinstance(week_now, dict) else {}
+                five_now = five_now if isinstance(five_now, dict) else {}
+                session_reset = five_now.get("resets_at")
+                fresh_week = {"weeklyUsage": week_now.get("utilization"), "weeklyResetAt": week_now.get("resets_at")}
+                fresh_five = {"sessionUsage": _number(five_now.get("utilization")),
+                              "sessionResetAt": session_reset if isinstance(session_reset, str) else None}
+                # Each window of the answer is taken on its own: one that is missing or unusable leaves
+                # the cached value of that window alone and does not hold back the other one.
+                if weekly(fresh_week, now)[0] is not None:
+                    state.update(fresh_week, observedAt=now, rateLimitFailures=0)
+                if session(fresh_five, now)[0] is not None:
+                    state.update(fresh_five, sessionObservedAt=now, rateLimitFailures=0)
             except urllib.error.HTTPError as error:
                 if error.code == 429:
                     backoff = min(1800, 300 * 2 ** failures)
@@ -635,9 +651,9 @@ def claude_usage(cfg=None, fetch=True):
             except (OSError, ValueError, TypeError, AttributeError, subprocess.SubprocessError):
                 pass
             save()
-            return usage(value)
+            return usage()
     except (OSError, ValueError):
-        return usage(newest_weekly())
+        return usage()
 
 
 def claude_weekly(cfg=None):
@@ -662,76 +678,124 @@ CODEX_SESSION_MINUTES = SESSION_WINDOW_S // 60
 CODEX_WINDOW_LIMIT = "rate_limit_reached"
 
 
-def codex_weekly_window(limits):
-    """used_percent of the weekly window in a Codex rate_limits record, or None.
+def _codex_window(limits, weekly):
+    """The weekly (weekly=True) or the short-term window of a Codex rate_limits record, or None.
 
     Codex reports up to two windows, primary and secondary, and their order says nothing about their
     length: next to a 5 hour window the week is the secondary one, on its own it is the primary one.
-    So the window is chosen by its duration (window_minutes): at least a day long, and of those the
-    one nearest to seven days. A record without such a window has no weekly value: a short-term
-    window is never reported as the week."""
-    best = None
+    So a window is chosen by its duration (window_minutes): the week is at least a day long, and of
+    those the one nearest to seven days; the short-term window is shorter than a day, and of those the
+    one nearest to five hours."""
+    best, target = None, CODEX_WEEK_MINUTES if weekly else CODEX_SESSION_MINUTES
     for key in ("primary", "secondary"):
         window = limits.get(key) if isinstance(limits, dict) else None
         minutes = _number(window.get("window_minutes")) if isinstance(window, dict) else None
-        if minutes is None or minutes < CODEX_DAY_MINUTES:
+        if minutes is None or (minutes >= CODEX_DAY_MINUTES) != weekly:
             continue
-        distance = abs(minutes - CODEX_WEEK_MINUTES)
-        if best is None or distance < best[0]:
-            best = (distance, window.get("used_percent"))
+        if best is None or abs(minutes - target) < best[0]:
+            best = (abs(minutes - target), window)
     return None if best is None else best[1]
+
+
+def codex_week(limits, now=None):
+    """(used_percent, reset in Unix seconds) of the weekly window in a Codex rate_limits record, or
+    (None, None). A record without a window of at least a day has no weekly value: a short-term
+    window is never reported as the week.
+
+    The record comes from a rollout file that may be days old. Once the resets_at of its week has
+    passed, that week is over and nobody measured the new one: (None, None), so an old file never
+    keeps Codex at its last value for good. A week without a readable resets_at keeps its value."""
+    now = time.time() if now is None else now
+    window = _codex_window(limits, True)
+    if window is None:
+        return None, None
+    reset_at = runs.epoch(window.get("resets_at"))
+    if reset_at is not None and now >= reset_at:
+        return None, None
+    return window.get("used_percent"), reset_at
+
+
+def codex_weekly_window(limits, now=None):
+    """used_percent of the weekly window in a Codex rate_limits record, or None (see codex_week)."""
+    return codex_week(limits, now)[0]
 
 
 def codex_session_window(limits, now=None):
     """(used_percent, reset in Unix seconds) of the short-term window in a Codex rate_limits record,
     or (None, None).
 
-    The short-term window is the one shorter than a day, of several the one nearest to five hours.
     The record comes from a rollout file that may be hours old, so its value only counts while that
     window is provably still open: resets_at (Unix seconds, an ISO timestamp is read as well) lies in
     the future. Once it has passed, the window is over and nobody measured the new one: (None, None),
     which never blocks. The same goes for a window without a readable resets_at and for a plan that
     has no short-term window at all."""
     now = time.time() if now is None else now
-    best = None
-    for key in ("primary", "secondary"):
-        window = limits.get(key) if isinstance(limits, dict) else None
-        minutes = _number(window.get("window_minutes")) if isinstance(window, dict) else None
-        if minutes is None or minutes >= CODEX_DAY_MINUTES:
-            continue
-        distance = abs(minutes - CODEX_SESSION_MINUTES)
-        if best is None or distance < best[0]:
-            best = (distance, window)
-    if best is None:
+    window = _codex_window(limits, False)
+    if window is None:
         return None, None
-    percent, reset_at = _number(best[1].get("used_percent")), runs.epoch(best[1].get("resets_at"))
+    percent, reset_at = _number(window.get("used_percent")), runs.epoch(window.get("resets_at"))
     if percent is None or reset_at is None or now >= reset_at:
         return None, None
     return percent, reset_at
 
 
-def codex_limit_reached(limits, observed=None, now=None):
-    """(reached, reset in Unix seconds or None): whether a Codex rate_limits record says that a limit
-    was hit (rate_limit_reached_type) and that this still holds.
+def codex_limit(limits, observed=None, now=None):
+    """What a Codex rate_limits record says about a limit that was hit (rate_limit_reached_type):
+    {"reached", "scope", "reset_at", "until"}.
 
-    A hit usage window is the fullest window of the record, and the limit holds until that window
-    resets: after its resets_at an old record no longer blocks Codex. A limit that belongs to no
-    window (workspace credits or usage, or a record without a readable reset) has no end the record
-    could name. It counts for five hours after the record was written (`observed`), so that an old
-    rollout file never keeps Codex blocked for good."""
+    scope names what the limit belongs to: "week" or "5h" for a usage window, "workspace" for the
+    credits or the usage limit of a workspace, "" where the record does not say. reset_at is the end
+    of the hit window in Unix seconds, None for a limit that belongs to no window. until is the moment
+    up to which the record counts.
+
+    A hit usage window is a full window of the record: the fullest one, and every window that stands
+    at 100 percent. The limit holds as long as one of them is provably still open, until the last of
+    those resets. A full window whose reset has passed never decides for one that is still open, and
+    if all of them have reset, an old record no longer blocks Codex. A limit that belongs to no window
+    (workspace credits or usage, or a record without a readable reset) has no end the record could
+    name. It counts for five hours after the record was written (`observed`), so that an old rollout
+    file never keeps Codex blocked for good."""
     now = time.time() if now is None else now
+    nothing = {"reached": False, "scope": "", "reset_at": None, "until": None}
     kind = limits.get("rate_limit_reached_type") if isinstance(limits, dict) else None
     if not isinstance(kind, str) or not kind.strip():
-        return False, None
-    if kind.strip().lower() == CODEX_WINDOW_LIMIT:
-        windows = [limits.get(key) for key in ("primary", "secondary") if isinstance(limits.get(key), dict)]
-        dated = [(_number(w.get("used_percent")), runs.epoch(w.get("resets_at"))) for w in windows]
-        dated = [entry for entry in dated if entry[0] is not None and entry[1] is not None]
-        if dated:
-            reset_at = max(dated, key=lambda entry: entry[0])[1]
-            return (True, reset_at) if now < reset_at else (False, None)
-    fresh = _number(observed) is not None and observed <= now + 60 and now - observed < SESSION_WINDOW_S
-    return bool(fresh), None
+        return nothing
+    kind = kind.strip().lower()
+    scope = "workspace" if kind.startswith("workspace") else ""
+    if kind == CODEX_WINDOW_LIMIT:
+        windows = []  # (used_percent, reset or None, scope)
+        for name, window in (("week", _codex_window(limits, True)), ("5h", _codex_window(limits, False))):
+            percent = _number(window.get("used_percent")) if isinstance(window, dict) else None
+            if percent is not None:
+                windows.append((percent, runs.epoch(window.get("resets_at")), name))
+        for key in ("primary", "secondary"):  # a window without a duration still shows how full it is
+            window = limits.get(key)
+            if isinstance(window, dict) and _number(window.get("window_minutes")) is None:
+                percent = _number(window.get("used_percent"))
+                if percent is not None:
+                    windows.append((percent, runs.epoch(window.get("resets_at")), ""))
+        if windows:
+            full = min(100, max(entry[0] for entry in windows))
+            hit = [entry for entry in windows if entry[0] >= full]
+            still_open = [entry for entry in hit if entry[1] is not None and now < entry[1]]
+            if still_open:
+                _, reset_at, scope = max(still_open, key=lambda entry: entry[1])
+                return {"reached": True, "scope": scope, "reset_at": reset_at, "until": reset_at}
+            undated = {entry[2] for entry in hit if entry[1] is None}
+            if not undated:
+                return nothing  # every full window has reset since the record was written
+            scope = undated.pop() if len(undated) == 1 else ""  # full, but the record names no reset
+    observed = _number(observed)
+    if observed is None or observed > now + 60 or now - observed >= SESSION_WINDOW_S:
+        return nothing
+    return {"reached": True, "scope": scope, "reset_at": None, "until": observed + SESSION_WINDOW_S}
+
+
+def codex_limit_reached(limits, observed=None, now=None):
+    """(reached, reset in Unix seconds or None): whether a Codex rate_limits record says that a limit
+    was hit and that this still holds (see codex_limit)."""
+    limit = codex_limit(limits, observed, now)
+    return limit["reached"], limit["reset_at"]
 
 
 def codex_rate_limits():
@@ -766,18 +830,31 @@ def codex_rate_limits():
     return None, None
 
 
+def codex_usage(now=None):
+    """Everything ah01 reads about Codex usage, judged from one rate_limits record that is read once
+    (codex_rate_limits): {"weekly_percent", "weekly_reset_at"} of the week (codex_week), {"percent",
+    "reset_at"} of the short-term window (codex_session_window) and {"limit_reached", "limit_scope",
+    "limit_reset_at", "limit_until"} of a reported limit (codex_limit). Week, short-term window and
+    limit type can never drift apart, because no second look at the rollout file is taken."""
+    limits, observed = codex_rate_limits()
+    weekly, weekly_reset_at = codex_week(limits, now)
+    percent, reset_at = codex_session_window(limits, now)
+    limit = codex_limit(limits, observed, now)
+    return {"weekly_percent": weekly, "weekly_reset_at": weekly_reset_at, "percent": percent, "reset_at": reset_at,
+            "limit_reached": limit["reached"], "limit_scope": limit["scope"],
+            "limit_reset_at": limit["reset_at"], "limit_until": limit["until"]}
+
+
 def codex_weekly():
     """Weekly usage in percent from the rate_limits of the most recent Codex rollout file, or None."""
-    return codex_weekly_window(codex_rate_limits()[0])
+    return codex_usage()["weekly_percent"]
 
 
 def codex_session(now=None):
     """The short-term side of the same record: {"percent", "reset_at"} of the short-term window
     (codex_session_window) and {"limit_reached", "limit_reset_at"} (codex_limit_reached)."""
-    limits, observed = codex_rate_limits()
-    percent, reset_at = codex_session_window(limits, now)
-    reached, limit_reset_at = codex_limit_reached(limits, observed, now)
-    return {"percent": percent, "reset_at": reset_at, "limit_reached": reached, "limit_reset_at": limit_reset_at}
+    usage = codex_usage(now)
+    return {key: usage[key] for key in ("percent", "reset_at", "limit_reached", "limit_reset_at")}
 
 
 def quota_report(cfg=None):
@@ -785,58 +862,77 @@ def quota_report(cfg=None):
 
     An agent is spared (allow_normal_use False) as soon as its week is at the weekly limit, its rolling
     5 hour window is at the session limit, or its client reported a limit as reached. The
-    recommendation names every window that triggers, with the local reset time where it is known. A
-    5 hour value of None (the plan has no such window, nothing current was measured, the window is
-    over) never blocks: then the week decides alone.
+    recommendation names every window that triggers, each with its own local reset time where that is
+    known, and a limit of a workspace as such, without a reset: none of the windows ends it. A 5 hour
+    value of None (the plan has no such window, nothing current was measured, the window is over)
+    never blocks: then the week decides alone.
+
+    Each client is measured once per report (claude_usage, codex_usage), so week, 5 hour window and a
+    reported limit always come from the same reading.
 
     Antigravity has no usage source: with a limit configured its state is unknown, without one it is free."""
     cfg = config.load() if cfg is None else cfg
     now = time.time()
-    nothing = {"percent": None, "reset_at": None, "limit_reached": False, "limit_reset_at": None}
+    nothing = {"weekly_percent": None, "weekly_reset_at": None, "percent": None, "reset_at": None,
+               "limit_reached": False, "limit_scope": "", "limit_reset_at": None, "limit_until": None}
 
     def claude():
-        weekly = claude_weekly(cfg)  # may ask the usage endpoint once; its answer holds both windows
-        percent, reset_at = claude_session(cfg)
-        return weekly, dict(nothing, percent=percent, reset_at=reset_at)
+        usage = claude_usage(cfg)  # may ask the usage endpoint once; its answer holds both windows
+        return dict(nothing, weekly_percent=usage["weekly_percent"], weekly_reset_at=usage.get("weekly_reset_at"),
+                    percent=usage["session_percent"], reset_at=usage["session_reset_at"])
 
     def until(text, reset_at):
         return text if reset_at is None else text + ", " + t("resets {time}", time=runs.clock(reset_at, now))
 
-    measure = {"claude": claude, "codex": lambda: (codex_weekly(), codex_session(now)),
-               "agy": lambda: (None, nothing)}
+    def stamp(moment):
+        return None if moment is None else runs.iso(moment)
+
+    measure = {"claude": claude, "codex": lambda: dict(nothing, **codex_usage(now)), "agy": lambda: nothing}
     out = {}
     for kind in VALID_AGENTS:
         if not cfg.is_enabled(kind):
             out[kind] = {"enabled": False}
             continue
         limit, session_limit = cfg.quota_limit(kind), cfg.session_limit(kind)
-        weekly, short = measure[kind]()
-        percent, session_percent = _number(weekly), _number(short["percent"])
-        reset_at = short["reset_at"] if session_percent is not None else None
+        usage = measure[kind]()
+        percent, session_percent = _number(usage["weekly_percent"]), _number(usage["percent"])
+        weekly_reset_at = usage["weekly_reset_at"] if percent is not None else None
+        reset_at = usage["reset_at"] if session_percent is not None else None
+        weekly_hit = limit is not None and percent is not None and percent >= limit
         session_hit = session_limit is not None and session_percent is not None and session_percent >= session_limit
+        reached, scope = bool(usage["limit_reached"]), usage["limit_scope"] if usage["limit_reached"] else ""
         reasons = []
-        if limit is not None and percent is not None and percent >= limit:
-            reasons.append(f"{percent:g}% >= {limit}%")
+        if weekly_hit:
+            reasons.append(until(t("week {percent}% >= {limit}%", percent=f"{percent:g}", limit=limit),
+                                 weekly_reset_at))
         if session_hit:
             reasons.append(until(f"5h {session_percent:g}% >= {session_limit}%", reset_at))
-        if short["limit_reached"]:
-            # Next to a 5 hour reason the reset time is already in the line.
-            reasons.append(until(t("rate limit reached"), None if session_hit else short["limit_reset_at"]))
+        if reached and scope == "workspace":
+            reasons.append(t("workspace limit reached"))  # no window of the record ends it: no reset time
+        elif reached and ((scope == "week" and weekly_hit) or (scope == "5h" and session_hit)):
+            reasons.append(t("rate limit reached"))  # its window and the reset are already in the line
+        elif reached:
+            named = {"week": t("weekly limit reached"), "5h": t("5h limit reached")}
+            reasons.append(until(named.get(scope, t("rate limit reached")), usage["limit_reset_at"]))
         if reasons:
             allow, advice = False, t("SPARE ({reasons})", reasons="; ".join(reasons))
         elif limit is None and session_limit is not None and session_percent is not None:
             allow, advice = True, t("FREE (5h below {limit}%)", limit=session_limit)
+        elif limit is None and session_limit is not None:
+            # A 5 hour limit is set, but nothing current was measured: free, and said as it is.
+            allow, advice = True, t("FREE (5h limit {limit}%, no current 5h value)", limit=session_limit)
         elif limit is None:
             allow, advice = True, t("FREE (no limit configured)")
         elif percent is None:
             allow, advice = None, t("UNKNOWN (no current usage data)")
         else:
             allow, advice = True, t("FREE (below {limit}%)", limit=limit)
-        out[kind] = {"enabled": True, "weekly_percent": percent, "threshold_percent": limit,
-                     "session_percent": session_percent,
-                     "session_reset_at": None if reset_at is None else runs.iso(reset_at),
+        out[kind] = {"enabled": True, "weekly_percent": percent, "weekly_reset_at": stamp(weekly_reset_at),
+                     "threshold_percent": limit,
+                     "session_percent": session_percent, "session_reset_at": stamp(reset_at),
                      "session_threshold_percent": session_limit,
-                     "rate_limit_reached": bool(short["limit_reached"]),
+                     "rate_limit_reached": reached, "rate_limit_scope": scope or None,
+                     "rate_limit_until": stamp(usage["limit_until"]) if reached else None,
                      "allow_normal_use": allow, "recommendation": advice}
     return out
 
@@ -1039,7 +1135,11 @@ def build_agent_argv(kind=None, initial_prompt="", model=None, effort=None, resu
     passed: a pure resume starts no turn.
 
     system_prompt is text for Claude Code's --append-system-prompt (the role card of a Claude without a
-    working hook, see start). The other clients have no such flag and ignore it."""
+    working hook, see start). The other clients have no such flag and ignore it.
+
+    Claude Code gets its prompt behind `--`, the end of its options: the prompt is text of the user and
+    may begin with a dash (`ah01 --claude -- --version explained`). Without the boundary Claude Code
+    would read such a prompt as one of its own options, with it the text arrives as the prompt."""
     kind = (kind or default_kind()).strip().lower()
     binary, flags = agents.resolve_agent_binary(kind), agent_flags(kind, model, effort)
     if system_prompt and kind == "claude":
@@ -1055,6 +1155,8 @@ def build_agent_argv(kind=None, initial_prompt="", model=None, effort=None, resu
         return argv
     if kind == "agy":
         return argv + ["-i", initial_prompt]
+    if kind == "claude":
+        return argv + ["--", initial_prompt]
     return argv + [initial_prompt]
 
 
@@ -1232,20 +1334,30 @@ def tui_dialog_line(lines, index):
     return any(TUI_MENU.search(below) for below in lines[index + 1:])
 
 
+# A fence of tildes is a line of its own, with at most the name of a language behind it. A row of
+# tildes inside other text is none: compilers underline code that way ("    ~~~~^~~~").
+CODE_FENCE = re.compile(r"\s*(?:(`{3,})|(~{3,})[ \t]*[\w+#.-]*[ \t]*$)")
+
+
 def code_block_rows(lines):
-    """Rows inside Markdown code blocks (```) over all lines read, tracked from top to bottom.
+    """Rows inside Markdown code blocks over all lines read, tracked from top to bottom. A block is
+    fenced with backticks (```) or with tildes (~~~) and ends at a fence of the same kind: the other
+    kind inside it is code.
 
     Closed blocks are code including their fences. A fence still open at the end (a long or streaming
     block) turns everything below it into code, up to the first real TUI dialog line: a dialog is drawn
     below the chat and ends the code display, quoted question text inside the block never triggers."""
-    rows, start = set(), None
+    rows, start, fence = set(), None, ""
     for index, line in enumerate(lines):
-        if line.strip().startswith("```"):
-            if start is None:
-                start = index
-            else:
-                rows.update(range(start, index + 1))
-                start = None
+        mark = CODE_FENCE.match(line)
+        if mark is None:
+            continue
+        kind = "`" if mark.group(1) else "~"
+        if start is None:
+            start, fence = index, kind
+        elif kind == fence:
+            rows.update(range(start, index + 1))
+            start = None
     if start is not None:
         dialog = next((i for i in range(start + 1, len(lines)) if tui_dialog_line(lines, i)), len(lines))
         rows.update(range(start, dialog))
@@ -1290,27 +1402,42 @@ def find_question(tail):
 # of the client that names the limit. The sentences are the ones Claude Code, Codex and Antigravity
 # print: "You've hit your limit", "You've hit your usage limit", "5-hour limit reached", "Rate limit
 # reached", "Quota exceeded", "429 Too Many Requests", "API Error: 429 ...".
+#
+# Two kinds of sentences. The first only a client says about itself, so it counts wherever it begins a
+# line. The second (a status code, "rate limit reached", "too many requests", an error line that names
+# a limit) is also what an agent writes when it reports on its work ("HTTP 429: the test passed after
+# the retry"). It has to be the whole message or go on the way a client goes on (a separator, "for
+# ...", a hint to wait or to try again), never with a free sentence behind a colon or a comma, and it
+# never counts inside an answer of the agent (see find_rate_limit).
 _LIMIT_LEAD = r"^[\s│┃|║╎]*(?:[■▲⚠✗✘✕×⎿●⏺!]\s*)*"
 _LIMIT_END = r"(?=\s*(?:$|[.:·∙•|,;!(-]))"
+_LIMIT_CUE = r"(?:please\b|try again\b|retry (?:after|in)\b|wait\b|resets?\b|upgrade\b)"
+_LIMIT_TAIL = r"(?:(?=[\s.!)\]]*$)|(?=\s*[.·∙•|(])|(?=\s*[:,;-]\s*" + _LIMIT_CUE + r"))"
 _LIMIT_NAMED = (r"(?:\brate[ _-]?limit|\busage limit\b|\bquota (?:exceeded|exhausted)\b"
                 r"|\bexceeded your (?:current )?quota\b|\bRESOURCE_EXHAUSTED\b"
                 r"|\bexhausted your (?:capacity|quota)\b|\btoo many requests\b"
                 r"|\b(?:HTTP|status)(?: code)?:?\s*429\b)")
-RATE_LIMIT_PATTERNS = tuple(re.compile(_LIMIT_LEAD + body, re.I) for body in (
-    r"you(?:'|’)ve (?:hit|reached) your (?:[\w-]+ ){0,2}limit\b",
+CLIENT_LIMIT_PATTERNS = tuple(re.compile(_LIMIT_LEAD + body, re.I) for body in (
+    r"you(?:'|’)ve (?:hit|reached) your (?:[\w-]+ ){0,2}limit\b" + _LIMIT_END,
     r"(?:claude )?(?:usage|session|weekly|5-hour) limit reached\b" + _LIMIT_END,
-    r"rate limit (?:exceeded|reached)\b(?:" + _LIMIT_END + r"|(?=\s+(?:for|on)\b))",
-    r"quota (?:exceeded|exhausted)\b(?:" + _LIMIT_END + r"|(?=\s+for\b))",
     r"you have exhausted your (?:capacity|quota)\b",
-    r"(?:(?:HTTP|status)(?: code)?:?\s*)?429\b[\s:,-]*too many requests\b",
-    r"too many requests\b" + _LIMIT_END,
-    r"(?:HTTP|status)(?: code)?:?\s*429\b" + _LIMIT_END,
-    r"\[?API Error\b[^a-z]*?\b429\b",
+    r"\[?API Error\b[^a-z]*?\b429\b(?=\s*(?:$|[^\w\s]|too many requests\b|rate[ _-]?limit))",
+))
+RATE_LIMIT_PATTERNS = CLIENT_LIMIT_PATTERNS + tuple(re.compile(_LIMIT_LEAD + body, re.I) for body in (
+    r"rate limit (?:exceeded|reached)\b(?:" + _LIMIT_TAIL + r"|(?=\s+(?:for|on)\b))",
+    r"quota (?:exceeded|exhausted)\b(?:" + _LIMIT_TAIL + r"|(?=\s+for\b))",
+    r"(?:(?:HTTP|status)(?: code)?:?\s*)?429\b[\s:,-]*too many requests\b" + _LIMIT_TAIL,
+    r"too many requests\b" + _LIMIT_TAIL,
+    r"(?:HTTP|status)(?: code)?:?\s*429\b(?=[\s.!)\]]*$)",
     r"(?:\[?API Error\b|(?:stream )?error:|unexpected status\b|request failed\b).*?" + _LIMIT_NAMED,
 ))
 # A turn that is still running, or a request the client is about to repeat by itself, is no wall.
 LIMIT_NOT_FINAL = re.compile(r"\besc to interrupt\b|\bWorking\s*\(|^\s*esc to cancel\b(?!.*\benter\b)", re.I)
 LIMIT_RETRY = re.compile(r"\bretrying\b|\battempt \d+\s*/\s*\d+", re.I)
+# The first character of a transcript line says who speaks: the agent (its answer, its tool call) or
+# the client (an error, a tool result, a notice). Lines without one continue the line above them.
+LINE_MARK = re.compile(r"^[\s│┃|║╎]*([⏺●•✦■▲⚠✗✘✕×⎿!])")
+AGENT_MARKS = "⏺●•✦"
 
 
 def find_rate_limit(tail):
@@ -1318,22 +1445,64 @@ def find_rate_limit(tail):
     lines of a block, or (None, "").
 
     The same hygiene as find_question: only the lower part of the screen, nothing inside a code block
-    and nothing that is quoted. A screen that still shows a running turn and a line that announces a
-    retry never count."""
+    (fenced with backticks or tildes) and nothing that is quoted. What is left is read as a whole,
+    from the newest line upwards:
+
+    - A screen that still shows a running turn is no wall. Quoted or fenced text that merely names the
+      spinner ("esc to interrupt") does not count as one.
+    - A retry the client announces ("Retrying in 5 seconds (attempt 3/10)") belongs to the error above
+      it: as long as that announcement is the newest word on the request, the client is still at it.
+      Only a message below the last retry line is final.
+    - Inside an answer of the agent (a line with its marker, and the lines that continue it) only the
+      sentences count that a client alone says about itself. A status code or "rate limit reached" in
+      an answer is a report on the work, and so is everything above a line the agent wrote later: the
+      turn went on after it."""
     window_start = max(0, len(tail) - PROMPT_LINES)
-    if any(LIMIT_NOT_FINAL.search(line) for line in tail[window_start:]):
-        return None, ""
     masked = code_block_rows(tail)
-    for index in range(len(tail) - 1, window_start - 1, -1):  # the newest message counts
-        if index in masked or LIMIT_RETRY.search(tail[index]):
+    rows = []  # (index, text without quotes) of the lower part of the screen, code blocks left out
+    for index in range(window_start, len(tail)):
+        if index in masked:
             continue
         text = tail[index]
         for quoted in QUOTED:
             text = quoted.sub(" ", text)
-        if any(pattern.search(text) for pattern in RATE_LIMIT_PATTERNS):
+        rows.append((index, text))
+    if any(LIMIT_NOT_FINAL.search(text) for _, text in rows):
+        return None, ""
+
+    def speaker(index):
+        """The marker of the line, or of the nearest line above it that has one ("" for none)."""
+        for above in range(index, -1, -1):
+            mark = None if above in masked else LINE_MARK.match(tail[above])
+            if mark is not None:
+                return mark.group(1)
+        return ""
+
+    for index, text in reversed(rows):  # the newest message counts
+        if not text.strip():
+            continue
+        if LIMIT_RETRY.search(text):
+            return None, ""
+        mark = speaker(index)
+        patterns = CLIENT_LIMIT_PATTERNS if mark and mark in AGENT_MARKS else RATE_LIMIT_PATTERNS
+        if any(pattern.search(text) for pattern in patterns):
             digest = hashlib.sha1(normalize(tail[index], status=True).encode()).hexdigest()[:16]
             return digest, " ".join(tail[index].split())[:160]
+        own = LINE_MARK.match(tail[index])
+        if own is not None and own.group(1) in AGENT_MARKS:
+            return None, ""  # an answer of the agent without such a message: nothing above it is final
     return None, ""
+
+
+def work_proven(bus_dir, block, memo):
+    """Whether a worker that stands still provably had work to do: a watch of this run saw it working
+    (remembered in the watch state), or the registry of the run records a prompt that was sent to it
+    (--spawn with a task, --prompt). A block that only ever sat there idle has run into no wall,
+    whatever text is on its screen."""
+    if memo.get("seen_working"):
+        return True
+    entry = registry_load(bus_dir).get(block)
+    return isinstance(entry, dict) and _number(entry.get("last_prompt_at")) is not None
 
 
 def result_delivered(bus_dir, name, result):
@@ -1556,6 +1725,7 @@ def cmd_watch(adapter, prog, argv):
     state = load_state(state_path)
     pending = {}   # block -> question fingerprint that has to be confirmed in the next tick
     pending_limit = {}  # block -> fingerprint of a rate limit message, confirmed the same way
+    held = []      # triggers of the tick before that wait for the confirmation of a rate limit message
     snapshot = {}  # block -> last seen state for the output
     context_cache = {}
 
@@ -1583,7 +1753,7 @@ def cmd_watch(adapter, prog, argv):
         sys.exit(code)
 
     def on_signal(signum, frame):
-        finish("aborted", [], 128 + signum)
+        finish("aborted", list(held), 128 + signum)
 
     signal.signal(signal.SIGTERM, on_signal)
     signal.signal(signal.SIGINT, on_signal)
@@ -1591,7 +1761,9 @@ def cmd_watch(adapter, prog, argv):
     first_poll = True
     while True:
         now = time.time()
-        triggers, new_pending = [], False
+        triggers, new_pending, carried = list(held), False, bool(held)
+        held.clear()
+        unconfirmed = set()  # blocks whose rate limit message was seen for the first time in this tick
         if not first_poll:
             try:
                 workers = adapter.observe(ctx)
@@ -1641,6 +1813,7 @@ def cmd_watch(adapter, prog, argv):
                         memo["reported_status"] = key
                     memo.update(last_status=status, name=name)
                     if status == "working":
+                        memo["seen_working"] = True  # proof of a working phase, kept across watch runs
                         context = worker_context_event(bus_dir, agent, memo, context_cache, rotation)
                         if context:
                             trigger("context", context)
@@ -1697,8 +1870,14 @@ def cmd_watch(adapter, prog, argv):
                         compact["status_key"] = result["status_key"]
                 # Rate limit wall: the worker is not in a running turn, has not handed in the report for
                 # its task, and the end of its screen shows a usage or rate limit message of the client
-                # (confirmed in the next tick, reported once per message).
-                limit_digest, limit_line = (None, "") if status == "working" else find_rate_limit(tail)
+                # (confirmed in the next tick, reported once per message). "done" and "blocked" are a
+                # turn that ended or stands. "idle" and a failed query ("error") say nothing about work:
+                # they only count for a worker that provably had some (work_proven). A block without a
+                # status ("unknown") and one that only ever sat idle never trigger.
+                limit_digest, limit_line = None, ""
+                if status in ("done", "blocked") or (status in ("idle", "error")
+                                                     and work_proven(bus_dir, block, memo)):
+                    limit_digest, limit_line = find_rate_limit(tail)
                 if limit_digest is not None and result_delivered(bus_dir, name, result):
                     limit_digest = None  # the work is in: what the client printed afterwards holds nothing up
                 if limit_digest is None:
@@ -1713,6 +1892,7 @@ def cmd_watch(adapter, prog, argv):
                 else:
                     pending_limit[block] = limit_digest
                     new_pending = True
+                    unconfirmed.add(block)
                 snapshot[block] = {"block_id": block, "name": name, "agent": agent.get("agent"),
                                    "status": status, "result": compact, "tail": tail}
                 if limit_digest is not None:
@@ -1722,8 +1902,15 @@ def cmd_watch(adapter, prog, argv):
                 if open_question:
                     snapshot[block]["open_question"] = open_question
         if triggers:
-            finish("event", triggers, 0)
-        if time.time() >= deadline:
+            # A worker that has just stopped (status event) and shows a rate limit message that is not
+            # confirmed yet: the event waits for the one confirmation tick, so the watch returns the
+            # reason together with the status and not the bare status alone. Never a second time.
+            wait = not carried and time.time() < deadline and any(
+                trig["block_id"] in unconfirmed for trig in triggers)
+            if not wait:
+                finish("event", triggers, 0)
+            held.extend(triggers)
+        elif time.time() >= deadline:
             finish("timeout", [], 124)
         delay = confirm_delay if new_pending else interval
         time.sleep(max(0.0, min(delay, deadline - time.time())))
@@ -2283,7 +2470,10 @@ def cmd_successor(adapter, prog, argv):
         raise UsageError(t("Invalid agent {agent!r} (allowed: agy, claude, codex).", agent=kind), 2)
     require_enabled(kind, 2)
     effort = normalize_effort(effort)
-    ctx = adapter.context()
+    # Asked fresh, like at the start of an agent: after the tab moved to another session the inherited
+    # REX_SESSION and REX_WINDOW_ID are out of date, and the split of the successor and the run of
+    # the window (its binding) have to be the ones of the place the conductor is in today.
+    ctx = adapter.context(fresh=True)
     if not ctx.get("window_id"):
         raise HostError(adapter.no_context())
     if not ctx.get("bus_dir"):

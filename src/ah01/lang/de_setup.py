@@ -63,6 +63,9 @@ MESSAGES = {
         "Nicht in einer Rex-Session (zum Dirigieren ah01 aus einem Rex-Terminal starten).",
     "The Rex variables of this terminal are set, but the running Rex server does not know its block.":
         "Die Rex-Variablen dieses Terminals sind gesetzt, aber der laufende Rex-Server kennt seinen Block nicht.",
+    "The Rex variables of this terminal are set, but no running Rex server confirmed them (not verified).":
+        "Die Rex-Variablen dieses Terminals sind gesetzt, aber kein laufender Rex-Server hat sie bestätigt "
+        "(nicht verifiziert).",
     "Start ah01 from a pane of the running Rex terminal to conduct.":
         "Zum Dirigieren ah01 aus einem Pane des laufenden Rex-Terminals starten.",
     "No enabled agent CLI is installed.": "Keine CLI eines aktiven Agenten ist installiert.",

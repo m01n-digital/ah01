@@ -284,6 +284,11 @@ class RexHost:
         where the own block is today and writes session and window into ctx and into the environment
         that later Rex calls and child processes inherit. True if the place changed.
 
+        The run goes with the window where it was found through the window: a bus directory that came
+        from the binding of the old window (bindings/<window>.json) is replaced by the binding of the
+        window the block is in today, the same answer a fresh context() gives there. A run that was
+        named explicitly (an inherited BUS_DIR, a --bus the caller put into ctx) is never touched.
+
         Only the own context is ever touched, recognised by the stable block id of this process
         (REX_BLOCK). A context that names another session on purpose (the explicit targets of --park
         and --resume-all) carries no such block id and is never rewritten."""
@@ -296,10 +301,14 @@ class RexHost:
             return False
         if (session_id, window_id) == (ctx.get("session_id"), ctx.get("window_id") or ""):
             return False  # Rex still names the same place: the failure has another cause
+        bound = not self.env.get("BUS_DIR") and ctx.get("bus_dir") == core.resolve_bus_dir(
+            self.env, ctx.get("window_id") or "default")
         ctx["session_id"], ctx["window_id"] = session_id, window_id
         self.env["REX_SESSION"] = session_id
         if window_id:
             self.env["REX_WINDOW_ID"] = window_id
+        if bound:
+            ctx["bus_dir"] = core.resolve_bus_dir(self.env, window_id or "default")
         return True
 
     def _inspect(self, session_id):
@@ -376,8 +385,9 @@ class RexHost:
         return None
 
     def live_ids(self, ctx):
+        info = self.session(ctx)  # before the registry: it may correct the place and the run (relocate)
         reg = core.registry_load(ctx["bus_dir"]) if ctx.get("bus_dir") else {}
-        return {b.get("block_id") for b, _ in self.run_blocks(ctx, self.session(ctx), reg) if b.get("block_id")}
+        return {b.get("block_id") for b, _ in self.run_blocks(ctx, info, reg) if b.get("block_id")}
 
     def all_ids(self, session_id):
         """All block ids of a session across all windows, including a separate worker tab.
@@ -404,9 +414,9 @@ class RexHost:
         """Why this block is never closed, or None. Checked against the current state of the run's windows."""
         if block_id == ctx.get("block_id"):
             return t("the own conductor block is never closed")
+        info = self.session(ctx)  # before the registry: it may correct the place and the run (relocate)
         reg = core.registry_load(ctx["bus_dir"]) if ctx.get("bus_dir") else {}
-        block = next((b for b, _ in self.run_blocks(ctx, self.session(ctx), reg) if b.get("block_id") == block_id),
-                     None)
+        block = next((b for b, _ in self.run_blocks(ctx, info, reg) if b.get("block_id") == block_id), None)
         if block is not None and core.is_reserved(block.get("label")):
             if not previous_conductor or (block.get("label") or "").strip().lower() in core.BOARD_LABELS:
                 return t("the block carries a board or conductor label and is never closed")
@@ -554,10 +564,11 @@ class RexHost:
         """All workers of the run: in the conductor's window and, through workers.json, in the worker tab.
 
         Read only: workers.json and .ctx/ are never written here. One `rex session inspect` for all windows."""
+        info = self.session(ctx)  # first: it may correct session, window and with them the run (relocate)
         bus_dir = ctx["bus_dir"]
         reg = core.registry_load(bus_dir)
         workers = []
-        for block, window_id in self.run_blocks(ctx, self.session(ctx), reg):
+        for block, window_id in self.run_blocks(ctx, info, reg):
             bid = block.get("block_id")
             label = (block.get("label") or "").strip()
             if self.is_foreign(ctx, bid, label):

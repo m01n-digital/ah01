@@ -105,6 +105,90 @@ class DoctorTest(NoSystemAgents):
         doctor.main([], out=out)
         self.assertIn("rex liegt nicht im PATH", out.getvalue())
 
+    def fake_rex_whoami(self, answer, code=0):
+        """A `rex` that answers `whoami --json` with this text and logs how it was called."""
+        log = os.path.join(self.tmp, "rex-calls.log")
+        reply = self.write(os.path.join(self.tmp, "whoami.json"), answer)
+        self.fake_bin("rex", f'#!/bin/sh\necho "$*" >> "{log}"\ncat "{reply}"\nexit {code}\n')
+        return log
+
+    def rex_check(self, **env):
+        result = doctor.collect(dict(os.environ, **env))
+        check = next(check for check in result["checks"] if check["name"] == "rex_session")
+        return result["rex"], check
+
+    def test_session_is_only_confirmed_for_the_own_block(self):
+        # The case of the review: Rex answers with the (valid) session and an empty block id for a
+        # block it does not know. That used to count as verified.
+        place = {"REX_SESSION": "session:s1", "REX_WINDOW_ID": "window:w1", "REX_BLOCK": "block:mine"}
+        for answer, verified in (
+                ({"session_id": "session:s1", "window_id": "window:w1", "block_id": "block:mine"}, True),
+                ({"session_id": "session:s1", "window_id": "", "block_id": ""}, False),
+                ({"session_id": "session:s1", "block_id": "block:other"}, False),
+                ({"session_id": "session:s1"}, False),
+                ({}, False)):
+            log = self.fake_rex_whoami(json.dumps(answer))
+            rex, check = self.rex_check(**place)
+            self.assertIs(rex["verified"], verified, answer)
+            self.assertEqual(rex["in_session"], True)
+            self.assertEqual(check["status"], "ok" if verified else "info", answer)
+            if not verified:
+                self.assertIn("does not know its block", check["detail"])
+            with open(log, encoding="utf-8") as handle:
+                self.assertEqual(set(handle.read().splitlines()), {"--autostart=false whoami --json"})
+        # REX_BLOCK alone is enough when Rex confirms that block, also with a left-over session.
+        self.fake_rex_whoami(json.dumps({"session_id": "session:today", "block_id": "block:mine"}))
+        self.assertIs(self.rex_check(REX_BLOCK="block:mine")[0]["verified"], True)
+        self.assertIs(self.rex_check(REX_BLOCK="block:mine", REX_SESSION="session:before")[0]["verified"], True)
+        # Without REX_BLOCK there is only the session to go by.
+        self.fake_rex_whoami(json.dumps({"session_id": "session:s1", "block_id": ""}))
+        self.assertIs(self.rex_check(REX_SESSION="session:s1")[0]["verified"], True)
+        self.fake_rex_whoami("{}")
+        self.assertIs(self.rex_check(REX_SESSION="session:s1")[0]["verified"], False)
+
+    def test_session_that_could_not_be_verified_is_not_reported_as_running(self):
+        # No running server (the review took the socket away), an error, or no usable answer: unknown.
+        place = {"REX_SESSION": "session:s1", "REX_BLOCK": "block:mine"}
+        for answer, code in (("", 1), ("not json", 0), ("[]", 0)):
+            self.fake_rex_whoami(answer, code)
+            rex, check = self.rex_check(**place)
+            self.assertIsNone(rex["verified"], (answer, code))
+            self.assertEqual(check["status"], "info")
+            self.assertIn("not verified", check["detail"])
+            self.assertNotIn("Running inside a Rex session", check["detail"])
+        out = io.StringIO()
+        doctor.main([], env=dict(os.environ, **place), out=out)
+        text = out.getvalue()
+        self.assertIn("no running Rex server confirmed them (not verified)", text)
+        self.assertNotIn("Running inside a Rex session.", text)
+        os.environ["AH01_LANG"] = "de"
+        from ah01 import i18n
+        i18n.set_language("de")
+        out = io.StringIO()
+        doctor.main([], env=dict(os.environ, **place), out=out)
+        self.assertIn("kein laufender Rex-Server hat sie bestätigt (nicht verifiziert)", out.getvalue())
+        self.assertNotIn("Läuft in einer Rex-Session.", out.getvalue())
+        # The block Rex does not know reads differently, in both languages.
+        self.fake_rex_whoami(json.dumps({"session_id": "session:s1", "block_id": ""}))
+        out = io.StringIO()
+        doctor.main([], env=dict(os.environ, **place), out=out)
+        self.assertIn("kennt seinen Block nicht", out.getvalue())
+        self.assertNotIn("Läuft in einer Rex-Session.", out.getvalue())
+        # And only a confirmed block is a session that is running.
+        self.fake_rex_whoami(json.dumps({"session_id": "session:s1", "block_id": "block:mine"}))
+        out = io.StringIO()
+        doctor.main([], env=dict(os.environ, **place), out=out)
+        self.assertIn("Läuft in einer Rex-Session.", out.getvalue())
+        i18n.set_language("en")
+        out = io.StringIO()
+        doctor.main([], env=dict(os.environ, **place, AH01_LANG="en"), out=out)
+        self.assertIn("Running inside a Rex session.", out.getvalue())
+        # Through the real command line, as JSON.
+        self.fake_rex_whoami(json.dumps({"session_id": "session:s1", "block_id": ""}))
+        data = json.loads(self.cli("--doctor", "--json", env=place).stdout)
+        self.assertEqual((data["rex"]["in_session"], data["rex"]["verified"]), (True, False))
+        self.assertEqual(next(c["status"] for c in data["checks"] if c["name"] == "rex_session"), "info")
+
     def test_hooks_and_skill_are_seen_after_installing(self):
         for name in ("rex", "claude", "codex", "agy"):
             self.fake_bin(name)

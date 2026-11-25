@@ -141,6 +141,70 @@ class ContextTest(HostCase):
         self.assertEqual(host.window(ctx)["window_id"], "window:7")
         self.assertEqual((ctx["session_id"], ctx["window_id"]), ("sess-2", "window:7"))
 
+    def bound_env(self, **extra):
+        """The left-over environment of a moved tab without an inherited BUS_DIR, and two bindings:
+        the old window belongs to self.bus, the window of today to another run."""
+        self.other = os.path.join(self.state, "runs", "20260102-0900-today-ef01")
+        os.makedirs(self.other, exist_ok=True)
+        runs.write_binding(self.state, WINDOW, "20260101-1200-demo-abcd", self.bus, SESSION)
+        runs.write_binding(self.state, "window:7", "20260102-0900-today-ef01", self.other, "sess-2")
+        return dict({"REX_SESSION": SESSION, "REX_WINDOW_ID": WINDOW, "REX_BLOCK": OWN,
+                     "AH01_STATE_DIR": self.state}, **extra)
+
+    def test_relocate_takes_the_run_of_the_window_of_today_with_it(self):
+        # The case of the review: session() corrected session and window, the bus directory stayed the
+        # one of the old window.
+        gone = Completed("", returncode=1, stderr="session not found")
+        host = self.moved_host(gone, env=self.bound_env())
+        ctx = host.context()
+        self.assertEqual((ctx["window_id"], ctx["bus_dir"]), (WINDOW, self.bus))
+        host.session(ctx)
+        self.assertEqual((ctx["session_id"], ctx["window_id"], ctx["bus_dir"]), ("sess-2", "window:7", self.other))
+        self.assertEqual(ctx, host.context(), "the same answer a fresh context gives at the new place")
+        # A verb that looks at the window first (the list of workers) ends up in the run of today too.
+        host = self.moved_host(gone, env=self.bound_env())
+        ctx = host.context()
+        self.assertEqual(host.live_ids(ctx), {OWN, "block:w1"})
+        self.assertEqual(ctx["bus_dir"], self.other)
+        # The window of today has no run: none is claimed, as a fresh context would say.
+        host = self.moved_host(gone, env=self.bound_env())
+        os.unlink(runs.binding_path(self.state, "window:7"))
+        ctx = host.context()
+        host.session(ctx)
+        self.assertEqual((ctx["window_id"], ctx["bus_dir"]), ("window:7", None))
+
+    def test_relocate_never_touches_a_run_that_was_named_explicitly(self):
+        gone = Completed("", returncode=1, stderr="session not found")
+        # An inherited BUS_DIR.
+        host = self.moved_host(gone, env=self.bound_env(BUS_DIR=self.bus))
+        ctx = host.context()
+        host.session(ctx)
+        self.assertEqual((ctx["session_id"], ctx["window_id"], ctx["bus_dir"]), ("sess-2", "window:7", self.bus))
+        # A run the caller put into the context itself (--bus): it is not the binding of the old window.
+        explicit = os.path.join(self.state, "runs", "20260103-0800-named-0a0b")
+        host = self.moved_host(gone, env=self.bound_env())
+        ctx = dict(host.context(), bus_dir=explicit)
+        self.assertTrue(host.relocate(ctx))
+        self.assertEqual((ctx["window_id"], ctx["bus_dir"]), ("window:7", explicit))
+        # A context that names another session on purpose is not rewritten at all, run included.
+        host = self.moved_host(gone, env=self.bound_env())
+        foreign = {"session_id": SESSION, "window_id": WINDOW, "block_id": "block:elsewhere", "bus_dir": self.bus}
+        target = dict(foreign)
+        self.assertFalse(host.relocate(target))
+        self.assertEqual(target, foreign)
+
+    def test_successor_after_a_move_is_planned_from_a_fresh_context(self):
+        host = self.host({("whoami",): self.MOVED}, env=self.bound_env())
+        stale = host.context()
+        self.assertEqual((stale["session_id"], stale["bus_dir"]), (SESSION, self.bus), "what --successor used to use")
+        ctx = host.context(fresh=True)
+        self.assertEqual((ctx["session_id"], ctx["window_id"], ctx["bus_dir"]), ("sess-2", "window:7", self.other))
+        handover = os.path.join(ctx["bus_dir"], "handover.md")
+        argv = host.successor(ctx, "claude", handover, LAUNCHER, cwd="/work", dry=True)["host_argv"]
+        self.assertEqual(argv[:6], ["rex", "split", "-s", "sess-2", "-b", OWN])
+        self.assertEqual(argv[argv.index("--") + 1:],
+                         [LAUNCHER, "--agent", "claude", "--bus", self.other, "--handover", handover])
+
     def test_failure_without_a_move_stays_the_failure_it_is(self):
         here = {"session_id": SESSION, "window_id": WINDOW, "block_id": OWN}
         for who in (here, {}, {"session_id": "sess-9", "window_id": "window:9", "block_id": "block:other"},
