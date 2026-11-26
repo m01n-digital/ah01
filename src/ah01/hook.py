@@ -29,7 +29,7 @@ Turn deduplication:
       plus the USER_INPUT steps in the transcript; without a transcript, lastUserInput is the fallback key.
   claude/codex: additionalContext stays in the conversation. So the card comes once per session
   (SessionStart or the first UserPromptSubmit) and after that only for a handover, a changed task or a
-  changed handbook.
+  changed handbook. Conductor prompts without a card receive a one-line language reminder.
   Every call also remembers, per Rex block, which session runs there in
   <state>/hook-state/pane-<block>.json, even without a role (solo session): `ah01 --park` takes the
   conversation id from there. Never for an isolated session.
@@ -845,6 +845,8 @@ def run_client(payload, client="claude"):
     # sent an input.
     entry = (codex_state if client == "codex" else claude_state)(info, payload, session_id, isolated)
     msgs = context_notices(info, entry, state, cfg) if event == "UserPromptSubmit" else []
+    if not isolated and role == "conductor" and event == "UserPromptSubmit" and not card:
+        msgs.insert(0, cards.language_reminder())
     if card or state:
         save_state(state_file, state)
     text = "\n\n".join(([card] if card else []) + msgs)

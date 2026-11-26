@@ -163,7 +163,7 @@ class ClientRoleTests(HookCase):
         self.assertIn("You are the conductor.", text)
         self.assertIn("`ah01 --watch`", text)
         self.assertNotIn(protocol.START_PROMPTS["en"], text)
-        self.assertEqual(hook.run_client(self.prompt("next"), "claude"), {})
+        self.assertEqual(context(hook.run_client(self.prompt("next"), "claude")), cards.language_reminder("en"))
         # a new session in the same block gets its own card
         self.assertIn("You are the conductor.", context(hook.run_client(self.prompt(session="s2"), "claude")))
 
@@ -179,8 +179,8 @@ class ClientRoleTests(HookCase):
         out = hook.run_client({"hook_event_name": "SessionStart", "session_id": "s1"}, "claude")
         self.assertEqual(out["hookSpecificOutput"]["hookEventName"], "SessionStart")
         self.assertIn("You are the conductor.", context(out))
-        self.assertEqual(hook.run_client(self.prompt("Build feature X"), "claude"), {})
-        self.assertEqual(hook.run_client(self.prompt(protocol.START_PROMPTS["en"]), "claude"), {})
+        self.assertEqual(context(hook.run_client(self.prompt("Build feature X"), "claude")), cards.language_reminder("en"))
+        self.assertEqual(context(hook.run_client(self.prompt(protocol.START_PROMPTS["en"]), "claude")), cards.language_reminder("en"))
 
     def test_start_prompt_after_session_start_delivers_only_the_rule_once(self):
         self.conductor()
@@ -198,7 +198,20 @@ class ClientRoleTests(HookCase):
                 out = hook.run_client(submit, "claude")
                 self.assertEqual(out["hookSpecificOutput"]["hookEventName"], "UserPromptSubmit")
                 self.assertEqual(context(out), f"{prompt}: {rule}")
-                self.assertEqual(hook.run_client(submit, "claude"), {})
+                self.assertEqual(context(hook.run_client(submit, "claude")), cards.language_reminder(lang))
+
+    def test_language_on_full_card_and_followup(self):
+        self.conductor()
+        for lang, rule, reminder in (
+                ("de", "Antworte dem Nutzer immer auf Deutsch.", "[AH01 | Sprache: Antworte dem Nutzer auf Deutsch.]"),
+                ("en", "Always reply to the user in English.", "[AH01 | Language: Reply to the user in English.]")):
+            os.environ["AH01_LANG"] = lang
+            for client in ("claude", "codex"):
+                with self.subTest(lang=lang, client=client):
+                    start = context(hook.run_client(self.prompt(session=lang, event="SessionStart"), client))
+                    self.assertIn(rule, start)
+                    self.assertNotIn(reminder, start)
+                    self.assertEqual(context(hook.run_client(self.prompt(session=lang), client)), reminder)
 
     def test_german_card(self):
         self.conductor()
@@ -212,6 +225,7 @@ class ClientRoleTests(HookCase):
         text = context(hook.run_client(self.prompt(), "codex"))
         self.assertIn(f"[WORKER builder | Task: {self.bus}/task-builder.md | Report: {self.bus}/result-builder.md]",
                       text)
+        self.assertIn("write the report and pane replies in English", text)
         self.assertNotIn("[REVIEW MODE]", text)
         self.assertEqual(hook.run_client(self.prompt("again"), "codex"), {})
 
@@ -274,6 +288,7 @@ class ClientRoleTests(HookCase):
         self.german_bus()
         self.worker()
         text = context(hook.run_client(self.prompt(), "claude"))
+        self.assertIn("schreibe Bericht und Antworten im Pane auf Deutsch", text)
         self.assertIn("der Auftrag, steckbrief.md daneben", text)
         self.assertNotIn("brief.md daneben", text.replace("steckbrief.md", ""))
         self.worker("pruefer", "# Review\n**ROLLE:** reviewer\n")
@@ -366,7 +381,7 @@ class HandoverTests(HookCase):
         self.assertIn("You are the conductor.", text)
         self.assertIn(f"[HANDOVER ACTIVE]: Read {handover} now", text)
         self.assertIn("`ah01 --handover-check --json`", text)
-        self.assertEqual(hook.run_client(self.prompt("next"), "claude"), {})
+        self.assertEqual(context(hook.run_client(self.prompt("next"), "claude")), cards.language_reminder("en"))
 
     def test_updated_handover_is_announced_to_the_successor_again(self):
         self.conductor()
@@ -376,7 +391,7 @@ class HandoverTests(HookCase):
         st = os.stat(handover)
         os.utime(handover, ns=(st.st_atime_ns, st.st_mtime_ns + 10**9))
         self.assertIn("[HANDOVER ACTIVE]", context(hook.run_client(self.prompt("two"), "claude")))
-        self.assertEqual(hook.run_client(self.prompt("three"), "claude"), {})
+        self.assertEqual(context(hook.run_client(self.prompt("three"), "claude")), cards.language_reminder("en"))
 
     def test_launcher_signal_file_is_consumed(self):
         self.conductor()
@@ -386,7 +401,7 @@ class HandoverTests(HookCase):
         self.assertIn(f"[HANDOVER ACTIVE]: Read {handover} now", text)
         self.assertFalse(os.path.exists(signal))
         self.assertNotIn("2 lines only", text)
-        self.assertEqual(hook.run_client(self.prompt(protocol.START_PROMPTS["en"]), "claude"), {})
+        self.assertEqual(context(hook.run_client(self.prompt(protocol.START_PROMPTS["en"]), "claude")), cards.language_reminder("en"))
 
     def test_explicit_handover_prompt_falls_back_to_the_bus_file(self):
         self.conductor()
@@ -409,7 +424,7 @@ class ThresholdTests(HookCase):
         self.assertIn(f"{os.environ['AH01_EXECUTABLE']} --successor --handover {self.bus}/handover.md",
                       text)
         self.assertNotIn("SYSTEM WARNING", text)
-        self.assertEqual(hook.run_client(self.prompt("next"), "claude"), {})
+        self.assertEqual(context(hook.run_client(self.prompt("next"), "claude")), cards.language_reminder("en"))
 
     def test_handover_notice_keeps_the_client_in_both_languages(self):
         launcher = os.environ["AH01_EXECUTABLE"]
@@ -436,6 +451,7 @@ class ThresholdTests(HookCase):
         self.assertNotIn("HANDOVER AT", text)
         self.ctx("conductor", "", 81)
         text = context(hook.run_client(self.prompt("next"), "claude"))
+        self.assertTrue(text.startswith(cards.language_reminder("en") + "\n\n"))
         self.assertIn("AH01 HANDOVER AT ~81%", text)
         self.assertIn("[SYSTEM WARNING: the context is at about 162k / 200k tokens (~81%).", text)
 
@@ -444,7 +460,7 @@ class ThresholdTests(HookCase):
         self.ctx("conductor", "", 70)
         self.assertIn("HANDOVER AT", context(hook.run_client(self.prompt(), "claude")))
         self.ctx("conductor", "", 20)
-        self.assertEqual(hook.run_client(self.prompt("after compaction"), "claude"), {})
+        self.assertEqual(context(hook.run_client(self.prompt("after compaction"), "claude")), cards.language_reminder("en"))
         self.ctx("conductor", "", 66)
         self.assertIn("HANDOVER AT ~66%", context(hook.run_client(self.prompt("later"), "claude")))
 
@@ -466,10 +482,10 @@ class ThresholdTests(HookCase):
         self.conductor()
         self.ctx("conductor", "", 78)
         self.assertIn('"[Context: ~78% (156k/200k tokens)]"', context(hook.run_client(self.prompt(), "claude")))
-        self.assertEqual(hook.run_client(self.prompt("same level"), "claude"), {})
+        self.assertEqual(context(hook.run_client(self.prompt("same level"), "claude")), cards.language_reminder("en"))
         self.ctx("conductor", "", 93)
         self.assertIn("compaction is imminent", context(hook.run_client(self.prompt("higher"), "claude")))
-        self.assertEqual(hook.run_client(self.prompt("still high"), "claude"), {})
+        self.assertEqual(context(hook.run_client(self.prompt("still high"), "claude")), cards.language_reminder("en"))
 
     def test_no_notice_at_session_start_or_for_another_session(self):
         self.conductor()
@@ -528,6 +544,8 @@ class AgyTests(HookCase):
         self.assertEqual(hook.run_agy(self.call(invocation=1, transcriptPath=path)), {})
         self.assertEqual(hook.run_agy(self.call(invocation=2, transcriptPath=path)), {})
         again = message(hook.run_agy(self.call(invocation=0, transcriptPath=path)))
+        self.assertIn("Always reply to the user in English.", again)
+        self.assertNotIn(cards.language_reminder("en"), again)
         self.assertIn("You are the conductor.", again)
         self.assertNotIn("Read it once in full.", again)  # a turn card, not the first card of the session
 

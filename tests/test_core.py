@@ -240,6 +240,19 @@ class Questions(CoreCase):
             self.assertIn("QUESTION", labels)
             self.assertIsNotNone(core.find_question(["text", f"## {word}"])[0], word)
 
+    def test_codex_trust_dialog(self):
+        option = "› 1. Trust and continue"
+        for title in ("Trust this folder?", "Trust this directory?"):
+            self.assertTrue(core.find_question([title])[0])
+            self.assertIn("Trust this folder", core.find_question(["```", title, option])[1])
+            for sample in ([f"The dialog asks {title}"], [f'"{title}"'], [f"`{option}`"],
+                           ["```", title, option, "```"], ["```", title]):
+                self.assertEqual(core.find_question(sample), (None, []), sample)
+        for marker in ("›", "❯", "●", "▸", "▶"):
+            row = f"{marker} 1. Trust and continue"
+            self.assertTrue(core.find_question([row])[0])
+            self.assertTrue(core.find_question(["```", row])[0])
+
     def test_quoted_word_is_no_question(self):
         self.assertEqual(core.find_question(["Put `QUESTION: ...` at the top of the report."]), (None, []))
         self.assertEqual(core.find_question(['The rule says "Do you want to proceed" is a prompt.']), (None, []))

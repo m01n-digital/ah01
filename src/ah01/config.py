@@ -32,12 +32,24 @@ DEFAULT_ROLES = {
     "images": "agy, codex (claude does not generate images)",
     "research": "any enabled agent with free quota",
 }
+DEFAULT_ROLES_DE = {
+    "code": "claude (größere Programmieraufgaben, Komponenten, Refactoring und Build-Pipelines)",
+    "backend_and_infra": "codex (Backend, Shell, Server, DNS und Infrastruktur)",
+    "review_and_security": "codex (unabhängige Code- und Sicherheitsprüfung, bei Code von codex prüfen claude oder agy)",
+    "design_and_copy": "agy (visuelle Prüfung, Art Direction, Layout, Schreiben und Lektorat)",
+    "images": "agy, codex (claude erzeugt keine Bilder)",
+    "research": "jeder aktivierte Agent mit freier Quota",
+}
 DEFAULT_HANDOVER_PERCENT = 64
 DEFAULT_WORKER_ROTATION_PERCENT = 60
 DEFAULT_AGY_WINDOW_TOKENS = 270000
 DEFAULT_MAX_WORKERS_IN_WINDOW = 6
 AUTO = "auto"
 _NO_LIMIT = ("", "none", "off", "no", "null", "unlimited")
+
+
+def default_roles(lang=DEFAULT_LANGUAGE):
+    return dict(DEFAULT_ROLES_DE if lang == "de" else DEFAULT_ROLES)
 
 
 @dataclass(frozen=True)
@@ -49,7 +61,7 @@ class Config:
     conductor: str = AUTO                      # "auto" or one of the agents
     quota_limits: dict = field(default_factory=lambda: dict(DEFAULT_QUOTA_LIMITS))
     session_limits: dict = field(default_factory=lambda: dict(DEFAULT_SESSION_LIMITS))
-    roles: dict = field(default_factory=lambda: dict(DEFAULT_ROLES))  # role name -> preferred agent(s)
+    roles: dict = field(default_factory=default_roles)  # role name -> preferred agent(s)
     handover_percent: int = DEFAULT_HANDOVER_PERCENT
     worker_rotation_percent: int = DEFAULT_WORKER_ROTATION_PERCENT
     agy_window_tokens: int = DEFAULT_AGY_WINDOW_TOKENS
@@ -314,14 +326,14 @@ def _role_text(value):
     return " ".join("".join(char if char.isprintable() else " " for char in value).split())
 
 
-def _roles(raw, warnings):
+def _roles(raw, warnings, language):
     """[roles] from the file: every valid entry of the user, with any role names. A value is a non-empty
     string or a list of non-empty strings (joined with commas). No table means the default proposal."""
     if raw is None:
-        return dict(DEFAULT_ROLES)
+        return default_roles(language)
     if not isinstance(raw, dict):
         warnings.append(f"roles = {raw!r} is not a table of role = agent entries, using the default roles.")
-        return dict(DEFAULT_ROLES)
+        return default_roles(language)
     roles = {}
     for key, value in raw.items():
         name = _role_text(str(key))
@@ -339,7 +351,7 @@ def _roles(raw, warnings):
         roles[name] = text
     if not roles:
         warnings.append("roles has no valid entry, using the default roles.")
-        return dict(DEFAULT_ROLES)
+        return default_roles(language)
     return roles
 
 
@@ -413,7 +425,7 @@ def from_data(data, path, exists=True):
                                    "session_limits")
                       for kind in agents.VALID_AGENTS}
 
-    roles = _roles(data.get("roles"), warnings)
+    roles = _roles(data.get("roles"), warnings, language)
 
     layout = _table(data, "layout", warnings)
     workers = layout.get("max_workers_in_window", DEFAULT_MAX_WORKERS_IN_WINDOW)
@@ -589,7 +601,7 @@ def init(env=None, language=None, enabled=None, conductor=None, quota_limits=Non
     """Creates or updates config.toml without asking anything.
 
     Values that are not passed keep what the existing file says (or the default). The [roles] list is
-    only ever edited in the file and is carried over as it is. An existing file that changes is kept as
+    preserved unless unchanged defaults follow a language switch. An existing file that changes is kept as
     config.toml.bak, byte for byte. The rewritten file keeps the permission bits of the old one, and
     the copy is readable by the owner at most: a private config (0600) and its copy stay private under
     any umask. Raises ValueError for values that make no sense, OSError if the file cannot be read or
@@ -640,9 +652,12 @@ def init(env=None, language=None, enabled=None, conductor=None, quota_limits=Non
     elif not _valid_worker_count(max_workers_in_window):
         raise ValueError(t("--max-workers-in-window expects a whole number from 1 to 12, got {value!r}.",
                            value=max_workers_in_window))
+    roles = current.roles
+    if not current.exists or (language != current.language and roles == default_roles(current.language)):
+        roles = default_roles(language)
     new = Config(path=path, exists=True, language=language, enabled_agents=enabled, conductor=conductor,
                  max_workers_in_window=max_workers_in_window,
-                 quota_limits=limits, session_limits=session, roles=dict(current.roles),
+                 quota_limits=limits, session_limits=session, roles=roles,
                  handover_percent=current.handover_percent if handover is None else int(handover),
                  worker_rotation_percent=current.worker_rotation_percent if rotation is None else int(rotation),
                  agy_window_tokens=current.agy_window_tokens, fetch_claude_usage=current.fetch_claude_usage,

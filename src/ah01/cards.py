@@ -141,6 +141,12 @@ def quota_line(bus_dir, launcher="ah01", cfg=None, lang=None):
 # Role cards
 # ---------------------------------------------------------------------------
 
+def language_reminder(lang=None):
+    if _lang(lang) == "de":
+        return "[AH01 | Sprache: Antworte dem Nutzer auf Deutsch.]"
+    return "[AH01 | Language: Reply to the user in English.]"
+
+
 def start_prompt_line(lang=None):
     if _lang(lang) == "de":
         return (f"{protocol.START_PROMPTS['de']}: Handbuch lesen, dann nur 2 Zeilen (Quota, bereit); "
@@ -161,7 +167,7 @@ def conductor_card(bus_dir, board_file, quota, first, get_ready=False, launcher=
         read = " Lies es einmal vollständig." if first else ""
         lines = [
             f"[AH01 | Bus: {bus_dir} | Board: {board} | Quota: {quota}]",
-            f"Du bist der Dirigent. Handbuch: {skill_file(lang)}.{read}",
+            f"Du bist der Dirigent. Antworte dem Nutzer immer auf Deutsch. Handbuch: {skill_file(lang)}.{read}",
             f"1. Vor dem ersten Auftrag den Steckbrief ({brief}) klären; der echte Build-/Vorschauweg steht "
             "in jedem Auftrag, keine Attrappen.",
             "2. Bei Unklarheit FRAGEN (RÜCKFRAGE), nie raten.",
@@ -178,7 +184,7 @@ def conductor_card(bus_dir, board_file, quota, first, get_ready=False, launcher=
         read = " Read it once in full." if first else ""
         lines = [
             f"[AH01 | Bus: {bus_dir} | Board: {board} | Quota: {quota}]",
-            f"You are the conductor. Handbook: {skill_file(lang)}.{read}",
+            f"You are the conductor. Always reply to the user in English. Handbook: {skill_file(lang)}.{read}",
             f"1. Before the first task, settle the brief ({brief}); every task names the real build and "
             "preview path, no mock-ups.",
             "2. If anything is unclear, ASK (QUESTION). Never guess.",
@@ -223,7 +229,7 @@ def worker_card(name, task_file, result_file, lang=None):
             "2. Zu groß oder ein anderer Agent nötig: Kernschritt erledigen, oben STATUS: AUFTEILUNG "
             "EMPFOHLEN mit den Teilpaketen.",
             f"3. PRÜFPROFIL: Vorspann und passender Abschnitt in {review_profiles_file(lang)}.",
-            "4. Bericht: Zeile 1 laut Auftrag (Standard STATUS: FERTIG); im Pane normal antworten.",
+            "4. Bericht: Zeile 1 laut Auftrag (Standard STATUS: FERTIG); schreibe Bericht und Antworten im Pane auf Deutsch.",
         ])
     return "\n".join([
         f"[WORKER {name} | Task: {task_file} | Report: {result_file}]",
@@ -233,7 +239,7 @@ def worker_card(name, task_file, result_file, lang=None):
         "2. Too large, or another agent is needed: finish the core step, then put STATUS: SPLIT RECOMMENDED "
         "with the parts at the top.",
         f"3. REVIEW PROFILE: preamble and matching section in {review_profiles_file(lang)}.",
-        "4. Report: line 1 as the task says (default STATUS: DONE); answer normally in the pane.",
+        "4. Report: line 1 as the task says (default STATUS: DONE); write the report and pane replies in English.",
     ])
 
 

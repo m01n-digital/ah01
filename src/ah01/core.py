@@ -1340,7 +1340,10 @@ RESULT_STABLE_S = 2.0
 # Interactive question and confirmation indicators of claude, codex and agy. Deliberately NOT:
 # "? for shortcuts", "bypass permissions on", "› Ask Codex to do anything", "esc to interrupt"
 # and agy's working footer "esc to cancel  Gemini …" (so "Esc to cancel" only counts with "Enter").
+TRUST_OPTION = re.compile(r"^[\s│┃|║╎>❯›»•●○◦▸▶*·-]*\d+[.)]\s+Trust and continue[\s│┃|║╎]*$")
 QUESTION_PATTERNS = (
+    ("Trust this folder", re.compile(r"^[\s│┃|║╎]*Trust this (?:folder|directory)\?[\s│┃|║╎]*$")),
+    ("Trust and continue", TRUST_OPTION),
     ("? N question", re.compile(r"\?\s*\d+\s+questions?\b")),
     ("Action Required", re.compile(r"\bAction Required\b")),
     ("Press r to retry", re.compile(r"\bPress r to retry\b", re.I)),
@@ -1397,7 +1400,7 @@ def tui_dialog_line(lines, index):
     """Real dialog line below an open fence: dialog head or option, or a question with menu or
     confirmation below it."""
     line = lines[index]
-    if TUI_PROMPT.search(line):
+    if TUI_PROMPT.search(line) or TRUST_OPTION.fullmatch(line):
         return True
     if not any(pattern.search(line) for _, pattern in QUESTION_PATTERNS):
         return False

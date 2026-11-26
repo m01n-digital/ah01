@@ -376,12 +376,12 @@ class RolesTest(IsolatedCase):
     def test_missing_table_means_the_default_proposal(self):
         self.write(self.config_file, 'language = "de"\n')
         cfg = config.load()
-        self.assertEqual((cfg.roles, cfg.warnings), (config.DEFAULT_ROLES, ()))
+        self.assertEqual((cfg.roles, cfg.warnings), (config.DEFAULT_ROLES_DE, ()))
         self.assertEqual(list(cfg.roles), ["code", "backend_and_infra", "review_and_security",
                                            "design_and_copy", "images", "research"])
-        self.assertEqual(cfg.as_dict()["roles"], config.DEFAULT_ROLES)
+        self.assertEqual(cfg.as_dict()["roles"], config.DEFAULT_ROLES_DE)
         cfg.roles["code"] = "changed"   # a copy: the defaults of the module stay what they are
-        self.assertTrue(config.DEFAULT_ROLES["code"].startswith("claude"))
+        self.assertTrue(config.DEFAULT_ROLES_DE["code"].startswith("claude"))
 
     def test_user_roles_replace_the_proposal_with_any_names(self):
         text = ('[roles]\ncode = "codex"\nmobile = "claude (Swift, Kotlin)"\ndocs = ["agy", "claude"]\n'
@@ -651,6 +651,20 @@ class InitTest(IsolatedCase):
                          (False, ("my editor", "{file}"), ("glow", "-p", "{file}")))
         self.assertEqual(cfg.worker_rotation_percent, 50)
         self.assertFalse(config.init()["changed"])
+
+    def test_init_localizes_unmodified_defaults_in_both_directions(self):
+        self.assertEqual(config.DEFAULT_ROLES_DE.keys(), config.DEFAULT_ROLES.keys())
+        for lang in ("de", "en", "de"):
+            config.init(language=lang)
+            self.assertEqual(config.load().roles, config.default_roles(lang))
+            self.assertFalse(config.init(language=lang)["changed"])
+
+    def test_invalid_or_missing_german_roles_use_german_defaults(self):
+        for roles in (None, False, {}, {"code": False}):
+            data = {"language": "de"}
+            if roles is not None:
+                data["roles"] = roles
+            self.assertEqual(config.from_data(data, self.config_file).roles, config.DEFAULT_ROLES_DE)
 
     def test_update_keeps_the_roles_of_the_user(self):
         config.init(enabled=["claude", "codex"])
