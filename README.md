@@ -176,7 +176,7 @@ With a single agent ah01 still works (using a separate fresh session for review)
 
 ## Terminal image gallery
 
-Show UI screenshots, design drafts, logos, illustrations, image series, or a directory of media with `ah01 --show PATH...`. Rex opens one gallery pane under the board and reuses it without taking focus or a worker slot, keeping creative reviews and visual checks right beside your panes. Arrow keys browse, `o` opens the original and `q` closes the viewer. PNG display uses the Kitty Graphics Protocol directly. Other images use an available converter, and videos show a poster when FFmpeg is available.
+Show UI screenshots, design drafts, logos, illustrations, image series, or a directory of media with `ah01 --show PATH...`. Rex opens one gallery pane under the board and reuses it without taking focus or a worker slot, keeping creative reviews and visual checks right beside your panes. Browse with ←/→, vote with ↑/↓, add a note with `c` and remove an entry with `x`. Enter or `s` hands the review to the conductor, including a round with zero upvotes. Use `o` to open the original and `q` to close the viewer. Start each new selection with `ah01 --show --replace PATH...`. Use `ah01 --gallery prune` to remove missing entries, or add `--downvoted` to clear rejected entries too. Cleanup preserves the original files. PNG display uses the Kitty Graphics Protocol directly. Other images use an available converter, and videos show a poster when FFmpeg is available.
 
 ## The live board
 
@@ -333,7 +333,7 @@ Set the worker limit with `ah01 --init --max-workers-in-window N` (1 to 12). Exi
 | `ah01 --send-key NAME KEY...` | Send keys, for example `esc`, `enter`, `y`. |
 | `ah01 --close NAME...` | Close workers of this run. Conductor, board and gallery are protected. |
 | `ah01 --show [--replace] [--caption TEXT] [--no-open] PATH...` | Append media and jump to the first named item, or replace the selection. |
-| `ah01 --gallery [FILE]` | Browse here. Use `--open-pane`, `--toggle-pane`, `list`, `clear` or `--path` to manage the gallery. |
+| `ah01 --gallery [FILE]` | Browse here. Use `--open-pane`, `--toggle-pane`, `list [--json]`, `remove`, `prune`, `clear` or `--path` to manage the gallery. |
 | `ah01 --board [FILE]` | The live board in this terminal. See [The live board](#the-live-board). |
 | `ah01 --board --open-pane [FILE]` / `--toggle-pane` | Open the board block of this window or point it at a file, show or hide it. |
 | `ah01 --board list` / `add [-s SECTION] TEXT` / `check QUERY` / `uncheck QUERY` / `edit` / `--path` | Read and change the board from the command line. |

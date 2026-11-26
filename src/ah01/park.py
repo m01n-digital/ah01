@@ -214,7 +214,7 @@ def recognize(cmd):
 
 
 def gallery_file_from_command(cmd):
-    return board_pane.viewer_file_from_command(cmd, "--gallery", {"clear", "list"})
+    return board_pane.viewer_file_from_command(cmd, "--gallery", gallery.GALLERY_COMMANDS)
 
 
 def recognize_rex(entry):

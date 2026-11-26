@@ -1702,6 +1702,10 @@ def watch_hint(prog, outcome, kinds, free_slots=0, parked_count=0):
         hint = t("A worker ran into the usage or rate limit of its client: spare that client (check "
                  "`{prog} --quota`), hand the open task to another free client with `{prog} --spawn` and "
                  "close the stopped worker once its task is covered; then restart `{prog} --watch`.", prog=prog)
+    elif "gallery_review" in kinds:
+        hint = t("Gallery review completed by the user. Read `{prog} --gallery list --json` (or $BUS_DIR/gallery.json), "
+                 "record preferences in decisions.md and apply them to the next step. "
+                 "Keep watching running workers with `{prog} --watch`.", prog=prog)
     elif "context" in kinds:
         hint = t("Worker context is running low or was compacted: check the current step and the result "
                  "report, split or rotate the worker in time; then restart `{prog} --watch`.", prog=prog)
@@ -1859,8 +1863,11 @@ def cmd_watch(adapter, prog, argv):
     last_workers = workers
     context_cache = {}
 
+    gallery_path = protocol.bus_file(bus_dir, protocol.GALLERY_FILE) if bus_dir else None
+    gallery_summary = None
+
     def finish(outcome, triggers, code):
-        if watched:
+        if watched or triggers:
             save_state(state_path, state)
         triggered = {trig["block_id"] for trig in triggers}
         report = []
@@ -1893,13 +1900,12 @@ def cmd_watch(adapter, prog, argv):
             "hint": watch_hint(prog, outcome, {trig["type"] for trig in triggers},
                                free_slots=free_slots, parked_count=parked_total),
         }
+        if gallery_summary and gallery_summary["completed"]:
+            out["gallery_review"] = gallery_summary
         if outcome == "no_workers":
             out["window_id"] = window_id
         print(json.dumps(out, ensure_ascii=False, indent=2))
         sys.exit(code)
-
-    if not watched:
-        finish("no_workers", [], 2)
 
     def on_signal(signum, frame):
         finish("aborted", list(held), 128 + signum)
@@ -1912,6 +1918,19 @@ def cmd_watch(adapter, prog, argv):
         now = time.time()
         triggers, new_pending, carried = list(held), False, bool(held)
         held.clear()
+        if gallery_path:
+            gallery_summary = protocol.gallery_review_summary(gallery_path)
+            if gallery_summary and gallery_summary["completed"]:
+                marker = {key: gallery_summary[key] for key in ("review_revision", "completed_at")}
+                if marker != state.get("gallery_review"):
+                    state["gallery_review"] = marker
+                    detail = t("Gallery review complete: {up} ▲, {down} ▼, {neutral} neutral, {notes} note(s)",
+                               **gallery_summary)
+                    triggers.append({"block_id": "", "name": "gallery", "type": "gallery_review", "detail": detail})
+        if not watched:
+            if triggers:
+                finish("event", triggers, 0)
+            finish("no_workers", [], 2)
         unconfirmed = set()  # blocks whose rate limit message was seen for the first time in this tick
         if not first_poll:
             try:
@@ -3530,7 +3549,7 @@ Workers:
 Gallery:
   --show [--replace] [--caption TEXT] [--no-open] PATH...
                              Append media and jump to the first named item in the gallery.
-  --gallery [FILE]           Browse media here. Pane and manifest commands: {prog} --gallery --help
+  --gallery [FILE]           Browse media here. Use list --json, remove or prune. See {prog} --gallery --help
 
 Board:
   --board [FILE]             The live board in this terminal: the Markdown checklist of the run (board.md)

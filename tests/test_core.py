@@ -1499,6 +1499,32 @@ class Watch(CoreCase):
         self.assertEqual((code, out["free_slots"], out["parked_board_count"], out["parked_board_items"]),
                          (124, 0, 0, []))
 
+    def test_gallery_event_during_poll_and_deduplication_across_watches(self):
+        from ah01 import gallery
+        path = os.path.join(self.bus, "gallery.json")
+        gallery.update_manifest(path, {"/draft.png": "image"})
+        def finish_review(call):
+            if call == 2:
+                gallery.complete_review(path)
+        self.adapter.on_observe = finish_review
+        def watch():
+            return self.run_json(core.cmd_watch, self.adapter, "ah01", ["--timeout", "0.2"])
+        code, event, _ = watch()
+        self.assertEqual((code, event["outcome"]), (0, "event"))
+        trigger, = event["triggers"]
+        self.assertEqual((trigger["block_id"], trigger["name"], trigger["type"]), ("", "gallery", "gallery_review"))
+        summary = event["gallery_review"]
+        self.assertTrue(summary["completed"])
+        self.assertEqual((summary["neutral"], summary["up"]), (1, 0))
+        self.assertIn("--gallery list --json", event["hint"])
+        saved = core.load_state(core.runtime(self.bus, ".watch-state.json"))["gallery_review"]
+        self.assertEqual(saved, {k: summary[k] for k in ("review_revision", "completed_at")})
+        self.assertEqual(watch()[0], 124)
+        self.adapter.workers.clear()
+        gallery.complete_review(path)
+        self.assertEqual(watch()[0], 0)
+        self.assertEqual(watch()[1]["outcome"], "no_workers")
+
     def test_empty_window_reports_parked_legacy_board(self):
         self.adapter.workers.clear()
         self.write(os.path.join(self.bus, "offen.md"), "- Ready\n")

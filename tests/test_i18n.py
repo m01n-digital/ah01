@@ -131,6 +131,33 @@ class LanguageTest(IsolatedCase):
                 self.assertIn("parallel", handover)
                 self.assertIn("board.md", handover)
 
+    def test_gallery_card_and_watch_hint_in_both_languages(self):
+        from ah01 import cards, core, gallery, i18n, protocol
+        path = os.path.join(self.tmp, "gallery.json")
+        header = f"[AH01 | Bus: {self.tmp} | Board: board.md | Quota: ok]"
+        def card(lang, ready=False):
+            return cards.conductor_card(self.tmp, "board.md", "ok", True, get_ready=ready, lang=lang).splitlines()[0]
+        for lang, progress, done, count, notes in (
+                ("de", "1 ▲, 0 ▼ (offen)", "Bewertung fertig (1 ▲, 0 ▼)", "13 Bilder", "+1 Notiz"),
+                ("en", "1 ▲, 0 ▼ (in progress)", "review done (1 ▲, 0 ▼)", "13 items", "+1 note")):
+            i18n.set_language(lang)
+            self.assertEqual(card(lang), header)
+            gallery.update_manifest(path, {f"/design/{i}.png": "image" for i in range(13)})
+            self.assertIn(count, card(lang))
+            gallery.set_vote(path, "/design/1.png", "up")
+            gallery.set_note(path, "/design/1.png", "Bold")
+            self.assertIn(progress, card(lang))
+            gallery.complete_review(path)
+            for phrase in (done, notes, count):
+                self.assertIn(phrase, card(lang))
+            with mock.patch.object(protocol, "gallery_review_summary") as scan:
+                self.assertEqual(card(lang, ready=True), header)
+                scan.assert_not_called()
+            hint = core.watch_hint("ah01", "event", {"gallery_review"})
+            for part in ("Bewertung" if lang == "de" else "Gallery review", "--gallery list --json", "decisions.md", "--watch"):
+                self.assertIn(part, hint)
+            os.unlink(path)
+
     def test_gallery_help_and_video_controls_in_both_languages(self):
         from ah01 import gallery, i18n
         for lang, help_word, control in (("en", "Append files", "o to play"), ("de", "Dateien oder Ordner", "o zum Abspielen")):

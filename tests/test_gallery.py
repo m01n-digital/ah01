@@ -63,7 +63,7 @@ class ManifestTests(IsolatedCase):
         data = gallery.read_manifest(path)
         self.assertEqual((data["current"], len(data["items"]), data["items"][0]["caption"]), (0, 1, "new"))
         gallery.update_manifest(path, replace=True)
-        self.assertEqual(gallery.read_manifest(path), {"version": 1, "revision": 5, "current": 0, "items": []})
+        self.assertEqual(gallery.read_manifest(path), {"version": 1, "revision": 5, "current": 0, "items": [], "review": None})
         Path(path).write_text("personal notes")
         with self.assertRaises(ValueError):
             gallery.update_manifest(path, replace=True)
@@ -81,7 +81,155 @@ class ManifestTests(IsolatedCase):
             opener.assert_not_called()
 
 
+class ReviewTests(IsolatedCase):
+    def setUp(self):
+        super().setUp()
+        root = Path(self.tmp).resolve()
+        folder = root / "drafts"
+        folder.mkdir()
+        self.a, self.b, self.c = map(str, (folder / "a.png", folder / "b.png", root / "c.png"))
+        for name in (self.a, self.b, self.c):
+            Path(name).touch()
+        self.path = gallery.resolve_path()
+        gallery.update_manifest(self.path, gallery.media_paths([self.a, self.b, self.c]))
+
+    def data(self):
+        return gallery.read_manifest(self.path)
+
+    def test_legacy_and_invalid_manifests(self):
+        legacy = self.data()
+        del legacy["review"]
+        path = Path(self.path)
+        path.write_text(json.dumps(legacy))
+        self.assertEqual(self.data(), legacy)
+        self.assertFalse(gallery.protocol.gallery_review_summary(path)["completed"])
+        for field, bad in (("vote", []), ("vote", "neutral"), ("note", 1), ("voted_at", "yesterday"),
+                           ("review", []), ("review", {}), ("review", {"revision": False})):
+            with self.subTest(field=field, value=bad):
+                data = json.loads(json.dumps(legacy))
+                (data if field == "review" else data["items"][0])[field] = bad
+                path.write_text(json.dumps(data))
+                with self.assertRaises(ValueError):
+                    self.data()
+                self.assertIsNone(gallery.protocol.gallery_review_summary(path))
+        path.write_text(json.dumps(legacy))
+        complete, counts = gallery.complete_review(path)
+        for change in ({"revision": 0}, {"completed_at": "not a timestamp"},
+                       {"summary": {**counts, "up": False}}, {"summary": {**counts, "up": 1}}):
+            invalid = dict(complete, review={**complete["review"], **change})
+            path.write_text(json.dumps(invalid))
+            with self.assertRaises(ValueError):
+                self.data()
+            self.assertIsNone(gallery.protocol.gallery_review_summary(path))
+        path.write_bytes(b" " * (1024 * 1024) + json.dumps(legacy).encode())
+        self.assertIsNone(gallery.protocol.gallery_review_summary(path))
+        path.unlink()
+        self.assertIsNone(gallery.protocol.gallery_review_summary(path))
+
+    def test_votes_notes_completion_and_new_round(self):
+        p = self.path
+        def finish(up, down, notes):
+            data, summary = gallery.complete_review(p)
+            self.assertEqual(summary, dict(total=3, up=up, down=down, neutral=3-up-down, notes=notes))
+            self.assertEqual(data["review"]["summary"], summary)
+            self.assertEqual(gallery.protocol.gallery_review_summary(p)["review_revision"], data["revision"])
+            return data["revision"]
+
+        first = finish(0, 0, 0)
+        gallery.set_vote(p, self.b, "up", 1)
+        self.assertEqual(self.data()["current"], 1)
+        self.assertIsNone(self.data()["review"])
+        gallery.set_vote(p, self.b, "up")
+        self.assertNotIn("vote", self.data()["items"][1])
+        self.assertNotIn("voted_at", self.data()["items"][1])
+        for target in (self.a, self.b):
+            gallery.set_vote(p, target, "up")
+        gallery.set_note(p, self.b, "  Grüße\r\n\t" + "b" * 400)
+        item = self.data()["items"][1]
+        self.assertEqual(item["note"], "Grüße " + "b" * 294)
+        second = finish(2, 0, 1)
+        self.assertGreater(second, first)
+        gallery.update_manifest(p, {self.b: "image"}, "caption")
+        self.assertEqual(self.data()["review"]["revision"], second)
+        self.assertEqual(self.data()["items"][1], dict(item, caption="caption"))
+        gallery.set_vote(p, self.a, "down")
+        gallery.set_vote(p, self.b, "down")
+        gallery.set_vote(p, self.c, "down")
+        gallery.set_note(p, self.b, " ")
+        self.assertNotIn("note", self.data()["items"][1])
+        finish(0, 3, 0)
+        gallery.update_manifest(p, {"/new.png": "image"})
+        self.assertIsNone(self.data()["review"])
+        self.assertEqual(self.data()["items"][1]["vote"], "down")
+        with self.assertRaises(ValueError):
+            gallery.complete_review(p, expected_revision=second)
+        gallery.complete_review(p)
+        gallery.update_manifest(p, {self.b: "image"}, replace=True)
+        self.assertIsNone(self.data()["review"])
+        self.assertNotIn("vote", self.data()["items"][0])
+
+    def test_remove_and_prune_change_only_manifest(self):
+        p = self.path
+        gallery.complete_review(p, current_index=2)
+        before = self.data()
+        self.assertEqual(gallery.remove_items(p, ["/unknown.png"]), 0)
+        self.assertEqual(gallery.prune_items(p), 0)
+        self.assertEqual(self.data(), before)
+        self.assertEqual(gallery.remove_items(p, [Path(self.a).parent]), 2)
+        self.assertTrue(all(Path(x).exists() for x in (self.a, self.b)))
+        self.assertIsNone(self.data()["review"])
+        self.assertEqual(self.data()["current"], 0)
+        gallery.update_manifest(p, gallery.media_paths([self.a, self.b]))
+        Path(self.a).unlink()
+        gallery.set_vote(p, self.b, "down")
+        self.assertEqual(gallery.prune_items(p), 1)
+        self.assertEqual(gallery.prune_items(p, downvoted=True), 1)
+        self.assertTrue(Path(self.b).exists())
+        self.assertEqual(gallery.remove_items(p, [self.c]), 1)
+        with self.assertRaises(ValueError):
+            gallery.complete_review(p)
+        self.assertIsNone(gallery.protocol.gallery_review_summary(p))
+
+    def test_cli_feedback_cleanup_and_crowding(self):
+        p = self.path
+        gallery.update_manifest(p, {self.a: "image"}, "A")
+        listed = self.cli("--gallery", "list", p)
+        self.assertEqual(listed.stdout, f"{self.a} · A\n{self.b}\n{self.c}\n")
+        gallery.set_vote(p, self.a, "up")
+        gallery.set_note(p, self.a, "Yes")
+        self.assertIn(f"{self.a} · A · ▲ · Note: Yes\n", self.cli("--gallery", "list", p).stdout)
+        gallery.complete_review(p)
+        data = json.loads(self.cli("--gallery", "list", "--json", p).stdout)
+        self.assertEqual((data["path"], data["summary"], data["items"]),
+                         (p, data["review"]["summary"], self.data()["items"]))
+        self.assertEqual(self.cli("--gallery", "remove", self.b, "--file", p).stdout, "1\n")
+        Path(self.c).unlink()
+        self.assertEqual(self.cli("--gallery", "prune", p).stdout, "1\n")
+        gallery.set_vote(p, self.a, "down")
+        self.assertEqual(self.cli("--gallery", "prune", "--downvoted", p).stdout, "1\n")
+        self.assertTrue(Path(self.a).exists())
+        folder = Path(self.a).parent
+        for i in range(11):
+            (folder / f"{i}.png").touch()
+        for flags, crowded in ((["--replace"], False), ([], True)):
+            res = self.cli("--show", "--no-open", *flags, str(folder))
+            self.assertEqual(res.returncode, 0)
+            self.assertEqual("--show --replace" in res.stderr, crowded)
+            if crowded:
+                self.assertIn("13", res.stderr)
+
+
 class ViewerTests(IsolatedCase):
+    def test_vote_color_preserves_cell_width(self):
+        selection = gallery.Selection()
+        selection.refresh({"revision": 1, "current": 0, "items": [
+            {"path": "/draft/猫猫猫猫.png", "kind": "image", "caption": "", "vote": "up"}]})
+        display = io.BytesIO()
+        gallery.draw(selection, (4, 18, 0, 0), gallery.PreviewCache(self.tmp), "", display)
+        line = display.getvalue().decode().split("\x1b[3;1H")[1].split("\x1b[4;1H")[0]
+        plain = line.replace("\x1b[32m▲\x1b[0m", "▲")
+        self.assertEqual(plain, gallery.board.fit("[1/1] · ▲ · 猫猫猫猫.png", 18))
+
     def test_png_geometry_and_stream_chunks(self):
         self.assertEqual(gallery.png_size(io.BytesIO(png())), (1, 1))
         for bad in [b"", png().replace(b"IHDR", b"IDAT"), png().replace(b"\0\0\0\1", bytes(4))]:
@@ -190,6 +338,28 @@ class ViewerTests(IsolatedCase):
         self.assertEqual(json.loads(Path(gallery.state_file("block:test")).read_text())["file"], manifest)
         os.write(master, b"\x1b[F")
         until(b"second.png")
+        os.write(master, b"\x1b[A")
+        output = until(b"Upvote saved")
+        self.assertIn(b"[2/2]", output)
+        self.assertIn("\x1b[32m▲\x1b[0m".encode(), output)
+        os.write(master, b"\x1b[B")
+        output = until(b"Downvote saved")
+        self.assertIn("\x1b[31m▼\x1b[0m".encode(), output)
+        os.write(master, "cGrünx\x7f\r".encode())
+        until(b"Note saved")
+        self.assertEqual(gallery.read_manifest(manifest)["items"][1]["note"], "Grün")
+        os.write(master, b"c")
+        until("Note: Grün".encode())
+        os.write(master, b"\x15cancel\x1b")
+        until(b"\x1b[?25l")
+        self.assertEqual(gallery.read_manifest(manifest)["items"][1]["note"], "Grün")
+        os.write(master, b"\r")
+        until(b"Review saved")
+        self.assertEqual(gallery.read_manifest(manifest)["review"]["summary"]["down"], 1)
+        os.write(master, b"x")
+        until(b"Removed from gallery")
+        self.assertTrue(b.exists())
+        self.assertEqual(gallery.read_manifest(manifest)["current"], 0)
         gallery.update_manifest(manifest, gallery.media_paths([a]), "updated")
         until(b"updated")
         a.write_bytes(png(33))
@@ -214,6 +384,41 @@ class PaneTests(IsolatedCase):
         with mock.patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 0, command)) as ps:
             self.assertTrue(gallery.viewer_running(host, {}, "block:g", os.environ))
             self.assertEqual(ps.call_args.args[0], ["ps", "-ww", "-o", "args=", "-p", "123"])
+
+    def test_notify_only_unambiguously_idle_conductor(self):
+        host = self.pane_host(("g", "gallery"))
+        host.context.return_value["block_id"] = "g"
+        env = {"REX_BLOCK": "g"}
+        summary = dict(up=1, down=0, neutral=2, notes=1, total=3)
+        ready = dict(idle=True, working_visible=False, pending_input=[], error=None)
+        def notify(environment=env):
+            return gallery.notify_conductor_review("/gallery.json", summary, environment, host)[0]
+        for override in ({"idle": False}, {"working_visible": True}, {"pending_input": ["draft"]}, {"error": "offline"}):
+            host.handover_state.return_value = dict(ready, **override)
+            self.assertEqual(notify(), "saved")
+        host.handover_state.return_value = ready
+        self.assertEqual(notify({}), "saved")
+        self.assertEqual(notify({"REX_BLOCK": "c"}), "saved")
+        host.prompt.assert_not_called()
+        self.assertEqual(notify(), "sent")
+        args = host.prompt.call_args.args
+        self.assertEqual(args[:2], (host.context.return_value, "c"))
+        self.assertIn("1 ▲, 0 ▼, 2 neutral", args[2])
+        host.prompt.side_effect = gallery.core.HostError("offline")
+        self.assertEqual(notify(), "saved")
+        host.handover_state.side_effect = gallery.core.HostError("capture failed")
+        self.assertEqual(notify(), "saved")
+        self.assertEqual(host.prompt.call_count, 2)
+
+    def test_cleanup_commands_are_never_classified_as_viewers(self):
+        from ah01 import park
+        for args in ("remove a.png", "prune", "prune --downvoted", "list --json"):
+            cmd = "ah01 --gallery " + args
+            self.assertIsNone(park.gallery_file_from_command(cmd))
+            host = mock.Mock()
+            host.block_call.return_value = {"foreground": {"pid": 123}}
+            with mock.patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 0, cmd)):
+                self.assertFalse(gallery.viewer_running(host, {}, "g", os.environ))
 
     def test_split_at_worker_limit_reuse_switch_and_toggle(self):
         host = mock.Mock()

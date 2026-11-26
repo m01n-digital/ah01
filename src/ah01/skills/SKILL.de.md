@@ -88,7 +88,9 @@ Nach `STATUS: NACHBESSERUNG NÖTIG` bessert derselbe Builder die echten Mängel 
 
 **Änderungsbezogen testen und prüfen.** Builder und Reviewer prüfen, was der Diff tatsächlich anfasst, plus den schnellen Basis-Check (Kapitel 3). Unberührte, bereits abgenommene Alt-Suiten wiederholen sie nicht aus Sicherheitsreflex.
 
-Zeige Bilder, Logos, Screenshots und Videovorschauen mit `ah01 --show PFAD...`. Das wiederverwendbare Kitty-Graphics-Pane unter dem Board lässt alle Worker-Plätze frei. Der Befehl hängt Medien an und springt zum ersten genannten Eintrag. Mit `--replace` ersetzt du die Auswahl.
+Die Galerie ist der Prüftisch für die aktuelle Auswahl an Bildern, Logos, Screenshots oder Videovorschauen. Beginne jede neue Runde, jedes neue Thema und jede neue Iteration mit `ah01 --show --replace PFAD...`. Hänge mit `ah01 --show PFAD...` nur Bilder derselben laufenden Runde an. Das wiederverwendbare Kitty-Graphics-Pane unter dem Board lässt alle Worker-Plätze frei. Entferne erledigte Einträge mit `ah01 --gallery remove PFAD...`, räume fehlende und verworfene Einträge mit `ah01 --gallery prune --downvoted` auf oder leere die Auswahl mit `ah01 --gallery clear`. Die Originaldateien bleiben auf der Platte.
+
+Der Nutzer blättert mit ←/→, bewertet mit ↑/↓ (▲/▼), ergänzt mit `c` eine Notiz, entfernt mit `x` den aktuellen Eintrag und schließt die Runde mit Enter oder `s` ab. Lies danach `ah01 --gallery list --json` oder `$BUS_DIR/gallery.json`. Halte die daraus folgenden Vorlieben und Designentscheidungen in `decisions.md` fest. Auch 0 ▲ ist ein Signal für eine neue Richtung. Beginne die nächste Runde mit `--show --replace`, um verworfene Entwürfe abzuräumen.
 
 ## 6. Überwachen (`--watch`) und eingreifen
 
@@ -157,6 +159,11 @@ ah01 --watch --timeout 300          # als Hintergrund-Task, dann den Turn beende
 ah01 --list; ah01 --read <name> --lines 40
 ah01 --send-key <name> esc
 ah01 --prompt <name> --wait "▶ <Folgeauftrag>"; ah01 --close <name>
+ah01 --show --replace PFAD...       # neue Runde beginnen (ohne --replace anhängen)
+ah01 --gallery list --json          # Wertungen, Notizen und Abschluss lesen
+ah01 --gallery remove PFAD...       # Dateien oder Ordner aus der Auswahl nehmen
+ah01 --gallery prune --downvoted    # fehlende und verworfene Einträge entfernen
+ah01 --gallery clear                # Auswahl leeren
 ah01 --gallery --toggle-pane        # Galerie in diesem Fenster ein- oder ausblenden
 ah01 --board list; ah01 --board add "<Punkt>" [-s "<Abschnitt>"]; ah01 --board check "<Teil des Punkts>"
 ah01 --board --open-pane            # nur wenn der Nutzer ein geschlossenes Board zurückwill: Es öffnet sich beim Start selbst

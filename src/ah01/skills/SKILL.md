@@ -88,7 +88,9 @@ After `STATUS: REVISION NEEDED` the same builder fixes the real defects (at most
 
 **Test and review what the change touches.** Builder and reviewer check what the diff really touches, plus the quick base check (chapter 3). They do not repeat untouched suites that were already approved just to feel safe.
 
-Show images, logos, screenshots and video previews with `ah01 --show PATH...`. The reusable Kitty Graphics pane under the board leaves all worker slots available. The command appends media and jumps to the first named item. Use `--replace` to start a new selection.
+Use the gallery as a review table for the current selection of images, logos, screenshots or video previews. Start each new round, topic or iteration with `ah01 --show --replace PATH...`. Append with `ah01 --show PATH...` only when the images belong to the same round. The reusable Kitty Graphics pane under the board leaves every worker slot available. Remove finished entries with `ah01 --gallery remove PATH...`, prune missing and rejected entries with `ah01 --gallery prune --downvoted`, or empty the selection with `ah01 --gallery clear`. The original files stay on disk.
+
+The user browses with ←/→, votes with ↑/↓ (▲/▼), adds a note with `c`, removes the current entry with `x` and completes the review with Enter or `s`. Read `ah01 --gallery list --json` or `$BUS_DIR/gallery.json` after completion. Record the resulting preferences and design decisions in `decisions.md`. Even 0 ▲ signals that a new direction is needed. Start the next round with `--show --replace` to clear rejected drafts.
 
 ## 6. Watching (`--watch`) and intervening
 
@@ -157,6 +159,11 @@ ah01 --watch --timeout 300          # as a background task, then end your turn
 ah01 --list; ah01 --read <name> --lines 40
 ah01 --send-key <name> esc
 ah01 --prompt <name> --wait "▶ <follow-up task>"; ah01 --close <name>
+ah01 --show --replace PATH...       # start a round (omit --replace to append)
+ah01 --gallery list --json          # read votes, notes and completion
+ah01 --gallery remove PATH...       # remove files or folders from the selection
+ah01 --gallery prune --downvoted    # remove missing and rejected entries
+ah01 --gallery clear                # empty the selection
 ah01 --gallery --toggle-pane        # show or hide the gallery in this window
 ah01 --board list; ah01 --board add "<item>" [-s "<section>"]; ah01 --board check "<part of the item>"
 ah01 --board --open-pane            # only when the user wants a closed board back: it opens by itself at the start

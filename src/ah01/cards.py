@@ -155,6 +155,28 @@ def start_prompt_line(lang=None):
             "no brief, no project scan, no other runs yet.")
 
 
+def _gallery_status(summary, lang):
+    if not summary:
+        return ""
+    de = lang == "de"
+    votes = f"{summary['up']} ▲, {summary['down']} ▼"
+    status = ""
+    if summary["completed"]:
+        status = f"Bewertung fertig ({votes})" if de else f"review done ({votes})"
+        notes = summary["notes"]
+        if notes:
+            unit = ("Notiz" if notes == 1 else "Notizen") if de else ("note" if notes == 1 else "notes")
+            status += f" +{notes} {unit}"
+    elif summary["up"] or summary["down"] or summary["notes"]:
+        status = votes + (" (offen)" if de else " (in progress)")
+    total = summary["total"]
+    if total > protocol.GALLERY_CROWDED_THRESHOLD:
+        advice = (f"{total} Bilder: --show --replace oder --gallery remove nutzen" if de else
+                  f"{total} items: use --show --replace or --gallery remove")
+        status = f"{status} ({advice})" if status else advice
+    return (" · Galerie: " if de else " · Gallery: ") + status if status else ""
+
+
 def conductor_card(bus_dir, board_file, quota, first, get_ready=False, launcher="ah01", cfg=None, lang=None):
     """Card of the conductor. `first` asks to read the handbook, `get_ready` adds the short start-up
     instruction of a fresh conductor."""
@@ -165,12 +187,16 @@ def conductor_card(bus_dir, board_file, quota, first, get_ready=False, launcher=
         parked, _ = protocol.parked_board_summary(board_file, max_items=0)
         if parked:
             board = f"{board} ({parked} {'geparkt' if lang == 'de' else 'parked'})"
+    gallery_status = ""
+    if bus_dir and not get_ready:
+        gallery_path = protocol.bus_file(bus_dir, protocol.GALLERY_FILE)
+        gallery_status = _gallery_status(protocol.gallery_review_summary(gallery_path), lang)
     brief = brief_name(bus_dir)
     enabled = ", ".join(cfg.enabled_agents)
     if lang == "de":
         read = " Lies es einmal vollständig." if first else ""
         lines = [
-            f"[AH01 | Bus: {bus_dir} | Board: {board} | Quota: {quota}]",
+            f"[AH01 | Bus: {bus_dir} | Board: {board} | Quota: {quota}{gallery_status}]",
             f"Du bist der Dirigent. Antworte dem Nutzer immer auf Deutsch. Handbuch: {skill_file(lang)}.{read}",
             f"1. Vor dem ersten Auftrag den Steckbrief ({brief}) klären; der echte Build-/Vorschauweg steht "
             "in jedem Auftrag, keine Attrappen. Halte das Projektprofil kurz und die Laufhistorie separat. "
@@ -184,14 +210,16 @@ def conductor_card(bus_dir, board_file, quota, first, get_ready=False, launcher=
             f"4. Aktive Agenten: {enabled}. Wahl nach Stärken und Quota; claude erzeugt keine Bilder.",
             "5. Bestehende Arbeit des Nutzers nie ungefragt überschreiben. Spur 2: unabhängige "
             "Cross-Model-Gegenprüfung am fertigen Ergebnis (STATUS: ABGENOMMEN); Spur 1: Selbst-Check.",
-            f"Zeige Bilder, Entwürfe und Screenshots mit `{launcher} --show <pfad...>` im Rex-Galerie-Pane.",
+            f"Zeige Bilder, Entwürfe und Screenshots mit `{launcher} --show --replace <pfad...>` (neue Runde) "
+            "oder `--show <pfad...>` (anhängen). Halte die Galerie klein. Lies Bewertungen mit "
+            f"`{launcher} --gallery list --json` oder in gallery.json.",
             f"6. Worker mit `{launcher} --watch` überwachen: Routinefragen selbst klären, Produktfragen an "
             "den Nutzer. Prüfe bei jedem Rücklauf, auch bei Timeout, geparkte Board-Punkte gegen freie Worker-Plätze.",
         ]
     else:
         read = " Read it once in full." if first else ""
         lines = [
-            f"[AH01 | Bus: {bus_dir} | Board: {board} | Quota: {quota}]",
+            f"[AH01 | Bus: {bus_dir} | Board: {board} | Quota: {quota}{gallery_status}]",
             f"You are the conductor. Always reply to the user in English. Handbook: {skill_file(lang)}.{read}",
             f"1. Before the first task, settle the brief ({brief}); every task names the real build and "
             "preview path, no mock-ups. Keep the project profile short and run history separate. "
@@ -205,7 +233,9 @@ def conductor_card(bus_dir, board_file, quota, first, get_ready=False, launcher=
             f"4. Enabled agents: {enabled}. Choose by strengths and quota; claude generates no images.",
             "5. Never overwrite the user's existing work unasked. Track 2: independent cross-model review "
             "of the finished result (STATUS: APPROVED); Track 1: self-check.",
-            f"Show images, drafts and screenshots in the Rex gallery pane with `{launcher} --show <path...>`.",
+            f"Show images, drafts and screenshots with `{launcher} --show --replace <path...>` (new round) "
+            "or `--show <path...>` (append). Keep the gallery tidy. Read votes with "
+            f"`{launcher} --gallery list --json` or in gallery.json.",
             f"6. Watch workers with `{launcher} --watch`: settle routine questions yourself, product "
             "questions go to the user. On every return, including timeout, check parked board items against free worker slots.",
         ]

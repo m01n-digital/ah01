@@ -3,7 +3,10 @@
 English is the primary form. The German forms are accepted everywhere a marker or a file is read, so
 existing German-language runs keep working.
 """
+from datetime import datetime, timedelta
+import json
 import os
+from pathlib import Path
 import re
 
 # Files in the bus directory of a run. The first name is the one ah01 creates, the aliases are read
@@ -11,6 +14,9 @@ import re
 BRIEF_FILE = "brief.md"
 BRIEF_ALIASES = ("steckbrief.md",)
 GALLERY_FILE = "gallery.json"
+GALLERY_CROWDED_THRESHOLD = 12
+IMAGES = {".png", ".jpg", ".jpeg", ".webp", ".gif"}
+VIDEOS = {".mp4", ".mov", ".webm", ".mkv", ".m4v"}
 BOARD_FILE = "board.md"
 BOARD_ALIASES = ("offen.md",)
 DECISIONS_FILE = "decisions.md"
@@ -91,6 +97,83 @@ HEADING = re.compile(r"##+\s+(.*)")
 CHECKBOX = re.compile(r"(\s*)[-*+]\s+\[( |x|X|\?)\]\s+(.*)")
 BULLET = re.compile(r"(\s*)[-*+]\s+(.*)")
 BOARD_SCAN_BYTES = 1024 * 1024
+
+
+def gallery_note(text):
+    if text is None:
+        return ""
+    line = "".join(ch if ch.isprintable() else " " for ch in text)
+    return " ".join(line.split())[:300].rstrip()
+
+
+def _utc_timestamp(value):
+    if not isinstance(value, str):
+        return False
+    try:
+        if value.endswith("Z"):
+            value = value[:-1] + "+00:00"
+        return datetime.fromisoformat(value).utcoffset() == timedelta(0)
+    except ValueError:
+        return False
+
+
+def gallery_counts(items):
+    up = sum(item.get("vote") == "up" for item in items)
+    down = sum(item.get("vote") == "down" for item in items)
+    return {"total": len(items), "up": up, "down": down, "neutral": len(items) - up - down,
+            "notes": sum(bool(item.get("note")) for item in items)}
+
+
+def validate_gallery(data):
+    if not (isinstance(data, dict) and type(data.get("version")) is int and data["version"] == 1
+            and type(data.get("revision")) is int and data["revision"] >= 0
+            and isinstance(data.get("items"), list) and type(data.get("current")) is int
+            and 0 <= data["current"] < max(1, len(data["items"]))):
+        raise ValueError("Invalid gallery manifest.")
+    for item in data["items"]:
+        if not (isinstance(item, dict) and isinstance(item.get("path"), str)
+                and os.path.isabs(item["path"]) and "\x00" not in item["path"]
+                and isinstance(item.get("caption"), str)
+                and ((item.get("kind") == "image" and Path(item["path"]).suffix.lower() in IMAGES)
+                     or (item.get("kind") == "video" and Path(item["path"]).suffix.lower() in VIDEOS))):
+            raise ValueError("Invalid gallery manifest.")
+        if item.get("vote") not in (None, "up", "down"):
+            raise ValueError("Invalid gallery vote.")
+        if item.get("voted_at") is not None and not _utc_timestamp(item["voted_at"]):
+            raise ValueError("Invalid vote timestamp.")
+        if item.get("note") is not None:
+            if not isinstance(item["note"], str):
+                raise ValueError("Invalid gallery note.")
+            item["note"] = gallery_note(item["note"])
+    review = data.get("review")
+    if review is not None:
+        if not (isinstance(review, dict) and type(review.get("revision")) is int
+                and review["revision"] >= 1 and _utc_timestamp(review.get("completed_at"))
+                and isinstance(review.get("summary"), dict) and data["items"]):
+            raise ValueError("Invalid gallery review.")
+        summary = review["summary"]
+        if any(type(summary.get(k)) is not int or summary[k] != v for k, v in gallery_counts(data["items"]).items()):
+            raise ValueError("Invalid gallery review summary.")
+    return data
+
+
+def gallery_review_summary(path):
+    """Read a bounded snapshot for the watcher and role card without loading the viewer."""
+    try:
+        if not os.path.isfile(path):
+            return None
+        with open(path, "rb") as source:
+            raw = source.read(BOARD_SCAN_BYTES + 1)
+        if len(raw) > BOARD_SCAN_BYTES:
+            return None
+        data = validate_gallery(json.loads(raw.decode("utf-8")))
+    except (OSError, TypeError, ValueError, RecursionError):
+        return None
+    if not data["items"]:
+        return None
+    review = data.get("review") or {}
+    return {**gallery_counts(data["items"]), "completed": bool(review),
+            "review_revision": review.get("revision"), "completed_at": review.get("completed_at")}
 
 
 def scan_board(text):

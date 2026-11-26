@@ -1,6 +1,10 @@
 """German texts of core.py. Keys are the English source strings, see ah01.i18n."""
 
 MESSAGES = {
+    "Gallery review completed by the user. Read `{prog} --gallery list --json` (or $BUS_DIR/gallery.json), record preferences in decisions.md and apply them to the next step. Keep watching running workers with `{prog} --watch`.":
+        "Der Nutzer hat die Galerie-Bewertung abgeschlossen. Lies `{prog} --gallery list --json` (oder $BUS_DIR/gallery.json), halte die Präferenzen in decisions.md fest und berücksichtige sie beim nächsten Schritt. Beobachte laufende Worker weiter mit `{prog} --watch`.",
+    "Gallery review complete: {up} ▲, {down} ▼, {neutral} neutral, {notes} note(s)":
+        "Galerie-Bewertung abgeschlossen: {up} ▲, {down} ▼, {neutral} neutral, Notizen: {notes}",
     "FREE (no limit configured)": "FREI (keine Grenze konfiguriert)",
     "UNKNOWN (no current usage data)": "UNBEKANNT (keine aktuellen Nutzungsdaten)",
     "FREE (below {limit}%)": "FREI (unter {limit}%)",
@@ -252,7 +256,7 @@ Workers:
 Gallery:
   --show [--replace] [--caption TEXT] [--no-open] PATH...
                              Append media and jump to the first named item in the gallery.
-  --gallery [FILE]           Browse media here. Pane and manifest commands: {prog} --gallery --help
+  --gallery [FILE]           Browse media here. Use list --json, remove or prune. See {prog} --gallery --help
 
 Board:
   --board [FILE]             The live board in this terminal: the Markdown checklist of the run (board.md)
@@ -402,7 +406,7 @@ Worker:
 Galerie:
   --show [--replace] [--caption TEXT] [--no-open] PFAD...
                              Medien anhängen und zum ersten genannten Eintrag springen.
-  --gallery [DATEI]          Medien hier ansehen. Pane- und Listenbefehle: {prog} --gallery --help
+  --gallery [DATEI]          Medien hier ansehen. Befehle: list --json, remove, prune. Hilfe: {prog} --gallery --help
 
 Board:
   --board [DATEI]            Das Live-Board in diesem Terminal: die Markdown-Checkliste des Laufs (board.md)

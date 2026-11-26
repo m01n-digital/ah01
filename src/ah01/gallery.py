@@ -23,8 +23,9 @@ import tty
 from . import board, core, host_rex, protocol, runs
 from .i18n import language, t
 
-IMAGES = {".png", ".jpg", ".jpeg", ".webp", ".gif"}
-VIDEOS = {".mp4", ".mov", ".webm", ".mkv", ".m4v"}
+IMAGES, VIDEOS = protocol.IMAGES, protocol.VIDEOS
+GALLERY_COMMANDS = {"list", "clear", "remove", "prune"}
+GALLERY_CROWDED_THRESHOLD = protocol.GALLERY_CROWDED_THRESHOLD
 DELETE = b"\x1b_Ga=d,d=A,q=2;\x1b\\"
 CLEAR = DELETE + b"\x1b[2J\x1b[H"
 PNG_HEADER = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR"
@@ -64,24 +65,11 @@ def state_file(block, env=None, suffix="json"):
 def read_manifest(path):
     try:
         with open(path, encoding="utf-8") as source:
-            data = json.load(source)
+            return protocol.validate_gallery(json.load(source))
     except FileNotFoundError:
         return {"version": 1, "revision": 0, "current": 0, "items": []}
-    except (UnicodeError, ValueError):
+    except (RecursionError, ValueError):
         raise ValueError(t("Invalid gallery manifest.")) from None
-    if not (isinstance(data, dict) and data.get("version") == 1
-            and type(data.get("revision")) is int and data["revision"] >= 0
-            and isinstance(data.get("items"), list) and type(data.get("current")) is int
-            and 0 <= data["current"] < max(1, len(data["items"]))):
-        raise ValueError(t("Invalid gallery manifest."))
-    for item in data["items"]:
-        if not (isinstance(item, dict) and isinstance(item.get("path"), str)
-                and os.path.isabs(item["path"]) and "\x00" not in item["path"]
-                and isinstance(item.get("caption"), str)
-                and ((item.get("kind") == "image" and Path(item["path"]).suffix.lower() in IMAGES)
-                     or (item.get("kind") == "video" and Path(item["path"]).suffix.lower() in VIDEOS))):
-            raise ValueError(t("Invalid gallery manifest."))
-    return data
 
 
 def media_paths(arguments):
@@ -108,13 +96,15 @@ def update_manifest(path, media=None, caption=None, replace=False, env=None):
     with board.locked(path, env):
         data = read_manifest(path)
         if not (media or replace) and os.path.exists(path):
-            return
+            return data
         if replace:
+            data["review"] = None
             data["items"] = []
             data["current"] = 0
         positions = {item["path"]: i for i, item in enumerate(data["items"])}
         for name, kind in (media or {}).items():
             if name not in positions:
+                data["review"] = None
                 positions[name] = len(data["items"])
                 data["items"].append({"path": name, "kind": kind, "caption": "",
                                       "added_at": datetime.now(timezone.utc).isoformat()})
@@ -125,6 +115,92 @@ def update_manifest(path, media=None, caption=None, replace=False, env=None):
         if media or replace:
             data["revision"] += 1
         runs.write_atomic(path, json.dumps(data, indent=2) + "\n")
+        return data
+
+
+def _save_edit(path, data, current_index):
+    if current_index is not None:
+        data["current"] = current_index
+    data["current"] = max(0, min(data["current"], len(data["items"]) - 1))
+    data["revision"] += 1
+    runs.write_atomic(path, json.dumps(data, indent=2) + "\n")
+
+
+@contextlib.contextmanager
+def _edit_item(path, item_path, current_index, env):
+    name = os.path.realpath(os.path.expanduser(item_path))
+    with board.locked(path, env):
+        data = read_manifest(path)
+        for index, item in enumerate(data["items"]):
+            if item["path"] == name or os.path.realpath(item["path"]) == name:
+                yield item
+                data["review"] = None
+                _save_edit(path, data, index if current_index is not None else None)
+                return
+        raise ValueError(t("Item is no longer in the gallery."))
+
+
+def set_vote(path, item_path, vote, current_index=None, env=None):
+    if vote not in (None, "up", "down"):
+        raise ValueError(t("Invalid gallery vote."))
+    with _edit_item(path, item_path, current_index, env) as item:
+        if vote is None or item.get("vote") == vote:
+            item.pop("vote", None)
+            item.pop("voted_at", None)
+        else:
+            item.update(vote=vote, voted_at=datetime.now(timezone.utc).isoformat())
+        return item.get("vote")
+
+
+def set_note(path, item_path, note, current_index=None, env=None):
+    with _edit_item(path, item_path, current_index, env) as item:
+        note = protocol.gallery_note(note)
+        if note:
+            item["note"] = note
+        else:
+            item.pop("note", None)
+
+
+def _remove_matching(path, matches, current_index, env):
+    with board.locked(path, env):
+        data = read_manifest(path)
+        kept = [item for item in data["items"] if not matches(item)]
+        removed = len(data["items"]) - len(kept)
+        if removed:
+            data.update(items=kept, review=None)
+            _save_edit(path, data, current_index)
+        return removed
+
+
+def remove_items(path, item_paths, current_index=None, env=None):
+    targets = {Path(os.path.realpath(os.path.expanduser(p))) for p in item_paths}
+    folders = {p for p in targets if p.is_dir()}
+
+    def matches(item):
+        name = Path(os.path.realpath(item["path"]))
+        return name in targets or any(parent in folders for parent in name.parents)
+
+    return _remove_matching(path, matches, current_index, env)
+
+
+def prune_items(path, downvoted=False, env=None):
+    def matches(item):
+        return not os.path.isfile(item["path"]) or (downvoted and item.get("vote") == "down")
+    return _remove_matching(path, matches, None, env)
+
+
+def complete_review(path, current_index=None, env=None, *, expected_revision=None):
+    with board.locked(path, env):
+        data = read_manifest(path)
+        if not data["items"]:
+            raise ValueError(t("Gallery is empty."))
+        if expected_revision is not None and data["revision"] != expected_revision:
+            raise ValueError(t("Gallery changed. Check the selection before finishing."))
+        summary = protocol.gallery_counts(data["items"])
+        data["review"] = {"revision": data["revision"] + 1, "completed_at": datetime.now(timezone.utc).isoformat(),
+                          "summary": summary}
+        _save_edit(path, data, current_index)
+        return data, summary
 
 
 def signature(path):
@@ -234,6 +310,7 @@ class Selection:
         self.items = []
         self.index = 0
         self.stamp = None
+        self.completed = False
 
     @property
     def item(self):
@@ -243,6 +320,7 @@ class Selection:
         changed = manifest["revision"] != self.revision
         if changed:
             self.items = manifest["items"]
+            self.completed = bool(manifest.get("review"))
             self.index = manifest["current"]
             self.revision = manifest["revision"]
         stamp = signature(self.item["path"]) if self.item else None
@@ -256,9 +334,12 @@ def draw(selection, size, cache, message, out):
     item = selection.item
     out.write(CLEAR)
 
-    def line(row, text, center=False):
+    def line(row, text, center=False, vote=None):
         text = board.fit(clean(text), cols)
         col = 1 + (cols - board.width(text)) // 2 if center else 1
+        if vote:
+            marker, color = ("▲", 32) if vote == "up" else ("▼", 31)
+            text = text.replace(marker, f"\x1b[{color}m{marker}\x1b[0m", 1)
         out.write(f"\x1b[{row};{col}H{text}".encode())
 
     info = ""
@@ -267,8 +348,11 @@ def draw(selection, size, cache, message, out):
         name = os.path.basename(item["path"])
         video = item["kind"] == "video"
         status = t("Video · o to play") if video else ""
-        info = " · ".join(x for x in (f"[{selection.index + 1}/{len(selection.items)}]", status,
-                                       name, item["caption"]) if x)
+        info = " · ".join(x for x in (f"[{selection.index + 1}/{len(selection.items)}]",
+                                       {"up": "▲", "down": "▼"}.get(item.get("vote")),
+                                       "✓" if selection.completed else "", status, name,
+                                       t("Note: {note}", note=item["note"]) if item.get("note") else "",
+                                       item["caption"]) if x)
         try:
             preview = cache.preview(item, selection.stamp)
             if preview:
@@ -289,8 +373,8 @@ def draw(selection, size, cache, message, out):
     if card and rows > 2:
         line(max(1, (rows - 1) // 2), card, center=True)
     if rows >= 2:
-        line(rows - 1, info)
-    line(rows, message or t("←/→ browse · o open · r reload · q close"))
+        line(rows - 1, info, vote=item.get("vote") if item else None)
+    line(rows, message or t("←/→ browse · ↑/↓ vote · c note · x remove · Enter done · o open · q close"))
     out.flush()
 
 
@@ -298,6 +382,72 @@ def open_external(path):
     opener = "open" if sys.platform == "darwin" else "xdg-open"
     return subprocess.Popen([opener, path], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                             stderr=subprocess.DEVNULL, start_new_session=True)
+
+
+def edit_note(fd, keys, out, initial, stopped):
+    note = initial or ""
+    label = t("Note: {note}", note="")
+    previous = None
+    out.write(b"\x1b[?25h")
+    try:
+        while not stopped():
+            rows, cols = struct.unpack("4H", fcntl.ioctl(fd, termios.TIOCGWINSZ, bytes(8)))[:2]
+            if (rows, cols, note) != previous:
+                previous = rows, cols, note
+                start = 0
+                width = board.width(label + note)
+                while width >= cols and start < len(note):
+                    width -= board.width(note[start])
+                    start += 1
+                visible = board.fit(label + note[start:], max(1, cols - 1))
+                out.write(f"\x1b[{max(1, rows)};1H\x1b[2K{visible}".encode())
+                out.flush()
+            if not keys.pending() and not select.select([fd], [], [], 0.25)[0]:
+                continue
+            event, key = board.read_key_or_mouse(fd, keys)
+            if event == "eof" or key in ("ESC", "\x03"):
+                return None
+            if event != "key":
+                continue
+            if key in ("\r", "\n"):
+                return note
+            if key in ("\x08", "\x7f"):
+                note = note[:-1]
+            elif key == "\x15":
+                note = ""
+            elif len(key) == 1 and key.isprintable() and len(note) < 300:
+                note += key
+    finally:
+        out.write(b"\x1b[?25l")
+        out.flush()
+
+
+def notify_conductor_review(path, summary, env=None, host=None):
+    env = os.environ if env is None else env
+    saved = ("saved", t("✓ Review saved ({up} ▲, {down} ▼) · conductor can read it next", **summary))
+    if not (env.get("REX_BLOCK") or env.get("REX_SESSION")):
+        return saved
+    try:
+        host = host or host_rex.RexHost(env=env)
+        ctx = host.context()
+        if not all(ctx.get(k) for k in ("block_id", "window_id", "session_id")):
+            return saved
+        candidates = [b["block_id"] for b in host.blocks_of(host.window(ctx))
+                      if core.is_conductor_label(b.get("label"), env=env)]
+        if len(candidates) != 1 or candidates[0] in (ctx["block_id"], env.get("REX_BLOCK")):
+            return saved
+        conductor = candidates[0]
+        state = host.handover_state(ctx, conductor)
+        if not (state.get("idle") is True and state.get("working_visible") is False
+                and state.get("pending_input") == [] and "error" in state and not state["error"]):
+            return saved
+        notes = t(", {notes} note(s)", **summary) if summary["notes"] else ""
+        trigger = t("▶ Gallery review complete ({up} ▲, {down} ▼, {neutral} neutral{notes}): inspect {file}",
+                    up=summary["up"], down=summary["down"], neutral=summary["neutral"], notes=notes, file=clean(path))
+        host.prompt(ctx, conductor, trigger)
+    except Exception:  # Notification is best effort; the completed review is already durable.
+        return saved
+    return "sent", t("✓ Review sent to conductor ({up} ▲, {down} ▼)", **summary)
 
 
 def view(path):
@@ -312,6 +462,13 @@ def view(path):
     manifest, file_stamp, size = None, None, None
     dirty, message, stopped = True, "", False
     opening = []
+
+    def sync():
+        nonlocal manifest, file_stamp
+        # Stat first: a replacement during the read is picked up again on the next tick.
+        file_stamp = signature(path)
+        manifest = read_manifest(path)
+        selection.refresh(manifest)
 
     def stop(*_):
         nonlocal stopped
@@ -361,6 +518,8 @@ def view(path):
                 event, key = board.read_key_or_mouse(fd, keys)
                 if event == "eof" or key in ("q", "ESC", "\x03"):
                     break
+                if not selection.item and key in ("s", "\r", "\n"):
+                    message, dirty = t("Gallery is empty."), True
                 if not selection.item or event != "key":
                     continue
                 path_now = selection.item["path"]
@@ -374,6 +533,32 @@ def view(path):
                     selection.index = 0
                 elif key in ("END", "G"):
                     selection.index = count - 1
+                elif key in ("UP", "+", "u", "DOWN", "-", "d", "c", "x", "\r", "\n", "s"):
+                    try:
+                        if key == "c":
+                            note = edit_note(fd, keys, out, selection.item.get("note"), lambda: stopped)
+                            if note is not None:
+                                set_note(path, path_now, note, selection.index)
+                                feedback = t("Note saved.")
+                        elif key == "x":
+                            if remove_items(path, [path_now], selection.index):
+                                feedback = t("Removed from gallery (file kept).")
+                        elif key in ("\r", "\n", "s"):
+                            _, summary = complete_review(path, selection.index, expected_revision=selection.revision)
+                        else:
+                            up = key in ("UP", "+", "u")
+                            vote = set_vote(path, path_now, "up" if up else "down", selection.index)
+                            if vote:
+                                feedback = t("▲ Upvote saved.") if up else t("▼ Downvote saved.")
+                            else:
+                                feedback = t("Vote removed.")
+                        sync()
+                        if key in ("\r", "\n", "s"):
+                            _, feedback = notify_conductor_review(path, summary)
+                    except (OSError, ValueError) as exc:
+                        feedback = str(exc)
+                        with contextlib.suppress(OSError, ValueError):
+                            sync()
                 elif key == "r":
                     cache.discard(path_now)
                 elif key == "o":
@@ -419,7 +604,7 @@ def viewer_running(host, ctx, block, env):
                                 text=True, timeout=2.0)
     except (core.HostError, KeyError, TypeError, ValueError, OSError, subprocess.SubprocessError):
         return False
-    return board.viewer_file_from_command(result.stdout, "--gallery", {"list", "clear"}) is not None
+    return board.viewer_file_from_command(result.stdout, "--gallery", GALLERY_COMMANDS) is not None
 
 
 def open_or_toggle_pane_rex(toggle=False, explicit_file=None, host=None, env=None, launcher=None):
@@ -504,11 +689,14 @@ def open_or_toggle_pane_rex(toggle=False, explicit_file=None, host=None, env=Non
 def usage():
     return t("""Usage: ah01 --show [--replace] [--caption TEXT] [--no-open] PATH...
        ah01 --gallery [FILE]
-       ah01 --gallery --open-pane | --toggle-pane | --path | list | clear [FILE]
+       ah01 --gallery --open-pane | --toggle-pane | --path | clear [FILE]
+       ah01 --gallery list [--json] [FILE]
+       ah01 --gallery remove PATH... [--file FILE]
+       ah01 --gallery prune [--downvoted] [FILE]
 
 Append files or directories and jump to the first named item. --replace starts a new selection.
 Browse with ←/→, h/l or Space. Home/g and End/G jump to the ends. Press o to open, r to reload,
-or q, Esc or Ctrl+C to close.""")
+or q, Esc or Ctrl+C to close. Vote with ↑/↓, add a note with c, remove with x and finish with Enter/s.""")
 
 
 def show(args):
@@ -536,7 +724,10 @@ def show(args):
             paths.append(arg)
     media = media_paths(paths)
     path = resolve_path()
-    update_manifest(path, media, caption, replace)
+    data = update_manifest(path, media, caption, replace)
+    if not replace and len(data["items"]) > GALLERY_CROWDED_THRESHOLD:
+        print_line(t("Gallery has {total} items. Start a round with --show --replace or tidy it with --gallery remove/clear.",
+                     total=len(data["items"])), sys.stderr)
     if not no_open:
         if os.environ.get("REX_BLOCK") or os.environ.get("REX_SESSION"):
             return open_or_toggle_pane_rex(explicit_file=path)
@@ -553,8 +744,33 @@ def main(command, args):
             return 0
         if command == "--show":
             return show(args)
-        verb = args[0] if args and args[0] in ("--open-pane", "--toggle-pane", "--path", "list", "clear") else ""
+        verb = args[0] if args and args[0] in GALLERY_COMMANDS | {"--open-pane", "--toggle-pane", "--path"} else ""
         rest = args[1:] if verb else args
+        if verb == "remove":
+            explicit = None
+            paths = []
+            args_iter = iter(rest)
+            for arg in args_iter:
+                if arg == "--":
+                    paths.extend(args_iter)
+                    break
+                if arg == "--file":
+                    explicit = next(args_iter, None)
+                    if not explicit:
+                        raise ValueError(t("Option {name} expects a value.", name=arg))
+                elif arg.startswith("-"):
+                    raise ValueError(t("Unknown gallery option: {option}", option=arg))
+                else:
+                    paths.append(arg)
+            if not paths:
+                raise ValueError(usage())
+            print(remove_items(resolve_path(explicit), paths))
+            return 0
+        json_output = verb == "list" and "--json" in rest
+        downvoted = verb == "prune" and "--downvoted" in rest
+        if json_output or downvoted:
+            rest = rest.copy()
+            rest.remove("--json" if json_output else "--downvoted")
         if len(rest) > 1 or (rest and rest[0].startswith("-")):
             print(usage(), file=sys.stderr)
             return 2
@@ -566,9 +782,18 @@ def main(command, args):
             print_line(path)
         elif verb == "clear":
             update_manifest(path, replace=True)
+        elif verb == "prune":
+            print(prune_items(path, downvoted))
         elif verb == "list":
-            for item in read_manifest(path)["items"]:
-                print_line(item["path"] + (" · " + item["caption"] if item["caption"] else ""))
+            data = read_manifest(path)
+            if json_output:
+                print(json.dumps({"path": path, "review": data.get("review"),
+                                  "summary": protocol.gallery_counts(data["items"]), "items": data["items"]}))
+            else:
+                for item in data["items"]:
+                    vote = {"up": "▲", "down": "▼"}.get(item.get("vote"))
+                    note = t("Note: {note}", note=item["note"]) if item.get("note") else None
+                    print_line(" · ".join(v for v in (item["path"], item["caption"], vote, note) if v))
         else:
             update_manifest(path)
             return view(path)
