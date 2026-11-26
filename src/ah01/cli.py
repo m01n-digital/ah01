@@ -16,8 +16,8 @@ from .i18n import t
 
 INIT_USAGE = ("ah01 --init [--lang en|de] [--agents a,b,c] [--conductor auto|agy|claude|codex] "
               "[--quota-limit AGENT=PERCENT|none ...] [--session-limit AGENT=PERCENT|none ...] "
-              "[--handover-threshold PERCENT] [--worker-rotation PERCENT] [--max-workers-in-window N] [--conductor-prefix TEXT] "
-              "[--install-skill] [--install-hooks] [--json]")
+              "[--handover-threshold PERCENT] [--worker-rotation PERCENT] [--agy-window-tokens TOKENS] "
+              "[--max-workers-in-window N] [--conductor-prefix TEXT] [--install-skill] [--install-hooks] [--json]")
 
 
 class CliError(Exception):
@@ -143,7 +143,7 @@ def cmd_init(argv, lang=None):
     from . import agents, config
     opts = _options(argv, flags=("--install-skill", "--install-hooks", "--wrap-statusline", "--json"),
                     valued=("--agents", "--conductor", "--handover-threshold", "--handoff-threshold",
-                            "--worker-rotation", "--max-workers-in-window", "--conductor-prefix"),
+                            "--worker-rotation", "--agy-window-tokens", "--max-workers-in-window", "--conductor-prefix"),
                     repeated=("--quota-limit", "--session-limit"), usage=INIT_USAGE)
     current = config.load()
     found = agents.installed_agents()
@@ -155,6 +155,12 @@ def cmd_init(argv, lang=None):
     else:
         enabled = None
     threshold = opts.get("--handover-threshold", opts.get("--handoff-threshold"))
+    window = opts.get("--agy-window-tokens")
+    if window is not None:
+        try:
+            window = int(window)
+        except ValueError:
+            raise CliError(t("--agy-window-tokens expects a whole number of at least 1000, got {value!r}.", value=window))
     workers = opts.get("--max-workers-in-window")
     if workers is not None:
         try:
@@ -164,7 +170,7 @@ def cmd_init(argv, lang=None):
                              value=workers))
     try:
         result = config.init(
-            max_workers_in_window=workers, conductor_prefix=opts.get("--conductor-prefix"),
+            agy_window_tokens=window, max_workers_in_window=workers, conductor_prefix=opts.get("--conductor-prefix"),
             language=lang, enabled=enabled, conductor=opts.get("--conductor"),
             quota_limits=_limits(opts["--quota-limit"], "--quota-limit"),
             session_limits=_limits(opts["--session-limit"], "--session-limit"),
@@ -243,6 +249,7 @@ def _config_text(cfg, conductor):
         t("  5h session limits (%):   {value}", value=shown(cfg.session_limit)),
         t("  handover threshold:      {value}%", value=cfg.handover_percent),
         t("  worker rotation:         {value}%", value=cfg.worker_rotation_percent),
+        t("  agy context window:      {value} tokens", value=cfg.agy_window_tokens),
         t("  conductor prefix:        {value}", value=cfg.conductor_prefix),
         t("  workers in window:       {value}", value=cfg.max_workers_in_window),
         t("  live board:              {value}", value=_board_text(cfg)),

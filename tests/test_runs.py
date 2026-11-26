@@ -106,6 +106,13 @@ class RunTest(IsolatedCase):
         self.write(runs.runtime_path(run_dir, "workers.json"), json.dumps({"block:2": {"name": "builder"}}))
         self.assertEqual(runs.read_registry(run_dir)["block:2"]["name"], "builder")
 
+    def test_last_change_includes_decision_edits(self):
+        _, run_dir = self.make_run()
+        path = self.write(os.path.join(run_dir, protocol.DECISIONS_FILE), "existing decision")
+        edited = int(time.time()) + 120
+        os.utime(path, (edited, edited))
+        self.assertEqual(runs.last_change(run_dir), edited)
+
     def test_stale_runs(self):
         _, run_dir = self.make_run()
         self.assertEqual(runs.stale_runs(self.state), [])
@@ -162,10 +169,16 @@ class ArchiveTest(IsolatedCase):
         self.write(runs.runtime_path(self.run_dir, "workers.json"), "{}")
 
     def test_archive_keeps_protocol_files_and_moves_the_rest(self):
+        self.assertEqual(protocol.DECISIONS_FILE, "decisions.md")
+        self.assertIn(protocol.DECISIONS_FILE, runs.ALLOWED_EXACT)
+        decision = "- [2026-01-01 12:00] Keep the current layout.\n"
+        path = self.write(os.path.join(self.run_dir, protocol.DECISIONS_FILE), decision)
         result = runs.archive(self.run_dir, self.state)
+        with open(path, encoding="utf-8") as handle:
+            self.assertEqual(handle.read(), decision)
         self.assertEqual(result["status"], "archived")
         self.assertEqual(result["kept"], [".session.json", "attachments/shot.txt", "board.md", "brief.md",
-                                          "handover.md", "result-builder.md", "task-builder.md"])
+                                          "decisions.md", "handover.md", "result-builder.md", "task-builder.md"])
         moved = sorted(item["from"] for item in result["moved"])
         self.assertEqual(moved, [".runtime", "attachments/.hidden", "scratch.bin"])
         self.assertTrue(os.path.isfile(os.path.join(result["work_dir"], "scratch.bin")))

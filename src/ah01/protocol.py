@@ -13,6 +13,7 @@ BRIEF_ALIASES = ("steckbrief.md",)
 GALLERY_FILE = "gallery.json"
 BOARD_FILE = "board.md"
 BOARD_ALIASES = ("offen.md",)
+DECISIONS_FILE = "decisions.md"
 HANDOVER_FILE = "handover.md"
 
 # First line of result-<name>.md. Key -> (English, German).

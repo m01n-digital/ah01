@@ -109,6 +109,9 @@ MESSAGES = {
     "--lines expects a number, not {value!r}.": "--lines erwartet eine Zahl, nicht {value!r}.",
     "Transcript line {number} is incomplete or invalid": "Transcript-Zeile {number} ist unvollständig oder ungültig",
     "User input without a timestamp in line {number}": "Nutzereingabe ohne Zeitstempel in Zeile {number}",
+    "Before closing, take over all input received after handover.md was written: late_messages (including answered messages) and pending_input. Record new user decisions in decisions.md.":
+        "Übernimm vor dem Schließen alle Eingaben seit dem Schreiben von handover.md: late_messages "
+        "(auch bereits beantwortete Nachrichten) und pending_input. Halte neue Nutzervorgaben in decisions.md fest.",
     "No stored predecessor for this run": "Für diesen Lauf ist kein Vorgänger gespeichert",
     "Predecessor is not safely idle or done": "Vorgänger ist nicht sicher idle oder done",
     "The predecessor block now belongs to a different session":
@@ -200,7 +203,7 @@ MESSAGES = {
 
 Without a command, {prog} starts the conductor in the current Rex block. Every fresh start creates a new
 run in the state directory (default ~/.local/state/ah01/runs/<run-id>/). That directory is the bus: it is
-exported as $BUS_DIR and holds brief.md, board.md, task-<name>.md, result-<name>.md and handover.md.
+exported as $BUS_DIR and holds brief.md, decisions.md, board.md, task-<name>.md, result-<name>.md and handover.md.
 $WORK_DIR (/tmp/ah01-work/<run-id>) is for builds, clones and other scratch material.
 --handover, --successor and --continue go on with the same run.
 
@@ -264,6 +267,7 @@ Context handover:
   --handover [PATH]          Takes over as conductor from PATH (default $BUS_DIR/handover.md). Alias: --handoff.
                              The previous pane becomes "old · <topic>" (German: "alt · <topic>").
   --handover-check [--json]  Checks the predecessor: still working, unsent input, late user messages.
+                             needs_takeover flags input to carry forward, even if already answered.
                              --close <old conductor block> stays locked until ready_to_close; --force skips
                              that lock. Alias: --handoff-check.
   --continue                 After a crash or a closed block: attaches to the last run of this window and
@@ -292,8 +296,8 @@ Setup:
   --doctor [--json]          Checks Rex, Python, the agent CLIs, config, skill and hooks.
   --init [--lang en|de] [--agents a,b] [--conductor auto|agy|claude|codex]
          [--quota-limit AGENT=PERCENT|none ...] [--session-limit AGENT=PERCENT|none ...]
-         [--handover-threshold PERCENT] [--worker-rotation PERCENT] [--max-workers-in-window N] [--conductor-prefix TEXT]
-         [--install-skill] [--install-hooks]
+         [--handover-threshold PERCENT] [--worker-rotation PERCENT] [--agy-window-tokens TOKENS]
+         [--max-workers-in-window N] [--conductor-prefix TEXT] [--install-skill] [--install-hooks]
                              Writes config.toml without asking anything. --quota-limit is the weekly
                              limit, --session-limit the limit of the rolling 5 hour window.
   --config [--json]          Shows the active configuration, including the editable [roles] list
@@ -347,7 +351,7 @@ Examples:
 
 Ohne Befehl startet {prog} den Dirigenten im aktuellen Rex-Block. Jeder frische Start legt einen neuen Lauf
 in der Ablage an (Standard ~/.local/state/ah01/runs/<lauf-id>/). Dieser Ordner ist der Bus: Er wird als
-$BUS_DIR exportiert und enthält brief.md, board.md, task-<name>.md, result-<name>.md und handover.md.
+$BUS_DIR exportiert und enthält brief.md, decisions.md, board.md, task-<name>.md, result-<name>.md und handover.md.
 $WORK_DIR (/tmp/ah01-work/<lauf-id>) ist für Builds, Klone und anderes Arbeitsmaterial.
 --handover, --successor und --continue führen denselben Lauf weiter.
 
@@ -414,6 +418,7 @@ Kontext-Handover:
   --handover [PFAD]          Übernimmt als Dirigent aus PFAD (Standard $BUS_DIR/handover.md). Alias: --handoff.
                              Das bisherige Pane heißt danach "alt · <Thema>" (Englisch: "old · <Thema>").
   --handover-check [--json]  Prüft den Vorgänger: arbeitet noch, ungesendete Eingabe, späte Nutzernachrichten.
+                             needs_takeover meldet zu übernehmende Eingaben, auch bereits beantwortete.
                              --close <alter Dirigenten-Block> bleibt bis ready_to_close gesperrt; --force
                              umgeht diese Sperre. Alias: --handoff-check.
   --continue                 Nach Absturz oder geschlossenem Block: hängt sich an den letzten Lauf dieses
@@ -443,8 +448,8 @@ Einrichtung:
   --doctor [--json]          Prüft Rex, Python, die Agenten-CLIs, Config, Skill und Hooks.
   --init [--lang en|de] [--agents a,b] [--conductor auto|agy|claude|codex]
          [--quota-limit AGENT=PROZENT|none ...] [--session-limit AGENT=PROZENT|none ...]
-         [--handover-threshold PROZENT] [--worker-rotation PROZENT] [--max-workers-in-window N] [--conductor-prefix TEXT]
-         [--install-skill] [--install-hooks]
+         [--handover-threshold PROZENT] [--worker-rotation PROZENT] [--agy-window-tokens TOKENS]
+         [--max-workers-in-window N] [--conductor-prefix TEXT] [--install-skill] [--install-hooks]
                              Schreibt die config.toml ohne Rückfragen. --quota-limit ist die
                              Wochengrenze, --session-limit die Grenze des rollierenden 5-Stunden-Fensters.
   --config [--json]          Zeigt die aktive Konfiguration, einschließlich der editierbaren

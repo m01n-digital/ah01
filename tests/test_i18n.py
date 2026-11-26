@@ -84,8 +84,8 @@ class CatalogTest(IsolatedCase):
             cards.conductor_card(bus, os.path.join(bus, "board.md"), "", True, lang="de"),
             cards.handover_addendum(os.path.join(bus, "handover.md"), bus, os.path.join(bus, "board.md"), lang="de"),
             cards.compaction_notice(1, "de"), cards.warn_90_notice(180, 90, lang="de"),
-            cards.warn_75_notice(150, 75, lang="de"), cards.conductor_handover_notice(128, 64, bus, lang="de"),
-            cards.worker_rotation_notice(120, 60, result, "de")))
+            cards.warn_75_notice(150, 75, lang="de"), cards.conductor_handover_notice(160, 80, bus, lang="de"),
+            cards.worker_rotation_notice(150, 75, result, "de")))
         self.assertIn("[REVIEW-MODUS]", rendered)
         self.assertNotIn("\u2013", rendered)
         self.assertNotIn("\u2014", rendered)
@@ -98,6 +98,24 @@ class LanguageTest(IsolatedCase):
             i18n.set_language(lang)
             self.assertIn(help_word, gallery.usage())
             self.assertIn(control, i18n.t("Video · o to play"))
+
+    def test_handover_cards_carry_decisions_in_both_languages(self):
+        from ah01 import cards
+        bus = self.tmp
+        board = os.path.join(bus, "board.md")
+        for lang, no_copy, on_demand in (("en", "Do not copy", "only when needed"),
+                                          ("de", "Kopiere weder", "nur bei konkretem Bedarf")):
+            with self.subTest(lang=lang):
+                card = cards.conductor_card(bus, board, "", True, lang=lang)
+                notice = cards.conductor_handover_notice(410, 80, bus, lang=lang)
+                entry = cards.handover_addendum("handover.md", bus, board, lang=lang)
+                for rendered in (card, notice, entry):
+                    self.assertIn("decisions.md", rendered)
+                    self.assertIn("brief.md", rendered)
+                self.assertIn(no_copy, notice)
+                for phrase in ("result-*.md", "task-*.md", on_demand, "late_messages", "answered: true",
+                               "pending_input", "ready_to_close: true", "--list", "--handover-check --json"):
+                    self.assertIn(phrase, entry)
 
     def test_default_is_english(self):
         from ah01 import i18n
@@ -112,6 +130,7 @@ class LanguageTest(IsolatedCase):
             with self.subTest(lang=lang):
                 help_text = self.cli("--help", env={"AH01_LANG": lang})
                 self.assertEqual(help_text.returncode, 0, help_text.stderr)
+                self.assertIn("--agy-window-tokens TOKENS", help_text.stdout)
                 section = help_text.stdout.split("\n  --successor ", 1)[1].split("\n  --handover ", 1)[0]
                 self.assertIn("$BUS_DIR/handover.md", section)
                 self.assertIn(settings, " ".join(section.split()))

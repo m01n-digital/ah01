@@ -58,7 +58,8 @@ class LoadTest(IsolatedCase):
         self.assertEqual(cfg.quota_limits, {"claude": 70, "codex": 85, "agy": None})
         self.assertEqual(cfg.session_limits, {"claude": 90, "codex": 90, "agy": None})
         self.assertEqual((cfg.session_limit("claude"), cfg.session_limit("agy")), (90, None))
-        self.assertEqual((cfg.handover_percent, cfg.worker_rotation_percent), (64, 60))
+        self.assertEqual((cfg.handover_percent, cfg.worker_rotation_percent, cfg.agy_window_tokens),
+                         (80, 75, 512000))
         self.assertEqual((cfg.board_auto_open, cfg.board_editor, cfg.board_viewer), (True, (), ()))
         self.assertEqual(cfg.roles, config.DEFAULT_ROLES)
         self.assertEqual(cfg.warnings, ())
@@ -123,7 +124,7 @@ class LoadTest(IsolatedCase):
         self.assertEqual(cfg.language, "en")
         self.assertEqual(cfg.enabled_agents, ("claude",))
         self.assertEqual(cfg.conductor, "auto")  # agy is not enabled
-        self.assertEqual(cfg.handover_percent, 64)
+        self.assertEqual(cfg.handover_percent, 80)
         self.assertEqual(len(cfg.warnings), 4)
 
     def test_broken_file_never_raises(self):
@@ -316,7 +317,7 @@ class BrokenFileTest(IsolatedCase):
             shown = self.cli("--config", "--json")
             self.assertEqual((shown.returncode, shown.stderr), (0, ""), text)
             data = json.loads(shown.stdout)
-            self.assertEqual((data["enabled_agents"], data["handover_percent"]), (["agy", "claude", "codex"], 64))
+            self.assertEqual((data["enabled_agents"], data["handover_percent"]), (["agy", "claude", "codex"], 80))
             self.assertEqual(len(data["warnings"]), 1)
             self.assertIn("Warning: ", self.cli("--config").stdout)
             self.assertEqual(self.cli("--doctor", "--json").stderr, "")
@@ -479,6 +480,13 @@ class ConductorTest(IsolatedCase):
 
 
 class InitTest(IsolatedCase):
+    def test_agy_window_requires_a_whole_token_count(self):
+        for value in (True, False, 999, 1000.5, "2000"):
+            with self.subTest(value=value), self.assertRaisesRegex(ValueError, "--agy-window-tokens"):
+                config.init(agy_window_tokens=value)
+        self.assertFalse(os.path.exists(self.config_file))
+        self.assertEqual(config.init(agy_window_tokens=1000)["config"].agy_window_tokens, 1000)
+
     def test_conductor_prefix_round_trip_and_validation(self):
         glyph = "\ue0a0"
         cfg = config.init(conductor_prefix=" " + glyph + " ")["config"]

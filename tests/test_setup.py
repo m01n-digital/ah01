@@ -294,6 +294,21 @@ class InitTest(NoSystemAgents):
             self.assertNotIn("Traceback", result.stderr)
         self.assertFalse(os.path.exists(self.config_file))
 
+    def test_agy_window_is_shown_and_preserved_on_update(self):
+        result = self.cli("--init", "--agy-window-tokens", "384000")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("384000 tokens", result.stdout)
+        updated = self.cli("--init", "--lang", "de")
+        self.assertEqual(updated.returncode, 0, updated.stderr)
+        self.assertIn("384000 Tokens", updated.stdout)
+        for value in ("999", "2.5", "true"):
+            with self.subTest(value=value):
+                invalid = self.cli("--init", "--lang", "de", "--agy-window-tokens", value)
+                self.assertEqual(invalid.returncode, 2)
+                self.assertIn("--agy-window-tokens erwartet eine ganze Zahl ab 1000", invalid.stderr)
+        self.assertIn("384000 tokens", self.cli("--config", "--lang", "en").stdout)
+        self.assertEqual(json.loads(self.cli("--config", "--json").stdout)["agy_window_tokens"], 384000)
+
     def test_config_command(self):
         self.cli("--init", "--agents", "claude", "--quota-limit", "claude=none", "--handoff-threshold", "70")
         shown = json.loads(self.cli("--config", "--json").stdout)

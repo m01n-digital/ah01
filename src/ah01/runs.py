@@ -2,7 +2,7 @@
 per-project brief memory.
 
 A run is one piece of work of one conductor. It lives in <state>/runs/<run-id>/ (the bus directory,
-exported as $BUS_DIR) and holds the protocol files: brief.md, board.md, task-<name>.md,
+exported as $BUS_DIR) and holds the protocol files: brief.md, decisions.md, board.md, task-<name>.md,
 result-<name>.md, handover.md. Everything volatile sits in <bus>/.runtime/.
 
 This module knows nothing about Rex. Paths are resolved in core.resolve_bus_dir.
@@ -36,7 +36,7 @@ MAX_ATTACHMENT_FILE_BYTES = 10 * 1024 * 1024
 MAX_ATTACHMENT_DEPTH = 32
 MAX_MANIFEST_BYTES = 1024 * 1024
 STALE_AFTER_S = 24 * 3600
-ALLOWED_EXACT = frozenset({protocol.BRIEF_FILE, protocol.BOARD_FILE, MANIFEST,
+ALLOWED_EXACT = frozenset({protocol.BRIEF_FILE, protocol.BOARD_FILE, protocol.DECISIONS_FILE, MANIFEST,
                            *protocol.BRIEF_ALIASES, *protocol.BOARD_ALIASES})
 ALLOWED_PATTERNS = ("task-*.md", "result-*.md", "handover*.md")
 ATTACHMENTS = "attachments"
@@ -713,9 +713,9 @@ def read_registry(bus_dir):
 
 
 def last_change(run_dir):
-    """Latest change of a run: directory, manifest, board, workers.json and result files."""
+    """Latest change of a run: directory, manifest, board, decisions, workers.json and result files."""
     candidates = [run_dir, os.path.join(run_dir, MANIFEST), protocol.bus_file(run_dir, protocol.BOARD_FILE),
-                  runtime_path(run_dir, "workers.json")]
+                  os.path.join(run_dir, protocol.DECISIONS_FILE), runtime_path(run_dir, "workers.json")]
     try:
         candidates += [os.path.join(run_dir, n) for n in os.listdir(run_dir) if fnmatch.fnmatchcase(n, "result-*.md")]
     except OSError:

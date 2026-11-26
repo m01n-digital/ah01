@@ -450,7 +450,10 @@ class WorkerVerbTest(FlowCase):
         for verb in ("--handover-check", "--handoff-check"):
             result = self.cli(verb, "--json", env=self.rex_env())
             self.assertEqual(result.returncode, 1, verb)
-            self.assertFalse(json.loads(result.stdout)["ready_to_close"])
+            check = json.loads(result.stdout)
+            self.assertFalse(check["ready_to_close"])
+            self.assertFalse(check["needs_takeover"])
+            self.assertEqual(check["takeover_note"], "")
 
     def test_park_and_resume_dry_run_never_stop_or_send(self):
         self.make_run()

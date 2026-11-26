@@ -169,7 +169,8 @@ def conductor_card(bus_dir, board_file, quota, first, get_ready=False, launcher=
             f"[AH01 | Bus: {bus_dir} | Board: {board} | Quota: {quota}]",
             f"Du bist der Dirigent. Antworte dem Nutzer immer auf Deutsch. Handbuch: {skill_file(lang)}.{read}",
             f"1. Vor dem ersten Auftrag den Steckbrief ({brief}) klären; der echte Build-/Vorschauweg steht "
-            "in jedem Auftrag, keine Attrappen.",
+            "in jedem Auftrag, keine Attrappen. Halte das Projektprofil kurz und die Laufhistorie separat. "
+            f"Sichere verbindliche Nutzerentscheidungen, Korrekturen und Ausschlüsse sofort in {protocol.DECISIONS_FILE}.",
             "2. Bei Unklarheit FRAGEN (RÜCKFRAGE), nie raten.",
             "3. Dirigieren statt bauen (außer der Nutzer verlangt ausdrücklich, dass du einen Schritt selbst "
             "machst): Code, Builds, Deploys und Bilder laufen in Worker-Panes (task-<name>.md). Spur 1 "
@@ -187,7 +188,8 @@ def conductor_card(bus_dir, board_file, quota, first, get_ready=False, launcher=
             f"[AH01 | Bus: {bus_dir} | Board: {board} | Quota: {quota}]",
             f"You are the conductor. Always reply to the user in English. Handbook: {skill_file(lang)}.{read}",
             f"1. Before the first task, settle the brief ({brief}); every task names the real build and "
-            "preview path, no mock-ups.",
+            "preview path, no mock-ups. Keep the project profile short and run history separate. "
+            f"Record binding user decisions, corrections and exclusions in {protocol.DECISIONS_FILE} immediately.",
             "2. If anything is unclear, ASK (QUESTION). Never guess.",
             "3. Conduct, don't build (unless the user explicitly asks you to do a step yourself): code, "
             "builds, deploys and images run in worker panes (task-<name>.md). Track 1 (routine, fixed "
@@ -209,14 +211,18 @@ def handover_addendum(handover_file, bus_dir, board_file, launcher="ah01", lang=
     board = in_bus(board_file, bus_dir)
     brief = brief_name(bus_dir)
     if _lang(lang) == "de":
-        return (f"[HANDOVER AKTIV]: Lies sofort {handover_file}, dazu im Bus {brief} und {board}, prüfe "
-                f"`{launcher} --list` und `{launcher} --handover-check --json`. Übernimm late_messages und "
-                "pending_input; schließe den alten Dirigenten-Block erst bei ready_to_close: true, nach "
-                "Turn-Ende (idle/done) und sichtbarer Antwort an den Nutzer.")
-    return (f"[HANDOVER ACTIVE]: Read {handover_file} now, plus {brief} and {board} in the bus, then check "
-            f"`{launcher} --list` and `{launcher} --handover-check --json`. Take over late_messages and "
-            "pending_input; close the old conductor block only at ready_to_close: true, after its turn has "
-            "ended (idle/done) and the user has a visible answer.")
+        return (f"[HANDOVER AKTIV]: Lies sofort {handover_file}, dazu im Bus {protocol.DECISIONS_FILE} "
+                f"(falls vorhanden), {brief} und {board}. Prüfe `{launcher} --list` und "
+                f"`{launcher} --handover-check --json`. Lies alte result-*.md, task-*.md und Bilder nur "
+                "bei konkretem Bedarf. Übernimm alle late_messages (auch answered: true) und pending_input "
+                f"inhaltlich. Halte neue Vorgaben in {protocol.DECISIONS_FILE} fest. Schließe den alten "
+                "Block erst danach bei ready_to_close: true, nach Turn-Ende (idle/done) und sichtbarer Antwort.")
+    return (f"[HANDOVER ACTIVE]: Read {handover_file} now, plus {protocol.DECISIONS_FILE} (if present), "
+            f"{brief} and {board} in the bus. Check `{launcher} --list` and `{launcher} --handover-check --json`. "
+            "Read old result-*.md, task-*.md and images only when needed for a specific question. "
+            "Take over the content of every late_messages entry (including answered: true) and pending_input. "
+            f"Record new instructions in {protocol.DECISIONS_FILE}. Only then close the old block at "
+            "ready_to_close: true, after its turn ends (idle/done) and the user has a visible answer.")
 
 
 def worker_card(name, task_file, result_file, lang=None):
@@ -437,25 +443,27 @@ def conductor_handover_notice(k, pct, bus_dir, launcher_path="ah01", lang=None):
     brief = protocol.bus_file(bus_dir, protocol.BRIEF_FILE)
     if _lang(lang) == "de":
         return (f"[SYSTEM-ANWEISUNG (AH01-HANDOVER BEI {_header_position(k, pct)})]: Leite jetzt die Ablösung ein "
-                "(Handbuch, Kontext-Hygiene). "
-                f"1) Schreibe {handover} (offene Punkte nach Spur: Spur 2 als Worker-Aufträge, Spur 1 direkt oder "
-                f"mit 1 Worker) und aktualisiere {brief}. "
-                "2) Beantworte die offene Frage des Nutzers zuerst sichtbar im aktuellen Chat. "
-                f"3) Starte den Nachfolger mit Fokus: `{launcher_path} --successor --handover {handover}`. "
+                "(Handbuch, Kontext-Hygiene). Beantworte offene Fragen zuerst sichtbar im aktuellen Chat. "
+                f"1) Trage ausstehende Nutzerentscheidungen aus diesem Turn in {protocol.DECISIONS_FILE} ein. "
+                f"Halte {handover} knapp: aktueller Fokus, aktive Worker, offene Punkte nach Spur, letzte "
+                f"Frage samt Antwortstatus und eigene Block-ID ($REX_BLOCK). Kopiere weder {brief} noch "
+                f"{protocol.DECISIONS_FILE}. Ersetze oder streiche Veraltetes in {brief} nur bei Projektänderungen. "
+                f"2) Starte den Nachfolger mit Fokus: `{launcher_path} --successor --handover {handover}`. "
                 "Der Nachfolger übernimmt automatisch denselben Dirigenten-Client samt Modell und Denkstufe. "
                 "Wechsle Client oder Modell nur auf ausdrücklichen Wunsch des Nutzers. "
-                "4) Beende deinen Turn; kein Timer und kein Selbst-Schließen. Den alten Dirigenten-Block schließt "
+                "3) Beende deinen Turn; kein Timer und kein Selbst-Schließen. Den alten Dirigenten-Block schließt "
                 "der Nachfolger erst nach frischer Prüfung: belegte sichtbare Antwort, keine neue offene Frage, "
                 "Turn-Ende (idle/done); bei unklarem Nachweis bleibt er offen.]")
     return (f"[SYSTEM INSTRUCTION (AH01 HANDOVER AT {_header_position(k, pct)})]: Start the handover now "
-            "(handbook, context hygiene). "
-            f"1) Write {handover} (open items by track: track 2 as worker tasks, track 1 directly or with "
-            f"1 worker) and update {brief}. "
-            "2) Answer the user's open question visibly in the current chat first. "
-            f"3) Start the successor with focus: `{launcher_path} --successor --handover {handover}`. "
+            "(handbook, context hygiene). Answer open questions visibly in the current chat first. "
+            f"1) Record outstanding user decisions from this turn in {protocol.DECISIONS_FILE}. "
+            f"Keep {handover} short: current focus, active workers, open items by track, last question "
+            f"and answer status, and your block ID ($REX_BLOCK). Do not copy {brief} or {protocol.DECISIONS_FILE}. "
+            f"Update {brief} only when the project changes, replacing or removing outdated details. "
+            f"2) Start the successor with focus: `{launcher_path} --successor --handover {handover}`. "
             "The successor automatically keeps the same conductor client, model and effort. "
             "Change the client or model only if the user explicitly requests it. "
-            "4) End your turn; no timer and no closing of your own block. The successor closes the old "
+            "3) End your turn; no timer and no closing of your own block. The successor closes the old "
             "conductor block only after a fresh check: visible answer on record, no new open question, turn "
             "ended (idle/done); if the evidence is unclear, the block stays open.]")
 

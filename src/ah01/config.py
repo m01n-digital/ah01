@@ -42,9 +42,9 @@ DEFAULT_ROLES_DE = {
     "images": "agy, codex (claude erzeugt keine Bilder)",
     "research": "jeder aktivierte Agent mit freier Quota",
 }
-DEFAULT_HANDOVER_PERCENT = 64
-DEFAULT_WORKER_ROTATION_PERCENT = 60
-DEFAULT_AGY_WINDOW_TOKENS = 270000
+DEFAULT_HANDOVER_PERCENT = 80
+DEFAULT_WORKER_ROTATION_PERCENT = 75
+DEFAULT_AGY_WINDOW_TOKENS = 512000
 DEFAULT_MAX_WORKERS_IN_WINDOW = 6
 AUTO = "auto"
 _NO_LIMIT = ("", "none", "off", "no", "null", "unlimited")
@@ -321,6 +321,10 @@ def _command(value, name, example, warnings):
     return tuple(value)
 
 
+def _valid_token_count(value):
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 1000
+
+
 def _valid_worker_count(value):
     return type(value) is int and 1 <= value <= 12
 
@@ -458,7 +462,7 @@ def from_data(data, path, exists=True):
     rotation = _percent(context.get("worker_rotation_percent"), DEFAULT_WORKER_ROTATION_PERCENT,
                         "context.worker_rotation_percent", warnings)
     window = context.get("agy_window_tokens")
-    if isinstance(window, bool) or not isinstance(window, int) or window < 1000:
+    if not _valid_token_count(window):
         if window is not None:
             warnings.append(f"context.agy_window_tokens = {window!r} is not a token count, "
                             f"using {DEFAULT_AGY_WINDOW_TOKENS}.")
@@ -617,7 +621,8 @@ def render(cfg):
 
 
 def init(env=None, language=None, enabled=None, conductor=None, quota_limits=None, handover=None,
-         rotation=None, session_limits=None, max_workers_in_window=None, conductor_prefix=None):
+         rotation=None, session_limits=None, max_workers_in_window=None, conductor_prefix=None,
+         agy_window_tokens=None):
     """Creates or updates config.toml without asking anything.
 
     Values that are not passed keep what the existing file says (or the default). The [roles] list is
@@ -667,6 +672,11 @@ def init(env=None, language=None, enabled=None, conductor=None, quota_limits=Non
         raise ValueError(t("The handover threshold must be between 1 and 99 percent."))
     if rotation is not None and not 1 <= rotation <= 99:
         raise ValueError(t("The worker rotation threshold must be between 1 and 99 percent."))
+    if agy_window_tokens is None:
+        agy_window_tokens = current.agy_window_tokens
+    elif not _valid_token_count(agy_window_tokens):
+        raise ValueError(t("--agy-window-tokens expects a whole number of at least 1000, got {value!r}.",
+                           value=agy_window_tokens))
     if max_workers_in_window is None:
         max_workers_in_window = current.max_workers_in_window
     elif not _valid_worker_count(max_workers_in_window):
@@ -685,7 +695,7 @@ def init(env=None, language=None, enabled=None, conductor=None, quota_limits=Non
                  quota_limits=limits, session_limits=session, roles=roles,
                  handover_percent=current.handover_percent if handover is None else int(handover),
                  worker_rotation_percent=current.worker_rotation_percent if rotation is None else int(rotation),
-                 agy_window_tokens=current.agy_window_tokens, fetch_claude_usage=current.fetch_claude_usage,
+                 agy_window_tokens=agy_window_tokens, fetch_claude_usage=current.fetch_claude_usage,
                  board_auto_open=current.board_auto_open, board_editor=current.board_editor,
                  board_viewer=current.board_viewer)
     data = render(new).encode("utf-8")

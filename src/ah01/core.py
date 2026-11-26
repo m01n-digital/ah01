@@ -2442,7 +2442,7 @@ def handover_check(adapter, ctx, previous=None):
     previous = previous or (load_state(runtime(bus, "previous-conductor.json")) if bus else {})
     block = previous.get("conductor_block_id")
     out = {"old_block_id": block, "working": None, "pending_input": [], "late_messages": [],
-           "ready_to_close": False, "errors": []}
+           "ready_to_close": False, "errors": [], "needs_takeover": False, "takeover_note": ""}
     if not block:
         out["errors"].append(t("No stored predecessor for this run"))
         return out
@@ -2474,6 +2474,11 @@ def handover_check(adapter, ctx, previous=None):
                 out["errors"].append(t("Unknown transcript format"))
         except (OSError, UnicodeError) as exc:
             out["errors"].append(t("Session file not readable: {error}", error=exc))
+    out["needs_takeover"] = bool(out["late_messages"] or out["pending_input"])
+    if out["needs_takeover"]:
+        out["takeover_note"] = t("Before closing, take over all input received after handover.md was written: "
+                                 "late_messages (including answered messages) and pending_input. "
+                                 "Record new user decisions in decisions.md.")
     out["ready_to_close"] = (out["working"] is False and not out["pending_input"] and not out["errors"]
                              and not any(not m["answered"] for m in out["late_messages"]))
     return out
@@ -2487,6 +2492,9 @@ def cmd_handover_check(adapter, prog, argv):
         print(json.dumps(out, ensure_ascii=False, indent=2))
     else:
         print("ready_to_close: %s | working: %s" % (str(out["ready_to_close"]).lower(), out["working"]))
+        print("needs_takeover: " + str(out["needs_takeover"]).lower())
+        if out["takeover_note"]:
+            print("takeover_note: " + out["takeover_note"])
         for key in ("pending_input", "late_messages", "errors"):
             print("%s: %s" % (key, json.dumps(out[key], ensure_ascii=False)))
     return 0 if out["ready_to_close"] else 1
@@ -3455,7 +3463,7 @@ def usage_text(prog):
 
 Without a command, {prog} starts the conductor in the current Rex block. Every fresh start creates a new
 run in the state directory (default ~/.local/state/ah01/runs/<run-id>/). That directory is the bus: it is
-exported as $BUS_DIR and holds brief.md, board.md, task-<name>.md, result-<name>.md and handover.md.
+exported as $BUS_DIR and holds brief.md, decisions.md, board.md, task-<name>.md, result-<name>.md and handover.md.
 $WORK_DIR (/tmp/ah01-work/<run-id>) is for builds, clones and other scratch material.
 --handover, --successor and --continue go on with the same run.
 
@@ -3519,6 +3527,7 @@ Context handover:
   --handover [PATH]          Takes over as conductor from PATH (default $BUS_DIR/handover.md). Alias: --handoff.
                              The previous pane becomes "old · <topic>" (German: "alt · <topic>").
   --handover-check [--json]  Checks the predecessor: still working, unsent input, late user messages.
+                             needs_takeover flags input to carry forward, even if already answered.
                              --close <old conductor block> stays locked until ready_to_close; --force skips
                              that lock. Alias: --handoff-check.
   --continue                 After a crash or a closed block: attaches to the last run of this window and
@@ -3547,8 +3556,8 @@ Setup:
   --doctor [--json]          Checks Rex, Python, the agent CLIs, config, skill and hooks.
   --init [--lang en|de] [--agents a,b] [--conductor auto|agy|claude|codex]
          [--quota-limit AGENT=PERCENT|none ...] [--session-limit AGENT=PERCENT|none ...]
-         [--handover-threshold PERCENT] [--worker-rotation PERCENT] [--max-workers-in-window N] [--conductor-prefix TEXT]
-         [--install-skill] [--install-hooks]
+         [--handover-threshold PERCENT] [--worker-rotation PERCENT] [--agy-window-tokens TOKENS]
+         [--max-workers-in-window N] [--conductor-prefix TEXT] [--install-skill] [--install-hooks]
                              Writes config.toml without asking anything. --quota-limit is the weekly
                              limit, --session-limit the limit of the rolling 5 hour window.
   --config [--json]          Shows the active configuration, including the editable [roles] list

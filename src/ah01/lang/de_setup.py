@@ -31,6 +31,9 @@ MESSAGES = {
     "  quota limits (%):        {value}": "  Quota-Grenzen (%):       {value}",
     "  5h session limits (%):   {value}": "  5h-Grenzen (%):          {value}",
     "  handover threshold:      {value}%": "  Handover-Schwelle:       {value}%",
+    "--agy-window-tokens expects a whole number of at least 1000, got {value!r}.":
+        "--agy-window-tokens erwartet eine ganze Zahl ab 1000, erhalten: {value!r}.",
+    "  agy context window:      {value} tokens": "  agy-Kontextfenster:      {value} Tokens",
     "  worker rotation:         {value}%": "  Worker-Rotation:         {value}%",
     "  workers in window:       {value}": "  Worker im Fenster:       {value}",
     "--max-workers-in-window expects a whole number from 1 to 12, got {value!r}.":

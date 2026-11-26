@@ -2060,17 +2060,42 @@ class Handover(CoreCase):
         self.assertTrue(out["ready_to_close"])
         code, result, _ = self.run_json(core.cmd_handover_check, self.adapter, "ah01", ["--json"])
         self.assertEqual((code, result["old_block_id"]), (0, "block:old"))
+        self.assertTrue(result["needs_takeover"])
+        for term in ("late_messages", "answered", "pending_input", "decisions.md"):
+            self.assertIn(term, result["takeover_note"])
+        text = io.StringIO()
+        with contextlib.redirect_stdout(text):
+            self.assertEqual(core.cmd_handover_check(self.adapter, "ah01", []), 0)
+        self.assertIn("needs_takeover: true", text.getvalue())
+        self.assertIn("takeover_note: " + result["takeover_note"], text.getvalue())
+
+    def test_ready_without_any_takeover(self):
+        self.lines(self.user("earlier", self.iso(-10)), self.final())
+        out = core.handover_check(self.adapter, self.adapter.context())
+        self.assertTrue(out["ready_to_close"])
+        self.assertIs(out["needs_takeover"], False)
+        self.assertEqual(out["takeover_note"], "")
+        text = io.StringIO()
+        with contextlib.redirect_stdout(text):
+            self.assertEqual(core.cmd_handover_check(self.adapter, "ah01", []), 0)
+        self.assertIn("needs_takeover: false", text.getvalue())
+        self.assertNotIn("takeover_note:", text.getvalue())
 
     def test_blocked_by_unanswered_late_message(self):
         self.lines(self.final(), self.user("are you still there?", self.iso(30)))
         out = core.handover_check(self.adapter, self.adapter.context())
         self.assertFalse(out["ready_to_close"])
         self.assertEqual(out["late_messages"][0]["answered"], False)
+        self.assertTrue(out["needs_takeover"])
+        self.assertIn("decisions.md", out["takeover_note"])
 
     def test_blocked_by_pending_input_working_and_errors(self):
         self.lines(self.final())
         self.adapter.handover = {"status": "idle", "pending_input": ["half a sentence"], "working_visible": False}
-        self.assertFalse(core.handover_check(self.adapter, self.adapter.context())["ready_to_close"])
+        out = core.handover_check(self.adapter, self.adapter.context())
+        self.assertFalse(out["ready_to_close"])
+        self.assertTrue(out["needs_takeover"])
+        self.assertIn("pending_input", out["takeover_note"])
         self.adapter.handover = {"status": "working", "pending_input": [], "working_visible": True}
         out = core.handover_check(self.adapter, self.adapter.context())
         self.assertIs(out["working"], True)
@@ -2106,6 +2131,16 @@ class Handover(CoreCase):
         late, errors = core.transcript_messages(self.transcript, "agy", self.handover_time)
         self.assertEqual([m["answered"] for m in late], [False])
         self.assertEqual(len(errors), 1)
+
+    def test_agy_second_precision_does_not_mark_ambiguous_input_as_late(self):
+        second = "2026-01-01T10:00:00"
+        cutoff = core.timestamp(second + ".500Z")
+        self.lines(*({"type": "USER_INPUT", "timestamp": stamp, "content": label} for stamp, label in (
+            (second + "Z", "same second"), (second + ".750Z", "later in the second"),
+            ("2026-01-01T10:00:01Z", "next second"))))
+        late, errors = core.transcript_messages(self.transcript, "agy", cutoff)
+        self.assertEqual(errors, [])
+        self.assertEqual([m["text"] for m in late], ["later in the second", "next second"])
 
     def codex_transcript(self, phase):
         self.write(self.transcript, "\n".join(json.dumps(obj) for obj in [

@@ -27,7 +27,7 @@ Hidden subagents run inside a black box. Manual copy-paste between terminal tabs
  │ 65 % width                   │ (codex)          │
  └──────────────────────────────┴──────────────────┘
         │            file bus: $BUS_DIR             │
-        └── brief.md  board.md  task-*.md  result-*.md  handover.md
+        └── brief.md  decisions.md  board.md  task-*.md  result-*.md  handover.md
 ```
 
 ## Built for real work, not black-box prompting
@@ -35,10 +35,10 @@ Hidden subagents run inside a black box. Manual copy-paste between terminal tabs
 ah01 does not promise that you can stop looking. It brings the discipline of a real team to multi-agent work, whether you are building software or working on writing, design, visual media, research, or multi-step everyday projects:
 
 - **Visible panes, zero black box.** Every worker runs in its own Rex block with its native CLI (`claude`, `codex`, `agy`). You watch every tool call in real time, scroll any pane, or type straight into it whenever you want.
-- **Structured briefings over a plain file bus.** A run is a directory of plain Markdown files (`brief.md`, `board.md`, `task-*.md`, `result-*.md`, `handover.md`). Every task states the goal, the real build, check, or preview path, file boundaries, and what must not be touched.
+- **Structured briefings over a plain file bus.** A run is a directory of plain Markdown files (`brief.md`, `decisions.md`, `board.md`, `task-*.md`, `result-*.md`, `handover.md`). The brief describes the project in 8 to 15 lines and changes only when the project facts change. Binding user decisions, preferences, corrections and exclusions go straight into `decisions.md` as `- [YYYY-MM-DD HH:MM] ...`. Entries carry across handovers verbatim until the user explicitly changes them. Every task states the goal, the real build, check, or preview path, file boundaries, and what must not be touched.
 - **A live board instead of a hidden plan.** The run's checklist is a plain Markdown file that opens automatically in the top-right pane, follows the active item (`⟳`), highlights open questions for you (`[?]`), and lets you tick items off with keys or the mouse. See [The live board](#the-live-board).
 - **Independent cross-model review on the real target.** Plans on paper are never reviewed. What one model produces (`claude` or `agy`), another model (`codex`) inspects on the actual target (and vice versa): a real build or diff, a redrafted text, a rendered layout, generated images in the terminal gallery (`ah01 --show`), or a source-backed research report. Mock-ups do not count as a delivery.
-- **Context handover instead of lossy compaction.** Hooks track context usage across all three clients. At a configurable threshold (default 64 %), the conductor writes `handover.md` and boots a fresh successor in the same run before compaction erases details you already verified.
+- **Context handover instead of lossy compaction.** Hooks track context usage across all three clients. At a configurable threshold (default 80 %), the conductor writes `handover.md` and boots a fresh successor in the same run before compaction erases details you already verified.
 - **Editable `[roles]` and transparent model sizing.** `config.toml` ships with a practical `[roles]` map that belongs to you: edit, remove, or add any discipline you want. Model size and effort are not hard-wired; the conductor picks per task from 3 clear tiers via `ah01 --models` and states its reasoning in chat before spawning.
 - **Survives a Rex restart.** `ah01 --park` records every Rex session, window, layout, board, and unambiguously attributed agent conversation before stopping Rex. After a restart, `ah01 --resume-all` rebuilds missing blocks and resumes every identified conversation in its own block, and deliberately starts ambiguous blocks fresh instead of loading a guessed, possibly wrong session. It never types into a block that is occupied: where an agent is already running again without confirming the parked conversation (typically a solo agent you started directly as the block's command, which Rex restarts itself), it leaves the block alone, reports `already_running`, and prints the command to resume that conversation by hand. Only a restarted agy session that is provably still empty is replaced automatically.
 
@@ -63,7 +63,7 @@ What actually happens in the 60 seconds after you type `ah01` in a Rex terminal:
    The same flow works outside code: for example, drafting an editorial piece or visual concepts with `agy`, browsing the generated images in `ah01 --show`, and handing the finished result to `codex` as the independent reviewer to check facts and tone on the text or legibility and layout on the visual draft.
 3. **Uninterrupted worker panes, non-blocking watch.** Each worker opens below the board without taking focus and works freely with all of its own tools. The conductor starts `ah01 --watch` in the background and ends its turn immediately, so your chat stays responsive while the board scrolls to the active `⟳` item.
 4. **Target verification, then cross-model sign-off.** When the worker writes `STATUS: DONE` in `result-<name>.md`, the conductor inspects the real output first. For real deliveries, an independent reviewer from another model family checks fit and safety against the real target (`STATUS: APPROVED`). The conductor ticks off the board, closes finished panes, and shows you the result.
-5. **Clean baton pass before context degrades.** When the conductor reaches 64 % context, hooks alert it before compaction fires. It answers any open question visibly in chat, writes a thorough `handover.md`, starts its fresh successor in the same run (`ah01 --successor`), and closes the old pane only when `ah01 --handover-check` confirms it is safe.
+5. **Clean baton pass before context degrades.** At 80 % context by default, the conductor answers open questions, writes a short `handover.md` and starts its successor in the same run (`ah01 --successor`). The successor reads the handover, `decisions.md` if present, the brief and the board, then checks `ah01 --list` and `ah01 --handover-check --json`. Before closing the old pane at `ready_to_close: true`, it takes over all late messages (even answered ones) and pending input, recording new instructions in `decisions.md`. Historical tasks, results and images are read only as needed.
 
 ## Install by prompt (recommended)
 
@@ -79,8 +79,9 @@ My wishes (use the default where I wrote "default"):
 - Conductor: default                   (default: auto = agy, else claude. Do not pick codex unless I say so.)
 - Weekly quota limits: default         (default: claude 70, codex 85, agy none)
 - 5-hour session limits: default       (default: claude 90, codex 90, agy none)
-- Handover threshold: default          (default: 64 percent context)
-- Worker rotation threshold: default   (default: 60 percent context)
+- Handover threshold: default          (default: 80 percent context)
+- Worker rotation threshold: default   (default: 75 percent context)
+- agy context window: default          (default: 512000 tokens)
 - Language: en                         (en or de)
 
 Steps:
@@ -95,8 +96,8 @@ Steps:
    ask me. Do not judge that command by what it prints, and never pass `--force` on your own.
 4. Configure in one call, with my wishes as flags, for example:
    ah01 --init --lang en --agents claude,codex --conductor claude --quota-limit claude=75 \
-        --quota-limit codex=85 --session-limit claude=85 --handover-threshold 65 \
-        --worker-rotation 60 --install-skill --install-hooks
+        --quota-limit codex=85 --session-limit claude=85 --handover-threshold 80 \
+        --worker-rotation 75 --agy-window-tokens 512000 --install-skill --install-hooks
    Leave out every flag where I wrote "default". If the call ends with exit code 1, a skill or hook
    target was not installed: tell me which one (add `--json` and read "failed") and do not go on.
 5. If step 4 reports that Claude Code already has a status line of its own (a note in its output,
@@ -263,9 +264,9 @@ images = "agy, codex (claude does not generate images)"
 research = "any enabled agent with free quota"
 
 [context]
-handover_percent = 64                          # the conductor hands over at this context level
-worker_rotation_percent = 60                   # a worker is told to finish up at this level
-agy_window_tokens = 270000                     # context window of the Antigravity model
+handover_percent = 80                          # the conductor hands over at this context level
+worker_rotation_percent = 75                   # a worker is told to finish up at this level
+agy_window_tokens = 512000                     # context window of the Antigravity model
 
 [quota]
 fetch_claude_usage = true                      # see "What ah01 reads" below
@@ -306,8 +307,10 @@ Every config option can be set via flags without opening an editor, which is wha
 ```bash
 ah01 --init --lang en --agents claude,codex --conductor claude \
      --quota-limit claude=75 --quota-limit codex=85 --session-limit claude=85 \
-     --handover-threshold 65 --worker-rotation 60 --max-workers-in-window 6 --install-skill --install-hooks
+     --handover-threshold 80 --worker-rotation 75 --max-workers-in-window 6 --install-skill --install-hooks
 ```
+
+Set the agy context window with `ah01 --init --agy-window-tokens TOKENS` (at least 1000). `ah01 --config` shows the active window.
 
 Set the active pane prefix with `ah01 --init --conductor-prefix TEXT`. After handover the previous pane is labelled `old · <topic>` (German `alt · <topic>`).
 
@@ -337,7 +340,7 @@ Set the worker limit with `ah01 --init --max-workers-in-window N` (1 to 12). Exi
 | `ah01 --quota` | Weekly and 5-hour usage with the configured limits per agent, and a recommendation. |
 | `ah01 --models` | Models and effort levels of the three agents. |
 | `ah01 --successor [--handover FILE]` | Start the successor conductor in the same run. Aliases: `--nachfolger`, and `--handoff` for `--handover`. |
-| `ah01 --handover-check [--json]` | Is the previous conductor idle, answered and safe to close? Alias: `--handoff-check`. |
+| `ah01 --handover-check [--json]` | Reports whether the old pane can close (`ready_to_close`) and whether input still needs to be taken over (`needs_takeover`). Alias: `--handoff-check`. |
 | `ah01 --continue` | Re-attach to the last run of this window after a crash and resume the conductor's conversation. |
 | `ah01 --archive [RUN] [--force]` | Archive a run: protocol files stay, everything else moves to the work directory. |
 | `ah01 --park [--no-stop] [--dry-run]` | Record all Rex sessions, windows, blocks, boards, and unambiguously identified agent conversations, then stop Rex. |

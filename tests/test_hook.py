@@ -304,7 +304,7 @@ class ClientRoleTests(HookCase):
         text = context(hook.run_client(self.prompt(protocol.HANDOVER_PROMPTS["de"]), "claude"))
         self.assertIn("| Board: offen.md |", text)
         self.assertIn("den Steckbrief (steckbrief.md) klären", text)
-        self.assertIn("dazu im Bus steckbrief.md und offen.md", text)
+        self.assertIn("decisions.md (falls vorhanden), steckbrief.md und offen.md", text)
         self.assertNotIn(" brief.md", text)
         self.assertNotIn("(brief.md)", text)
         self.assertNotIn("board.md", text)
@@ -417,10 +417,14 @@ class HandoverTests(HookCase):
 class ThresholdTests(HookCase):
     def test_conductor_handover_notice_once(self):
         self.conductor()
-        self.ctx("conductor", "", 70)
-        text = context(hook.run_client(self.prompt(), "claude"))
-        self.assertIn("You are the conductor.", text)
-        self.assertIn("[SYSTEM INSTRUCTION (AH01 HANDOVER AT ~70% / 140k TOKENS)]", text)
+        self.ctx("conductor", "", 75)
+        first = context(hook.run_client(self.prompt(), "claude"))
+        self.assertIn("You are the conductor.", first)
+        self.assertIn("SYSTEM WARNING", first)
+        self.assertNotIn("HANDOVER AT", first)
+        self.ctx("conductor", "", 80)
+        text = context(hook.run_client(self.prompt("next"), "claude"))
+        self.assertIn("[SYSTEM INSTRUCTION (AH01 HANDOVER AT ~80% / 160k TOKENS)]", text)
         self.assertIn(f"{os.environ['AH01_EXECUTABLE']} --successor --handover {self.bus}/handover.md",
                       text)
         self.assertNotIn("SYSTEM WARNING", text)
@@ -444,33 +448,33 @@ class ThresholdTests(HookCase):
 
     def test_handover_threshold_comes_from_the_config(self):
         self.conductor()
-        self.write(self.config_file, "[context]\nhandover_percent = 80\n")
-        self.ctx("conductor", "", 70)
+        self.write(self.config_file, "[context]\nhandover_percent = 70\n")
+        self.ctx("conductor", "", 69)
         text = context(hook.run_client(self.prompt(), "claude"))
         self.assertIn("You are the conductor.", text)
         self.assertNotIn("HANDOVER AT", text)
-        self.ctx("conductor", "", 81)
+        self.ctx("conductor", "", 70)
         text = context(hook.run_client(self.prompt("next"), "claude"))
         self.assertTrue(text.startswith(cards.language_reminder("en") + "\n\n"))
-        self.assertIn("AH01 HANDOVER AT ~81%", text)
-        self.assertIn("[SYSTEM WARNING: the context is at about 162k / 200k tokens (~81%).", text)
+        self.assertIn("AH01 HANDOVER AT ~70%", text)
+        self.assertNotIn("SYSTEM WARNING", text)
 
     def test_notice_is_armed_again_below_the_threshold(self):
         self.conductor()
-        self.ctx("conductor", "", 70)
+        self.ctx("conductor", "", 80)
         self.assertIn("HANDOVER AT", context(hook.run_client(self.prompt(), "claude")))
         self.ctx("conductor", "", 20)
         self.assertEqual(context(hook.run_client(self.prompt("after compaction"), "claude")), cards.language_reminder("en"))
-        self.ctx("conductor", "", 66)
-        self.assertIn("HANDOVER AT ~66%", context(hook.run_client(self.prompt("later"), "claude")))
+        self.ctx("conductor", "", 80)
+        self.assertIn("HANDOVER AT ~80%", context(hook.run_client(self.prompt("later"), "claude")))
 
     def test_worker_rotation_notice(self):
         self.worker()
-        self.ctx("worker", "builder", 58)
+        self.ctx("worker", "builder", 74)
         self.assertNotIn("WORKER CONTEXT", context(hook.run_client(self.prompt(), "claude")))
-        self.ctx("worker", "builder", 62)
+        self.ctx("worker", "builder", 75)
         text = context(hook.run_client(self.prompt("next"), "claude"))
-        self.assertIn("[WORKER CONTEXT ~62% / 124k TOKENS]", text)
+        self.assertIn("[WORKER CONTEXT ~75% / 150k TOKENS]", text)
         self.assertIn(f"write {self.bus}/result-builder.md in time", text)
         self.write(self.config_file, "[context]\nworker_rotation_percent = 50\n")
         self.worker("second")
@@ -489,7 +493,7 @@ class ThresholdTests(HookCase):
 
     def test_no_notice_at_session_start_or_for_another_session(self):
         self.conductor()
-        self.ctx("conductor", "", 70, session="measured")
+        self.ctx("conductor", "", 80, session="measured")
         out = hook.run_client({"hook_event_name": "SessionStart", "session_id": "measured"}, "claude")
         self.assertNotIn("HANDOVER AT", context(out))
         # a different session in the same block does not inherit the measurement, the entry is rebound
@@ -512,14 +516,14 @@ class ThresholdTests(HookCase):
         self.conductor()
         rollout = self.write(os.path.join(self.home, ".codex", "sessions", "rollout-1.jsonl"), json.dumps({
             "timestamp": "2026-01-01T09:00:00.000Z", "type": "event_msg",
-            "payload": {"type": "token_count", "info": {"last_token_usage": {"total_tokens": 140000},
+            "payload": {"type": "token_count", "info": {"last_token_usage": {"total_tokens": 160000},
                                                          "model_context_window": 200000}}}) + "\n")
         client = hook.recognize_client("claude", {"transcript_path": rollout})
         self.assertEqual(client, "codex")
         text = context(hook.run_client(self.prompt(session="c1", transcript_path=rollout), client))
-        self.assertIn("AH01 HANDOVER AT ~70% / 140k TOKENS", text)
+        self.assertIn("AH01 HANDOVER AT ~80% / 160k TOKENS", text)
         entry = runs.read_ctx(self.bus, runs.ctx_key("conductor", "", self.BLOCK))
-        self.assertEqual((entry["agent"], entry["source"], entry["percent_used"]), ("codex", "codex_rollout", 70.0))
+        self.assertEqual((entry["agent"], entry["source"], entry["percent_used"]), ("codex", "codex_rollout", 80.0))
 
 
 class AgyTests(HookCase):
@@ -576,15 +580,15 @@ class AgyTests(HookCase):
 
     def test_handover_notice_and_context_state_from_the_transcript(self):
         self.conductor()
-        path = self.transcript(self.USER, {"type": "PLANNER_RESPONSE", "input_tokens": 150000,
+        path = self.transcript(self.USER, {"type": "PLANNER_RESPONSE", "input_tokens": 379600,
                                            "cache_read_tokens": 30000, "tool_calls": [{"name": "x"}]})
         text = message(hook.run_agy(self.call(transcriptPath=path)))
         self.assertIn("You are the conductor.", text)
-        self.assertIn("[SYSTEM INSTRUCTION (AH01 HANDOVER AT ~67% / 180k TOKENS)]", text)
-        self.assertNotIn("SYSTEM WARNING", text)
+        self.assertIn("[SYSTEM INSTRUCTION (AH01 HANDOVER AT ~80% / 410k TOKENS)]", text)
+        self.assertIn("SYSTEM WARNING", text)
         entry = runs.read_ctx(self.bus, runs.ctx_key("conductor", "", self.BLOCK))
         self.assertEqual((entry["agent"], entry["source"], entry["used"], entry["limit"], entry["percent_used"]),
-                         ("agy", "agy_transcript", 180000, 270000, 66.7))
+                         ("agy", "agy_transcript", 409600, 512000, 80.0))
         self.assertEqual(hook.run_agy(self.call(invocation=1, transcriptPath=path)), {})
 
     def test_agy_window_and_threshold_come_from_the_config(self):
@@ -597,7 +601,7 @@ class AgyTests(HookCase):
 
     def test_compaction_notice_and_rearming(self):
         self.conductor()
-        high = {"type": "PLANNER_RESPONSE", "input_tokens": 250000}
+        high = {"type": "PLANNER_RESPONSE", "input_tokens": 475000}
         text = message(hook.run_agy(self.call(transcriptPath=self.transcript(self.USER, high))))
         self.assertIn("HANDOVER AT ~93%", text)
         self.assertIn("compaction is imminent", text)
@@ -607,22 +611,22 @@ class AgyTests(HookCase):
         self.assertIn("Read it once in full.", text)  # the card comes again after a compaction
         self.assertEqual(hook.run_agy(self.call(invocation=2, transcriptPath=compacted)), {})
         refilled = self.transcript(self.USER, high, {"type": "CHECKPOINT"},
-                                   {"type": "PLANNER_RESPONSE", "input_tokens": 210000})
+                                   {"type": "PLANNER_RESPONSE", "input_tokens": 420000})
         text = message(hook.run_agy(self.call(invocation=3, transcriptPath=refilled)))
-        self.assertIn("HANDOVER AT ~78%", text)
-        self.assertIn('"[Context: ~78% (210k/270k tokens)]"', text)
+        self.assertIn("HANDOVER AT ~82%", text)
+        self.assertIn('"[Context: ~82% (420k/512k tokens)]"', text)
 
     def test_worker_card_and_rotation_notice(self):
         self.worker()
-        path = self.transcript(self.USER, {"type": "PLANNER_RESPONSE", "input_tokens": 165000})
+        path = self.transcript(self.USER, {"type": "PLANNER_RESPONSE", "input_tokens": 384000})
         text = message(hook.run_agy(self.call(transcriptPath=path)))
         self.assertIn("[WORKER builder | Task:", text)
-        self.assertIn("[WORKER CONTEXT ~61% / 165k TOKENS]", text)
+        self.assertIn("[WORKER CONTEXT ~75% / 384k TOKENS]", text)
 
     def test_session_without_role_gets_only_warnings_and_binds_the_block(self):
-        path = self.transcript(self.USER, {"type": "PLANNER_RESPONSE", "input_tokens": 216000})
+        path = self.transcript(self.USER, {"type": "PLANNER_RESPONSE", "input_tokens": 409600})
         text = message(hook.run_agy(self.call(transcriptPath=path)))
-        self.assertIn('"[Context: ~80% (216k/270k tokens)]"', text)
+        self.assertIn('"[Context: ~80% (410k/512k tokens)]"', text)
         self.assertNotIn("conductor", text)
         self.assertNotIn("HANDOVER", text)
         binding = self.read_json(self.pane_file())
@@ -660,9 +664,9 @@ class AgyTests(HookCase):
     def test_isolated_agy_session_gets_only_warnings_and_rotation(self):
         self.worker()
         os.environ["AH01_ISOLATED"] = "1"
-        path = self.transcript(self.USER, {"type": "PLANNER_RESPONSE", "input_tokens": 216000})
+        path = self.transcript(self.USER, {"type": "PLANNER_RESPONSE", "input_tokens": 409600})
         text = message(hook.run_agy(self.call(transcriptPath=path)))
-        self.assertIn("[WORKER CONTEXT ~80% / 216k TOKENS]", text)
+        self.assertIn("[WORKER CONTEXT ~80% / 410k TOKENS]", text)
         self.assertIn(f"{self.bus}/result-builder.md", text)
         self.assertIn('"[Context: ~80%', text)
         self.assertNotIn("[WORKER builder", text)
