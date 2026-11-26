@@ -217,7 +217,7 @@ class BusAndRegistry(CoreCase):
         self.assertEqual(env, {"AH01_WORKER": "builder"})
         core.set_role(env, "")
         self.assertEqual(env, {"AH01_CONDUCTOR": "1"})
-        for label in ("board", "Board", "ah01", "ah01 · release", "conductor", "Dirigent"):
+        for label in ("board", "Board", "Gallery", "ah01", "ah01 · release", "conductor", "Dirigent"):
             self.assertTrue(core.is_reserved(label), label)
         for label in ("", "builder", "ah01-reviewer", "boarding"):
             self.assertFalse(core.is_reserved(label), label)
@@ -311,6 +311,24 @@ class Layout(CoreCase):
                     self.assertEqual((plan["anchor"], plan["direction"], plan["new_share"]), split)
                     self.assertEqual(plan["kind"], "standard")
                     self.assertEqual(plan["equalize"], [("w1", "w2", 0.6667)] if count == 2 else [])
+
+    def test_inserting_gallery_before_or_after_workers_keeps_worker_rows(self):
+        self.assertEqual(core.plan_split(worker_grid(0, False), "c", what="gallery")["new_share"], 0.35)
+        for count in range(7):
+            rects = worker_grid(count)
+            plan = core.plan_split(rects, "c", "b", what="gallery")
+            self.assertEqual((plan["anchor"], plan["direction"]), ("b", "below"))
+            share = plan["new_share"]
+            self.assertEqual(share, 0.5 if count else 0.75)
+            height = rects["b"]["h"]
+            rects["b"]["h"] = height * (1 - share)
+            rects["g"] = dict(rects["b"], y=rects["b"]["h"], h=height * share)
+            next_worker = core.plan_split(rects, "c", "b", gallery="g")
+            ordinary = core.plan_split(worker_grid(count), "c", "b")
+            self.assertEqual(next_worker["anchor"], ordinary["anchor"] if count else "g")
+            self.assertEqual(next_worker["direction"], ordinary["direction"])
+            self.assertEqual(next_worker["kind"], "standard")
+            self.assertGreaterEqual(rects["c"]["w"], 0.60)
 
     def test_refill_after_closing_a_tile_or_a_whole_row(self):
         rects = worker_grid(6)

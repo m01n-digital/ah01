@@ -177,6 +177,7 @@ def conductor_card(bus_dir, board_file, quota, first, get_ready=False, launcher=
             f"4. Aktive Agenten: {enabled}. Wahl nach Stärken und Quota; claude erzeugt keine Bilder.",
             "5. Bestehende Arbeit des Nutzers nie ungefragt überschreiben. Spur 2: unabhängige "
             "Cross-Model-Gegenprüfung am fertigen Ergebnis (STATUS: ABGENOMMEN); Spur 1: Selbst-Check.",
+            f"Zeige Bilder, Entwürfe und Screenshots mit `{launcher} --show <pfad...>` im Rex-Galerie-Pane.",
             f"6. Worker mit `{launcher} --watch` überwachen: Routinefragen selbst klären, Produktfragen an "
             "den Nutzer.",
         ]
@@ -194,6 +195,7 @@ def conductor_card(bus_dir, board_file, quota, first, get_ready=False, launcher=
             f"4. Enabled agents: {enabled}. Choose by strengths and quota; claude generates no images.",
             "5. Never overwrite the user's existing work unasked. Track 2: independent cross-model review "
             "of the finished result (STATUS: APPROVED); Track 1: self-check.",
+            f"Show images, drafts and screenshots in the Rex gallery pane with `{launcher} --show <path...>`.",
             f"6. Watch workers with `{launcher} --watch`: settle routine questions yourself, product "
             "questions go to the user.",
         ]

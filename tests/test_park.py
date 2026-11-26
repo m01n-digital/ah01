@@ -477,6 +477,20 @@ class InventoryTests(ParkCase):
         manifest = park.inventory(self.situation(fake))
         return manifest, manifest["sessions"][0]["windows"][0]["blocks"][1]
 
+    def test_gallery_inventory_records_only_the_manifest_and_current_location(self):
+        from ah01 import gallery
+        cmd = self.BOARD_PS.replace("--board", "--gallery").format(path="/draft/gallery one.json")
+        fake = self.board_rex(cmd, label="preview")
+        _, block = self.board_block(fake)
+        self.assertEqual((block["kind"], block["gallery_path"]), ("gallery", "/draft/gallery one.json"))
+        self.write(gallery.state_file("block:2"), json.dumps({"file": "/draft/two.json"}))
+        manifest, block = self.board_block(fake)
+        self.assertEqual(block["gallery_path"], "/draft/two.json")
+        self.assertNotIn("--gallery", json.dumps(block))
+        self.assertEqual(park.count(manifest)["gallery"], 1)
+        self.assertTrue(block["rect"])
+        self.assertIsNone(park.recognize("ah01 --gallery list")["type"])
+
     def test_board_block_with_the_file_from_its_state_file(self):
         shown = os.path.join(self.tmp, "shown", "board.md")
         self.write(board.state_file("block:2"), json.dumps({"pid": 301, "file": shown, "block": "block:2"}))
@@ -686,13 +700,15 @@ class ManifestPrivacyTests(ParkCase):
         with_board.ps = "\n".join([ps.splitlines()[0], ps.splitlines()[1], "  300     1    05:00 -zsh",
                                     f"  301   300    02:00 /opt/tools/bin/ah01 --board {bus}/board.md"])
         found.append(park.inventory(self.situation(with_board)))
+        with_board.ps = with_board.ps.replace("--board " + bus + "/board.md", "--gallery " + bus + "/gallery.json")
+        found.append(park.inventory(self.situation(with_board)))
         return found
 
     def test_no_command_line_reaches_the_manifest(self):
         for manifest in self.manifests():
             text = json.dumps(manifest)
             for leak in ("EXAMPLE-SECRET-ARGUMENT", "customer Miller", "deploy.sh", "--pty-run", "foreground_cmd",
-                         "--board", "/opt/tools/bin/ah01 "):
+                         "--board", "--gallery", "/opt/tools/bin/ah01 "):
                 self.assertNotIn(leak, text)
 
     def test_written_manifest_holds_no_command_line(self):
@@ -719,7 +735,7 @@ class ManifestPrivacyTests(ParkCase):
                         stored["block"] |= set(block)
                         kinds.add((block["kind"], block.get("status")))
         for wanted in (("conductor", "idle"), ("worker", "idle"), ("solo_agent", "idle"), ("shell", None),
-                       ("shell", "error"), ("other", None), ("board", None)):
+                       ("shell", "error"), ("other", None), ("board", None), ("gallery", None)):
             self.assertIn(wanted, kinds, "the scenarios no longer cover this kind of block")
         self.assertEqual(self.readme_fields(), stored)
 
@@ -942,7 +958,7 @@ class StartCommandTests(ParkCase):
                          "/venv/bin/ah01 --board '/runs/my run/board.md'")   # no cd: the path is absolute
         self.assertIsNone(park.start_command(situation, {"kind": "board", "board_path": ""}, "/venv/bin/ah01"))
         self.assertIsNone(park.start_command(situation, {"kind": "board"}, "/venv/bin/ah01"))
-        self.assertEqual(list(park.ORDER), ["board", "conductor", "worker", "solo_agent"])
+        self.assertEqual(list(park.ORDER), ["board", "gallery", "conductor", "worker", "solo_agent"])
 
     def test_run_problem(self):
         _, bus = self.make_run()
@@ -1231,6 +1247,23 @@ class ResumeTests(ParkCase):
         # Right after: nothing is typed a second time.
         code, out = self.run_resume(fake)
         self.assertEqual(len(fake.sent("send", "block:2")), 1)
+
+    def test_gallery_resumes_in_its_shell_and_skips_a_running_viewer(self):
+        _, bus = self.make_run(conversation=None)
+        block = self.board_and_conductor(bus)[1]
+        block.update(kind="gallery", label="gallery", gallery_path="/draft/gallery one.json")
+        del block["board_path"]
+        self.parked(bus, [block])
+        running = {"foreground": {"pid": 10, "script": "/venv/bin/ah01",
+                                  "args": ["--gallery", block["gallery_path"]]}}
+        fake = self.rex(["block:2"], {"block:2": running})
+        code, out = self.run_resume(fake, "--json")
+        self.assertEqual((code, json.loads(out)["blocks"][0]["status"]), (0, "already_running"))
+        self.assertFalse(fake.sent("send"))
+        fake = self.rex(["block:2"], {"block:2": self.SHELL})
+        code, out = self.run_resume(fake, "--json")
+        self.assertEqual((code, json.loads(out)["blocks"][0]["status"]), (0, "resumed"))
+        self.assertEqual(fake.sent("send", "block:2")[0][-1], "/venv/bin/ah01 --gallery '/draft/gallery one.json'")
 
     def test_running_board_is_left_alone(self):
         _, bus = self.make_run(conversation=None)

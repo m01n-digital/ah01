@@ -92,6 +92,13 @@ class CatalogTest(IsolatedCase):
 
 
 class LanguageTest(IsolatedCase):
+    def test_gallery_help_and_video_controls_in_both_languages(self):
+        from ah01 import gallery, i18n
+        for lang, help_word, control in (("en", "Append files", "o to play"), ("de", "Dateien oder Ordner", "o zum Abspielen")):
+            i18n.set_language(lang)
+            self.assertIn(help_word, gallery.usage())
+            self.assertIn(control, i18n.t("Video · o to play"))
+
     def test_default_is_english(self):
         from ah01 import i18n
         os.environ.pop("AH01_LANG")

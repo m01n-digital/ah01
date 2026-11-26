@@ -550,6 +550,7 @@ class ProtectionTest(HostCase):
     def test_is_foreign(self):
         ctx = self.ctx()
         self.assertTrue(RexHost.is_foreign(ctx, OWN, "anything"))
+        self.assertTrue(RexHost.is_foreign(ctx, "block:g", "Gallery"))
         self.assertTrue(RexHost.is_foreign(ctx, "block:b", "Board"))
         self.assertTrue(RexHost.is_foreign(ctx, "block:old", "ah01 · release"))
         self.assertTrue(RexHost.is_foreign(ctx, "", "builder"))
@@ -561,9 +562,9 @@ class ProtectionTest(HostCase):
         host = self.host({("session", "inspect"): session(window(WINDOW, blocks))})
         ctx = self.ctx()
         self.assertIn("own conductor block", host.protection_reason(ctx, OWN))
-        self.assertIn("board or conductor label", host.protection_reason(ctx, "block:b"))
-        self.assertIn("board or conductor label", host.protection_reason(ctx, "block:b", previous_conductor=True))
-        self.assertIn("board or conductor label", host.protection_reason(ctx, "block:old"))
+        self.assertIn("protected ah01 label", host.protection_reason(ctx, "block:b"))
+        self.assertIn("protected ah01 label", host.protection_reason(ctx, "block:b", previous_conductor=True))
+        self.assertIn("protected ah01 label", host.protection_reason(ctx, "block:old"))
         self.assertIsNone(host.protection_reason(ctx, "block:old", previous_conductor=True))
         self.assertIsNone(host.protection_reason(ctx, "block:w1"))
         self.assertIsNone(host.protection_reason(ctx, "block:unknown"))
@@ -628,6 +629,16 @@ class SpawnTest(HostCase):
                         anchor, direction, ratio = targets[count]
                         self.assertEqual(argv[1:9], ["split", "-s", SESSION, "-b", f"block:{anchor}",
                                                      f"--split={direction}", "--ratio", ratio])
+
+    def test_gallery_never_uses_a_worker_slot_even_with_a_stale_registration(self):
+        self.write(self.config_file, "[layout]\nmax_workers_in_window = 1\n")
+        blocks = [{"block_id": OWN, "label": "ah01"}, {"block_id": "g", "label": "gallery"}]
+        self.registry({"g": {"name": "old-worker"}})
+        host = self.host({("session", "inspect"): session(window(WINDOW, blocks))})
+        self.assertEqual(host.list_workers(self.ctx()), [])
+        self.assertTrue(host.protection_reason(self.ctx(), "g", previous_conductor=True))
+        result = host.spawn(self.ctx(), "next", "codex", launcher=LAUNCHER, dry=True)
+        self.assertEqual(result["host_argv"][1], "split")
 
     def test_fourth_worker_goes_to_the_worker_tab(self):
         self.write(self.config_file, "[layout]\nmax_workers_in_window = 3\n")
@@ -793,7 +804,7 @@ class SpawnTest(HostCase):
                   {"block_id": "block:half", "label": "half"}]
         self.registry({"block:one": {"name": "one", "agent": "claude"}, "block:half": {"pid": 123}})
         host = self.host({("session", "inspect"): session(window(WINDOW, blocks))})
-        for name in ("board", "ah01", "conductor"):
+        for name in ("board", "gallery", "ah01", "conductor"):
             with self.assertRaises(core.HostError):
                 host.spawn(self.ctx(), name, "claude", launcher=LAUNCHER, dry=True)
         with self.assertRaises(core.HostError) as caught:

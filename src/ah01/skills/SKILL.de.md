@@ -84,6 +84,8 @@ Nach `STATUS: NACHBESSERUNG NÖTIG` bessert derselbe Builder die echten Mängel 
 
 **Änderungsbezogen testen und prüfen.** Builder und Reviewer prüfen, was der Diff tatsächlich anfasst, plus den schnellen Basis-Check (Kapitel 3). Unberührte, bereits abgenommene Alt-Suiten wiederholen sie nicht aus Sicherheitsreflex.
 
+Zeige Bilder, Logos, Screenshots und Videovorschauen mit `ah01 --show PFAD...`. Das wiederverwendbare Kitty-Graphics-Pane unter dem Board lässt alle Worker-Plätze frei. Der Befehl hängt Medien an und springt zum ersten genannten Eintrag. Mit `--replace` ersetzt du die Auswahl.
+
 ## 6. Überwachen (`--watch`) und eingreifen
 
 Nach jedem Worker-Prompt startest du `ah01 --watch --timeout 300` im Hintergrund und beendest deinen Turn. Der Befehl kehrt mit JSON zurück, sobald etwas passiert:
@@ -148,6 +150,7 @@ ah01 --watch --timeout 300          # als Hintergrund-Task, dann den Turn beende
 ah01 --list; ah01 --read <name> --lines 40
 ah01 --send-key <name> esc
 ah01 --prompt <name> --wait "▶ <Folgeauftrag>"; ah01 --close <name>
+ah01 --gallery --toggle-pane        # Galerie in diesem Fenster ein- oder ausblenden
 ah01 --board list; ah01 --board add "<Punkt>" [-s "<Abschnitt>"]; ah01 --board check "<Teil des Punkts>"
 ah01 --board --open-pane            # nur wenn der Nutzer ein geschlossenes Board zurückwill: Es öffnet sich beim Start selbst
 ah01 --successor --handover "$BUS_DIR/handover.md"; ah01 --handover-check --json

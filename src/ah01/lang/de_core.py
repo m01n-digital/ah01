@@ -78,8 +78,8 @@ MESSAGES = {
         "Aufruf: {prog} --spawn <name> [--kind agy|claude|codex] [--model <m>] [--effort <e>] [--prompt '▶ ...']",
     "Invalid agent {agent!r} (allowed: agy, claude, codex).":
         "Ungültiger Agent {agent!r} (erlaubt: agy, claude, codex).",
-    "The name {name!r} belongs to the board or the conductor and is not available for workers.":
-        "Der Name {name!r} gehört dem Board oder dem Dirigenten und ist für Worker gesperrt.",
+    "The name {name!r} is reserved by ah01 and is not available for workers.":
+        "Der Name {name!r} ist für ah01 reserviert und ist für Worker gesperrt.",
     "There is no run for this window (no BUS_DIR, no binding in bindings/). Start `{prog}` as conductor first "
     "or pass the bus through the environment.":
         "Für dieses Fenster gibt es keinen Lauf (kein BUS_DIR, keine Zuordnung in bindings/). Erst `{prog}` als "
@@ -239,6 +239,11 @@ Workers:
   --send-key <TARGET> <KEY...>  Sends keys (for example esc, enter, y, ctrl+c) to a worker.
   --close <TARGET...>        Closes workers of this run. Board and conductor blocks are never closed.
 
+Gallery:
+  --show [--replace] [--caption TEXT] [--no-open] PATH...
+                             Append media and jump to the first named item in the gallery.
+  --gallery [FILE]           Browse media here. Pane and manifest commands: {prog} --gallery --help
+
 Board:
   --board [FILE]             The live board in this terminal: the Markdown checklist of the run (board.md)
                              in up to three columns. It reloads when the file changes, follows the item
@@ -380,6 +385,11 @@ Worker:
                              Text, der mit -- beginnt, hinter ein eigenes -- setzen.
   --send-key <ZIEL> <TASTE...>  Sendet Tasten (etwa esc, enter, y, ctrl+c) an einen Worker.
   --close <ZIEL...>          Schließt Worker dieses Laufs. Board- und Dirigenten-Blöcke werden nie geschlossen.
+
+Galerie:
+  --show [--replace] [--caption TEXT] [--no-open] PFAD...
+                             Medien anhängen und zum ersten genannten Eintrag springen.
+  --gallery [DATEI]          Medien hier ansehen. Pane- und Listenbefehle: {prog} --gallery --help
 
 Board:
   --board [DATEI]            Das Live-Board in diesem Terminal: die Markdown-Checkliste des Laufs (board.md)

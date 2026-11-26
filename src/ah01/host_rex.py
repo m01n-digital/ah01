@@ -427,8 +427,8 @@ class RexHost:
         reg = core.registry_load(ctx["bus_dir"]) if ctx.get("bus_dir") else {}
         block = next((b for b, _ in self.run_blocks(ctx, info, reg) if b.get("block_id") == block_id), None)
         if block is not None and core.is_reserved(block.get("label")):
-            if not previous_conductor or (block.get("label") or "").strip().lower() in core.BOARD_LABELS:
-                return t("the block carries a board or conductor label and is never closed")
+            if not previous_conductor or (block.get("label") or "").strip().lower() in core.VIEWER_LABELS:
+                return t("the block carries a protected ah01 label and is never closed")
         return None
 
     @staticmethod
@@ -560,7 +560,7 @@ class RexHost:
     def is_foreign(ctx, block_id, label):
         """True for the own block and for board and conductor: they are never workers."""
         label = label or ""
-        return (not block_id or block_id == ctx.get("block_id") or label.strip().lower() in core.BOARD_LABELS
+        return (not block_id or block_id == ctx.get("block_id") or label.strip().lower() in core.VIEWER_LABELS
                 or core.is_conductor_label(label))
 
     @staticmethod
@@ -621,7 +621,7 @@ class RexHost:
               launcher=None, dry=False):
         """Opens a visible worker block without taking focus and starts the launcher there as `--worker`."""
         if core.is_reserved(name):
-            raise core.HostError(t("The name {name!r} belongs to board or conductor and is not available "
+            raise core.HostError(t("The name {name!r} is reserved by ah01 and is not available "
                                    "for workers.", name=name))
         info = self.session(ctx)
         win = self.window(ctx, info)
@@ -665,13 +665,16 @@ class RexHost:
                   for b in self.blocks_of(w)}
 
         # Automatic placement uses a separate worker tab once the configured limit (default six) is reached.
-        in_window = [b for b in blocks if b.get("block_id") != own and (reg.get(b.get("block_id")) or {}).get("name")]
+        in_window = [b for b in blocks if not self.is_foreign(ctx, b.get("block_id"), b.get("label"))
+                     and (reg.get(b.get("block_id")) or {}).get("name")]
         if not anchor and not direction and len(in_window) >= config.load().max_workers_in_window:
             return self._spawn_in_tab(ctx, tab, name, worker_cmd, cwd, bool(prompt), before, dry)
 
         rects = self.rects_of(win)
         board = next((b.get("block_id") for b in blocks
                       if (b.get("label") or "").strip().lower() in core.BOARD_LABELS), None)
+        gallery = next((b.get("block_id") for b in blocks
+                        if (b.get("label") or "").strip().lower() in core.GALLERY_LABELS), None)
         note = None
         if anchor or direction:
             # Explicit place. Only the conductor block gets a ratio here: it keeps 65 % and never falls
@@ -681,11 +684,11 @@ class RexHost:
             if plan["anchor"] == own and plan["direction"] in ("right", "left"):
                 plan["new_share"] = round(1 - core.CONDUCTOR_SHARE, 4)
                 if not core.conductor_stays_wide(rects, own, own, plan["direction"], plan["new_share"]):
-                    plan = core.plan_split(rects, own, board)
+                    plan = core.plan_split(rects, own, board, gallery=gallery)
                     note = t("With this split the conductor would fall below 60 % width. The worker was "
                              "attached to {anchor} instead.", anchor=plan["anchor"])
         else:
-            plan = core.plan_split(rects, own, board)
+            plan = core.plan_split(rects, own, board, gallery=gallery)
         args = ["split", "-s", ctx["session_id"], "-b", plan["anchor"], f"--split={plan['direction']}"]
         if plan["new_share"] is not None:
             args += ["--ratio", ratio_cli(plan["new_share"])]

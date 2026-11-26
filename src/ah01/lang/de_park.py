@@ -83,6 +83,9 @@ MESSAGES = {
     "Worker": "Worker",
     "Solo agent": "Solo-Agent",
     "Board": "Board",
+    "Gallery": "Galerie",
+    "Gallery panes: {count}": "Galerie-Panes: {count}",
+    "Gallery panes restored: {count}": "Wiederhergestellte Galerie-Panes: {count}",
     "Shell": "Shell",
     "Block": "Block",
     "{prog} --resume-all{dry}: {conductors} conductors, {workers} workers, {solo} solo agents and {boards} "

@@ -1406,9 +1406,14 @@ def board_file_from_command(cmd):
     """What a command line says about a live board: the file named after `ah01 --board` as it was
     typed, "" if it names none, and None if the command line is not a live board at all (another
     program, or one of the short commands such as `ah01 --board list`)."""
+    return viewer_file_from_command(cmd, "--board", CLI_WORDS)
+
+
+def viewer_file_from_command(cmd, option, subcommands):
+    """Return the optional path from a long-running ah01 viewer, excluding its CLI subcommands."""
     words = (cmd or "").split()
     try:
-        index = words.index("--board")
+        index = words.index(option)
     except ValueError:
         return None
     head, skip = [], False
@@ -1422,10 +1427,10 @@ def board_file_from_command(cmd):
     program = head[-1].replace(os.sep, "/") if head else ""
     if os.path.basename(program) != "ah01" and not program.endswith("ah01/__main__.py"):
         return None
-    rest = cmd.split("--board", 1)[1].strip()
+    rest = cmd.split(option, 1)[1].strip()
     if not rest:
         return ""
-    if rest.split()[0] in CLI_WORDS or rest.startswith("-"):
+    if rest.split()[0] in subcommands or rest.startswith("-"):
         return None
     return os.path.expanduser(rest)
 

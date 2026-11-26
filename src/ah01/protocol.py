@@ -10,6 +10,7 @@ import re
 # when they already exist.
 BRIEF_FILE = "brief.md"
 BRIEF_ALIASES = ("steckbrief.md",)
+GALLERY_FILE = "gallery.json"
 BOARD_FILE = "board.md"
 BOARD_ALIASES = ("offen.md",)
 HANDOVER_FILE = "handover.md"

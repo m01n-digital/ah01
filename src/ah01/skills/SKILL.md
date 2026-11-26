@@ -84,6 +84,8 @@ After `STATUS: REVISION NEEDED` the same builder fixes the real defects (at most
 
 **Test and review what the change touches.** Builder and reviewer check what the diff really touches, plus the quick base check (chapter 3). They do not repeat untouched suites that were already approved just to feel safe.
 
+Show images, logos, screenshots and video previews with `ah01 --show PATH...`. The reusable Kitty Graphics pane under the board leaves all worker slots available. The command appends media and jumps to the first named item. Use `--replace` to start a new selection.
+
 ## 6. Watching (`--watch`) and intervening
 
 After every worker prompt start `ah01 --watch --timeout 300` in the background and end your turn. It returns with JSON as soon as something happens:
@@ -148,6 +150,7 @@ ah01 --watch --timeout 300          # as a background task, then end your turn
 ah01 --list; ah01 --read <name> --lines 40
 ah01 --send-key <name> esc
 ah01 --prompt <name> --wait "▶ <follow-up task>"; ah01 --close <name>
+ah01 --gallery --toggle-pane        # show or hide the gallery in this window
 ah01 --board list; ah01 --board add "<item>" [-s "<section>"]; ah01 --board check "<part of the item>"
 ah01 --board --open-pane            # only when the user wants a closed board back: it opens by itself at the start
 ah01 --successor --handover "$BUS_DIR/handover.md"; ah01 --handover-check --json

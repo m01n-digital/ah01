@@ -25,12 +25,12 @@ MESSAGES = {
         "rex ls: unerwartete Antwort",
     "the own conductor block is never closed":
         "der eigene Dirigenten-Block wird nie geschlossen",
-    "the block carries a board or conductor label and is never closed":
-        "der Block trägt ein Board- oder Dirigenten-Label und wird nie geschlossen",
+    "the block carries a protected ah01 label and is never closed":
+        "der Block trägt ein geschütztes ah01-Label und wird nie geschlossen",
     "No active Rex session or window id found.":
         "Keine aktive Rex-Session oder Fenster-ID gefunden.",
-    "The name {name!r} belongs to board or conductor and is not available for workers.":
-        "Der Name {name!r} gehört Board oder Dirigent und ist für Worker gesperrt.",
+    "The name {name!r} is reserved by ah01 and is not available for workers.":
+        "Der Name {name!r} ist für ah01 reserviert und ist für Worker gesperrt.",
     "Worker {name!r} is already running as {block}. Run `--close {name}` first or choose another name.":
         "Worker {name!r} läuft bereits als {block}. Erst `--close {name}` ausführen oder einen anderen "
         "Namen wählen.",

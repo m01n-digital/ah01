@@ -34,9 +34,11 @@ from .runs import RunError  # noqa: F401  (part of the core interface)
 
 CONDUCTOR_PREFIX = "ah01"
 BOARD_LABELS = {"board"}
+GALLERY_LABELS = {"gallery"}
+VIEWER_LABELS = BOARD_LABELS | GALLERY_LABELS
 # A worker's agent_status is one of working, idle, done, blocked, unknown, error.
 # "error" means the query failed. That is never "idle".
-# Names that belong to the board and the conductor. A worker may never be called like that, and a block
+# Names reserved for viewers and the conductor. A worker may never be called like that, and a block
 # with such a label is never adopted as a worker or closed.
 RESERVED_NAMES = {"board", "ah01", "conductor", "dirigent"}
 
@@ -48,11 +50,11 @@ def is_conductor_label(label):
 
 
 def is_reserved(label):
-    """True for board and conductor labels."""
+    """True for viewer and conductor labels."""
     text = (label or "").strip()
     if not text:
         return False
-    return text.lower() in BOARD_LABELS or is_conductor_label(text) or text.lower() in RESERVED_NAMES
+    return text.lower() in VIEWER_LABELS or is_conductor_label(text) or text.lower() in RESERVED_NAMES
 
 
 class HostError(RuntimeError):
@@ -244,12 +246,13 @@ def _worker_columns(right, row, board, conductor_rect):
     return [b for b in full if b != board], left, second
 
 
-def plan_split(rects, conductor, board=None, what="worker"):
-    """Where a new worker (what="worker") or the board (what="board") goes in the conductor's window.
+def plan_split(rects, conductor, board=None, what="worker", gallery=None):
+    """Place a new worker, board or gallery in the conductor's window.
 
     rects      {block: {"x", "y", "w", "h"}} as shares of the window
     conductor  the block of the caller
     board      the block of the board, or None
+    gallery    the block of an existing gallery, or None
 
     Returns anchor, direction ("right", "below" or "above"), new_share, kind ("standard" or "manual")
     and equalize. new_share is the share of the new block (0..1); the adapter converts it into the
@@ -271,7 +274,7 @@ def plan_split(rects, conductor, board=None, what="worker"):
         The conductor stays untouched."""
         edge = max(v["x"] for v in blocks.values())
         column = {b: v for b, v in blocks.items() if v["x"] >= edge - tol}
-        if what == "board":
+        if what in ("board", "gallery"):
             top = min(column, key=lambda b: (column[b]["y"], b))
             share = min(0.5, BOARD_SHARE / max(column[top]["h"], BOARD_SHARE))
             return dict(plan, anchor=top, direction="above", new_share=round(share, 4), kind="manual")
@@ -291,7 +294,13 @@ def plan_split(rects, conductor, board=None, what="worker"):
     columns = _worker_columns(right, row, board, rect)
     if columns is None:
         return append(right)
-    stack, left, second = columns
+    if what == "gallery":
+        if board in right:
+            # Keep existing worker rows intact, including a full two-column grid.
+            share = 1 - BOARD_SHARE if len(row) == 1 else 0.5
+            return dict(plan, anchor=board, direction="below", new_share=share)
+        return dict(plan, anchor=row[0], direction="above", new_share=BOARD_SHARE)
+    stack, left, second = ([b for b in column if b != gallery] for column in columns)
     if what == "board":
         if second:
             return append(right)
@@ -2100,7 +2109,7 @@ def cmd_spawn(adapter, prog, argv):
         raise UsageError(t("Invalid agent {agent!r} (allowed: agy, claude, codex).", agent=kind), 2)
     require_enabled(kind, 2)
     if is_reserved(name):
-        raise UsageError(t("The name {name!r} belongs to the board or the conductor and is not available "
+        raise UsageError(t("The name {name!r} is reserved by ah01 and is not available "
                            "for workers.", name=name), 2)
     effort = normalize_effort(effort)
     effective = effective_effort(kind, effort, model)
@@ -3447,6 +3456,11 @@ Workers:
                              Put text that starts with -- behind a separate --.
   --send-key <TARGET> <KEY...>  Sends keys (for example esc, enter, y, ctrl+c) to a worker.
   --close <TARGET...>        Closes workers of this run. Board and conductor blocks are never closed.
+
+Gallery:
+  --show [--replace] [--caption TEXT] [--no-open] PATH...
+                             Append media and jump to the first named item in the gallery.
+  --gallery [FILE]           Browse media here. Pane and manifest commands: {prog} --gallery --help
 
 Board:
   --board [FILE]             The live board in this terminal: the Markdown checklist of the run (board.md)

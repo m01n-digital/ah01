@@ -26,3 +26,15 @@ class WorkerLimitCliTest(IsolatedCase):
             result = self.cli("--init", "--lang", "de", "--max-workers-in-window", value)
             self.assertEqual(result.returncode, 2, result.stderr)
             self.assertIn("ganze Zahl von 1 bis 12", result.stderr)
+
+class GalleryCliTest(IsolatedCase):
+    def test_show_and_gallery_dispatch_outside_rex(self):
+        import os
+        path = os.path.realpath(os.path.join(self.tmp, "draft.png"))
+        self.write(path, "example")
+        shown = self.cli("--show", "--caption", "Round 1", path)
+        self.assertEqual(shown.returncode, 0, shown.stderr)
+        self.assertEqual(self.cli("--gallery", "--path").stdout, shown.stdout)
+        self.assertEqual(self.cli("--gallery", "list").stdout.strip(), path + " · Round 1")
+        self.assertEqual(self.cli("--gallery", "clear").returncode, 0)
+        self.assertEqual(self.cli("--gallery", "list").stdout, "")

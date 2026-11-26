@@ -29,6 +29,7 @@ import time
 import urllib.parse
 
 from . import board as board_pane
+from . import gallery
 from . import core, host_rex, protocol, runs
 from .core import HostError, UsageError
 from .i18n import t
@@ -52,7 +53,7 @@ RESTORE_WINDOW_S = 120.0           # time window from the first contact of the n
 SPLIT_TOL = 0.015                  # tolerance for continuous cut edges in the stored rectangle layout
 WORKING = ("working",)    # status that prevents stopping without --force ("error" is added as "unclear")
 AGENT_KINDS = ("conductor", "worker", "solo_agent")
-ORDER = {"board": 0, "conductor": 1, "worker": 2, "solo_agent": 3}   # resumed in this order, the board first
+ORDER = {"board": 0, "gallery": 0, "conductor": 1, "worker": 2, "solo_agent": 3}   # resumed in this order, the board first
 PARK_USAGE = "--park [--no-stop] [--force] [--dry-run] [--file <PATH>] [--json]"
 RESUME_USAGE = "--resume-all [--file <PATH>] [--session <LABEL|ID>] [--dry-run] [--json]"
 
@@ -203,10 +204,17 @@ def recognize(cmd):
         agent = AGENTS.get(str(payload.get("kind") or "").lower()) or AGENTS.get(program(head).lower())
         if agent:
             return {"type": "launcher", "agent": agent, "payload": payload}
+    named = gallery_file_from_command(cmd)
+    if named is not None:
+        return {"type": "gallery", "agent": None, "payload": {"file": named}}
     if board_pane.board_file_from_command(cmd) is not None:
         return {"type": "board", "agent": None, "payload": {}}
     agent = AGENTS.get(program(cmd).lower())
     return {"type": "agent" if agent else None, "agent": agent, "payload": {}}
+
+
+def gallery_file_from_command(cmd):
+    return board_pane.viewer_file_from_command(cmd, "--gallery", {"clear", "list"})
 
 
 def recognize_rex(entry):
@@ -221,6 +229,14 @@ def recognize_rex(entry):
     agent = next((AGENTS[program(n).lower()] for n in names if program(n).lower() in AGENTS), None)
     if is_launcher and agent:
         return {"type": "launcher", "agent": agent, "payload": {}}
+    if is_launcher:
+        for field in ("argv", "args", "cmdline", "command"):
+            args = entry.get(field)
+            words = args.split() if isinstance(args, str) else args
+            if isinstance(words, list) and "--gallery" in words:
+                named = gallery_file_from_command("ah01 " + " ".join(words[words.index("--gallery"):]))
+                if named is not None:
+                    return {"type": "gallery", "agent": None, "payload": {"file": named}}
     if is_launcher and any(_is_board_arguments(entry.get(field)) for field in ("argv", "args", "cmdline", "command")):
         return {"type": "board", "agent": None, "payload": {}}
     return {"type": "agent" if agent else None, "agent": agent, "payload": {}}
@@ -274,6 +290,8 @@ def block_state(proc, table):
     types = {p["type"] for p in block_processes(proc, table)}
     if types & {"launcher", "agent"}:
         return "agent"
+    if "gallery" in types:
+        return "gallery"
     if "board" in types:
         return "board"
     proc = proc if isinstance(proc, dict) else {}
@@ -702,6 +720,19 @@ def block_entry(situation, session_id, window_id, block, rect, table, index, own
     launcher = next((p for p in processes if p["type"] == "launcher"), None)
     agent_procs = [p for p in processes if p["type"] in ("launcher", "agent")]
     if not agent_procs:
+        gallery_proc = next((p for p in processes if p["type"] == "gallery"), None)
+        if gallery_proc or label.strip().lower() in core.GALLERY_LABELS:
+            state = board_pane.read_state(gallery.state_file(block_id, situation.env))
+            named = (gallery_proc or {}).get("payload", {}).get("file")
+            run = run_of_window(situation.state, index, window_id)
+            if isinstance(state.get("file"), str) and os.path.isabs(state["file"]):
+                path = state["file"]
+            elif named:
+                path = os.path.realpath(os.path.join(entry["cwd"], named))
+            else:
+                path = (os.path.join(run["bus_dir"], protocol.GALLERY_FILE) if run else
+                        os.path.join(gallery.galleries_dir(situation.env), "default.json"))
+            return dict(entry, kind="gallery", gallery_path=path)
         board_proc = next((p for p in processes if p["type"] == "board"), None)
         if board_proc or is_board_label(label):
             # A running board, or the block that carries its label: resumed with the same file.
@@ -942,6 +973,8 @@ def park_report(manifest, working, unclear, path, copy, dry, stopping, prog="ah0
                prog=prog, sessions=c["sessions"], windows=c["windows"], blocks=c["blocks"],
                conductors=c["conductor"], workers=c["worker"], solo=c["solo_agent"], boards=c["board"],
                shells=c["shell"] + c["other"])]
+    if c.get("gallery"):
+        lines.append(t("Gallery panes: {count}", count=c["gallery"]))
     for session, window, block in agent_blocks(manifest["sessions"]):
         if block["conversation_id"]:
             conversation = f"{block['conversation_id']} ({block['conversation_source']})"
@@ -1265,8 +1298,9 @@ def _choose_anchor(present, axis, anchor_is_before):
 def start_command(situation, block, launcher):
     """The line that is sent into the block, or None (shell, other, a board without a known file)."""
     kind, conversation = block["kind"], core.valid_conversation_id(block.get("conversation_id"))
-    if kind == "board":
-        return shlex.join([launcher, "--board", block["board_path"]]) if block.get("board_path") else None
+    if kind in ("board", "gallery"):
+        path = block.get(kind + "_path")
+        return shlex.join([launcher, "--" + kind, path]) if path else None
     if kind not in AGENT_KINDS:
         return None
     cwd = block.get("cwd") or ""
@@ -1446,7 +1480,7 @@ class Resume:
         for attempt in range(16 if wait else 1):
             proc = self.situation.block_call(session_id, block_id, "process")
             state = block_state(proc, self.table)
-            if state in ("shell", "agent", "board") or own:
+            if state in ("shell", "agent", "board", "gallery") or own:
                 break  # this call runs in the own block: waiting changes nothing about that
             if wait and attempt < 15:
                 self.host._sleep(0.2)
@@ -1693,7 +1727,7 @@ class Resume:
                     self.send(sid, target, f"cd {shlex.quote(wanted)}")
                 return self.report(session, window, block, "cd", f"cd {shlex.quote(wanted)}", target)
             return self.report(session, window, block, "untouched", "", target)
-        if state == "agent" or (state == "board" and kind == "board"):
+        if state == "agent" or (state in ("board", "gallery") and kind == state):
             resumed = read_state(self.situation.state, self.manifest)
             if (kind == "solo_agent" and block.get("started_directly") and block.get("conversation_id")
                     and block["block_id"] not in resumed and target not in resumed and self.server_new):
@@ -1724,7 +1758,7 @@ class Resume:
                              command=command or "")
                     return self.report(session, window, block, "already_running", hint, target)
             return self.report(session, window, block, "already_running", "", target)
-        if state in ("busy", "board"):
+        if state in ("busy", "board", "gallery"):
             # Also a running board in a block that was parked as an agent: it is never typed into.
             return self.report(session, window, block, "busy",
                                t("Another program is running in the block. Nothing was sent."), target)
@@ -1739,7 +1773,7 @@ class Resume:
             # Two calls shortly after each other: the agent is still coming up, the line is never typed twice.
             return self.report(session, window, block, "already_running",
                                t("Just started, the agent is still coming up."), target)
-        if kind != "board" and block.get("cwd") and not os.path.isdir(block["cwd"]):
+        if kind not in ("board", "gallery") and block.get("cwd") and not os.path.isdir(block["cwd"]):
             self.warnings.append(t("{location}: the folder {cwd} is missing, the agent starts in the "
                                    "shell's current folder.", location=where, cwd=block["cwd"]))
         if state == "dead":
@@ -1760,7 +1794,7 @@ class Resume:
             if target != block["block_id"]:
                 note_state(self.situation.state, self.manifest, target, "resumed", now,
                            target_block=target, server_instance=instance)
-        status = "resumed" if block.get("conversation_id") or kind == "board" else "started_fresh"
+        status = "resumed" if block.get("conversation_id") or kind in ("board", "gallery") else "started_fresh"
         return self.report(session, window, block, status, command, target)
 
     def solo_autostart_status(self, target, block, proc):
@@ -1845,7 +1879,7 @@ def status_text(status):
 
 def role_text(kind):
     texts = {"conductor": t("Conductor"), "worker": t("Worker"), "solo_agent": t("Solo agent"),
-             "board": t("Board"), "shell": t("Shell"), "other": t("Block")}
+             "gallery": t("Gallery"), "board": t("Board"), "shell": t("Shell"), "other": t("Block")}
     return texts.get(kind, kind)
 
 
@@ -1870,6 +1904,8 @@ def resume_report(resume, prog="ah01"):
              solo=n("resumed", "started_fresh", kinds=("solo_agent",)),
              boards=n("resumed", kinds=("board",)),
              running=n("already_running"), skipped=n("refused", "busy", "error"))
+    if n("resumed", kinds=("gallery",)):
+        lines.append(t("Gallery panes restored: {count}", count=n("resumed", kinds=("gallery",))))
     return [head] + lines + ["  " + t("Note: {note}", note=w) for w in resume.warnings]
 
 

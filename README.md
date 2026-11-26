@@ -161,6 +161,10 @@ With a single agent ah01 still works (using a separate fresh session for review)
 
 **Conductor recommendation.** Let `agy` or `claude` conduct. `codex` is an outstanding worker and reviewer (backend, shell, infrastructure, security and code review, image generation), but it is not recommended as a native conductor: its native harness handles quiet background-process monitoring (`ah01 --watch` and waiting reactively on worker panes) poorly; in practice it only conducted well together with the Pi harness, which took over that part and which ah01 does not drive. Automatic selection therefore prefers `agy`, then `claude`. `ah01 --init --conductor codex` is accepted and prints a note.
 
+## Terminal image gallery
+
+Show screenshots, designs or a directory of media with `ah01 --show PATH...`. Rex opens one gallery pane under the board and reuses it without taking focus or a worker slot. Arrow keys browse, `o` opens the original and `q` closes the viewer. PNG display uses the Kitty Graphics Protocol directly. Other images use an available converter, and videos show a poster when FFmpeg is available.
+
 ## The live board
 
 The board of a run is a single Markdown file, `board.md` in `$BUS_DIR`. The conductor records work packages in it, every agent can read and update it with ordinary file tools, and `ah01 --board` renders it as a live TUI. No hooks, no extra protocol: what is on the board is what is in the file.
@@ -309,7 +313,9 @@ Set the worker limit with `ah01 --init --max-workers-in-window N` (1 to 12). Exi
 | `ah01 --read NAME [--lines N]` | The last visible lines of a worker. |
 | `ah01 --prompt NAME [--wait] TEXT` | Send a follow-up prompt. `--wait` confirms that the worker really started a turn. |
 | `ah01 --send-key NAME KEY...` | Send keys, for example `esc`, `enter`, `y`. |
-| `ah01 --close NAME...` | Close workers of this run. Conductor and board are never closed. |
+| `ah01 --close NAME...` | Close workers of this run. Conductor, board and gallery are protected. |
+| `ah01 --show [--replace] [--caption TEXT] [--no-open] PATH...` | Append media and jump to the first named item, or replace the selection. |
+| `ah01 --gallery [FILE]` | Browse here. Use `--open-pane`, `--toggle-pane`, `list`, `clear` or `--path` to manage the gallery. |
 | `ah01 --board [FILE]` | The live board in this terminal. See [The live board](#the-live-board). |
 | `ah01 --board --open-pane [FILE]` / `--toggle-pane` | Open the board block of this window or point it at a file, show or hide it. |
 | `ah01 --board list` / `add [-s SECTION] TEXT` / `check QUERY` / `uncheck QUERY` / `edit` / `--path` | Read and change the board from the command line. |
@@ -379,7 +385,7 @@ ah01 has no telemetry and sends nothing anywhere, with one opt-out exception:
   - **Top level:** `schema_version`, `host`, `parked_ts`, `parked_at`, `server_instance` (Rex's id of that server run), `own_block`, `launcher` (path of the `ah01` command), `process_table` (whether the process table could be read), `sessions`.
   - **Per session:** `session_id`, `label`, `active_window_id`, `cwd`, `windows`.
   - **Per window:** `window_id`, `label`, `index`, `focused_block_id`, `cwd`, `blocks`.
-  - **Per block:** `block_id`, `label`, `flavor` (Rex's block type), `rect` (position in the layout), `kind` (conductor, worker, solo agent, board, shell or other) and `cwd`. For a block with an agent also `agent`, `model`, `effort`, `conversation_id`, `conversation_source`, `start` (start time of the agent process), `started_directly` and `status`. For a block of a run also `run_id`, `bus_dir`, `worker_name` and `worker_tab`. For a board block the `board_path`, the path of the Markdown file it shows. Where it applies, a `note`, and after a failed Rex query the `status` error with a `query_error` that holds Rex's message.
+  - **Per block:** `block_id`, `label`, `flavor` (Rex's block type), `rect` (position in the layout), `kind` (conductor, worker, solo agent, board, gallery, shell or other) and `cwd`. For a block with an agent also `agent`, `model`, `effort`, `conversation_id`, `conversation_source`, `start` (start time of the agent process), `started_directly` and `status`. For a block of a run also `run_id`, `bus_dir`, `worker_name` and `worker_tab`. For a board block the `board_path`, the path of the Markdown file it shows. For a gallery, `gallery_path` identifies its manifest. Where it applies, a `note`, and after a failed Rex query the `status` error with a `query_error` that holds Rex's message.
 
   Labels and folder paths are your own names, so treat the manifest as private. No prompt, no terminal content, and no process arguments are ever stored in it. `ah01 --resume-all` writes `resume-state.json` beside it: at the top level `parked_ts`, `restore_instance` (Rex's server ID) and `restore_started_ts`, and under `blocks` per parked block ID a `status`, a `ts` and the `target_block` (the replacement block ID).
 
