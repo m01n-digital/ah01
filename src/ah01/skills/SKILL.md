@@ -40,12 +40,12 @@ When you enter a project, establish the context in this order:
 2. the project folder or repository itself (`README`, agent instruction files, `git status` if it is a Git repository, or the key source files and drafts),
 3. the brief template ah01 puts into a new run from the last archived run of the same project (it carries a header line: check it before you rely on it).
 
-Store the essence once per run in `$BUS_DIR/brief.md` (8 to 12 lines): project and platform (or domain), paths and key sources, the **real build, check or preview path**, the deploy or delivery target, and at most 3 fixed protection rules (including what must never be overwritten). In folders without a Git repository or build system, omit `git status` and compiler steps and name the real deliverable, source material and check path instead (finished document, rendered view, images via `ah01 --show` or verified sources). If the real preview path is unclear, ask the user instead of inventing a substitute preview.
+Store the essence once per run in `$BUS_DIR/brief.md` (8 to 12 lines): project and platform (or domain), paths and key sources, the **real build, check or preview path**, the deploy or delivery target, and at most 3 fixed protection rules (including what must never be overwritten). Check `git status` when the folder is a Git repository, and run build steps when the project has a build; for other projects, name the real deliverable, source material and check or preview path instead (finished document, rendered view, images via `ah01 --show` or verified sources). If the real preview path is unclear, ask the user instead of inventing a substitute preview.
 
 Where the project has builds or checks, write them in the brief as three levels:
 - **Base check** (quick, always): build or compile plus a quick smoke or regression check (or, for non-code work, a sanity check of structure, links, sources or rendered output).
 - **Area checks:** which check belongs to which module, section or asset. Run one only when its area was really touched.
-- **Full run:** only for cross-cutting changes to the core, before a release or final delivery, or when the user explicitly asks for it.
+- **Full run:** only for cross-cutting changes to the core, before a release or when the user explicitly asks for it.
 
 ## 4. Roles and agents
 

@@ -40,12 +40,12 @@ Ermittle beim Einstieg in ein Projekt den Kontext in dieser Reihenfolge:
 2. der Projektordner oder das Repository selbst (`README`, Anweisungsdateien für Agenten, `git status`, falls es ein Git-Repo ist, oder die zentralen Quellen und Vorlagen),
 3. die Steckbrief-Vorlage, die ah01 aus dem letzten abgeschlossenen Lauf desselben Projekts in einen neuen Lauf legt (sie trägt eine Kopfzeile: vor Gebrauch prüfen).
 
-Speichere die Essenz einmal pro Lauf in `$BUS_DIR/brief.md` (8 bis 12 Zeilen): Projekt und Plattform (oder Bereich), Pfade und wichtige Quellen, den **echten Build-, Prüf- oder Vorschauweg**, das Deploy- oder Lieferziel und höchstens 3 feste Schutzregeln (einschließlich dessen, was nie überschrieben werden darf). In Ordnern ohne Git-Repo oder Build-System entfallen `git status` und Compiler-Schritte; stattdessen nennt der Steckbrief das echte Ergebnis, die Quellen oder Vorlagen und den konkreten Prüf- oder Vorschauweg (fertiges Dokument, gerenderte Ansicht, Bilder über `ah01 --show` oder belegte Quellen). Ist der echte Vorschauweg unklar, frage den Nutzer, statt eine Ersatz-Vorschau zu erfinden.
+Speichere die Essenz einmal pro Lauf in `$BUS_DIR/brief.md` (8 bis 12 Zeilen): Projekt und Plattform (oder Bereich), Pfade und wichtige Quellen, den **echten Build-, Prüf- oder Vorschauweg**, das Deploy- oder Lieferziel und höchstens 3 feste Schutzregeln (einschließlich dessen, was nie überschrieben werden darf). Prüfe `git status`, wenn der Ordner ein Git-Repo ist, und führe Build-Schritte aus, wenn das Projekt einen Build hat; bei anderen Projekten nennt der Steckbrief stattdessen das echte Ergebnis, Quellen oder Vorlagen und den konkreten Prüf- oder Vorschauweg (fertiges Dokument, gerenderte Ansicht, Bilder über `ah01 --show` oder belegte Quellen). Ist der echte Vorschauweg unklar, frage den Nutzer, statt eine Ersatz-Vorschau zu erfinden.
 
 Hat das Projekt Builds oder Prüfungen, gliedere sie im Steckbrief in drei Stufen:
 - **Basis-Check** (schnell, immer): Build oder Compile plus ein schneller Smoke- oder Regressions-Check (bei Nicht-Code-Projekten ein kurzer Plausibilitätscheck von Struktur, Links, Quellen oder Ausgabe).
 - **Bereichs-Checks:** welche Prüfung zu welchem Modul, Abschnitt oder Asset gehört. Sie läuft nur, wenn dieser Bereich wirklich berührt wurde.
-- **Gesamtlauf:** nur bei übergreifenden Umbauten am Kern, vor einem Release oder der Endabgabe oder auf ausdrücklichen Wunsch des Nutzers.
+- **Gesamtlauf:** nur bei übergreifenden Umbauten am Kern, vor einem Release oder auf ausdrücklichen Wunsch des Nutzers.
 
 ## 4. Rollen und Agenten
 
