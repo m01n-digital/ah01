@@ -763,7 +763,8 @@ def main(command, args):
                 else:
                     paths.append(arg)
             if not paths:
-                raise ValueError(usage())
+                print(usage(), file=sys.stderr)
+                return 2
             print(remove_items(resolve_path(explicit), paths))
             return 0
         json_output = verb == "list" and "--json" in rest

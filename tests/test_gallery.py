@@ -190,6 +190,13 @@ class ReviewTests(IsolatedCase):
             gallery.complete_review(p)
         self.assertIsNone(gallery.protocol.gallery_review_summary(p))
 
+    def test_remove_without_path_prints_multiline_usage(self):
+        result = self.cli("--gallery", "remove")
+        self.assertEqual(result.returncode, 2)
+        self.assertEqual(result.stdout, "")
+        self.assertEqual(result.stderr, gallery.usage() + "\n")
+        self.assertGreater(len(result.stderr.splitlines()), 1)
+
     def test_cli_feedback_cleanup_and_crowding(self):
         p = self.path
         gallery.update_manifest(p, {self.a: "image"}, "A")
