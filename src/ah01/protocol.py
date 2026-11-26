@@ -205,16 +205,15 @@ def scan_board(text):
             yield line_idx, section, (match.group(1), "", match.group(2))
 
 
-def parked_board_summary(path, max_items=20, max_chars=140):
-    """Count open items without ⟳ and preview them in file order. On oversized boards
-    only complete lines within the first MiB count."""
+def _board_summary(path, max_items, max_chars):
+    """Count active and parked items and collect a bounded preview of the latter."""
     try:
         if not os.path.isfile(path):
-            return 0, []
+            return 0, 0, []
         with open(path, "rb") as handle:
             data = handle.read(BOARD_SCAN_BYTES + 1)
     except OSError:
-        return 0, []
+        return 0, 0, []
     text = data[:BOARD_SCAN_BYTES].decode("utf-8", errors="replace")
     if len(data) > BOARD_SCAN_BYTES:
         # Drop the potentially partial last line and close any comment cut by the limit.
@@ -222,20 +221,36 @@ def parked_board_summary(path, max_items=20, max_chars=140):
         if lines and lines[-1][-1] not in LINE_BREAKS:
             lines.pop()
         text = "".join(lines) + "-->"
-    total, preview = 0, []
+    active, parked, preview = 0, 0, []
     for _, _, item in scan_board(text):
         if item is None:
             continue
         _, mark, body = item
-        if mark in ("x", "?") or "⟳" in body:
+        if mark in ("x", "?"):
             continue
-        total += 1
+        if "⟳" in body:
+            active += 1
+            continue
+        parked += 1
         if len(preview) < max_items:
             body = body.strip()
             if len(body) > max_chars:
                 body = body[:max_chars - 1].rstrip() + "…" if max_chars > 0 else ""
             preview.append(body)
-    return total, preview
+    return active, parked, preview
+
+
+def board_counts(path) -> tuple[int, int]:
+    """Count active and parked open board items within the first MiB."""
+    active, parked, _ = _board_summary(path, 0, 0)
+    return active, parked
+
+
+def parked_board_summary(path, max_items=20, max_chars=140):
+    """Count open items without ⟳ and preview them in file order. On oversized boards
+    only complete lines within the first MiB count."""
+    _, parked, preview = _board_summary(path, max_items, max_chars)
+    return parked, preview
 
 
 def parked_board_items(path, max_items=20, max_chars=140):

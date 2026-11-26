@@ -165,7 +165,10 @@ class ClientRoleTests(HookCase):
         self.assertNotIn(protocol.START_PROMPTS["en"], text)
         self.assertEqual(context(hook.run_client(self.prompt("next"), "claude")), cards.language_reminder("en"))
         # a new session in the same block gets its own card
-        self.assertIn("You are the conductor.", context(hook.run_client(self.prompt(session="s2"), "claude")))
+        self.write(os.path.join(self.bus, "board.md"), "- Active ⟳\n- Queued\n")
+        next_card = context(hook.run_client(self.prompt(session="s2"), "claude"))
+        self.assertIn("You are the conductor.", next_card)
+        self.assertIn("Board: board.md (1/6 ⟳, 1 parked)", next_card)
 
     def test_get_ready_line_only_for_the_start_prompt(self):
         self.conductor()

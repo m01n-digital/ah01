@@ -1480,6 +1480,7 @@ class Watch(CoreCase):
                 self.assertEqual((actual, out["outcome"], out["free_slots"]), (code, outcome, 3))
                 self.assertEqual((out["parked_board_count"], out["parked_board_items"]), (len(items), items))
                 self.assertEqual("parallel" in out["hint"], bool(items))
+                self.assertEqual("Never queue them behind a running worker" in out["hint"], bool(items))
                 self.assertEqual([w["name"] for w in out["workers"]], ["builder"])
 
     def test_observation_failure_preserves_capacity_for_unwatched_workers(self):

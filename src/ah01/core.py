@@ -1720,8 +1720,8 @@ def watch_hint(prog, outcome, kinds, free_slots=0, parked_count=0):
                  "`{prog} --watch` again.", prog=prog)
     if outcome in ("event", "timeout", "no_workers") and parked_count > 0 and free_slots > 0 and "rate_limit" not in kinds:
         hint += t(" {parked} open board item(s) are parked without ⟳ while {slots} worker slot(s) are free: "
-                  "check now which independent tasks can start in parallel (use isolated git worktrees under "
-                  "$WORK_DIR or disjoint file boundaries for the same Git repo) instead of leaving them waiting.",
+                  "start independent tasks on separate files in parallel now. Never queue them behind a running worker. "
+                  "In one repo use git worktrees under $WORK_DIR or disjoint file scopes.",
                   parked=parked_count, slots=free_slots)
     return hint
 

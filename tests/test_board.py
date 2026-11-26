@@ -146,13 +146,28 @@ class ResolvePathTest(BoardCase):
 class ParseTest(BoardCase):
     def test_parked_summary_uses_board_syntax_and_counts_beyond_preview(self):
         path = self.board("# Overview\n## Work\n<!-- - hidden -->\n<!--\n+ [ ] hidden\n-->\n"
-                          "- [x] done\n* [X] done\n+ [?] waiting\n- [ ] active ⟳\n* ⟳ running\n"
-                          "  * [ ] One <!-- note -->\n+ Two\n- [ ] Three long words\n+ [ ] Four\n")
+                          "- [x] done ⟳\n* [X] done\n+ [?] waiting ⟳\n- [ ] active ⟳\n* ⟳ running\n"
+                          "  * [ ] One <!-- ⟳ -->\n+ Two\n- [ ] Three long words\n+ [ ] Four\n")
+        self.assertEqual(protocol.board_counts(path), (2, 4))
         self.assertEqual(protocol.parked_board_summary(path, max_items=3, max_chars=6),
                          (4, ["One", "Two", "Three…"]))
         self.assertEqual(protocol.parked_board_items(path), ["One", "Two", "Three long words", "Four"])
         self.assertEqual(protocol.parked_board_summary(path, max_items=0), (4, []))
         self.assertEqual(protocol.parked_board_summary(path + ".missing"), (0, []))
+        self.assertEqual(protocol.board_counts(path + ".missing"), (0, 0))
+        with mock.patch("builtins.open", side_effect=PermissionError):
+            self.assertEqual(protocol.board_counts(path), (0, 0))
+
+    def test_counts_include_complete_items_through_first_mib(self):
+        first = "- active ⟳\n- parked\n"
+        last = "- final ⟳"
+        # Exactly one MiB, last line complete at EOF even without a newline.
+        padding = 1024 * 1024 - len((first + "\n" + last).encode())
+        full = first + "." * padding + "\n" + last
+        path = self.board(full)
+        self.assertEqual(protocol.board_counts(path), (2, 1))
+        self.board(full + " continues\n- outside\n")
+        self.assertEqual(protocol.board_counts(path), (1, 1))
 
     def test_parked_summary_limits_bytes_and_handles_bad_utf8(self):
         path = self.board("")
@@ -163,6 +178,7 @@ class ParseTest(BoardCase):
             for tail in ("<!--\n- hidden\nmore -->\n", "- incomplete task with ⟳\n"):
                 self.board("- first\n" + tail)
                 self.assertEqual(protocol.parked_board_summary(path), (1, ["first"]))
+                self.assertEqual(protocol.board_counts(path), (0, 1))
 
     def test_sections_items_and_exact_line_numbers(self):
         path = self.board()

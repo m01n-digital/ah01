@@ -58,11 +58,11 @@ MESSAGES = {
         "Kein Ereignis: visible_tail kurz auf einen Irrweg prüfen, sinnvolle Arbeit nicht stören, "
         "`{prog} --watch` erneut starten.",
     " {parked} open board item(s) are parked without ⟳ while {slots} worker slot(s) are free: "
-    "check now which independent tasks can start in parallel (use isolated git worktrees under "
-    "$WORK_DIR or disjoint file boundaries for the same Git repo) instead of leaving them waiting.":
-        " Auf dem Board parken {parked} offene Punkte (ohne ⟳) bei {slots} freien Worker-Plätzen: Prüfe sofort, "
-        "welche unabhängigen Aufgaben jetzt parallel starten können. Nutze im selben Git-Repo isolierte "
-        "git worktrees unter $WORK_DIR oder getrennte Dateigrenzen.",
+    "start independent tasks on separate files in parallel now. Never queue them behind a running worker. "
+    "In one repo use git worktrees under $WORK_DIR or disjoint file scopes.":
+        " Auf dem Board parken {parked} offene Punkte (ohne ⟳) bei {slots} freien Worker-Plätzen: "
+        "Starte unabhängige Aufgaben an getrennten Dateien sofort parallel. Nie hinter laufende Worker hängen. "
+        "Nutze im selben Repo git worktrees unter $WORK_DIR oder getrennte Dateigrenzen.",
     "Usage: {prog} --watch [{target}|NAME ...] [--timeout SECONDS]":
         "Aufruf: {prog} --watch [{target}|NAME ...] [--timeout SEKUNDEN]",
     "--timeout expects seconds.": "--timeout erwartet Sekunden.",

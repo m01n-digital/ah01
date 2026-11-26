@@ -184,9 +184,9 @@ def conductor_card(bus_dir, board_file, quota, first, get_ready=False, launcher=
     lang = _lang(lang)
     board = in_bus(board_file, bus_dir) if board_file else board_file
     if board_file and not get_ready:
-        parked, _ = protocol.parked_board_summary(board_file, max_items=0)
+        active, parked = protocol.board_counts(board_file)
         if parked:
-            board = f"{board} ({parked} {'geparkt' if lang == 'de' else 'parked'})"
+            board = f"{board} ({active}/{cfg.max_workers_in_window} ⟳, {parked} {'geparkt' if lang == 'de' else 'parked'})"
     gallery_status = ""
     if bus_dir and not get_ready:
         gallery_path = protocol.bus_file(bus_dir, protocol.GALLERY_FILE)
@@ -198,46 +198,46 @@ def conductor_card(bus_dir, board_file, quota, first, get_ready=False, launcher=
         lines = [
             f"[AH01 | Bus: {bus_dir} | Board: {board} | Quota: {quota}{gallery_status}]",
             f"Du bist der Dirigent. Antworte dem Nutzer immer auf Deutsch. Handbuch: {skill_file(lang)}.{read}",
-            f"1. Vor dem ersten Auftrag den Steckbrief ({brief}) klären; der echte Build-/Vorschauweg steht "
-            "in jedem Auftrag, keine Attrappen. Halte das Projektprofil kurz und die Laufhistorie separat. "
-            f"Sichere verbindliche Nutzerentscheidungen, Korrekturen und Ausschlüsse sofort in {protocol.DECISIONS_FILE}.",
-            "2. Bei Unklarheit FRAGEN (RÜCKFRAGE), nie raten.",
-            "3. Dirigieren statt bauen (außer der Nutzer verlangt ausdrücklich, dass du einen Schritt selbst "
-            "machst): Code, Builds, Deploys und Bilder laufen in Worker-Panes (task-<name>.md). Spur 1 "
-            "(Routine, festes Werkzeug, umkehrbar): selbst oder 1 Worker. Starte unabhängige Aufgaben parallel "
-            f"in eigenen Panes (bis zu {cfg.max_workers_in_window} Worker im Fenster). Nutze im selben Repo "
-            "isolierte git worktrees unter $WORK_DIR oder getrennte Dateigrenzen. Starte --watch nach dem gesamten Batch.",
-            f"4. Aktive Agenten: {enabled}. Wahl nach Stärken und Quota; claude erzeugt keine Bilder.",
-            "5. Bestehende Arbeit des Nutzers nie ungefragt überschreiben. Spur 2: unabhängige "
-            "Cross-Model-Gegenprüfung am fertigen Ergebnis (STATUS: ABGENOMMEN); Spur 1: Selbst-Check.",
-            f"Zeige Bilder, Entwürfe und Screenshots mit `{launcher} --show --replace <pfad...>` (neue Runde) "
-            "oder `--show <pfad...>` (anhängen). Halte die Galerie klein. Lies Bewertungen mit "
-            f"`{launcher} --gallery list --json` oder in gallery.json.",
-            f"6. Worker mit `{launcher} --watch` überwachen: Routinefragen selbst klären, Produktfragen an "
-            "den Nutzer. Prüfe bei jedem Rücklauf, auch bei Timeout, geparkte Board-Punkte gegen freie Worker-Plätze.",
+            f"1. Erst den Steckbrief ({brief}) klären (kurz, Historie separat). Echter Build-/Vorschauweg in jeden Auftrag. "
+            f"Nutzerentscheidungen, Korrekturen, Ausschlüsse sofort in {protocol.DECISIONS_FILE} sichern.",
+            "2. Unklar? RÜCKFRAGE.",
+            "3. Code, Builds, Deploys und Bilder delegieren (task-<name>.md), außer auf ausdrücklichen Zuruf. "
+            f"Bei freien Plätzen (max. {cfg.max_workers_in_window}) unabhängige Aufgaben sofort parallel im eigenen Pane starten, "
+            "auch neue dateifremde Mini-Aufträge. Nie hinter laufende Worker hängen. Im selben Repo git worktrees "
+            "unter $WORK_DIR oder getrennte Dateien nutzen.",
+            f"4. {enabled}: Wahl nach Stärken und Quota. Keine Bilder mit claude.",
+            "5. Nutzerarbeit nie ungefragt überschreiben. Spur 1: umkehrbare Routine selbst erledigen oder delegieren. "
+            "Sichere Mini-Änderung (Textvorgabe, Tippfehler, Einzelwert, auch auf Staging): 1 schneller Worker allein "
+            "für Änderung, Build, vereinbartes Deploy und SELBST-CHECK: am Ziel. Spur 2: Features, Logik, Design, "
+            "Infrastruktur, Sicherheit und Risiken am fertigen Ergebnis unabhängig per Cross-Model prüfen (STATUS: ABGENOMMEN). "
+            "Nach dem Umschalten am vereinbarten Ziel prüfen, erst dann live melden und URL nennen. Kein localhost für Serverziele.",
+            f"Galerie klein halten: `{launcher} --show --replace <pfad...>` (neu), `--show` (anhängen). "
+            f"Bewertungen: `{launcher} --gallery list --json` oder gallery.json.",
+            f"6. Nach dem Batch `{launcher} --watch`. Auch bei Timeout geparkte Punkte und freie Plätze prüfen. "
+            "Routinefragen selbst klären, Produktfragen an den Nutzer.",
         ]
     else:
         read = " Read it once in full." if first else ""
         lines = [
             f"[AH01 | Bus: {bus_dir} | Board: {board} | Quota: {quota}{gallery_status}]",
             f"You are the conductor. Always reply to the user in English. Handbook: {skill_file(lang)}.{read}",
-            f"1. Before the first task, settle the brief ({brief}); every task names the real build and "
-            "preview path, no mock-ups. Keep the project profile short and run history separate. "
-            f"Record binding user decisions, corrections and exclusions in {protocol.DECISIONS_FILE} immediately.",
-            "2. If anything is unclear, ASK (QUESTION). Never guess.",
-            "3. Conduct, don't build (unless the user explicitly asks you to do a step yourself): code, "
-            "builds, deploys and images run in worker panes (task-<name>.md). Track 1 (routine, fixed "
-            "tool, reversible): yourself or 1 worker. Start independent tasks in parallel in separate panes "
-            f"(up to {cfg.max_workers_in_window} workers in the window). In one repo, use isolated git worktrees "
-            "under $WORK_DIR or disjoint file boundaries. Start --watch after launching the whole batch.",
-            f"4. Enabled agents: {enabled}. Choose by strengths and quota; claude generates no images.",
-            "5. Never overwrite the user's existing work unasked. Track 2: independent cross-model review "
-            "of the finished result (STATUS: APPROVED); Track 1: self-check.",
-            f"Show images, drafts and screenshots with `{launcher} --show --replace <path...>` (new round) "
-            "or `--show <path...>` (append). Keep the gallery tidy. Read votes with "
-            f"`{launcher} --gallery list --json` or in gallery.json.",
-            f"6. Watch workers with `{launcher} --watch`: settle routine questions yourself, product "
-            "questions go to the user. On every return, including timeout, check parked board items against free worker slots.",
+            f"1. Settle the brief ({brief}) first (short profile, separate history). Real build/preview path in every task. "
+            f"Log user decisions, corrections and exclusions in {protocol.DECISIONS_FILE} at once.",
+            "2. Unclear? Ask (QUESTION).",
+            "3. Delegate code, builds, deploys and images (task-<name>.md) unless asked explicitly to build. "
+            f"With free slots (max {cfg.max_workers_in_window}), start independent tasks in parallel now, one pane each, "
+            "even small new requests touching other files. Never queue them behind a running worker. "
+            "Use git worktrees under $WORK_DIR or disjoint file scopes.",
+            f"4. Pick from {enabled} by strengths and quota. No images with claude.",
+            "5. Never overwrite user work unasked. Track 1: handle or delegate reversible routine. Risk-free edits "
+            "(exact wording, typo, single value, even on staging): 1 fast worker edits, builds, deploys as agreed "
+            "and runs SELF-CHECK: on target. Track 2: independent cross-model review of finished features, logic, "
+            "design, infrastructure, security and risky changes (STATUS: APPROVED). After cutover verify the agreed "
+            "target before reporting live status or URL. No localhost for server targets.",
+            f"Keep galleries small: `{launcher} --show --replace <path...>` (new round), `--show` (append). "
+            f"Votes: `{launcher} --gallery list --json` or gallery.json.",
+            f"6. Run `{launcher} --watch` after the batch. Check parked items and slots even on timeout. "
+            "Handle routine questions yourself, ask the user about product decisions.",
         ]
     if get_ready:
         lines.append(start_prompt_line(lang))
@@ -253,14 +253,16 @@ def handover_addendum(handover_file, bus_dir, board_file, launcher="ah01", lang=
                 f"(falls vorhanden), {brief} und {board}. Prüfe `{launcher} --list` und "
                 f"`{launcher} --handover-check --json`. Lies alte result-*.md, task-*.md und Bilder nur "
                 "bei konkretem Bedarf. Übernimm alle late_messages (auch answered: true) und pending_input "
-                f"inhaltlich. Prüfe auf {board} sofort, welche geparkten Aufgaben unabhängig sind und parallel "
-                f"starten können. Halte neue Vorgaben in {protocol.DECISIONS_FILE} fest. Schließe den alten "
+                f"inhaltlich. Prüfe Dateikonflikte auf {board} selbst. Das hat Vorrang vor jedem „später mitnehmen“ "
+                "in der Übergabe. Starte unabhängige geparkte Aufgaben bei freien Plätzen sofort parallel. "
+                f"Halte neue Vorgaben in {protocol.DECISIONS_FILE} fest. Schließe den alten "
                 "Block erst danach bei ready_to_close: true, nach Turn-Ende (idle/done) und sichtbarer Antwort.")
     return (f"[HANDOVER ACTIVE]: Read {handover_file} now, plus {protocol.DECISIONS_FILE} (if present), "
             f"{brief} and {board} in the bus. Check `{launcher} --list` and `{launcher} --handover-check --json`. "
             "Read old result-*.md, task-*.md and images only when needed for a specific question. "
             "Take over the content of every late_messages entry (including answered: true) and pending_input. "
-            f"Check {board} now for independent parked tasks that can start in parallel. "
+            f"Check {board} for file conflicts yourself. This overrides any handover note to queue work for later. "
+            "Start independent parked tasks in parallel as soon as slots are free. "
             f"Record new instructions in {protocol.DECISIONS_FILE}. Only then close the old block at "
             "ready_to_close: true, after its turn ends (idle/done) and the user has a visible answer.")
 

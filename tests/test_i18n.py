@@ -102,34 +102,50 @@ class LanguageTest(IsolatedCase):
                     base = core.watch_hint("ah01", outcome, kinds)
                     hint = core.watch_hint("ah01", outcome, kinds, free_slots=2, parked_count=4)
                     self.assertTrue(hint.startswith(base))
-                    for part in (*counts, "parallel", "git worktree", "$WORK_DIR"):
+                    action = ("sofort parallel", "Nie hinter laufende Worker") if lang == "de" else (
+                        "in parallel now", "Never queue them behind a running worker")
+                    for part in (*counts, *action, "git worktree", "$WORK_DIR"):
                         self.assertIn(part, hint)
                     self.assertEqual(core.watch_hint("ah01", outcome, kinds, 0, 4), base)
                     self.assertEqual(core.watch_hint("ah01", outcome, kinds, 2, 0), base)
             for kinds in ({"rate_limit"}, {"question", "rate_limit"}):
                 self.assertEqual(core.watch_hint("ah01", "event", kinds, 2, 4), core.watch_hint("ah01", "event", kinds))
 
-    def test_parked_board_on_conductor_and_handover_cards(self):
-        from ah01 import cards, protocol
+    def test_board_counts_in_conductor_header(self):
+        from ah01 import cards, config, protocol
         board = os.path.join(self.tmp, "board.md")
+        cfg = config.Config(path="", max_workers_in_window=4)
         for lang, suffix in (("en", "parked"), ("de", "geparkt")):
             with self.subTest(lang=lang):
                 self.write(board, "- Active ⟳\n- [?] Ask\n")
                 def card(get_ready=False):
-                    return cards.conductor_card(self.tmp, board, "quota", True, get_ready=get_ready, lang=lang)
+                    return cards.conductor_card(self.tmp, board, "quota", True, get_ready=get_ready, cfg=cfg, lang=lang)
                 header = f"[AH01 | Bus: {self.tmp} | Board: board.md | Quota: quota]"
                 self.assertEqual(card().splitlines()[0], header)
-                self.write(board, "- First\n- [ ] Second\n")
-                rendered = card()
-                self.assertEqual(rendered.splitlines()[0], header.replace("board.md", f"board.md (2 {suffix})"))
-                for part in ("parallel", "git worktree", "$WORK_DIR", "--watch"):
-                    self.assertIn(part, rendered)
-                with mock.patch.object(protocol, "parked_board_summary") as scan:
+                for active in (0, 1):
+                    self.write(board, "- First\n- [ ] Second\n" + "- Active ⟳\n" * active)
+                    expected = f"board.md ({active}/4 ⟳, 2 {suffix})"
+                    self.assertEqual(card().splitlines()[0], header.replace("board.md", expected))
+                with mock.patch.object(protocol, "board_counts") as scan:
                     self.assertEqual(card(get_ready=True).splitlines()[0], header)
                     scan.assert_not_called()
-                handover = cards.handover_addendum("handover.md", self.tmp, board, lang=lang)
-                self.assertIn("parallel", handover)
-                self.assertIn("board.md", handover)
+
+    def test_conductor_dispatch_review_and_target_rules_in_both_languages(self):
+        from ah01 import cards
+        for lang, dispatch, delivery in (
+                ("de", ("sofort parallel im eigenen Pane", "dateifremde Mini-Aufträge", "Nie hinter laufende Worker"),
+                 ("1 schneller Worker", "Änderung, Build, vereinbartes Deploy", "SELBST-CHECK: am Ziel", "Staging",
+                  "Cross-Model", "STATUS: ABGENOMMEN", "Nach dem Umschalten am vereinbarten Ziel prüfen",
+                  "erst dann live melden und URL nennen")),
+                ("en", ("in parallel now, one pane each", "small new requests touching other files",
+                        "Never queue them behind a running worker"),
+                 ("1 fast worker edits, builds, deploys as agreed", "SELF-CHECK: on target", "staging",
+                  "cross-model", "STATUS: APPROVED", "After cutover verify the agreed target",
+                  "before reporting live status or URL"))):
+            with self.subTest(lang=lang):
+                card = cards.conductor_card(self.tmp, "", "", True, lang=lang)
+                for part in (*dispatch, *delivery, "git worktree", "$WORK_DIR", "localhost", "--watch"):
+                    self.assertIn(part, card)
 
     def test_gallery_card_and_watch_hint_in_both_languages(self):
         from ah01 import cards, core, gallery, i18n, protocol
@@ -179,8 +195,13 @@ class LanguageTest(IsolatedCase):
                     self.assertIn("decisions.md", rendered)
                     self.assertIn("brief.md", rendered)
                 self.assertIn(no_copy, notice)
-                for phrase in ("result-*.md", "task-*.md", on_demand, "late_messages", "answered: true",
-                               "pending_input", "ready_to_close: true", "--list", "--handover-check --json"):
+                if lang == "de":
+                    precedence = ("Prüfe Dateikonflikte", "Vorrang vor jedem „später mitnehmen“", "sofort parallel")
+                else:
+                    precedence = ("for file conflicts yourself", "overrides any handover note",
+                                  "in parallel as soon as slots are free")
+                for phrase in (*precedence, "board.md", "result-*.md", "task-*.md", on_demand, "late_messages",
+                               "answered: true", "pending_input", "ready_to_close: true", "--list", "--handover-check --json"):
                     self.assertIn(phrase, entry)
 
     def test_default_is_english(self):
