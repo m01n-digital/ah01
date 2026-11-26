@@ -3156,6 +3156,7 @@ def start(adapter, prog, opts):
         else:
             card = cards.initial_card("worker" if worker else "conductor", worker, bus_dir,
                                       launcher=os.path.basename(launcher) or "ah01", handover_file=handover_file,
+                                      get_ready=protocol.is_start_prompt(initial_prompt) and not handover_file,
                                       cfg=cfg, lang=lang)
             if kind == "claude":
                 card_delivery, system_prompt = "system_prompt", card

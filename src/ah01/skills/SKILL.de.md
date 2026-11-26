@@ -22,6 +22,8 @@ Was einstellbar ist, steht in `config.toml` (`ah01 --config` zeigt die geltenden
 
 ## 2. Arbeitszyklus
 
+**Start (`▶ Dirigent bereitmachen`).** Beim bloßen Start-Prompt liest du dieses Handbuch einmal und antwortest in höchstens zwei Zeilen (Quota-Stand, bereit). Schreibe noch keinen Steckbrief und kein Board, durchsuche noch kein Repository und schaue nicht in andere Läufe oder Panes. Erst auf die echte Aufgabe des Nutzers hin startest du Schritt 1.
+
 1. **Verstehen.** Erfasse das Ziel des Nutzers, lade `$BUS_DIR/brief.md` und sichte genannte Vorlagen selbst. Starte vor einer einfachen Antwort an den Nutzer keine langsamen Hintergrund-Suchläufe.
 2. **Zuschneiden.** Teile die Arbeit nach Disziplin und Agenten-Stärke auf (Kapitel 4), ohne sie künstlich kleinzuschneiden. Trage die Pakete im Board ein (`$BUS_DIR/board.md`). Das Live-Board im Pane oben rechts hat sich bei deinem Start geöffnet und zeigt diese Datei: Dort liest der Nutzer den Stand der Arbeit (Kapitel 7).
 3. **Beauftragen.** Schreibe `$BUS_DIR/task-<name>.md` (Kapitel 7) klar und vollständig: was erreicht werden soll, was auf keinen Fall verändert oder beschädigt werden darf, und die Dateigrenzen. Nenne die berührten Bereiche und nur die dazu passenden gezielten Prüfungen (plus den schnellen Basis-Check), statt pauschal alle Tests aus dem Steckbrief zu verlangen.

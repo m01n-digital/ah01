@@ -179,7 +179,26 @@ class ClientRoleTests(HookCase):
         out = hook.run_client({"hook_event_name": "SessionStart", "session_id": "s1"}, "claude")
         self.assertEqual(out["hookSpecificOutput"]["hookEventName"], "SessionStart")
         self.assertIn("You are the conductor.", context(out))
-        self.assertEqual(hook.run_client(self.prompt(), "claude"), {})
+        self.assertEqual(hook.run_client(self.prompt("Build feature X"), "claude"), {})
+        self.assertEqual(hook.run_client(self.prompt(protocol.START_PROMPTS["en"]), "claude"), {})
+
+    def test_start_prompt_after_session_start_delivers_only_the_rule_once(self):
+        self.conductor()
+        for lang, rule in (("de", "Handbuch lesen, dann nur 2 Zeilen (Quota, bereit); "
+                                  "noch kein Steckbrief, kein Projekt-Scan, keine anderen Läufe."),
+                           ("en", "read the handbook, then 2 lines only (quota, ready); "
+                                  "no brief, no project scan, no other runs yet.")):
+            with self.subTest(lang=lang):
+                os.environ["AH01_LANG"] = lang
+                prompt = protocol.START_PROMPTS[lang]
+                start = hook.run_client(self.prompt("", session=lang, event="SessionStart"), "claude")
+                self.assertIn("[AH01 | Bus:", context(start))
+                self.assertNotIn(prompt, context(start))
+                submit = self.prompt(prompt, session=lang)
+                out = hook.run_client(submit, "claude")
+                self.assertEqual(out["hookSpecificOutput"]["hookEventName"], "UserPromptSubmit")
+                self.assertEqual(context(out), f"{prompt}: {rule}")
+                self.assertEqual(hook.run_client(submit, "claude"), {})
 
     def test_german_card(self):
         self.conductor()
@@ -366,6 +385,8 @@ class HandoverTests(HookCase):
         text = context(hook.run_client({"hook_event_name": "SessionStart", "session_id": "s1"}, "claude"))
         self.assertIn(f"[HANDOVER ACTIVE]: Read {handover} now", text)
         self.assertFalse(os.path.exists(signal))
+        self.assertNotIn("2 lines only", text)
+        self.assertEqual(hook.run_client(self.prompt(protocol.START_PROMPTS["en"]), "claude"), {})
 
     def test_explicit_handover_prompt_falls_back_to_the_bus_file(self):
         self.conductor()
@@ -517,6 +538,14 @@ class AgyTests(HookCase):
         self.assertIn("2 lines only", text)
         later = message(hook.run_agy(self.call(text=protocol.START_PROMPTS["en"], transcriptPath=self.transcript(self.USER))))
         self.assertNotIn("2 lines only", later)
+
+    def test_handover_suppresses_get_ready_in_first_card(self):
+        self.conductor()
+        os.environ["AH01_HANDOVER_FILE"] = self.write(os.path.join(self.bus, "handover.md"), "# Handover")
+        card = message(hook.run_agy(self.call(text=protocol.START_PROMPTS["en"],
+                                              transcriptPath=self.transcript(self.USER))))
+        self.assertIn("[HANDOVER ACTIVE]", card)
+        self.assertNotIn("2 lines only", card)
 
     def test_turn_key_from_the_transcript_without_invocation_num(self):
         self.conductor()

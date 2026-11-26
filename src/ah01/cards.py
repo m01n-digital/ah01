@@ -141,6 +141,14 @@ def quota_line(bus_dir, launcher="ah01", cfg=None, lang=None):
 # Role cards
 # ---------------------------------------------------------------------------
 
+def start_prompt_line(lang=None):
+    if _lang(lang) == "de":
+        return (f"{protocol.START_PROMPTS['de']}: Handbuch lesen, dann nur 2 Zeilen (Quota, bereit); "
+                "noch kein Steckbrief, kein Projekt-Scan, keine anderen Läufe.")
+    return (f"{protocol.START_PROMPTS['en']}: read the handbook, then 2 lines only (quota, ready); "
+            "no brief, no project scan, no other runs yet.")
+
+
 def conductor_card(bus_dir, board_file, quota, first, get_ready=False, launcher="ah01", cfg=None, lang=None):
     """Card of the conductor. `first` asks to read the handbook, `get_ready` adds the short start-up
     instruction of a fresh conductor."""
@@ -166,8 +174,6 @@ def conductor_card(bus_dir, board_file, quota, first, get_ready=False, launcher=
             f"6. Worker mit `{launcher} --watch` überwachen: Routinefragen selbst klären, Produktfragen an "
             "den Nutzer.",
         ]
-        if get_ready:
-            lines.append(f"{protocol.START_PROMPTS['de']}: nur 2 Zeilen (Quota, bereit).")
     else:
         read = " Read it once in full." if first else ""
         lines = [
@@ -185,8 +191,8 @@ def conductor_card(bus_dir, board_file, quota, first, get_ready=False, launcher=
             f"6. Watch workers with `{launcher} --watch`: settle routine questions yourself, product "
             "questions go to the user.",
         ]
-        if get_ready:
-            lines.append(f"{protocol.START_PROMPTS['en']}: 2 lines only (quota, ready).")
+    if get_ready:
+        lines.append(start_prompt_line(lang))
     return "\n".join(lines)
 
 
@@ -351,7 +357,7 @@ def task_worker_card(name, bus_dir, task_file, lang=None):
     return card
 
 
-def initial_card(role, name, bus_dir, launcher="ah01", handover_file="", cfg=None, lang=None):
+def initial_card(role, name, bus_dir, launcher="ah01", handover_file="", cfg=None, lang=None, get_ready=False):
     """The card the launcher delivers itself when no working hook is registered for the client (as
     Claude Code's appended system prompt, for agy and codex in front of the first prompt). role is
     "conductor" or "worker". A worker gets exactly the card the hook would build for its task
@@ -361,7 +367,7 @@ def initial_card(role, name, bus_dir, launcher="ah01", handover_file="", cfg=Non
         return task_worker_card(name, bus_dir, task_file, lang)
     board = protocol.bus_file(bus_dir, protocol.BOARD_FILE)
     card = conductor_card(bus_dir, board, quota_line(bus_dir, launcher, cfg, lang), True,
-                          launcher=launcher, cfg=cfg, lang=lang)
+                          get_ready=get_ready and not handover_file, launcher=launcher, cfg=cfg, lang=lang)
     if handover_file:
         card += "\n" + handover_addendum(handover_file, bus_dir, board, launcher, lang)
     return card

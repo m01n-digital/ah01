@@ -663,7 +663,8 @@ def run_agy(payload):
                 first = fresh_session or new_checkpoint or bool(handover_file) or policy_changed
                 # The start-up line only in the very first card of the session, never in a later turn card
                 # (with agy, lastUserInput keeps the start prompt across wake-up turns).
-                card = conductor_card(info, first, fresh_session and protocol.is_start_prompt(user_input))
+                startup = fresh_session and protocol.is_start_prompt(user_input) and not handover_file
+                card = conductor_card(info, first, startup)
                 if handover_file:
                     card += "\n" + cards.handover_addendum(handover_file, info["bus_dir"], info["board_file"],
                                                            launcher_fields(info)[0])
@@ -812,14 +813,24 @@ def run_client(payload, client="claude"):
         handover_file, h_sig = handover_signal(info, user_input, state, fresh_session)
         current_skill = skill_sig()
         policy_changed = bool(state.get("skill_sig")) and state.get("skill_sig") != current_skill
+        # Existing sessions from older versions have already received their first card.
+        state.setdefault("user_prompt_seen", bool(state.get("session_started")))
+        startup = (event == "UserPromptSubmit" and not state["user_prompt_seen"]
+                   and not state.get("get_ready_sent") and protocol.is_start_prompt(user_input)
+                   and not handover_file and not state.get("handover_reported"))
         if fresh_session or handover_file or policy_changed:
-            startup = not state.get("session_started") and protocol.is_start_prompt(user_input)
             card = conductor_card(info, True, startup)
             if handover_file:
                 card += "\n" + cards.handover_addendum(handover_file, info["bus_dir"], info["board_file"],
                                                        launcher_fields(info)[0])
                 consume_handover(info, handover_file, h_sig, state)
             state["skill_sig"] = current_skill
+        elif startup:
+            card = cards.start_prompt_line()
+        if startup:
+            state["get_ready_sent"] = True
+        if event == "UserPromptSubmit":
+            state["user_prompt_seen"] = True
     else:
         task_file = active_task_file(info["bus_dir"], info["agent_name"])
         t_sig = file_sig(task_file) if task_file else ""

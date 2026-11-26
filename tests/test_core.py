@@ -2365,12 +2365,18 @@ class Start(CoreCase):
         self.assertEqual((flag, boundary, prompt), ("--append-system-prompt", "--", "Coordinate the release"))
         self.assertTrue(card.startswith("[AH01 | Bus: "))
         self.assertIn("You are the conductor", card)
+        self.assertNotIn("2 lines only", card)
         self.assertEqual(card, cards.initial_card("conductor", "", out["bus_dir"]))
         # Without a prompt of the user the start prompt stays the short one.
         code, out, _ = self.start("--claude")
         self.assertEqual((out["card_delivery"], out["initial_prompt"]), ("system_prompt", protocol.START_PROMPTS["en"]))
         self.assertEqual(out["agent_argv"][-4], "--append-system-prompt")
         self.assertEqual(out["agent_argv"][-2:], ["--", protocol.START_PROMPTS["en"]])
+        self.assertIn(cards.start_prompt_line("en"), out["agent_argv"][-3])
+        handover_card = cards.initial_card("conductor", "", out["bus_dir"], handover_file="handover.md",
+                                           get_ready=True)
+        self.assertIn("[HANDOVER ACTIVE]", handover_card)
+        self.assertNotIn("2 lines only", handover_card)
         # A prompt that looks like an option of Claude Code stays the prompt: behind the end of options.
         code, out, _ = self.start("--claude", "--", "--version")
         self.assertEqual((out["initial_prompt"], out["agent_argv"][-2:]), ("--version", ["--", "--version"]))

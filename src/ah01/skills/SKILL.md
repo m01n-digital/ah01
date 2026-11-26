@@ -22,6 +22,8 @@ What is configurable lives in `config.toml` (`ah01 --config` shows the active va
 
 ## 2. Work cycle
 
+**Start (`▶ Conductor: get ready`).** On the bare start-up prompt, read this handbook once and reply in two lines at most (quota status, ready). Do not write a brief or board yet, do not scan the repository, and do not inspect other runs or panes. Wait for the user's actual task before starting step 1.
+
 1. **Understand.** Capture the user's goal, load `$BUS_DIR/brief.md` and look at the material the user named yourself. Do not start slow background searches before a simple answer to the user.
 2. **Cut.** Divide the work by discipline and agent strength (chapter 4) without cutting it artificially small. Enter the packages on the board (`$BUS_DIR/board.md`). The live board in the pane at the top right opened when you started and shows this file: it is where the user reads the state of the work (chapter 7).
 3. **Brief.** Write `$BUS_DIR/task-<name>.md` (chapter 7) clearly and completely: what must be achieved, what must not be changed or damaged, and the file boundaries. Name the areas the task touches and only the targeted checks that belong to them (plus the quick base check), instead of demanding every test listed in the brief.

@@ -373,6 +373,17 @@ class SkillTest(IsolatedCase):
         self.assertTrue(text.startswith("---\nname: ah01\n"))
         self.assertIn("You are the conductor", text)
 
+    def test_handbook_starts_with_the_get_ready_rule(self):
+        for lang, markers in (
+                ("en", ("▶ Conductor: get ready", "two lines at most", "brief or board", "repository",
+                        "other runs or panes")),
+                ("de", ("▶ Dirigent bereitmachen", "höchstens zwei Zeilen", "Steckbrief und kein Board",
+                        "Repository", "andere Läufe oder Panes"))):
+            with open(cards.skill_file(lang), encoding="utf-8") as handle:
+                start = handle.read().split("## 2.", 1)[1].split("\n1.", 1)[0]
+            for marker in markers:
+                self.assertIn(marker, start, lang)
+
     def test_handbook_teaches_the_live_board_in_both_languages(self):
         for lang, chapters in (("en", ("## 2. Work cycle", "## 7. Board, file bus and status values",
                                        "## 9. Command reference")),
