@@ -40,7 +40,7 @@ EVENTS_WITHOUT_STRUCTURE = ("client_connected", "client_disconnected", "block_ow
 
 def automatic_tab(label, previous):
     return (not label.strip() or label == previous or label.strip().lower() in runs.GENERIC_TOPICS
-            or re.fullmatch(r"window(?:\s+\d+)?|shell|zsh|bash|fish", label.strip(), re.I))
+            or re.fullmatch(r"window(?:\s+(?:\d+|[0-9a-f]{8}))?|shell|zsh|bash|fish", label.strip(), re.I))
 
 
 def last_tab_name(bus_dir, role):
@@ -161,14 +161,10 @@ def composer_input(tail):
         marker = re.search(r"alt\+m to send immediately|\b(?:queued|pending message|eingereiht|warteschlange)\b",
                            line, re.I)
         bullet = re.match(r"^\s*▸\s+", line)
-        if bullet and not marker:
-            # Completed agy thinking summaries and bullets followed by a separate answer are output.
-            if re.match(r"Thought for(?:\s+\d+(?:\.\d+)?(?:ms|[smh]))+\s*(?:$|[,\(])",
-                        line[bullet.end():].strip(), re.I):
-                continue
-            if any(not region[j - 1].strip() and re.match(r"^[^\s▸─━]", region[j])
-                   for j in range(n + 2, len(region))):
-                continue
+        # A completed agy thinking summary uses the same bullet as a queued message.
+        if bullet and not marker and re.match(r"Thought for(?:\s+\d+(?:\.\d+)?(?:ms|[smh]))+\s*(?:$|[,(])",
+                                               line[bullet.end():].strip(), re.I):
+            continue
         if marker or bullet:
             start = n if bullet else max(0, n - 1)
             queue.extend(region[start:])
@@ -1018,7 +1014,7 @@ class RexHost:
         except core.HostError:
             current = None
         topic = conductor_topic(ctx.get("bus_dir"), current, folder)
-        self.label(ctx, ctx["block_id"], f"{core.CONDUCTOR_PREFIX} · {topic}")
+        self.label(ctx, ctx["block_id"], f"{core.CONDUCTOR_PREFIX} · {topic}"[:120])
 
     def status_sync(self, worker_mode):
         return None if worker_mode else RexStatus(self)
@@ -1376,18 +1372,22 @@ class RexStatus:
             labels.append(text)
         suffix = " · " + ", ".join(labels) if labels else ""
         topic = self._rename("conductor", self.ctx.get("window_id"), self.topic(self.ctx.get("bus_dir")))
-        base = f"{core.CONDUCTOR_PREFIX} · {topic}"
-        new_label = base + suffix[:max(0, 120 - len(base))]
+        new_label = f"{core.CONDUCTOR_PREFIX} · {topic}{suffix}"[:120]
         if new_label != self.last_label and self.host.label(self.ctx, self.ctx["block_id"], new_label):
             self.last_label = new_label
         self._rename("worker", self.collector.worker_window(), f"{topic[:120]} workers")
 
     def _rename(self, role, window_id, desired):
+        desired = desired[:128]
         current = self.collector.window_label(window_id)
-        if current is None or current == desired:
+        if current is None:
             return desired
         bus_dir = self.ctx.get("bus_dir")
         previous = last_tab_name(bus_dir, role)
+        if current == desired:
+            if not previous:
+                remember_tab(bus_dir, role, desired)
+            return desired
         if not automatic_tab(current, previous):
             return current
         now = self.host._now()
@@ -1398,12 +1398,13 @@ class RexStatus:
                 current = next(w.get("label") or "" for w in windows if w.get("window_id") == window_id)
             except (core.HostError, StopIteration):
                 return desired
-            if not automatic_tab(current, previous):
-                return current
             if current != desired:
+                if not automatic_tab(current, previous):
+                    return current
                 if not self.host.window_name(self.ctx, window_id, desired):
                     self._rename_blocked[window_id] = now + 30.0
                     return desired
+            if current != desired or not previous:
                 remember_tab(bus_dir, role, desired)
             self.collector.set_window_label(window_id, desired)
         return desired

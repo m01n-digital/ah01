@@ -647,7 +647,7 @@ class SpawnTest(HostCase):
             {"block_id": f"block:{n}", "label": n} for n in names]
         self.registry({f"block:{n}": {"name": n, "agent": "claude"} for n in names})
         self.write(os.path.join(self.bus, "board.md"), "# Release 2.0\n")
-        host = self.host({("session", "inspect"): session(window(WINDOW, blocks))})
+        host = self.host({("session", "inspect"): session(window(WINDOW, blocks, label="Window 9f3362af"))})
         res = host.spawn(self.ctx(), "four", "codex", cwd="/work", launcher=LAUNCHER, dry=True)
         self.assertTrue(res["worker_tab"])
         argv = res["host_argv"]
@@ -998,7 +998,7 @@ class ScreenTest(unittest.TestCase):
         self.assertIsNone(host_rex.composer_input(["› 1. Yes", "  2. No"]))
 
     def test_completed_output_above_an_empty_composer(self):
-        for summary in ("▸ Thought for 11s, 152 tokens", "▸ Thought for 2m 3s (152 tokens)", "▸ Details"):
+        for summary in ("▸ Thought for 11s, 152 tokens", "▸ Thought for 2m 3s (152 tokens)", "▸ Thought for 1.5s"):
             with self.subTest(summary=summary):
                 self.assertEqual(host_rex.composer_input([summary, "", "Done.", "> "]), [])
         self.assertEqual(host_rex.composer_input(["▸ Thought for 11s, 152 tokens", "> "]), [])
@@ -1008,6 +1008,12 @@ class ScreenTest(unittest.TestCase):
                 pending = host_rex.composer_input([message, "second line", "> "])
                 self.assertIn(message, pending[0])
                 self.assertIn("second line", pending[0])
+
+    def test_queue_preserves_paragraphs_with_and_without_footer(self):
+        message = ["▸ First paragraph", "", "Second paragraph"]
+        for footer in ([], ["Press up to edit queued messages"]):
+            with self.subTest(footer=footer):
+                self.assertEqual(host_rex.composer_input(message + ["> "] + footer), ["\n".join(message + footer)])
 
     def test_composer_input_includes_a_visible_queue(self):
         pending = host_rex.composer_input(["▸ queued: do the other thing", "> ", "Press up to edit queued messages"])
@@ -1209,6 +1215,49 @@ class StatusTest(HostCase):
         self.assertEqual(len(self.fake.sent("window", "rename")), 1)
         status.close()
         self.assertTrue(status.stop.is_set())
+
+    def test_hex_window_default_uses_topic_at_start_and_sync(self):
+        answers = self.answers()
+        answers[("session", "inspect")] = session(window(WINDOW, [], label="Window 9f3362af"))
+        host = self.host(answers, popen=self.no_stream)
+        self.write(os.path.join(self.bus, "brief.md"), "# Brief: Release")
+        host.start_mark(self.ctx(), "", "folder")
+        self.assertEqual(json.loads(self.fake.sent("api", "call", "session.set_block_label")[-1][-1])["label"],
+                         "ah01 · Release")
+        status = host.status_sync(False)
+        self.addCleanup(status.close)
+        status.sync_once()
+        self.assertEqual(self.fake.sent("window", "rename")[-1][-1], "Release")
+
+    def test_existing_topic_without_name_history_follows_next_topic(self):
+        answers = self.answers()
+        answers[("session", "inspect")] = session(window(WINDOW, [], label="Release"))
+        status = self.host(answers, popen=self.no_stream).status_sync(False)
+        self.addCleanup(status.close)
+        brief = os.path.join(self.bus, "brief.md")
+        self.write(brief, "# Release")
+        status.sync_once()
+        self.assertEqual(host_rex.last_tab_name(self.bus, "conductor"), "Release")
+        self.assertEqual(self.fake.sent("window", "rename"), [])
+        self.write(brief, "# Other")
+        status.sync_once()
+        self.assertEqual(self.fake.sent("window", "rename")[-1][-1], "Other")
+
+    def test_long_manual_name_and_automatic_rename_limits(self):
+        manual = "x" * 128
+        main = window(WINDOW, [], label=manual)
+        answers = self.answers()
+        answers[("session", "inspect")] = session(main)
+        status = self.host(answers, popen=self.no_stream).status_sync(False)
+        self.addCleanup(status.close)
+        status.sync_once()
+        self.assertEqual(status.last_label, ("ah01 · " + manual)[:120])
+        self.assertEqual(self.fake.sent("window", "rename"), [])
+        main["label"] = "Window"
+        self.clock[0] += host_rex.RECONCILE_S + 1
+        status.collector.tick()
+        self.assertEqual(status._rename("conductor", WINDOW, "y" * 140), "y" * 128)
+        self.assertEqual(host_rex.last_tab_name(self.bus, "conductor"), "y" * 128)
 
     def test_manual_names_follow_handover_reset_and_recreated_windows(self):
         main = window(WINDOW, [{"block_id": OWN}], label="Heute")
