@@ -4,7 +4,7 @@ Every task (`task-<name>.md`) names a `REVIEW PROFILE:` in its header. Builders 
 
 A review always has two real questions at its centre: (1) Does the finished result really meet the user's requirements, without overwriting or damaging existing work? (2) Are all safety questions (data loss, access, servers, secrets) settled? If anything is unclear, write `QUESTION`.
 
-**What is reviewed (all tracks):** the target system and everything a person uses or receives (page, app, data, instructions, mail). One-off helper and check scripts of a run are means, not deliveries: no mock servers, dummies or artificial fixtures are built for them. A defect in them counts only if it produces or hides a wrong state of the target; then the state of the target is measured directly. Otherwise it goes under the verdict as a `NOTE` and does not block `STATUS: APPROVED`.
+**What is reviewed (all tracks):** the target system and everything a person uses or receives (page, app, data, article, concept, research report, instructions, mail, generated images or layouts). Generated images and other visual assets are inspected directly with your own eyes (for example via `ah01 --show`). One-off helper and check scripts of a run are means, not deliveries: no mock servers, dummies or artificial fixtures are built for them. A defect in them counts only if it produces or hides a wrong state of the target; then the state of the target is measured directly. Otherwise it goes under the verdict as a `NOTE` and does not block `STATUS: APPROVED`.
 
 **Scope (checks follow the change):** what is checked is what the change really touches (`git diff` and the task), plus the quick base check from `brief.md`. Area checks for untouched parts that were already approved are left out in day-to-day work. The full run belongs only to cross-cutting changes to the core, to the time before a release, or to an explicit request by the user.
 
@@ -25,7 +25,8 @@ A review always has two real questions at its centre: (1) Does the finished resu
 - Verify every factual claim, date, proper name and technical term against the sources named in the task and the real project files.
 - Remove dictation errors, spoken stage directions and internal bracketed remarks from the text.
 - Aim for natural, confident language without filler phrases and without stiff official or advertising tone.
-- Check that tone, form of address and length fit the purpose exactly (documentation, reference article, mail).
+- Check that tone, form of address, structure and length fit the purpose exactly (documentation, creative writing, editorial article, research report, concept, everyday document or mail).
+- If the deliverable includes generated images, diagrams or other visual assets, inspect them directly (for example via `ah01 --show`) instead of judging them from file names or prompts.
 - Never rely on regex, hash or string searches alone: technical script checks do not replace a complete editorial read.
 
 ## Profile: web-ui

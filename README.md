@@ -1,12 +1,12 @@
 # ah01
 
-**Turn a Rex window into a visible multi-agent team: Claude Code, Codex, and Antigravity working side by side over a plain file bus.**
+**Turn a Rex window into a visible multi-agent team: Claude Code, Codex, and Antigravity working side by side over a plain file bus for software, writing, design, research, and everyday projects.**
 
-Hidden subagents run inside a black box. Manual copy-paste between terminal tabs falls apart the moment a project gets serious. **ah01** gives one agent the conductor's seat inside Rex (the terminal workspace by Superlogical) while specialists work in visible panes beside it, a built-in live checklist board tracks open work and questions at the top right, another model reviews the finished result on the real target, context hands over cleanly before compaction, your `[roles]` live in an editable `config.toml`, and `--park`/`--resume-all` carry sessions across Rex restarts.
+Hidden subagents run inside a black box. Manual copy-paste between terminal tabs falls apart the moment a project gets serious, whether you are shipping software, editing a book, reviewing visual designs, digging through primary sources, or organising a complex everyday project. **ah01** gives one agent the conductor's seat inside Rex (the terminal workspace by Superlogical) while specialists work in visible panes beside it, a built-in live checklist board tracks open work and questions at the top right, an inline gallery (`ah01 --show`) displays images and layouts right in the terminal, another model reviews the finished result on the real target, context hands over cleanly before compaction, your `[roles]` live in an editable `config.toml`, and `--park`/`--resume-all` carry sessions across Rex restarts.
 
 `Rex-native (public CLI only)` · `Claude Code + Codex + Antigravity` · `Python 3.10+` · `Zero dependencies` · `MIT` · `EN / DE`
 
-[How a run feels](#how-a-run-feels) · [Install by prompt](#install-by-prompt-recommended) · [The live board](#the-live-board) · [Configuration](#configuration) · [Commands](#commands) · [What ah01 reads](#what-ah01-reads)
+[What you can run](#what-you-can-run-with-it) · [How a run feels](#how-a-run-feels) · [Install by prompt](#install-by-prompt-recommended) · [The live board](#the-live-board) · [Configuration](#configuration) · [Commands](#commands) · [What ah01 reads](#what-ah01-reads)
 
 <!-- MEDIA SLOT: Insert 3-pane Rex screenshot and/or 20-second demo clip here once captured.
      Example:
@@ -30,25 +30,37 @@ Hidden subagents run inside a black box. Manual copy-paste between terminal tabs
         └── brief.md  board.md  task-*.md  result-*.md  handover.md
 ```
 
-## Agentic Engineering, not vibe coding
+## Built for real work, not black-box prompting
 
-ah01 does not promise that you can stop looking. It gives a multi-agent workflow the discipline an engineer expects from a real team:
+ah01 does not promise that you can stop looking. It brings the discipline of a real team to multi-agent work, whether you are building software or working on writing, design, visual media, research, or multi-step everyday projects:
 
 - **Visible panes, zero black box.** Every worker runs in its own Rex block with its native CLI (`claude`, `codex`, `agy`). You watch every tool call in real time, scroll any pane, or type straight into it whenever you want.
-- **Structured briefings over a plain file bus.** A run is a directory of plain Markdown files (`brief.md`, `board.md`, `task-*.md`, `result-*.md`, `handover.md`). Every task states the goal, the real build and preview path, file boundaries, and what must not be touched.
+- **Structured briefings over a plain file bus.** A run is a directory of plain Markdown files (`brief.md`, `board.md`, `task-*.md`, `result-*.md`, `handover.md`). Every task states the goal, the real build, check, or preview path, file boundaries, and what must not be touched.
 - **A live board instead of a hidden plan.** The run's checklist is a plain Markdown file that opens automatically in the top-right pane, follows the active item (`⟳`), highlights open questions for you (`[?]`), and lets you tick items off with keys or the mouse. See [The live board](#the-live-board).
-- **Independent cross-model review on the real target.** Plans on paper are never reviewed. What one model builds (`claude` or `agy`), another model (`codex`) inspects on the actual build, diff, or running target (and vice versa). Mock-ups do not count as a delivery.
+- **Independent cross-model review on the real target.** Plans on paper are never reviewed. What one model produces (`claude` or `agy`), another model (`codex`) inspects on the actual target (and vice versa): a real build or diff, a redrafted text, a rendered layout, generated images in the terminal gallery (`ah01 --show`), or a source-backed research report. Mock-ups do not count as a delivery.
 - **Context handover instead of lossy compaction.** Hooks track context usage across all three clients. At a configurable threshold (default 64 %), the conductor writes `handover.md` and boots a fresh successor in the same run before compaction erases details you already verified.
 - **Editable `[roles]` and transparent model sizing.** `config.toml` ships with a practical `[roles]` map that belongs to you: edit, remove, or add any discipline you want. Model size and effort are not hard-wired; the conductor picks per task from 3 clear tiers via `ah01 --models` and states its reasoning in chat before spawning.
 - **Survives a Rex restart.** `ah01 --park` records every Rex session, window, layout, board, and unambiguously attributed agent conversation before stopping Rex. After a restart, `ah01 --resume-all` rebuilds missing blocks and resumes every identified conversation in its own block, and deliberately starts ambiguous blocks fresh instead of loading a guessed, possibly wrong session. It never types into a block that is occupied: where an agent is already running again without confirming the parked conversation (typically a solo agent you started directly as the block's command, which Rex restarts itself), it leaves the block alone, reports `already_running`, and prints the command to resume that conversation by hand. Only a restarted agy session that is provably still empty is replaced automatically.
+
+## What you can run with it
+
+The same visible panes, file bus, live checklist, and cross-model review work in any directory, with or without a Git repository:
+
+- **Software & agentic engineering:** Features, refactoring, debugging, servers, and infrastructure with real build and test paths plus independent cross-model code and security reviews.
+- **Writing, editing & editorial work:** Draft long-form articles, books, documentation, proposals, or translations in one pane while a different model edits word for word for tone, structure, and factual accuracy.
+- **Design, layout & visual media:** Art direction, web and UI concepts, logos, and illustrations (Antigravity and Codex image generation), compared side by side in the built-in Kitty Graphics gallery (`ah01 --show`).
+- **Research & analysis:** Parallel scouts reading primary sources, weighing options, or verifying claims against real files before anything is compiled into a decision brief.
+- **Everyday projects & knowledge work:** Larger personal or operational projects, talk preparation, document sorting, and structured planning backed by the live checklist (`ah01 --board`, also standalone) and clean context handovers across long sessions.
 
 ## How a run feels
 
 What actually happens in the 60 seconds after you type `ah01` in a Rex terminal:
 
-1. **Context and plan in plain sight.** The conductor (`agy` or `claude`) launches on the left (65 % width), captures the project facts, real test/preview path, and protection rules in `$BUS_DIR/brief.md`, reads your `[roles]` (`ah01 --config`) and your weekly and 5-hour headroom (`ah01 --quota`), and writes the work packages to `$BUS_DIR/board.md`. The live board opens at the top right without stealing focus.
+1. **Context and plan in plain sight.** The conductor (`agy` or `claude`) launches on the left (65 % width), captures the project facts, real build, check, or preview path, and protection rules in `$BUS_DIR/brief.md`, reads your `[roles]` (`ah01 --config`) and your weekly and 5-hour headroom (`ah01 --quota`), and writes the work packages to `$BUS_DIR/board.md`. The live board opens at the top right without stealing focus.
 2. **Briefing and transparent model choice.** For each package, the conductor writes `$BUS_DIR/task-<name>.md` with explicit boundaries, picks the specialist from your `[roles]` and quota, chooses model size and effort across 3 tiers via `ah01 --models`, and tells you in one sentence before spawning:
    > *Starting `claude` with its standard model at `medium` for the importer refactor, and `codex` with its flagship model at `high` afterwards for the cross-model security review.*
+
+   The same flow works outside code: for example, drafting an editorial piece or generating visual concepts with `agy`, inspecting the images in `ah01 --show`, and handing the finished result to `codex` or `claude` for an independent fact and tone review.
 3. **Uninterrupted worker panes, non-blocking watch.** Each worker opens below the board without taking focus and works freely with all of its own tools. The conductor starts `ah01 --watch` in the background and ends its turn immediately, so your chat stays responsive while the board scrolls to the active `⟳` item.
 4. **Target verification, then cross-model sign-off.** When the worker writes `STATUS: DONE` in `result-<name>.md`, the conductor inspects the real output first. For real deliveries, an independent reviewer from another model family checks fit and safety against the real target (`STATUS: APPROVED`). The conductor ticks off the board, closes finished panes, and shows you the result.
 5. **Clean baton pass before context degrades.** When the conductor reaches 64 % context, hooks alert it before compaction fires. It answers any open question visibly in chat, writes a thorough `handover.md`, starts its fresh successor in the same run (`ah01 --successor`), and closes the old pane only when `ah01 --handover-check` confirms it is safe.
@@ -151,7 +163,7 @@ From here the conductor runs the workflow using the commands below. You can invo
 
 ## Who this is for (subscription note)
 
-ah01 is built for the three major CLI agents: `claude` (Claude Code), `codex` (Codex), and `agy` (Antigravity). What it needs is **two or more paid plans**, so that one model builds and another one reviews. How large those plans have to be depends on how hard you drive them:
+ah01 is built for anyone working inside Rex with the three major CLI agents: `claude` (Claude Code), `codex` (Codex), and `agy` (Antigravity). You do not need a software repository to benefit from it: writers, editors, designers, researchers, founders, and everyday Rex users get the same visible team, live board, terminal gallery, and independent review as software engineers. What it needs is **two or more paid plans**, so that one model produces and another one reviews. How large those plans have to be depends on how hard you drive them:
 
 - **Regular paid plans are a good start.** Two or three Pro or Plus tiers (for example Claude Pro, ChatGPT Plus, Google AI Pro) are enough to get to know ah01 and to run regular projects with it. ah01 is built to make them last: it spreads the load across providers, puts small packages on economical models and effort levels (such as `sonnet`, `haiku`, `flash`, or `luna` at `low` or `medium`), reviews what a change really touches instead of everything, and routes around bottlenecks by itself. `[quota_limits]` watches the week and `[session_limits]` the rolling 5-hour window with its reset time: an agent at its limit is spared until that window resets, and the work goes to a free one.
 - **Large plans pay off for heavy all-day sessions.** Claude Max, ChatGPT Pro, or Google AI Ultra are worth it when the flagship models work for you all day and the 5-hour window should never slow you down.
@@ -163,7 +175,7 @@ With a single agent ah01 still works (using a separate fresh session for review)
 
 ## Terminal image gallery
 
-Show screenshots, designs or a directory of media with `ah01 --show PATH...`. Rex opens one gallery pane under the board and reuses it without taking focus or a worker slot. Arrow keys browse, `o` opens the original and `q` closes the viewer. PNG display uses the Kitty Graphics Protocol directly. Other images use an available converter, and videos show a poster when FFmpeg is available.
+Show UI screenshots, design drafts, logos, illustrations, image series, or a directory of media with `ah01 --show PATH...`. Rex opens one gallery pane under the board and reuses it without taking focus or a worker slot, keeping creative reviews and visual checks right beside your panes. Arrow keys browse, `o` opens the original and `q` closes the viewer. PNG display uses the Kitty Graphics Protocol directly. Other images use an available converter, and videos show a poster when FFmpeg is available.
 
 ## The live board
 
@@ -278,14 +290,14 @@ If a worker runs into a hard limit in the middle of a task anyway (the usual cas
 
 ### Editable `[roles]` and 3-tier model sizing
 
-- **`[roles]` belongs to you.** The shipped defaults cover common engineering disciplines, and you can rename, remove, or add any custom role (`docs`, `mobile`, `sql`, `design_system`). The conductor checks `ah01 --config` before spawning and treats your `[roles]` as binding unless an agent is disabled, missing, over quota, or lacks a required capability (such as `claude` for image generation), and says so whenever it deviates.
+- **`[roles]` belongs to you.** The shipped defaults already span software and non-code work (`code`, `backend_and_infra`, `review_and_security`, `design_and_copy`, `images`, `research`), and you can rename, remove, or add any custom role (`writing`, `editorial`, `illustration`, `marketing`, `planning`, `docs`, `mobile`). The conductor checks `ah01 --config` before spawning and treats your `[roles]` as binding unless an agent is disabled, missing, over quota, or lacks a required capability (such as `claude` for image generation), and says so whenever it deviates.
 - **Situational model size and effort.** Model IDs and reasoning effort are deliberately left out of `config.toml` so they never go stale or waste flagship tokens on routine work. Before each spawn, the conductor inspects `ah01 --models`, picks from three transparent tiers, and announces client, model, effort, and reason in one short sentence in chat:
 
 | Tier | Effort | Models | Typical work |
 |---|---|---|---|
-| **1. Light, economical** | `low` or `medium` | fast, smaller models | routine tasks, small targeted fixes, copy/doc tweaks, quick read-only checks |
-| **2. Standard** | `medium` or `high` | standard models | regular features, bounded refactors, test suites |
-| **3. Heavy** | `high`, `xhigh`, or `ultra` | flagship models | architecture, large builds, tricky debugging, independent cross-model code & security reviews |
+| **1. Light, economical** | `low` or `medium` | fast, smaller models | routine tasks, small targeted fixes, copy/doc tweaks, quick source lookups, read-only checks |
+| **2. Standard** | `medium` or `high` | standard models | regular features, bounded refactors, test suites, article drafts, layout concepts, structured research |
+| **3. Heavy** | `high`, `xhigh`, or `ultra` | flagship models | architecture, large builds, tricky debugging, deep editorial reviews, complex design direction, independent cross-model code & security reviews |
 
 ### Non-interactive setup & language
 
@@ -347,6 +359,7 @@ src/ah01/
   core.py       run and bus resolution, worker verbs, watch loop, quota, model catalog, agent start
   host_rex.py   every call to the Rex CLI, the status collector, pane layout
   board.py      the live board: Markdown model, columns and viewport, keys and mouse, the board block in Rex
+  gallery.py    run-scoped media gallery over the Kitty Graphics Protocol (--show, --gallery)
   park.py       --park and --resume-all
   runs.py       run storage: run id, manifest, window binding, archive, index, brief memory
   hook.py       role cards, context thresholds and turn bookkeeping for the three agents

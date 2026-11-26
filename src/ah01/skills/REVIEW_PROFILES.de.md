@@ -4,7 +4,7 @@ Jeder Auftrag (`task-<name>.md`) nennt im Kopf ein `PRÜFPROFIL:`. Builder und R
 
 Im Review stehen immer zwei echte Fragen im Zentrum: (1) Erfüllt das fertige Ergebnis wirklich die Anforderungen des Nutzers, ohne bestehende Arbeit zu überschreiben oder zu beschädigen? (2) Sind alle Sicherheitsfragen (Datenverlust, Zugriffe, Server, Geheimnisse) geklärt? Bei Unklarheit `RÜCKFRAGE` schreiben.
 
-**Prüfgegenstand (alle Spuren):** das Zielsystem und alles, was ein Mensch nutzt oder bekommt (Seite, App, Daten, Anleitung, Mail). Einweg- und Prüfskripte eines Laufs sind Mittel, keine Lieferung: Für sie werden keine Mock-Server, Attrappen oder künstlichen Fixtures gebaut. Ein Mangel an ihnen zählt nur, wenn er einen falschen Zielzustand erzeugt oder verdeckt; dann wird der Zielzustand direkt gemessen. Sonst steht er als `HINWEIS` unter dem Urteil und blockiert `STATUS: ABGENOMMEN` nicht.
+**Prüfgegenstand (alle Spuren):** das Zielsystem und alles, was ein Mensch nutzt oder bekommt (Seite, App, Daten, Artikel, Konzept, Recherchebericht, Anleitung, Mail, erzeugte Bilder oder Layouts). Erzeugte Bilder und andere visuelle Assets werden direkt mit eigenen Augen geprüft (zum Beispiel über `ah01 --show`). Einweg- und Prüfskripte eines Laufs sind Mittel, keine Lieferung: Für sie werden keine Mock-Server, Attrappen oder künstlichen Fixtures gebaut. Ein Mangel an ihnen zählt nur, wenn er einen falschen Zielzustand erzeugt oder verdeckt; dann wird der Zielzustand direkt gemessen. Sonst steht er als `HINWEIS` unter dem Urteil und blockiert `STATUS: ABGENOMMEN` nicht.
 
 **Umfang (änderungsbezogen prüfen):** Geprüft wird, was die Änderung tatsächlich berührt (`git diff` und Auftrag), plus der schnelle Basis-Check aus `brief.md`. Bereichs-Checks für unberührte, bereits abgenommene Teile bleiben im normalen Tagesgeschäft aus. Der volle Gesamtlauf läuft nur bei übergreifenden Umbauten am Kern, vor einem Release oder auf ausdrücklichen Wunsch des Nutzers.
 
@@ -25,7 +25,8 @@ Im Review stehen immer zwei echte Fragen im Zentrum: (1) Erfüllt das fertige Er
 - Belege jede Tatsachenbehauptung, jedes Datum, jeden Eigennamen und jeden Fachbegriff gegen die im Auftrag genannten Quellen und die echten Projektdateien.
 - Entferne Diktat-Hörfehler, gesprochene Regie-Zurufe und interne Klammer-Bemerkungen aus dem Text.
 - Achte auf natürliche, souveräne Sprache ohne Floskeln und ohne hölzernes Behörden- oder Werbedeutsch.
-- Prüfe, ob Tonalität, Anrede und Länge genau zum Verwendungszweck passen (Dokumentation, Referenzartikel, Mail).
+- Prüfe, ob Tonalität, Anrede, Aufbau und Länge genau zum Verwendungszweck passen (Dokumentation, Kreativtext, Redaktionsartikel, Recherchebericht, Konzept, Alltagsdokument oder Mail).
+- Gehören erzeugte Bilder, Grafiken oder andere visuelle Assets zum Ergebnis, prüfe sie direkt visuell (zum Beispiel über `ah01 --show`), statt sie nur nach Dateinamen oder Prompts zu beurteilen.
 - Verlasse dich nie allein auf Regex-, Hash- oder String-Suchen: Technische Skript-Checks ersetzen kein vollständiges Lektorat.
 
 ## Profil: web-ui

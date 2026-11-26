@@ -5,13 +5,13 @@ Ready to copy. The repository is published at https://github.com/timposant/ah01.
 ## One-line entry
 
 ```markdown
-- [ah01](https://github.com/timposant/ah01) - Multi-agent conductor for Rex: one agent conducts Claude Code, Codex and Antigravity workers in visible panes over a plain file bus, with a built-in live checklist board, cross-model review, context handover and `--park`/`--resume-all` to carry identified agent conversations across a Rex restart.
+- [ah01](https://github.com/timposant/ah01) - Multi-agent conductor for Rex: one agent conducts Claude Code, Codex and Antigravity workers in visible panes over a plain file bus for code, writing, design, research and everyday projects, with a built-in live checklist board, Kitty Graphics gallery (`ah01 --show`), cross-model review, context handover and `--park`/`--resume-all` to carry identified agent conversations across a Rex restart.
 ```
 
 A shorter variant, if the list prefers short lines:
 
 ```markdown
-- [ah01](https://github.com/timposant/ah01) - Conduct Claude Code, Codex and Antigravity in visible Rex panes: file bus, live checklist board, cross-model review, context handover, park and resume.
+- [ah01](https://github.com/timposant/ah01) - Conduct Claude Code, Codex and Antigravity in visible Rex panes for code, writing, design and research: file bus, live board, terminal gallery, cross-model review, handover, park and resume.
 ```
 
 ## Pull request
@@ -27,9 +27,10 @@ Add ah01 (multi-agent conductor for Rex)
 ```markdown
 Adds ah01 to the list.
 
-ah01 turns a Rex window into a small agent team: one agent conducts, workers run in visible
-blocks next to it, and everything they exchange is a handful of Markdown files in a run directory
-(brief, board, task, result, handover).
+ah01 turns a Rex window into a visible multi-agent team for software engineering as well as
+writing, editing, visual design, research and multi-step everyday projects: one agent conducts,
+workers run in visible blocks next to it, and everything they exchange is a handful of Markdown
+files in a run directory (brief, board, task, result, handover).
 
 What it does with Rex:
 - starts workers with `rex split` without taking the focus, keeps the conductor block wide and
@@ -38,6 +39,8 @@ What it does with Rex:
 - opens a built-in live checklist board at the top right of the window: the Markdown board of the
   run in up to three columns, reloading on every change, with items ticked off by key or mouse
   and questions for the user highlighted
+- displays UI screenshots, design drafts, generated images and video posters inline in a reusable
+  Kitty Graphics gallery pane below the board (`ah01 --show`), without taking focus or a worker slot
 - reads worker status from program status records and the event stream, and wakes the conductor
   on a question, a result, a low context level or a worker that ran into its rate limit
 - `ah01 --park` records every session, window and block, plus the conversation id of each agent
@@ -55,8 +58,9 @@ It uses only the public `rex` CLI. Python 3.10+, no dependencies, MIT. English a
 Meant for people who run at least two of Claude Code, Codex and Antigravity on paid plans.
 Regular Pro and Plus subscriptions carry everyday projects, because ah01 watches the weekly and
 the 5-hour quota of each client and routes work around one that is at its limit; the large Max,
-Pro and Ultra plans pay off for heavy all-day use. It is built for agentic engineering with real
-build paths and independent review, not for one-shot prompting.
+Pro and Ultra plans pay off for heavy all-day use. It is built for real multi-step work (software
+engineering, writing and editorial work, visual design, research and complex everyday projects)
+with real target checks and independent cross-model review, not for one-shot prompting.
 ```
 
 ## Before opening the pull request
