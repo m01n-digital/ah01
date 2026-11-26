@@ -1,5 +1,9 @@
 """German messages for the media gallery."""
 MESSAGES = {
+    "This block itself carries the gallery label. Start ah01 --gallery here.":
+        "Dieser Block trägt selbst das Galerie-Label. Starte hier ah01 --gallery.",
+    "The gallery block {block} could not be replaced ({error}).":
+        "Der Galerie-Block {block} konnte nicht ersetzt werden ({error}).",
     "The gallery pane did not confirm the selected manifest.": "Das Galerie-Pane hat das gewählte Manifest nicht bestätigt.",
     "Invalid gallery manifest.": "Ungültiges Galerie-Manifest.",
     "Missing or unsupported media file: {path}": "Mediendatei fehlt oder wird nicht unterstützt: {path}",

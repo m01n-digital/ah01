@@ -230,3 +230,77 @@ class PaneTests(IsolatedCase):
         host.rex_json.assert_called_once()
         self.assertEqual(gallery.open_or_toggle_pane_rex(toggle=True, host=host, env=env), 0)
         host.close.assert_called_once_with(host.context.return_value, "g")
+
+    def pane_host(self, *labels):
+        host = mock.Mock()
+        host.context.return_value = {"session_id": "s", "window_id": "win", "block_id": "c"}
+        host.blocks_of.return_value = [{"block_id": block, "label": label} for block, label in
+                                      [("c", "ah01"), ("b", "board"), *labels]]
+        host.block_call.return_value = {"foreground": {"name": "sleep"}}
+        host.rex_json.return_value = {"block_ids": ["new", "old"]}
+        return host
+
+    def open_pane(self, host, **kwargs):
+        return gallery.open_or_toggle_pane_rex(host=host, env=dict(os.environ, REX_BLOCK="c"),
+                                               explicit_file=str(Path(self.tmp) / "gallery.json"), **kwargs)
+
+    def test_replace_two_orphans_in_place_without_wait(self):
+        host = self.pane_host(("old", " GALLERY "), ("extra", "gallery"))
+        with mock.patch.object(gallery, "wait_for_viewer") as wait:
+            self.open_pane(host)
+            wait.assert_not_called()
+        args = host.rex_json.call_args.args[0]
+        self.assertEqual(args, ["split", "-s", "s", "-b", "old", "--split=above", "--focus=false",
+                                "--label", "gallery"])
+        self.assertEqual([call.args[1] for call in host.close.call_args_list], ["extra", "old"])
+
+    def test_replace_failure_closes_only_new_pane(self):
+        host = self.pane_host(("old", "gallery"))
+        host.close.side_effect = [gallery.core.HostError("busy"), None]
+        with self.assertRaisesRegex(gallery.core.HostError, "could not be replaced"):
+            self.open_pane(host)
+        self.assertEqual([call.args[1] for call in host.close.call_args_list], ["old", "new"])
+
+    def test_toggle_orphan_and_protect_self(self):
+        host = self.pane_host(("old", "gallery"))
+        host.context.return_value["block_id"] = "old"
+        with self.assertRaisesRegex(gallery.core.HostError, "itself"):
+            self.open_pane(host)
+        host.rex_json.assert_not_called()
+        host.close.assert_not_called()
+        with mock.patch.object(gallery, "wait_for_viewer") as wait:
+            self.open_pane(host, toggle=True)
+            wait.assert_not_called()
+        host.close.assert_called_once_with(host.context.return_value, "old")
+
+    def test_duplicate_prefers_live_viewer_in_either_order(self):
+        self.write(gallery.state_file("live"), json.dumps({"file": "previous", "pid": os.getpid()}))
+        for order in (("old", "live"), ("live", "old")):
+            host = self.pane_host(*[(b, "gallery") for b in order])
+            with mock.patch.object(gallery, "wait_for_viewer") as wait:
+                self.open_pane(host)
+            target = json.loads(Path(gallery.state_file("live", suffix="target")).read_text())["file"]
+            self.assertEqual(wait.call_args.args[::2], ("live", target))
+            host.close.assert_called_once_with(host.context.return_value, "old")
+            host.rex_json.assert_not_called()
+
+    def test_starting_viewer_gets_mailbox_and_unresponsive_viewer_is_replaced(self):
+        host = self.pane_host(("old", "gallery"))
+        host.block_call.return_value = {"foreground": {"pid": 123}}
+        with mock.patch("subprocess.run", return_value=mock.Mock(stdout="python -m ah01 --gallery /a")), \
+                mock.patch.object(gallery, "wait_for_viewer") as wait:
+            self.open_pane(host)
+            host.rex_json.assert_not_called()
+            wait.side_effect = gallery.core.HostError("unresponsive")
+            self.open_pane(host)
+        host.close.assert_called_once_with(host.context.return_value, "old")
+
+    def test_worker_resizing_is_best_effort(self):
+        from tests.helpers import worker_grid
+        host = self.pane_host(("w1", "one"), ("w2", "two"))
+        host.rects_of.return_value = worker_grid(2)
+        host.api_call.side_effect = gallery.core.HostError("resize failed")
+        self.assertEqual(self.open_pane(host), 0)
+        host.api_call.assert_called_once_with(host.context.return_value, "session.resize_pane", {
+            "direction": "vertical", "before_block_id": "w1", "after_block_id": "w2", "ratio": 0.6867},
+            timeout=2.0)

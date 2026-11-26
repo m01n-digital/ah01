@@ -408,6 +408,20 @@ def wait_for_viewer(block, env, path=None):
     raise core.HostError(t("The gallery pane did not confirm the selected manifest."))
 
 
+def viewer_running(host, ctx, block, env):
+    if runs.pid_alive(board.read_state(state_file(block, env)).get("pid")):
+        return True
+    # During startup the foreground process can precede its first state file.
+    try:
+        foreground = host.block_call(ctx, block, "process").get("foreground") or {}
+        pid = int(foreground["pid"])
+        result = subprocess.run(["ps", "-o", "args=", "-p", str(pid)], capture_output=True,
+                                text=True, timeout=2.0)
+    except (core.HostError, KeyError, TypeError, ValueError, OSError, subprocess.SubprocessError):
+        return False
+    return board.viewer_file_from_command(result.stdout, "--gallery", {"list", "clear"}) is not None
+
+
 def open_or_toggle_pane_rex(toggle=False, explicit_file=None, host=None, env=None, launcher=None):
     env = os.environ if env is None else env
     if not (env.get("REX_BLOCK") or env.get("REX_SESSION")):
@@ -422,32 +436,68 @@ def open_or_toggle_pane_rex(toggle=False, explicit_file=None, host=None, env=Non
     with board.locked(pane_lock, env):
         win = host.window(ctx)
         labels = {b["block_id"]: (b.get("label") or "").strip().lower() for b in host.blocks_of(win)}
-        existing = next((b for b in labels if labels[b] in core.GALLERY_LABELS), None)
-        if existing and toggle:
-            wait_for_viewer(existing, env)
-            host.close(ctx, existing)
-            return 0
+        existing = [b for b in labels if labels[b] in core.GALLERY_LABELS]
+        if existing and not toggle and ctx.get("block_id") in existing:
+            raise core.HostError(t("This block itself carries the gallery label. Start ah01 --gallery here."))
+        primary = None
+        running = False
+        if existing:
+            primary = existing[0]
+            if not toggle or len(existing) > 1:
+                for block in existing:
+                    if viewer_running(host, ctx, block, env):
+                        primary, running = block, True
+                        break
+            for block in existing:
+                if block != primary:
+                    board._close_quietly(host, ctx, block)
+            if toggle:
+                host.close(ctx, primary)
+                return 0
         path = resolve_path(explicit_file, env, host, ctx)
         update_manifest(path, env=env)
-        if existing:
-            # A separate mailbox avoids racing the viewer's startup or writing its acknowledgement.
+        if running:
             board.private_dir(galleries_dir(env))
-            runs.write_atomic(state_file(existing, env, "target"), json.dumps({"file": path}))
-            wait_for_viewer(existing, env, path)
-            return 0
+            runs.write_atomic(state_file(primary, env, "target"), json.dumps({"file": path}))
+            try:
+                wait_for_viewer(primary, env, path)
+                return 0
+            except core.HostError:
+                pass  # The viewer stopped responding. Replace it at the same position.
         conductor = next((b for b in labels if core.is_conductor_label(labels[b])), None)
         conductor = conductor or ctx.get("block_id") or win.get("focused_block_id")
         if not conductor:
             raise ValueError(t("The Rex window has no block for the gallery."))
         board_id = next((b for b in labels if labels[b] in core.BOARD_LABELS), None)
-        plan = core.plan_split(host.rects_of(win), conductor, board_id, what="gallery")
+        if primary:
+            args = ["split", "-s", ctx["session_id"], "-b", primary, "--split=above"]
+            equalize = []
+        else:
+            plan = core.plan_split(host.rects_of(win), conductor, board_id, what="gallery")
+            args = ["split", "-s", ctx["session_id"], "-b", plan["anchor"], "--split=" + plan["direction"],
+                    "--ratio", host_rex.ratio_cli(plan["new_share"])]
+            equalize = plan["equalize"]
         command = ["env", "AH01_STATE_DIR=" + runs.state_dir(env), launcher or core.launcher_path(),
                    "--lang", language(env), "--gallery", path]
-        args = ["split", "-s", ctx["session_id"], "-b", plan["anchor"], "--split=" + plan["direction"],
-                "--ratio", host_rex.ratio_cli(plan["new_share"]), "--focus=false", "--label", "gallery"]
+        args += ["--focus=false", "--label", "gallery"]
         result = host.rex_json(args, command, timeout=5.0)
         if not isinstance(result, dict) or not result.get("block_ids"):
             raise core.HostError(t("Rex returned no gallery block ID."))
+        if primary:
+            try:
+                host.close(ctx, primary)
+            except core.HostError as exc:
+                # Rex returns [new block, anchor]. Only the first one is ours.
+                board._close_quietly(host, ctx, result["block_ids"][0])
+                raise core.HostError(t("The gallery block {block} could not be replaced ({error}).",
+                                       block=primary, error=exc)) from exc
+        for upper, lower, lower_share in equalize:
+            try:
+                host.api_call(ctx, "session.resize_pane", {
+                    "direction": "vertical", "before_block_id": upper, "after_block_id": lower,
+                    "ratio": host_rex.ratio_api("below", lower_share)}, timeout=2.0)
+            except core.HostError:
+                break
     return 0
 
 

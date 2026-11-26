@@ -317,13 +317,35 @@ class Layout(CoreCase):
         for count in range(7):
             rects = worker_grid(count)
             plan = core.plan_split(rects, "c", "b", what="gallery")
-            self.assertEqual((plan["anchor"], plan["direction"]), ("b", "below"))
-            share = plan["new_share"]
-            self.assertEqual(share, 0.5 if count else 0.75)
-            height = rects["b"]["h"]
-            rects["b"]["h"] = height * (1 - share)
-            rects["g"] = dict(rects["b"], y=rects["b"]["h"], h=height * share)
+            if 1 <= count <= 3:
+                self.assertEqual((plan["anchor"], plan["direction"]), ("w1", "above"))
+                remaining = 0.75
+                for i, (upper, lower, share) in enumerate(plan["equalize"], 1):
+                    self.assertEqual((upper, lower), (f"w{i}", f"w{i + 1}"))
+                    rects[upper]["h"] = remaining * (1 - share)
+                    remaining *= share
+                rects[f"w{count}"]["h"] = remaining
+                height = rects["w1"]["h"] * plan["new_share"]
+                self.assertAlmostEqual(height, 0.28, places=3)
+                rects["g"] = dict(rects["w1"], h=height)
+                rects["w1"]["h"] -= height
+                y = 0.25 + height
+                for i in range(1, count + 1):
+                    worker = rects[f"w{i}"]
+                    worker["y"] = y
+                    self.assertAlmostEqual(worker["h"], 0.47 / count, places=3)
+                    y += worker["h"]
+                self.assertEqual(rects["b"]["h"], 0.25)
+            else:
+                self.assertEqual((plan["anchor"], plan["direction"]), ("b", "below"))
+                share = plan["new_share"]
+                self.assertEqual(share, 0.5 if count else 0.75)
+                height = rects["b"]["h"]
+                rects["b"]["h"] = height * (1 - share)
+                rects["g"] = dict(rects["b"], y=rects["b"]["h"], h=height * share)
             next_worker = core.plan_split(rects, "c", "b", gallery="g")
+            if not count:
+                self.assertAlmostEqual(rects["g"]["h"] * (1 - next_worker["new_share"]), 0.28, places=3)
             ordinary = core.plan_split(worker_grid(count), "c", "b")
             self.assertEqual(next_worker["anchor"], ordinary["anchor"] if count else "g")
             self.assertEqual(next_worker["direction"], ordinary["direction"])

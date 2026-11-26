@@ -189,6 +189,7 @@ def belongs_to_run(worker, reg, bus_dir):
 
 CONDUCTOR_SHARE = 0.65        # conductor on the left with 62 to 65 % width, the right column gets 35 %
 CONDUCTOR_MIN_WIDTH = 0.60    # our splits never push the conductor below that
+GALLERY_SHARE = 0.28
 BOARD_SHARE = 0.25            # a board block at the top right keeps about 25 % height
 MAX_WORKERS_IN_WINDOW = config.DEFAULT_MAX_WORKERS_IN_WINDOW
 LAYOUT_TOLERANCE = 0.02
@@ -294,13 +295,27 @@ def plan_split(rects, conductor, board=None, what="worker", gallery=None):
     columns = _worker_columns(right, row, board, rect)
     if columns is None:
         return append(right)
+    stack, left, second = ([b for b in column if b != gallery] for column in columns)
     if what == "gallery":
         if board in right:
-            # Keep existing worker rows intact, including a full two-column grid.
-            share = 1 - BOARD_SHARE if len(row) == 1 else 0.5
+            if stack and not second:
+                # The top worker and gallery will share one branch. Resize its outer
+                # borders so the workers below the gallery end up equally tall.
+                available = sum(right[b]["h"] for b in stack)
+                height = min(GALLERY_SHARE, available / 2)
+                worker = (available - height) / len(stack)
+                share = height / (height + worker)
+                equalize = []
+                remaining = available
+                for i, (upper, lower) in enumerate(zip(stack, stack[1:])):
+                    below = worker * (len(stack) - i - 1)
+                    equalize.append((upper, lower, round(below / remaining, 4)))
+                    remaining = below
+                return dict(plan, anchor=stack[0], direction="above", new_share=round(share, 4),
+                            equalize=equalize)
+            share = 0.5 if second else 1 - BOARD_SHARE
             return dict(plan, anchor=board, direction="below", new_share=share)
         return dict(plan, anchor=row[0], direction="above", new_share=BOARD_SHARE)
-    stack, left, second = ([b for b in column if b != gallery] for column in columns)
     if what == "board":
         if second:
             return append(right)
@@ -318,7 +333,10 @@ def plan_split(rects, conductor, board=None, what="worker", gallery=None):
         return dict(plan, anchor=column[-1], direction="below", new_share=0.5)
     if not stack:
         # Only the board is on the right: the first worker goes below it, the board keeps 25 %.
-        return dict(plan, anchor=row[-1], direction="below", new_share=round(1 - BOARD_SHARE, 4))
+        share = 1 - BOARD_SHARE
+        if gallery in right:
+            share = 1 - min(0.5, GALLERY_SHARE / right[gallery]["h"])
+        return dict(plan, anchor=row[-1], direction="below", new_share=round(share, 4))
     plan = dict(plan, anchor=row[-1], direction="below", new_share=0.5)
     heights = [right[b]["h"] for b in stack]
     if len(stack) >= 2 and stack == row[-len(stack):] and max(heights) - min(heights) <= tol:
