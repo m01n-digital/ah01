@@ -35,6 +35,7 @@ DEFAULT_ROLES = {
 DEFAULT_HANDOVER_PERCENT = 64
 DEFAULT_WORKER_ROTATION_PERCENT = 60
 DEFAULT_AGY_WINDOW_TOKENS = 270000
+DEFAULT_MAX_WORKERS_IN_WINDOW = 6
 AUTO = "auto"
 _NO_LIMIT = ("", "none", "off", "no", "null", "unlimited")
 
@@ -57,6 +58,7 @@ class Config:
     board_editor: tuple = ()                   # command of the Markdown editor behind the key e
     board_viewer: tuple = ()                   # an own viewer command; replaces the built-in board
     warnings: tuple = ()
+    max_workers_in_window: int = DEFAULT_MAX_WORKERS_IN_WINDOW
 
     def is_enabled(self, kind):
         return kind in self.enabled_agents
@@ -74,6 +76,7 @@ class Config:
                 "enabled_agents": list(self.enabled_agents), "default_conductor": self.conductor,
                 "quota_limits": dict(self.quota_limits), "session_limits": dict(self.session_limits),
                 "roles": dict(self.roles),
+                "max_workers_in_window": self.max_workers_in_window,
                 "handover_percent": self.handover_percent,
                 "worker_rotation_percent": self.worker_rotation_percent,
                 "agy_window_tokens": self.agy_window_tokens, "fetch_claude_usage": self.fetch_claude_usage,
@@ -302,6 +305,10 @@ def _command(value, name, example, warnings):
     return tuple(value)
 
 
+def _valid_worker_count(value):
+    return type(value) is int and 1 <= value <= 12
+
+
 def _role_text(value):
     """One line of text from a role name or value: line breaks and control characters become spaces."""
     return " ".join("".join(char if char.isprintable() else " " for char in value).split())
@@ -408,6 +415,13 @@ def from_data(data, path, exists=True):
 
     roles = _roles(data.get("roles"), warnings)
 
+    layout = _table(data, "layout", warnings)
+    workers = layout.get("max_workers_in_window", DEFAULT_MAX_WORKERS_IN_WINDOW)
+    if not _valid_worker_count(workers):
+        warnings.append(f"layout.max_workers_in_window = {workers!r} → {DEFAULT_MAX_WORKERS_IN_WINDOW} "
+                        "(1, 2, …, 12)")
+        workers = DEFAULT_MAX_WORKERS_IN_WINDOW
+
     context = _table(data, "context", warnings)
     handover = _percent(context.get("handover_percent"), DEFAULT_HANDOVER_PERCENT,
                         "context.handover_percent", warnings)
@@ -439,7 +453,7 @@ def from_data(data, path, exists=True):
                   handover_percent=handover,
                   worker_rotation_percent=rotation, agy_window_tokens=window, fetch_claude_usage=fetch,
                   board_auto_open=auto_open, board_editor=editor, board_viewer=viewer,
-                  warnings=tuple(warnings))
+                  warnings=tuple(warnings), max_workers_in_window=workers)
 
 
 _cache = {}
@@ -549,6 +563,12 @@ def render(cfg):
         "# already stored on this machine. false = only read locally cached values.",
         f"fetch_claude_usage = {'true' if cfg.fetch_claude_usage else 'false'}",
         "",
+        "[layout]",
+        "# Maximum number of simultaneous workers in the conductor's window (besides the live board).",
+        "# Workers 1 to 3 stack on the right; workers 4 to 6 split those rows into a 2x3 grid below the board.",
+        '# Further workers go into a separate "<topic> workers" tab once the limit is reached. Whole number from 1 to 12.',
+        f"max_workers_in_window = {cfg.max_workers_in_window}",
+        "",
         "[board]",
         "# The built-in live board (`ah01 --board`) opens at the top right of the window when a conductor",
         "# starts. false = open it yourself with `ah01 --board --open-pane`.",
@@ -565,7 +585,7 @@ def render(cfg):
 
 
 def init(env=None, language=None, enabled=None, conductor=None, quota_limits=None, handover=None,
-         rotation=None, session_limits=None):
+         rotation=None, session_limits=None, max_workers_in_window=None):
     """Creates or updates config.toml without asking anything.
 
     Values that are not passed keep what the existing file says (or the default). The [roles] list is
@@ -615,7 +635,13 @@ def init(env=None, language=None, enabled=None, conductor=None, quota_limits=Non
         raise ValueError(t("The handover threshold must be between 1 and 99 percent."))
     if rotation is not None and not 1 <= rotation <= 99:
         raise ValueError(t("The worker rotation threshold must be between 1 and 99 percent."))
+    if max_workers_in_window is None:
+        max_workers_in_window = current.max_workers_in_window
+    elif not _valid_worker_count(max_workers_in_window):
+        raise ValueError(t("--max-workers-in-window expects a whole number from 1 to 12, got {value!r}.",
+                           value=max_workers_in_window))
     new = Config(path=path, exists=True, language=language, enabled_agents=enabled, conductor=conductor,
+                 max_workers_in_window=max_workers_in_window,
                  quota_limits=limits, session_limits=session, roles=dict(current.roles),
                  handover_percent=current.handover_percent if handover is None else int(handover),
                  worker_rotation_percent=current.worker_rotation_percent if rotation is None else int(rotation),

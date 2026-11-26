@@ -27,6 +27,28 @@ TMP_ROOT = "/tmp"
 TMP_PREFIX = "ah01-public-test-"
 
 
+def worker_grid(count, board=True):
+    """Expected pane rectangles for zero to eight workers, in units of window width and height."""
+    rects = {"c": dict(x=0, y=0, w=0.65 if board or count else 1, h=1)}
+    top = 0.25 if board else 0
+    if board:
+        rects["b"] = dict(x=0.65, y=0, w=0.35, h=top if count else 1)
+    rows = min(count, 3)
+    for i in range(rows):
+        height = (1 - top) / rows
+        y = top + i * height
+        width = 0.175 if count >= i + 4 else 0.35
+        rects[f"w{i + 1}"] = dict(x=0.65, y=y, w=width, h=height)
+        if count >= i + 4:
+            rects[f"w{i + 4}"] = dict(x=0.825, y=y, w=width, h=height)
+    for n, anchor in ((7, "w3"), (8, "w6")):
+        if count >= n:
+            cell = rects[anchor]
+            cell["h"] /= 2
+            rects[f"w{n}"] = dict(cell, y=cell["y"] + cell["h"])
+    return rects
+
+
 class IsolatedCase(unittest.TestCase):
     """Replaces os.environ by a minimal one that points every ah01 location into self.tmp.
 

@@ -4,7 +4,7 @@ import os
 import subprocess
 import unittest
 
-from tests.helpers import Completed, FakeRex, IsolatedCase
+from tests.helpers import Completed, FakeRex, IsolatedCase, worker_grid
 
 from ah01 import core, host_rex, i18n, runs
 from ah01.host_rex import RexCollector, RexHost, RexStatus
@@ -600,7 +600,37 @@ class SpawnTest(HostCase):
                                    "--effort", "high", "--bus", self.bus, "--", "▶ Build it"])
         self.assertEqual(self.fake.sent("split"), [])
 
+    def test_automatic_split_commands_until_default_and_configured_limit(self):
+        targets = (("b", "below", "75"), ("w1", "below", "50"), ("w2", "below", "50"),
+                   ("w1", "right", "50"), ("w2", "right", "50"), ("w3", "right", "50"),
+                   ("w3", "below", "50"), ("w6", "below", "50"))
+        for limit in (6, 8):
+            if limit == 8:
+                self.write(self.config_file, "[layout]\nmax_workers_in_window = 8\n")
+            for count in range(limit + 1):
+                with self.subTest(limit=limit, existing=count):
+                    rects = worker_grid(count)
+                    blocks, layout = [], None
+                    for name, rect in rects.items():
+                        bid = f"block:{name}"
+                        blocks.append({"block_id": bid, "label": {"c": "ah01", "b": "board"}.get(name, name)})
+                        node = leaf(bid, **rect)
+                        layout = node if layout is None else {"split": {"before": layout, "after": node}}
+                    self.registry({f"block:w{i}": {"name": f"w{i}"} for i in range(1, count + 1)})
+                    host = self.host({("session", "inspect"): session(window(WINDOW, blocks, layout))})
+                    res = host.spawn(self.ctx(), "next", "codex", launcher=LAUNCHER, dry=True)
+                    argv = res["host_argv"]
+                    if count == limit:
+                        self.assertTrue(res["worker_tab"])
+                        self.assertEqual(argv[1:3], ["window", "new"])
+                        self.assertTrue(argv[5].endswith(" workers"))
+                    else:
+                        anchor, direction, ratio = targets[count]
+                        self.assertEqual(argv[1:9], ["split", "-s", SESSION, "-b", f"block:{anchor}",
+                                                     f"--split={direction}", "--ratio", ratio])
+
     def test_fourth_worker_goes_to_the_worker_tab(self):
+        self.write(self.config_file, "[layout]\nmax_workers_in_window = 3\n")
         names = ("one", "two", "three")
         blocks = [{"block_id": OWN, "label": "ah01 · demo"}] + [
             {"block_id": f"block:{n}", "label": n} for n in names]
@@ -617,6 +647,7 @@ class SpawnTest(HostCase):
                          [LAUNCHER, "--worker", "four", "--kind", "codex", "--bus", self.bus])
 
     def test_existing_worker_tab_is_split_at_its_largest_block(self):
+        self.write(self.config_file, "[layout]\nmax_workers_in_window = 3\n")
         names = ("one", "two", "three")
         blocks = [{"block_id": OWN, "label": "ah01 · demo"}] + [
             {"block_id": f"block:{n}", "label": n} for n in names]
@@ -719,6 +750,7 @@ class SpawnTest(HostCase):
 
     def fourth_worker(self):
         """Three registered workers in the conductor's window: the next one goes to the worker tab."""
+        self.write(self.config_file, "[layout]\nmax_workers_in_window = 3\n")
         names = ("one", "two", "three")
         self.registry({f"block:{n}": {"name": n, "agent": "claude"} for n in names})
         return [{"block_id": f"block:{n}", "label": n} for n in names]

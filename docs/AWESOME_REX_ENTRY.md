@@ -33,7 +33,8 @@ blocks next to it, and everything they exchange is a handful of Markdown files i
 
 What it does with Rex:
 - starts workers with `rex split` without taking the focus, keeps the conductor block wide and
-  moves a fourth worker into its own window
+  fits six workers by default in a two-column, three-row grid below the board. Workers beyond
+  the configurable limit share a separate tab
 - opens a built-in live checklist board at the top right of the window: the Markdown board of the
   run in up to three columns, reloading on every change, with items ticked off by key or mouse
   and questions for the user highlighted

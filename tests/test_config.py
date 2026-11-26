@@ -51,6 +51,7 @@ class LoadTest(IsolatedCase):
     def test_defaults_without_a_file(self):
         cfg = config.load()
         self.assertFalse(cfg.exists)
+        self.assertEqual(cfg.max_workers_in_window, 6)
         self.assertEqual(cfg.language, "en")
         self.assertEqual(cfg.enabled_agents, agents.VALID_AGENTS)
         self.assertEqual(cfg.conductor, "auto")
@@ -66,6 +67,7 @@ class LoadTest(IsolatedCase):
         self.write(self.config_file, SAMPLE)
         cfg = config.load()
         self.assertTrue(cfg.exists)
+        self.assertEqual(cfg.max_workers_in_window, 6)
         self.assertEqual(cfg.language, "de")
         self.assertEqual(cfg.enabled_agents, ("claude", "codex"))
         self.assertFalse(cfg.is_enabled("agy"))
@@ -83,6 +85,20 @@ class LoadTest(IsolatedCase):
         shown = cfg.as_dict()
         self.assertEqual((shown["board_auto_open"], shown["board_editor_command"], shown["board_viewer_command"]),
                          (False, ["code", "--goto", "{file}"], ["glow", "{file}"]))
+
+    def test_worker_limit_validates_both_toml_parsers(self):
+        for raw in ("", "1", "4", "12", "0", "-1", "13", "true", "6.5", '"six"'):
+            source = "[layout]\n" + (f"max_workers_in_window = {raw}\n" if raw else "")
+            for parser in (config.parse_toml, config.parse_minimal_toml):
+                with self.subTest(raw=raw, parser=parser.__name__):
+                    cfg = config.from_data(parser(source), self.config_file)
+                    valid = raw in ("", "1", "4", "12")
+                    self.assertEqual(cfg.max_workers_in_window, int(raw) if valid and raw else 6)
+                    if valid:
+                        self.assertEqual(cfg.warnings, ())
+                    else:
+                        self.assertEqual(len(cfg.warnings), 1)
+                        self.assertIn("layout.max_workers_in_window", cfg.warnings[0])
 
     def test_board_settings_that_make_no_sense_fall_back_with_a_warning(self):
         self.write(self.config_file, '[board]\nauto_open = "yes"\neditor_command = "vim {file}"\n'
@@ -463,6 +479,16 @@ class ConductorTest(IsolatedCase):
 
 
 class InitTest(IsolatedCase):
+    def test_worker_limit_round_trip_and_update(self):
+        cfg = config.init(max_workers_in_window=4)["config"]
+        for parser in (config.parse_toml, config.parse_minimal_toml):
+            self.assertEqual(parser(config.render(cfg))["layout"]["max_workers_in_window"], 4)
+        self.assertEqual(config.init(language="de")["config"].max_workers_in_window, 4)
+        for bad in (True, False, 6.0, 6.5, "6", 0, -1, 13):
+            with self.subTest(value=bad), self.assertRaisesRegex(ValueError, "1.*12"):
+                config.init(max_workers_in_window=bad)
+        self.assertEqual(config.load().max_workers_in_window, 4)
+
     def test_creates_the_file_and_is_idempotent(self):
         first = config.init(language="de", enabled=["claude", "codex"], conductor="claude",
                             quota_limits={"claude": 75, "agy": None}, handover=65, rotation=58)

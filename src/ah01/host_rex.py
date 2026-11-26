@@ -16,7 +16,7 @@ import subprocess
 import threading
 import time
 
-from . import core, protocol, runs
+from . import config, core, protocol, runs
 from .i18n import t
 
 WORKING_GRACE_S = 3.0   # for this long after spawn or prompt a working record without spinner still counts as working
@@ -664,9 +664,9 @@ class RexHost:
         before = {b.get("block_id") for w in (info.get("windows") or []) if isinstance(w, dict)
                   for b in self.blocks_of(w)}
 
-        # From the fourth simultaneous worker in the conductor's window: a separate "<topic> workers" tab.
+        # Automatic placement uses a separate worker tab once the configured limit (default six) is reached.
         in_window = [b for b in blocks if b.get("block_id") != own and (reg.get(b.get("block_id")) or {}).get("name")]
-        if not anchor and not direction and len(in_window) >= core.MAX_WORKERS_IN_WINDOW:
+        if not anchor and not direction and len(in_window) >= config.load().max_workers_in_window:
             return self._spawn_in_tab(ctx, tab, name, worker_cmd, cwd, bool(prompt), before, dry)
 
         rects = self.rects_of(win)

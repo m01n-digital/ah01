@@ -27,6 +27,9 @@ MESSAGES = {
     "  5h session limits (%):   {value}": "  5h-Grenzen (%):          {value}",
     "  handover threshold:      {value}%": "  Handover-Schwelle:       {value}%",
     "  worker rotation:         {value}%": "  Worker-Rotation:         {value}%",
+    "  workers in window:       {value}": "  Worker im Fenster:       {value}",
+    "--max-workers-in-window expects a whole number from 1 to 12, got {value!r}.":
+        "--max-workers-in-window erwartet eine ganze Zahl von 1 bis 12, angegeben wurde {value!r}.",
     "  live board:              {value}": "  Live-Board:              {value}",
     "  board editor:            {value}": "  Board-Editor:            {value}",
     "  roles (preferred agent per kind of task, edit [roles] in config.toml):":

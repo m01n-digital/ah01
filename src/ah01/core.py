@@ -188,7 +188,7 @@ def belongs_to_run(worker, reg, bus_dir):
 CONDUCTOR_SHARE = 0.65        # conductor on the left with 62 to 65 % width, the right column gets 35 %
 CONDUCTOR_MIN_WIDTH = 0.60    # our splits never push the conductor below that
 BOARD_SHARE = 0.25            # a board block at the top right keeps about 25 % height
-MAX_WORKERS_IN_WINDOW = 3     # from the fourth concurrent worker on: a separate tab "<topic> workers"
+MAX_WORKERS_IN_WINDOW = config.DEFAULT_MAX_WORKERS_IN_WINDOW
 LAYOUT_TOLERANCE = 0.02
 
 
@@ -198,6 +198,50 @@ def conductor_stays_wide(rects, conductor, anchor, direction, new_share):
     if anchor != conductor or direction not in ("right", "left") or rect is None:
         return True
     return rect["w"] * (1 - new_share) >= CONDUCTOR_MIN_WIDTH - 1e-9
+
+
+def _worker_columns(right, row, board, conductor_rect):
+    """Classify full-width rows and the two half-row columns, or return None for a custom layout."""
+    tol = LAYOUT_TOLERANCE
+    right_x = min(v["x"] for v in right.values())
+    edge = max(v["x"] + v["w"] for v in right.values())
+    right_w = edge - right_x
+    if abs(right_x - (conductor_rect["x"] + conductor_rect["w"])) > tol:
+        return None
+    full, left, second = [], [], []
+    for block in row:
+        v = right[block]
+        if abs(v["x"] - right_x) <= tol:
+            if abs(v["w"] - right_w) <= tol:
+                full.append(block)
+            else:
+                left.append(block)
+        elif abs(v["x"] + v["w"] - edge) <= tol:
+            second.append(block)
+        else:
+            return None
+    if board in right and (board not in full or row[0] != board):
+        return None
+    if left or second:
+        if not left or not second:
+            return None
+        col2_x = right[second[0]]["x"]
+        if (any(abs(right[b]["x"] - col2_x) > tol for b in second)
+                or any(abs(right[b]["x"] + right[b]["w"] - col2_x) > tol for b in left)):
+            return None
+
+    # Each column, including the full-width rows, must tile the same vertical span as the conductor.
+    # Below the sixth worker the two columns can have different row heights.
+    for column in (left, second):
+        y = conductor_rect["y"]
+        for b in sorted(full + column, key=lambda b: (right[b]["y"], b)):
+            v = right[b]
+            if abs(v["y"] - y) > tol or v["h"] <= 0:
+                return None
+            y = v["y"] + v["h"]
+        if abs(y - (conductor_rect["y"] + conductor_rect["h"])) > tol:
+            return None
+    return [b for b in full if b != board], left, second
 
 
 def plan_split(rects, conductor, board=None, what="worker"):
@@ -212,10 +256,8 @@ def plan_split(rects, conductor, board=None, what="worker"):
     ratio of the Rex call. equalize names borders (upper block, lower block, share of the lower part)
     that make a worker stack of equal heights equal again after the split.
 
-    Standard is: conductor on the left, exactly one column on the right with the board on top and the
-    workers below. Everything else counts as rearranged by hand (conductor not on the left, more than
-    two columns, unequal heights): there the new block is only appended gently and nothing is
-    equalized. Existing widths stay as they are in every case."""
+    In the standard layout the first three workers stack below the full-width board on the right.
+    The next three split those rows into two columns. A custom layout only gets a new block at its edge."""
     tol = LAYOUT_TOLERANCE
     plan = {"anchor": conductor, "direction": "right", "new_share": round(1 - CONDUCTOR_SHARE, 4),
             "kind": "standard", "equalize": []}
@@ -239,16 +281,20 @@ def plan_split(rects, conductor, board=None, what="worker"):
     right = {b: v for b, v in others.items() if v["x"] >= rect["x"] + rect["w"] - tol}
     if not right:
         # Nothing to the right of the conductor: split to the right as long as it keeps at least 60 %.
-        if conductor_stays_wide(rects, conductor, conductor, "right", plan["new_share"]):
+        if rect["x"] <= tol and conductor_stays_wide(rects, conductor, conductor, "right", plan["new_share"]):
             return plan
         return append(others)
-    columns = [v["x"] for v in right.values()]
-    if rect["x"] > tol or max(columns) - min(columns) > tol:
+    if rect["x"] > tol or len(right) != len(others):
         return append(right)
 
     row = sorted(right, key=lambda b: (right[b]["y"], b))
-    stack = [b for b in row if b != board]
+    columns = _worker_columns(right, row, board, rect)
+    if columns is None:
+        return append(right)
+    stack, left, second = columns
     if what == "board":
+        if second:
+            return append(right)
         # Above the topmost block of the right column, with a quarter of the height of that column.
         top = row[0]
         if len(row) == 1:
@@ -256,6 +302,11 @@ def plan_split(rects, conductor, board=None, what="worker"):
         height = sum(right[b]["h"] for b in row)
         share = min(0.5, BOARD_SHARE * height / max(right[top]["h"], tol))
         return dict(plan, anchor=top, direction="above", new_share=round(share, 4))
+    if second or len(stack) >= 3:
+        if stack:
+            return dict(plan, anchor=stack[0], direction="right", new_share=0.5)
+        column = left if len(left) <= len(second) else second
+        return dict(plan, anchor=column[-1], direction="below", new_share=0.5)
     if not stack:
         # Only the board is on the right: the first worker goes below it, the board keeps 25 %.
         return dict(plan, anchor=row[-1], direction="below", new_share=round(1 - BOARD_SHARE, 4))
@@ -2101,8 +2152,8 @@ def cmd_spawn(adapter, prog, argv):
 def spawn_lock(bus_dir):
     """Exclusive lock around looking at the window, the split and the registry entry of a spawn.
 
-    Parallel spawns see the workers of their predecessors that way. Without the lock four simultaneous
-    starts would all count fewer than three workers and end up together in the conductor's window. The
+    Parallel spawns see the workers of their predecessors that way. Without the lock simultaneous
+    starts could all claim the last slot in the conductor's window. The
     runtime directory itself is locked, no new file is created. In a dry run nothing is locked or created."""
     fd = None
     if bus_dir and not dry_run():
@@ -3372,7 +3423,8 @@ Agent (default: default_conductor from config.toml, or the first installed of ag
 Workers:
   --spawn <NAME>             Opens a visible worker block without taking focus, starts the agent there and
                              enters it in the registry of the run. The conductor keeps at least 60 % width.
-                             From the fourth concurrent worker on, workers go to a tab "<topic> workers".
+                             By default six workers form a 2x3 grid below the board. Beyond the configured
+                             limit, workers go to a tab "<topic> workers".
   --list, --workers          All workers with status, model, effort and context as JSON. Read only.
                              Status: working, idle, done, blocked, unknown or error (query failed).
                              context_percent is measured, never estimated; context_status is ok or unknown.
@@ -3440,7 +3492,8 @@ Setup:
   --doctor [--json]          Checks Rex, Python, the agent CLIs, config, skill and hooks.
   --init [--lang en|de] [--agents a,b] [--conductor auto|agy|claude|codex]
          [--quota-limit AGENT=PERCENT|none ...] [--session-limit AGENT=PERCENT|none ...]
-         [--handover-threshold PERCENT] [--worker-rotation PERCENT] [--install-skill] [--install-hooks]
+         [--handover-threshold PERCENT] [--worker-rotation PERCENT] [--max-workers-in-window N]
+         [--install-skill] [--install-hooks]
                              Writes config.toml without asking anything. --quota-limit is the weekly
                              limit, --session-limit the limit of the rolling 5 hour window.
   --config [--json]          Shows the active configuration, including the editable [roles] list

@@ -13,7 +13,7 @@ import time
 import unittest
 from unittest import mock
 
-from tests.helpers import IsolatedCase
+from tests.helpers import IsolatedCase, worker_grid
 
 from ah01 import core, protocol, runs
 
@@ -285,6 +285,43 @@ class Layout(CoreCase):
     @staticmethod
     def rect(x, y, w, h):
         return {"x": x, "y": y, "w": w, "h": h}
+
+    def test_worker_sequence_with_and_without_board(self):
+        for board in (True, False):
+            first = ("b", "below", 0.75) if board else ("c", "right", 0.35)
+            expected = (first, ("w1", "below", 0.5), ("w2", "below", 0.5),
+                        ("w1", "right", 0.5), ("w2", "right", 0.5), ("w3", "right", 0.5),
+                        ("w3", "below", 0.5), ("w6", "below", 0.5))
+            for count, split in enumerate(expected):
+                with self.subTest(board=board, existing=count):
+                    plan = core.plan_split(worker_grid(count, board), "c", "b" if board else None)
+                    self.assertEqual((plan["anchor"], plan["direction"], plan["new_share"]), split)
+                    self.assertEqual(plan["kind"], "standard")
+                    self.assertEqual(plan["equalize"], [("w1", "w2", 0.6667)] if count == 2 else [])
+
+    def test_refill_after_closing_a_tile_or_a_whole_row(self):
+        rects = worker_grid(6)
+        del rects["w4"]
+        rects["w1"]["w"] = 0.35
+        refill = core.plan_split(rects, "c", "b")
+        self.assertEqual((refill["anchor"], refill["direction"], refill["kind"]), ("w1", "right", "standard"))
+        del rects["w1"]
+        for b in ("w2", "w5", "w3", "w6"):
+            rects[b].update(y=0.25 if b in ("w2", "w5") else 0.625, h=0.375)
+        grow = core.plan_split(rects, "c", "b")
+        self.assertEqual((grow["anchor"], grow["direction"], grow["kind"]), ("w3", "below", "standard"))
+
+    def test_custom_geometry_is_only_appended_to(self):
+        for block, changes in (("b", {"w": 0.175}), ("w1", {"w": 0.1}),
+                               ("w5", {"x": 0.75, "w": 0.25}), ("w4", {"y": 0.35})):
+            rects = worker_grid(6)
+            rects[block].update(changes)
+            self.assertEqual(core.plan_split(rects, "c", "b")["kind"], "manual", block)
+        rects = worker_grid(6)
+        rects["w1"]["w"] /= 2
+        rects["extra"] = dict(rects["w1"], x=0.65 + rects["w1"]["w"])
+        self.assertEqual(core.plan_split(rects, "c", "b")["kind"], "manual")
+        self.assertEqual(self.board_plan(worker_grid(4, board=False)), ("w4", "above", 0.5, "manual"))
 
     def test_first_worker_goes_right_of_the_conductor(self):
         plan = core.plan_split({"c": self.rect(0, 0, 1, 1)}, "c")

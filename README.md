@@ -254,6 +254,9 @@ agy_window_tokens = 270000                     # context window of the Antigravi
 [quota]
 fetch_claude_usage = true                      # see "What ah01 reads" below
 
+[layout]
+max_workers_in_window = 6                      # simultaneous workers beside the conductor, from 1 to 12
+
 [board]
 auto_open = true                               # open the live board when a conductor starts
 editor_command = []                            # the editor behind the key e, e.g. ["code", "{file}"];
@@ -286,8 +289,10 @@ Every config option can be set via flags without opening an editor, which is wha
 ```bash
 ah01 --init --lang en --agents claude,codex --conductor claude \
      --quota-limit claude=75 --quota-limit codex=85 --session-limit claude=85 \
-     --handover-threshold 65 --worker-rotation 60 --install-skill --install-hooks
+     --handover-threshold 65 --worker-rotation 60 --max-workers-in-window 6 --install-skill --install-hooks
 ```
+
+Set the worker limit with `ah01 --init --max-workers-in-window N` (1 to 12). Existing configurations without this setting use 6.
 
 `ah01 --init` never prompts interactively. Unspecified keys keep their existing values, and any modified file is backed up to `config.toml.bak`. If `--install-skill` or `--install-hooks` fails on any target, `--init` exits with code 1 and `--json` reports `"ok": false` with the failed targets under `"failed"`.
 
@@ -347,7 +352,7 @@ src/ah01/
 
 - **Runs.** Each conductor start creates `~/.local/state/ah01/runs/<date>-<project>-<id>/` (`$XDG_STATE_HOME` is honoured). That directory is `$BUS_DIR`. Volatile state (worker registry, quota snapshot, context levels) lives in `.runtime/` inside it. `$WORK_DIR` (`/tmp/ah01-work/<run>`) holds heavy scratch material.
 - **Rex.** ah01 uses only the public `rex` CLI: `split`, `send-key`, `capture`, `session inspect`, `block call`, `events`, `api call`. Worker status comes from Rex's program status records and event stream. A failed query is reported as `error`, never as `idle`.
-- **Layout.** One consistent layout organizes the conductor's window: conductor on the left at 65 % width (never below 60 %), live board at the top right at 25 % height, workers stacked below it (a fourth worker moves to its own window). Any layout you rearranged by hand is only added to, never rebuilt.
+- **Layout.** The conductor takes 65 % of the window width on the left (at least 60 %). The board fills the top quarter of the right side. Below it, the first three workers stack vertically. Workers four to six split those rows from top to bottom into two columns. With a higher limit, each additional worker splits the bottom pane of the column with fewer workers. Once the configured limit is reached, the next worker opens in the `<topic> workers` tab. In a custom layout, ah01 appends panes at the edge.
 - **Roles.** The launcher sets `AH01_CONDUCTOR=1` or `AH01_WORKER=<name>` in the agent's environment. The hook turns that into a concise role card: who you are, where the bus is, the quota line, and core rules. The full handbook is read once per conductor conversation.
 - **No sandbox, no daemon.** Agents run directly through their own CLIs. ah01 keeps no background service: the conductor's launcher process collects status only while it runs.
 

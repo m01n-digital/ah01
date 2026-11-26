@@ -217,7 +217,8 @@ Agent (default: default_conductor from config.toml, or the first installed of ag
 Workers:
   --spawn <NAME>             Opens a visible worker block without taking focus, starts the agent there and
                              enters it in the registry of the run. The conductor keeps at least 60 % width.
-                             From the fourth concurrent worker on, workers go to a tab "<topic> workers".
+                             By default six workers form a 2x3 grid below the board. Beyond the configured
+                             limit, workers go to a tab "<topic> workers".
   --list, --workers          All workers with status, model, effort and context as JSON. Read only.
                              Status: working, idle, done, blocked, unknown or error (query failed).
                              context_percent is measured, never estimated; context_status is ok or unknown.
@@ -285,7 +286,8 @@ Setup:
   --doctor [--json]          Checks Rex, Python, the agent CLIs, config, skill and hooks.
   --init [--lang en|de] [--agents a,b] [--conductor auto|agy|claude|codex]
          [--quota-limit AGENT=PERCENT|none ...] [--session-limit AGENT=PERCENT|none ...]
-         [--handover-threshold PERCENT] [--worker-rotation PERCENT] [--install-skill] [--install-hooks]
+         [--handover-threshold PERCENT] [--worker-rotation PERCENT] [--max-workers-in-window N]
+         [--install-skill] [--install-hooks]
                              Writes config.toml without asking anything. --quota-limit is the weekly
                              limit, --session-limit the limit of the rolling 5 hour window.
   --config [--json]          Shows the active configuration, including the editable [roles] list
@@ -356,8 +358,8 @@ Agent (Standard: default_conductor aus config.toml, sonst der erste installierte
 Worker:
   --spawn <NAME>             Öffnet einen sichtbaren Worker-Block ohne Fokuswechsel, startet dort den Agenten
                              und trägt ihn in die Registry des Laufs ein. Der Dirigent behält mindestens 60 %
-                             Breite. Ab dem vierten gleichzeitigen Worker kommen Worker in einen Tab
-                             "<Thema> workers".
+                             Breite. Standardmäßig bilden sechs Worker ein 2×3-Raster unter dem Board. Weitere
+                             Worker öffnen sich ab der eingestellten Grenze im Tab "<Thema> workers".
   --list, --workers          Alle Worker mit Status, Modell, Effort und Kontext als JSON. Rein lesend.
                              Status: working, idle, done, blocked, unknown oder error (Abfrage gescheitert).
                              context_percent ist gemessen, nie geschätzt; context_status ist ok oder unknown.
@@ -429,7 +431,8 @@ Einrichtung:
   --doctor [--json]          Prüft Rex, Python, die Agenten-CLIs, Config, Skill und Hooks.
   --init [--lang en|de] [--agents a,b] [--conductor auto|agy|claude|codex]
          [--quota-limit AGENT=PROZENT|none ...] [--session-limit AGENT=PROZENT|none ...]
-         [--handover-threshold PROZENT] [--worker-rotation PROZENT] [--install-skill] [--install-hooks]
+         [--handover-threshold PROZENT] [--worker-rotation PROZENT] [--max-workers-in-window N]
+         [--install-skill] [--install-hooks]
                              Schreibt die config.toml ohne Rückfragen. --quota-limit ist die
                              Wochengrenze, --session-limit die Grenze des rollierenden 5-Stunden-Fensters.
   --config [--json]          Zeigt die aktive Konfiguration, einschließlich der editierbaren
