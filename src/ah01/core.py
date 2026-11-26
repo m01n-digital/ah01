@@ -3289,7 +3289,7 @@ def start(adapter, prog, opts):
             reg[ctx["block_id"]] = dict(entry if isinstance(entry, dict) else {}, pid=os.getpid())
 
         registry_update(bus_dir, report_pid)
-    adapter.start_mark(ctx, worker, os.path.basename(os.getcwd()))
+    adapter.start_mark(dict(ctx, bus_dir=bus_dir), worker, os.path.basename(os.getcwd()))
     if not worker:
         if not opts["handover"]:
             # First start, new piece of work or --continue: make sure the board exists and show it.

@@ -42,7 +42,10 @@ ATTACHMENTS = "attachments"
 PROJECT_FALLBACK = "project"
 TEMPLATE_HEADER = re.compile(r"^<!--\s*Template from .*-->\s*$")
 GENERIC_TOPICS = {"ah01", "board", "brief", "tasks", "open items", "todo", "todos", "offen", "steckbrief",
-                  "aufgaben", "offene punkte"}
+                  "aufgaben", "offene punkte", "heute", "today", "dringend", "urgent", "später",
+                  "spaeter", "later", "erledigt", "done", "backlog", "notizen", "notes", "allgemein",
+                  "general", "next", "nächste schritte", "naechste schritte", "open", "in progress",
+                  "in arbeit", "wichtig", "important"}
 INDEX_HEADER = "# ah01 runs\n\n| Date | Project | Topic | Path |\n|---|---|---|---|\n"
 
 
@@ -479,8 +482,14 @@ def remember_brief(state, run_dir, project_slug, when=None):
 # Index of archived runs
 # ---------------------------------------------------------------------------
 
+def clean_topic(raw):
+    return re.sub(r"^(?:(?:ah01\s*·|(?:board|brief|steckbrief)\s*:)\s*)+", "", raw.strip(), flags=re.I)
+
+
 def topic_of(run_dir):
     """Topic of a run: the first meaningful heading of the board, otherwise of the brief."""
+    if not run_dir:
+        return ""
     for name in (protocol.BOARD_FILE, protocol.BRIEF_FILE):
         data = read_regular(protocol.bus_file(run_dir, name), 512 * 1024)
         if data is None:
@@ -488,7 +497,7 @@ def topic_of(run_dir):
         for line in data.decode("utf-8", errors="replace").splitlines():
             if not line.lstrip().startswith("#"):
                 continue
-            raw = re.sub(r"^(?:Brief|Steckbrief)\s*:\s*", "", line.lstrip().lstrip("#").strip(), flags=re.IGNORECASE)
+            raw = clean_topic(line.lstrip().lstrip("#"))
             text = " ".join(raw.replace("|", "/").split())
             if text and text.lower() not in GENERIC_TOPICS:
                 return text[:80]

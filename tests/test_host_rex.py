@@ -17,7 +17,7 @@ def leaf(block_id, x, y, w, h):
     return {"block_id": block_id, "rect": [x, y, w, h]}
 
 
-def window(window_id, blocks, layout=None, label="main"):
+def window(window_id, blocks, layout=None, label="Window 1"):
     return {"window_id": window_id, "label": label, "focused_block_id": blocks[0]["block_id"] if blocks else "",
             "layers": [{"blocks": blocks, "layout": layout}]}
 
@@ -926,6 +926,10 @@ class PromptTest(HostCase):
         state = host.handover_state(self.ctx(), "block:old")
         self.assertEqual(state["pending_input"], ["half written question"])
         self.assertIsNone(state["error"])
+        self.fake.answers[("capture", "block:old")] = "▸ Thought for 11s, 152 tokens\nDone.\n> "
+        state = host.handover_state(self.ctx(), "block:old")
+        self.assertEqual(state["pending_input"], [])
+        self.assertIsNone(state["error"])
 
     def test_handover_state_without_composer_is_an_error(self):
         host = self.host({("block", "call", "block:old", "program_status"): {"records": [{"state": "idle"}]},
@@ -993,6 +997,18 @@ class ScreenTest(unittest.TestCase):
                          ["first line\n  second line"])
         self.assertIsNone(host_rex.composer_input(["› 1. Yes", "  2. No"]))
 
+    def test_completed_output_above_an_empty_composer(self):
+        for summary in ("▸ Thought for 11s, 152 tokens", "▸ Thought for 2m 3s (152 tokens)", "▸ Details"):
+            with self.subTest(summary=summary):
+                self.assertEqual(host_rex.composer_input([summary, "", "Done.", "> "]), [])
+        self.assertEqual(host_rex.composer_input(["▸ Thought for 11s, 152 tokens", "> "]), [])
+        for message in ("▸ First line", "▸ Fix it (alt+m to send immediately)", "pending message",
+                        "queued: later", "eingereiht", "Warteschlange"):
+            with self.subTest(message=message):
+                pending = host_rex.composer_input([message, "second line", "> "])
+                self.assertIn(message, pending[0])
+                self.assertIn("second line", pending[0])
+
     def test_composer_input_includes_a_visible_queue(self):
         pending = host_rex.composer_input(["▸ queued: do the other thing", "> ", "Press up to edit queued messages"])
         self.assertEqual(len(pending), 1)
@@ -1037,6 +1053,12 @@ class StatusTest(HostCase):
     def test_topic_from_board_heading(self):
         self.write(os.path.join(self.bus, "board.md"), "# Board\n\n## ah01 · Release 2.0\n- [ ] ship it\n")
         self.assertEqual(RexStatus.topic(self.bus), "Release 2.0")
+
+    def test_brief_alias_precedes_board_item_and_shares_heading_rules_with_index(self):
+        self.write(os.path.join(self.bus, "offen.md"), "# Board:\n## ah01 · Today\n## Board: Heute\n- [ ] Ship\n")
+        self.write(os.path.join(self.bus, "steckbrief.md"), "# Brief: Notes\n## STECKBRIEF : ah01 · Release\n")
+        self.assertEqual(runs.topic_of(self.bus), "Release")
+        self.assertEqual(RexStatus.topic(self.bus), "Release")
 
     def test_topic_from_first_item_when_headings_are_generic(self):
         self.write(os.path.join(self.bus, "board.md"), "# Board\n- [x] [builder] Fix the login\n")
@@ -1188,8 +1210,68 @@ class StatusTest(HostCase):
         status.close()
         self.assertTrue(status.stop.is_set())
 
+    def test_manual_names_follow_handover_reset_and_recreated_windows(self):
+        main = window(WINDOW, [{"block_id": OWN}], label="Heute")
+        worker = window("window:2", [{"block_id": "block:w1", "label": "builder"}], label="Window 2")
+        answers = self.answers()
+        answers[("session", "inspect")] = session(main, worker)
+
+        def rename(argv):
+            next(w for w in (main, worker) if w["window_id"] == argv[-2])["label"] = argv[-1]
+            return ""
+
+        answers[("window", "rename")] = rename
+        self.registry({"block:w1": {"name": "builder", "agent": "claude", "worker_tab": True,
+                                    "window_id": worker["window_id"]}})
+        host = self.host(answers, popen=self.no_stream)
+        self.write(os.path.join(self.bus, "brief.md"), "# Brief: Release")
+        status = host.status_sync(False)
+
+        def tick():
+            self.clock[0] += host_rex.RECONCILE_S + 1
+            status.sync_once()
+
+        tick()
+        self.assertEqual((main["label"], worker["label"]), ("Release", "Release workers"))
+        main["label"] = "Editorial"
+        tick()
+        self.assertEqual(worker["label"], "Editorial workers")
+        worker["label"] = "Studio"
+        main["label"] = "Review"
+        status.close()
+        status = host.status_sync(False)
+        host.start_mark(self.ctx(), "", "folder")
+        self.assertEqual(json.loads(self.fake.sent("api", "call", "session.set_block_label")[-1][-1])["label"],
+                         "ah01 · Review")
+        tick()
+        self.assertEqual(status.last_label, "ah01 · Review · ●builder")
+        self.assertEqual((main["label"], worker["label"]), ("Review", "Studio"))
+        main["label"] = "zsh"
+        tick()
+        self.assertEqual((main["label"], worker["label"]), ("Release", "Studio"))
+        status.close()
+        # Park restores the observed labels, even when Rex assigns fresh window ids.
+        main["window_id"] = host.env["REX_WINDOW_ID"] = "window:restored"
+        worker["window_id"] = "window:restored-worker"
+        self.registry({"block:w1": {"name": "builder", "agent": "claude", "worker_tab": True,
+                                    "window_id": worker["window_id"]}})
+        self.write(os.path.join(self.bus, "brief.md"), "# Brief: Next release")
+        status = host.status_sync(False)
+        tick()
+        self.assertEqual((main["label"], worker["label"]), ("Next release", "Studio"))
+        status.close()
+
+    def test_tab_names_are_not_persisted_in_a_dry_run_or_archive(self):
+        os.environ["AH01_DRY_RUN"] = "1"
+        host_rex.remember_tab(self.bus, "worker", "Release workers")
+        del os.environ["AH01_DRY_RUN"]
+        self.write(os.path.join(self.bus, runs.MANIFEST), '{"status":"archived"}')
+        host_rex.remember_tab(self.bus, "conductor", "Release")
+        self.assertFalse(os.path.exists(os.path.join(self.bus, runs.RUNTIME)))
+
     def test_start_mark_labels_conductor_and_worker(self):
-        host = self.host({("api", "call", "session.set_block_label"): "{}"})
+        host = self.host({("api", "call", "session.set_block_label"): "{}",
+                          ("session", "inspect"): session(window(WINDOW, []))})
         host.start_mark(self.ctx(), "", "myproject")
         host.start_mark(self.ctx(), "builder", "myproject")
         labels = [json.loads(call[-1])["label"] for call in self.fake.sent("api", "call", "session.set_block_label")]

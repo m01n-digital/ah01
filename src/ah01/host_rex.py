@@ -36,7 +36,34 @@ STREAM_PAUSE_S = (1.0, 2.0, 5.0, 10.0)  # waiting times before reconnecting the 
 FIND_NEW_BLOCK_POLLS = 12
 # Session events that change neither windows nor blocks nor layout.
 EVENTS_WITHOUT_STRUCTURE = ("client_connected", "client_disconnected", "block_owner_changed")
-GENERIC_TOPICS = {"ah01", "board", "tasks", "open items", "todo", "todos", "offen", "aufgaben", "offene punkte"}
+
+
+def automatic_tab(label, previous):
+    return (not label.strip() or label == previous or label.strip().lower() in runs.GENERIC_TOPICS
+            or re.fullmatch(r"window(?:\s+\d+)?|shell|zsh|bash|fish", label.strip(), re.I))
+
+
+def last_tab_name(bus_dir, role):
+    if bus_dir:
+        data = runs.read_regular(core.runtime(bus_dir, f"rex-{role}-tab.txt"), 4096)
+        if data:
+            return data.decode("utf-8", errors="replace")
+    return ""
+
+
+def remember_tab(bus_dir, role, name):
+    if bus_dir and not core.dry_run() and os.path.isdir(bus_dir) and core.run_open(bus_dir):
+        try:
+            runs.write_atomic(core.runtime(bus_dir, f"rex-{role}-tab.txt"), name)
+        except OSError:
+            pass  # a label bookkeeping failure must not interrupt a successful worker spawn
+
+
+def conductor_topic(bus_dir, current, folder=None):
+    if current and not automatic_tab(current, last_tab_name(bus_dir, "conductor")):
+        return current
+    return RexStatus.topic(bus_dir, folder)
+
 
 
 def rex_argv(args, command=(), json_output=False):
@@ -131,9 +158,19 @@ def composer_input(tail):
     queue = []
     region = tail[max(0, i - 12):i]
     for n, line in enumerate(region):
-        if re.search(r"^\s*▸\s|alt\+m to send immediately|\b(?:queued|pending message|eingereiht|warteschlange)\b",
-                     line, re.I):
-            start = n if re.match(r"^\s*▸\s", line) else max(0, n - 1)
+        marker = re.search(r"alt\+m to send immediately|\b(?:queued|pending message|eingereiht|warteschlange)\b",
+                           line, re.I)
+        bullet = re.match(r"^\s*▸\s+", line)
+        if bullet and not marker:
+            # Completed agy thinking summaries and bullets followed by a separate answer are output.
+            if re.match(r"Thought for(?:\s+\d+(?:\.\d+)?(?:ms|[smh]))+\s*(?:$|[,\(])",
+                        line[bullet.end():].strip(), re.I):
+                continue
+            if any(not region[j - 1].strip() and re.match(r"^[^\s▸─━]", region[j])
+                   for j in range(n + 2, len(region))):
+                continue
+        if marker or bullet:
+            start = n if bullet else max(0, n - 1)
             queue.extend(region[start:])
             break
     for line in tail[i + 1:]:
@@ -668,7 +705,7 @@ class RexHost:
         in_window = [b for b in blocks if not self.is_foreign(ctx, b.get("block_id"), b.get("label"))
                      and (reg.get(b.get("block_id")) or {}).get("name")]
         if not anchor and not direction and len(in_window) >= config.load().max_workers_in_window:
-            return self._spawn_in_tab(ctx, tab, name, worker_cmd, cwd, bool(prompt), before, dry)
+            return self._spawn_in_tab(ctx, tab, win.get("label"), name, worker_cmd, cwd, bool(prompt), before, dry)
 
         rects = self.rects_of(win)
         board = next((b.get("block_id") for b in blocks
@@ -722,13 +759,13 @@ class RexHost:
             out["note"] = note
         return out
 
-    def _spawn_in_tab(self, ctx, tab, name, worker_cmd, cwd, with_prompt, before, dry):
+    def _spawn_in_tab(self, ctx, tab, main_label, name, worker_cmd, cwd, with_prompt, before, dry):
         """Starts the worker in the "<topic> workers" tab of the same session, without taking focus.
 
         If the tab does not exist (any more), `rex window new` creates it. Otherwise the largest block
         there is split, alternating to the right and downwards."""
         if tab is None:
-            title = f"{RexStatus.topic(ctx.get('bus_dir'))[:120]} workers"
+            title = f"{conductor_topic(ctx.get('bus_dir'), main_label)[:120]} workers"
             args = ["window", "new", "-s", ctx["session_id"], title, "--focus=false", "--keep-open", "-c", cwd]
         else:
             rects = self.rects_of(tab)
@@ -752,11 +789,14 @@ class RexHost:
             if not new:
                 raise core.HostError(self._unclear(
                     t("Worker tab for {name!r} failed: {error}", name=name, error=exc), name, unconfirmed))
+            if tab is None:
+                remember_tab(ctx.get("bus_dir"), "worker", title)
             return {"block_id": new[0], "window_id": new[1], "worker_tab": True, "adopted": True,
                     "prompt_sent": with_prompt,
                     "note": t("rex without a clear result ({error}). The new block in the worker tab has "
                               "reported itself in this run.", error=exc)}
         if tab is None:
+            remember_tab(ctx.get("bus_dir"), "worker", title)
             self.label(ctx, block, name)  # `rex window new` names only the window, not the block
         return out
 
@@ -970,7 +1010,15 @@ class RexHost:
         core.set_role(env, worker)
 
     def start_mark(self, ctx, worker, folder):
-        self.label(ctx, ctx["block_id"], worker or f"{core.CONDUCTOR_PREFIX} · {folder}")
+        if worker:
+            self.label(ctx, ctx["block_id"], worker)
+            return
+        try:
+            current = self.window(ctx).get("label")
+        except core.HostError:
+            current = None
+        topic = conductor_topic(ctx.get("bus_dir"), current, folder)
+        self.label(ctx, ctx["block_id"], f"{core.CONDUCTOR_PREFIX} · {topic}")
 
     def status_sync(self, worker_mode):
         return None if worker_mode else RexStatus(self)
@@ -1276,6 +1324,10 @@ class RexCollector:
         with self._lock:
             return self._error
 
+    def set_window_label(self, window_id, label):
+        with self._lock:
+            self._windows[window_id] = label
+
     def window_label(self, window_id):
         with self._lock:
             return self._windows.get(window_id)
@@ -1287,7 +1339,7 @@ class RexCollector:
 
 class RexStatus:
     """Keeps the label of the conductor block and the tab names up to date. The collector delivers the
-    state: this thread starts no rex call of its own for the status."""
+    state. A pending tab rename is confirmed against the live window label."""
 
     def __init__(self, host):
         self.host = host
@@ -1295,35 +1347,21 @@ class RexStatus:
         self.collector = RexCollector(host, self.ctx)
         self.stop = self.collector.stop
         self.last_label = None
-        self.window_names = {}       # window_id -> the name we set last
         self._rename_blocked = {}    # window_id -> earliest next attempt after a failure
         self._thread = None
 
     @staticmethod
-    def _strip_lead_badge(raw):
-        return re.sub(r"^(?:ah01\s*·\s*)+", "", str(raw or "").strip(), flags=re.IGNORECASE).strip()
-
-    @staticmethod
-    def topic(bus_dir):
-        """Topic of the run: heading or first item of the board, otherwise the name of the directory."""
-        board = protocol.bus_file(bus_dir, protocol.BOARD_FILE) if bus_dir else ""
-        if board and os.path.isfile(board):
-            try:
-                with open(board, encoding="utf-8", errors="replace") as handle:
-                    lines = [line.strip() for line in handle if line.strip()]
-                for line in lines:
-                    if line.startswith("#"):
-                        heading = RexStatus._strip_lead_badge(line.lstrip("#"))
-                        if heading and heading.lower() not in GENERIC_TOPICS:
-                            return heading[:48]
-                for line in lines:
-                    if line.startswith("- ["):
-                        item = RexStatus._strip_lead_badge(re.sub(r"^- \[[ xX?]\]\s*(\[[^\]]+\]\s*)?", "", line))
-                        if item:
-                            return item[:48]
-            except OSError:
-                pass
-        return os.path.basename(os.getcwd().rstrip("/")) or "conductor"
+    def topic(bus_dir, folder=None):
+        heading = runs.topic_of(bus_dir)
+        if heading:
+            return heading[:48]
+        if bus_dir:
+            board = runs.read_regular(protocol.bus_file(bus_dir, protocol.BOARD_FILE), 512 * 1024)
+            for line in (board or b"").decode("utf-8", errors="replace").splitlines():
+                item = re.match(r"^\s*- \[[ xX?]\]\s*(?:\[[^\]]+\]\s*)?(.*)", line)
+                if item and (title := runs.clean_topic(item[1])):
+                    return title[:48]
+        return folder or os.path.basename(os.getcwd().rstrip("/")) or "conductor"
 
     def sync_once(self):
         if not self.ctx.get("session_id") or not self.ctx.get("block_id"):
@@ -1337,26 +1375,38 @@ class RexStatus:
                 text += f" {int(round(worker['context_percent']))}%"
             labels.append(text)
         suffix = " · " + ", ".join(labels) if labels else ""
-        topic = self.topic(self.ctx.get("bus_dir"))
-        new_label = f"{core.CONDUCTOR_PREFIX} · {topic}{suffix}"[:120]
+        topic = self._rename("conductor", self.ctx.get("window_id"), self.topic(self.ctx.get("bus_dir")))
+        base = f"{core.CONDUCTOR_PREFIX} · {topic}"
+        new_label = base + suffix[:max(0, 120 - len(base))]
         if new_label != self.last_label and self.host.label(self.ctx, self.ctx["block_id"], new_label):
             self.last_label = new_label
-        self._rename(self.ctx.get("window_id"), topic)
-        self._rename(self.collector.worker_window(), f"{topic[:120]} workers")
+        self._rename("worker", self.collector.worker_window(), f"{topic[:120]} workers")
 
-    def _rename(self, window_id, name):
-        """Sets the real tab name, but only when it differs from the name set last."""
-        name = name[:128]
-        if not window_id or self.window_names.get(window_id) == name:
-            return
+    def _rename(self, role, window_id, desired):
+        current = self.collector.window_label(window_id)
+        if current is None or current == desired:
+            return desired
+        bus_dir = self.ctx.get("bus_dir")
+        previous = last_tab_name(bus_dir, role)
+        if not automatic_tab(current, previous):
+            return current
         now = self.host._now()
-        if self.collector.window_label(window_id) == name:
-            self.window_names[window_id] = name  # already carries the name, for instance after a handover
-        elif now >= self._rename_blocked.get(window_id, 0):
-            if self.host.window_name(self.ctx, window_id, name):
-                self.window_names[window_id] = name
-            else:
-                self._rename_blocked[window_id] = now + 30.0  # no continuous fire after a failure
+        if now >= self._rename_blocked.get(window_id, 0):
+            # The collector can still show the label from before a user's edit.
+            try:
+                windows = self.host.session(self.ctx).get("windows") or []
+                current = next(w.get("label") or "" for w in windows if w.get("window_id") == window_id)
+            except (core.HostError, StopIteration):
+                return desired
+            if not automatic_tab(current, previous):
+                return current
+            if current != desired:
+                if not self.host.window_name(self.ctx, window_id, desired):
+                    self._rename_blocked[window_id] = now + 30.0
+                    return desired
+                remember_tab(bus_dir, role, desired)
+            self.collector.set_window_label(window_id, desired)
+        return desired
 
     def poll(self):
         self._thread = threading.current_thread()
