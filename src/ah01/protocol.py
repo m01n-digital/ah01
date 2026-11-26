@@ -1,7 +1,7 @@
 """The bus protocol: file names, status markers and start prompts.
 
 English is the primary form. The German forms are accepted everywhere a marker or a file is read, so
-existing German-language runs keep working. Nothing here touches the file system except bus_file().
+existing German-language runs keep working.
 """
 import os
 import re
@@ -83,3 +83,78 @@ def bus_file(bus_dir, name):
             if os.path.lexists(candidate):
                 return candidate
     return primary
+
+
+COMMENT = re.compile(r"<!--.*?-->", re.S)
+LINE_BREAKS = "\n\r\v\f\x1c\x1d\x1e\x85  "   # everything str.splitlines() splits at
+HEADING = re.compile(r"##+\s+(.*)")
+CHECKBOX = re.compile(r"(\s*)[-*+]\s+\[( |x|X|\?)\]\s+(.*)")
+BULLET = re.compile(r"(\s*)[-*+]\s+(.*)")
+BOARD_SCAN_BYTES = 1024 * 1024
+
+
+def scan_board(text):
+    """Every heading and every item of the board text, in file order, as (line, section, found):
+    `found` is None for the line of a heading, whose title is `section`, and (indent, mark, text) for
+    an item. Items before the first heading are in the section None.
+
+    A comment is removed in a way that keeps the line numbers: its line breaks stay."""
+    # Incomplete comments are literal board text. Avoid repeatedly scanning their tail.
+    before, closing, tail = text.rpartition("-->")
+    cleaned = COMMENT.sub(lambda match: "".join(ch for ch in match.group(0) if ch in LINE_BREAKS),
+                          before + closing) + tail
+    section = None
+    for line_idx, raw in enumerate(cleaned.splitlines()):
+        line = raw.rstrip()
+        if line.startswith("# "):
+            continue
+        match = HEADING.match(line)
+        if match:
+            section = match.group(1).strip()
+            yield line_idx, section, None
+            continue
+        match = CHECKBOX.match(line)
+        if match:
+            yield line_idx, section, (match.group(1), match.group(2).lower(), match.group(3))
+            continue
+        match = BULLET.match(line)
+        if match:
+            yield line_idx, section, (match.group(1), "", match.group(2))
+
+
+def parked_board_summary(path, max_items=20, max_chars=140):
+    """Count open items without ⟳ and preview them in file order. On oversized boards
+    only complete lines within the first MiB count."""
+    try:
+        if not os.path.isfile(path):
+            return 0, []
+        with open(path, "rb") as handle:
+            data = handle.read(BOARD_SCAN_BYTES + 1)
+    except OSError:
+        return 0, []
+    text = data[:BOARD_SCAN_BYTES].decode("utf-8", errors="replace")
+    if len(data) > BOARD_SCAN_BYTES:
+        # Drop the potentially partial last line and close any comment cut by the limit.
+        lines = text.splitlines(keepends=True)
+        if lines and lines[-1][-1] not in LINE_BREAKS:
+            lines.pop()
+        text = "".join(lines) + "-->"
+    total, preview = 0, []
+    for _, _, item in scan_board(text):
+        if item is None:
+            continue
+        _, mark, body = item
+        if mark in ("x", "?") or "⟳" in body:
+            continue
+        total += 1
+        if len(preview) < max_items:
+            body = body.strip()
+            if len(body) > max_chars:
+                body = body[:max_chars - 1].rstrip() + "…" if max_chars > 0 else ""
+            preview.append(body)
+    return total, preview
+
+
+def parked_board_items(path, max_items=20, max_chars=140):
+    """A bounded preview of the board's parked items."""
+    return parked_board_summary(path, max_items, max_chars)[1]

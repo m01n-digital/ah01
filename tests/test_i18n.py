@@ -3,6 +3,7 @@ import ast
 import os
 import string
 import unittest
+from unittest import mock
 
 from tests.helpers import SRC, IsolatedCase
 
@@ -92,6 +93,44 @@ class CatalogTest(IsolatedCase):
 
 
 class LanguageTest(IsolatedCase):
+    def test_board_watch_hint_keeps_event_advice_in_both_languages(self):
+        from ah01 import core, i18n
+        for lang, counts in (("en", ("4 open board", "2 worker slot")), ("de", ("4 offene Punkte", "2 freien Worker-Plätzen"))):
+            i18n.set_language(lang)
+            for outcome, kinds in (("timeout", set()), ("event", set()), ("event", {"context"}), ("event", {"question"})):
+                with self.subTest(lang=lang, outcome=outcome, kinds=kinds):
+                    base = core.watch_hint("ah01", outcome, kinds)
+                    hint = core.watch_hint("ah01", outcome, kinds, free_slots=2, parked_count=4)
+                    self.assertTrue(hint.startswith(base))
+                    for part in (*counts, "parallel", "git worktree", "$WORK_DIR"):
+                        self.assertIn(part, hint)
+                    self.assertEqual(core.watch_hint("ah01", outcome, kinds, 0, 4), base)
+                    self.assertEqual(core.watch_hint("ah01", outcome, kinds, 2, 0), base)
+            for kinds in ({"rate_limit"}, {"question", "rate_limit"}):
+                self.assertEqual(core.watch_hint("ah01", "event", kinds, 2, 4), core.watch_hint("ah01", "event", kinds))
+
+    def test_parked_board_on_conductor_and_handover_cards(self):
+        from ah01 import cards, protocol
+        board = os.path.join(self.tmp, "board.md")
+        for lang, suffix in (("en", "parked"), ("de", "geparkt")):
+            with self.subTest(lang=lang):
+                self.write(board, "- Active ⟳\n- [?] Ask\n")
+                def card(get_ready=False):
+                    return cards.conductor_card(self.tmp, board, "quota", True, get_ready=get_ready, lang=lang)
+                header = f"[AH01 | Bus: {self.tmp} | Board: board.md | Quota: quota]"
+                self.assertEqual(card().splitlines()[0], header)
+                self.write(board, "- First\n- [ ] Second\n")
+                rendered = card()
+                self.assertEqual(rendered.splitlines()[0], header.replace("board.md", f"board.md (2 {suffix})"))
+                for part in ("parallel", "git worktree", "$WORK_DIR", "--watch"):
+                    self.assertIn(part, rendered)
+                with mock.patch.object(protocol, "parked_board_summary") as scan:
+                    self.assertEqual(card(get_ready=True).splitlines()[0], header)
+                    scan.assert_not_called()
+                handover = cards.handover_addendum("handover.md", self.tmp, board, lang=lang)
+                self.assertIn("parallel", handover)
+                self.assertIn("board.md", handover)
+
     def test_gallery_help_and_video_controls_in_both_languages(self):
         from ah01 import gallery, i18n
         for lang, help_word, control in (("en", "Append files", "o to play"), ("de", "Dateien oder Ordner", "o zum Abspielen")):

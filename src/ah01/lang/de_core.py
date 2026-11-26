@@ -53,6 +53,12 @@ MESSAGES = {
     "again.":
         "Kein Ereignis: visible_tail kurz auf einen Irrweg prüfen, sinnvolle Arbeit nicht stören, "
         "`{prog} --watch` erneut starten.",
+    " {parked} open board item(s) are parked without ⟳ while {slots} worker slot(s) are free: "
+    "check now which independent tasks can start in parallel (use isolated git worktrees under "
+    "$WORK_DIR or disjoint file boundaries for the same Git repo) instead of leaving them waiting.":
+        " Auf dem Board parken {parked} offene Punkte (ohne ⟳) bei {slots} freien Worker-Plätzen: Prüfe sofort, "
+        "welche unabhängigen Aufgaben jetzt parallel starten können. Nutze im selben Git-Repo isolierte "
+        "git worktrees unter $WORK_DIR oder getrennte Dateigrenzen.",
     "Usage: {prog} --watch [{target}|NAME ...] [--timeout SECONDS]":
         "Aufruf: {prog} --watch [{target}|NAME ...] [--timeout SEKUNDEN]",
     "--timeout expects seconds.": "--timeout erwartet Sekunden.",
@@ -232,6 +238,7 @@ Workers:
                              context at the rotation threshold from config.toml, a new compaction, or a
                              usage or rate limit message of the client on the screen of a stopped worker
                              (rate_limit: hand its task to another free client).
+                             Reports free worker slots in this window and parked board items, including on timeout.
                              --timeout SECONDS (default 300, at most 3600); on expiry: exit 124.
   --read <TARGET> [--lines N]  The last N visible lines of a worker (default 40).
   --prompt <TARGET> <TEXT>   Sends text and Enter to a worker. Multi-line text goes as one paste.
@@ -381,6 +388,7 @@ Worker:
                              Nutzungs- oder Rate-Limit-Meldung des Clients auf dem Bildschirm eines
                              stehenden Workers (rate_limit: sein Paket auf einen anderen freien Client
                              umhängen).
+                             Meldet freie Worker-Plätze in diesem Fenster und geparkte Board-Punkte, auch bei Timeout.
                              --timeout SEKUNDEN (Standard 300, höchstens 3600); bei Ablauf: Exit 124.
   --read <ZIEL> [--lines N]  Die letzten N sichtbaren Zeilen eines Workers (Standard 40).
   --prompt <ZIEL> <TEXT>     Sendet Text und Enter an einen Worker. Mehrzeiler gehen in einem Stück als Paste.

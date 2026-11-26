@@ -160,7 +160,11 @@ def conductor_card(bus_dir, board_file, quota, first, get_ready=False, launcher=
     instruction of a fresh conductor."""
     cfg = config.load() if cfg is None else cfg
     lang = _lang(lang)
-    board = in_bus(board_file, bus_dir)
+    board = in_bus(board_file, bus_dir) if board_file else board_file
+    if board_file and not get_ready:
+        parked, _ = protocol.parked_board_summary(board_file, max_items=0)
+        if parked:
+            board = f"{board} ({parked} {'geparkt' if lang == 'de' else 'parked'})"
     brief = brief_name(bus_dir)
     enabled = ", ".join(cfg.enabled_agents)
     if lang == "de":
@@ -174,13 +178,15 @@ def conductor_card(bus_dir, board_file, quota, first, get_ready=False, launcher=
             "2. Bei Unklarheit FRAGEN (RÜCKFRAGE), nie raten.",
             "3. Dirigieren statt bauen (außer der Nutzer verlangt ausdrücklich, dass du einen Schritt selbst "
             "machst): Code, Builds, Deploys und Bilder laufen in Worker-Panes (task-<name>.md). Spur 1 "
-            "(Routine, festes Werkzeug, umkehrbar): selbst oder 1 Worker.",
+            "(Routine, festes Werkzeug, umkehrbar): selbst oder 1 Worker. Starte unabhängige Aufgaben parallel "
+            f"in eigenen Panes (bis zu {cfg.max_workers_in_window} Worker im Fenster). Nutze im selben Repo "
+            "isolierte git worktrees unter $WORK_DIR oder getrennte Dateigrenzen. Starte --watch nach dem gesamten Batch.",
             f"4. Aktive Agenten: {enabled}. Wahl nach Stärken und Quota; claude erzeugt keine Bilder.",
             "5. Bestehende Arbeit des Nutzers nie ungefragt überschreiben. Spur 2: unabhängige "
             "Cross-Model-Gegenprüfung am fertigen Ergebnis (STATUS: ABGENOMMEN); Spur 1: Selbst-Check.",
             f"Zeige Bilder, Entwürfe und Screenshots mit `{launcher} --show <pfad...>` im Rex-Galerie-Pane.",
             f"6. Worker mit `{launcher} --watch` überwachen: Routinefragen selbst klären, Produktfragen an "
-            "den Nutzer.",
+            "den Nutzer. Prüfe bei jedem Rücklauf, auch bei Timeout, geparkte Board-Punkte gegen freie Worker-Plätze.",
         ]
     else:
         read = " Read it once in full." if first else ""
@@ -193,13 +199,15 @@ def conductor_card(bus_dir, board_file, quota, first, get_ready=False, launcher=
             "2. If anything is unclear, ASK (QUESTION). Never guess.",
             "3. Conduct, don't build (unless the user explicitly asks you to do a step yourself): code, "
             "builds, deploys and images run in worker panes (task-<name>.md). Track 1 (routine, fixed "
-            "tool, reversible): yourself or 1 worker.",
+            "tool, reversible): yourself or 1 worker. Start independent tasks in parallel in separate panes "
+            f"(up to {cfg.max_workers_in_window} workers in the window). In one repo, use isolated git worktrees "
+            "under $WORK_DIR or disjoint file boundaries. Start --watch after launching the whole batch.",
             f"4. Enabled agents: {enabled}. Choose by strengths and quota; claude generates no images.",
             "5. Never overwrite the user's existing work unasked. Track 2: independent cross-model review "
             "of the finished result (STATUS: APPROVED); Track 1: self-check.",
             f"Show images, drafts and screenshots in the Rex gallery pane with `{launcher} --show <path...>`.",
             f"6. Watch workers with `{launcher} --watch`: settle routine questions yourself, product "
-            "questions go to the user.",
+            "questions go to the user. On every return, including timeout, check parked board items against free worker slots.",
         ]
     if get_ready:
         lines.append(start_prompt_line(lang))
@@ -215,12 +223,14 @@ def handover_addendum(handover_file, bus_dir, board_file, launcher="ah01", lang=
                 f"(falls vorhanden), {brief} und {board}. Prüfe `{launcher} --list` und "
                 f"`{launcher} --handover-check --json`. Lies alte result-*.md, task-*.md und Bilder nur "
                 "bei konkretem Bedarf. Übernimm alle late_messages (auch answered: true) und pending_input "
-                f"inhaltlich. Halte neue Vorgaben in {protocol.DECISIONS_FILE} fest. Schließe den alten "
+                f"inhaltlich. Prüfe auf {board} sofort, welche geparkten Aufgaben unabhängig sind und parallel "
+                f"starten können. Halte neue Vorgaben in {protocol.DECISIONS_FILE} fest. Schließe den alten "
                 "Block erst danach bei ready_to_close: true, nach Turn-Ende (idle/done) und sichtbarer Antwort.")
     return (f"[HANDOVER ACTIVE]: Read {handover_file} now, plus {protocol.DECISIONS_FILE} (if present), "
             f"{brief} and {board} in the bus. Check `{launcher} --list` and `{launcher} --handover-check --json`. "
             "Read old result-*.md, task-*.md and images only when needed for a specific question. "
             "Take over the content of every late_messages entry (including answered: true) and pending_input. "
+            f"Check {board} now for independent parked tasks that can start in parallel. "
             f"Record new instructions in {protocol.DECISIONS_FILE}. Only then close the old block at "
             "ready_to_close: true, after its turn ends (idle/done) and the user has a visible answer.")
 

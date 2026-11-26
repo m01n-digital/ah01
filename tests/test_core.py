@@ -1465,6 +1465,48 @@ class Watch(CoreCase):
         stamp = time.time() - age
         os.utime(path, (stamp, stamp))
 
+    def test_targeted_watch_reports_window_capacity_and_current_board_on_event_and_timeout(self):
+        self.configure("[layout]\nmax_workers_in_window = 5\n")
+        self.adapter.workers += [worker("idle", status="idle"), worker("closed", status="closed"),
+                                 worker("overflow", window_id="window:2")]
+        self.result("QUESTION: Which format?\n")
+        board = self.write(os.path.join(self.bus, "board.md"), "- Design\n- [ ] Implement ⟳\n")
+        for code, outcome, items in [(0, "event", ["Design"]), (124, "timeout", ["Test", "Review"]),
+                                     (124, "timeout", [])]:
+            with self.subTest(outcome=outcome, items=items):
+                if outcome == "timeout":
+                    self.write(board, "".join(f"- [ ] {item}\n" for item in items))
+                actual, out, _ = self.run_json(core.cmd_watch, self.adapter, "ah01", ["builder", "--timeout", "0.05"])
+                self.assertEqual((actual, out["outcome"], out["free_slots"]), (code, outcome, 3))
+                self.assertEqual((out["parked_board_count"], out["parked_board_items"]), (len(items), items))
+                self.assertEqual("parallel" in out["hint"], bool(items))
+                self.assertEqual([w["name"] for w in out["workers"]], ["builder"])
+
+    def test_observation_failure_preserves_capacity_for_unwatched_workers(self):
+        self.adapter.workers.append(worker("other"))
+        def hiccup(call):
+            if call > 1:
+                raise core.HostError("offline")
+        self.adapter.on_observe = hiccup
+        code, out, _ = self.run_json(core.cmd_watch, self.adapter, "ah01", ["builder", "--timeout", "0.05"])
+        self.assertEqual((code, out["free_slots"]), (124, core.config.load().max_workers_in_window - 2))
+
+    def test_missing_window_counts_all_workers_and_free_slots_cannot_be_negative(self):
+        self.configure("[layout]\nmax_workers_in_window = 1\n")
+        self.adapter.ctx.update(window_id=None, bus_dir=None)
+        self.adapter.workers.append(worker("overflow", window_id="window:2"))
+        code, out, _ = self.run_json(core.cmd_watch, self.adapter, "ah01", ["--timeout", "0.05"])
+        self.assertEqual((code, out["free_slots"], out["parked_board_count"], out["parked_board_items"]),
+                         (124, 0, 0, []))
+
+    def test_empty_window_reports_parked_legacy_board(self):
+        self.adapter.workers.clear()
+        self.write(os.path.join(self.bus, "offen.md"), "- Ready\n")
+        code, out, _ = self.run_json(core.cmd_watch, self.adapter, "ah01", [])
+        self.assertEqual((code, out["outcome"], out["free_slots"]), (2, "no_workers", core.config.load().max_workers_in_window))
+        self.assertEqual(out["parked_board_items"], ["Ready"])
+        self.assertIn("parallel", out["hint"])
+
     def test_question_as_first_line_of_an_existing_result(self):
         for word in protocol.QUESTION_WORDS:
             self.result(f"{word}: which port?\n")

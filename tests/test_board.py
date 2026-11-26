@@ -23,7 +23,7 @@ from unittest import mock
 
 from tests.helpers import Completed, FakeRex, IsolatedCase
 
-from ah01 import board, config, core, host_rex, i18n, runs
+from ah01 import board, config, core, host_rex, i18n, protocol, runs
 
 BOARD = """# Release
 
@@ -144,6 +144,26 @@ class ResolvePathTest(BoardCase):
 # ---------------------------------------------------------------------------
 
 class ParseTest(BoardCase):
+    def test_parked_summary_uses_board_syntax_and_counts_beyond_preview(self):
+        path = self.board("# Overview\n## Work\n<!-- - hidden -->\n<!--\n+ [ ] hidden\n-->\n"
+                          "- [x] done\n* [X] done\n+ [?] waiting\n- [ ] active ⟳\n* ⟳ running\n"
+                          "  * [ ] One <!-- note -->\n+ Two\n- [ ] Three long words\n+ [ ] Four\n")
+        self.assertEqual(protocol.parked_board_summary(path, max_items=3, max_chars=6),
+                         (4, ["One", "Two", "Three…"]))
+        self.assertEqual(protocol.parked_board_items(path), ["One", "Two", "Three long words", "Four"])
+        self.assertEqual(protocol.parked_board_summary(path, max_items=0), (4, []))
+        self.assertEqual(protocol.parked_board_summary(path + ".missing"), (0, []))
+
+    def test_parked_summary_limits_bytes_and_handles_bad_utf8(self):
+        path = self.board("")
+        with open(path, "wb") as handle:
+            handle.write(b"- bad \xff\n")
+        self.assertEqual(protocol.parked_board_items(path), ["bad �"])
+        with mock.patch.object(protocol, "BOARD_SCAN_BYTES", 24):
+            for tail in ("<!--\n- hidden\nmore -->\n", "- incomplete task with ⟳\n"):
+                self.board("- first\n" + tail)
+                self.assertEqual(protocol.parked_board_summary(path), (1, ["first"]))
+
     def test_sections_items_and_exact_line_numbers(self):
         path = self.board()
         entries, items, sections = board.parse(path)

@@ -1691,26 +1691,35 @@ def save_state(path, state):
         pass
 
 
-def watch_hint(prog, outcome, kinds):
+def watch_hint(prog, outcome, kinds, free_slots=0, parked_count=0):
     """Hint to the conductor for what the watch returned."""
     if "question" in kinds:
-        return t("Open question: answer a confirmation dialog with `{prog} --send-key <name> ...` (no new work "
+        hint = t("Open question: answer a confirmation dialog with `{prog} --send-key <name> ...` (no new work "
                  "prompt into a running turn); answer a QUESTION yourself if the task or the brief settles "
                  "it; product and design questions go to the user visibly and at once; then restart "
                  "`{prog} --watch`.", prog=prog)
-    if "rate_limit" in kinds:
-        return t("A worker ran into the usage or rate limit of its client: spare that client (check "
+    elif "rate_limit" in kinds:
+        hint = t("A worker ran into the usage or rate limit of its client: spare that client (check "
                  "`{prog} --quota`), hand the open task to another free client with `{prog} --spawn` and "
                  "close the stopped worker once its task is covered; then restart `{prog} --watch`.", prog=prog)
-    if "context" in kinds:
-        return t("Worker context is running low or was compacted: check the current step and the result "
+    elif "context" in kinds:
+        hint = t("Worker context is running low or was compacted: check the current step and the result "
                  "report, split or rotate the worker in time; then restart `{prog} --watch`.", prog=prog)
-    if outcome == "event":
-        return t("Read result-<name>.md and the status, update the board, start the next step (track 2: "
+    elif outcome == "event":
+        hint = t("Read result-<name>.md and the status, update the board, start the next step (track 2: "
                  "review or revision; track 1: read the self-check, spot-check, tell the user); keep "
                  "watching running workers with `{prog} --watch`.", prog=prog)
-    return t("No event: glance at visible_tail for a wrong track, do not disturb meaningful work, start "
-             "`{prog} --watch` again.", prog=prog)
+    elif outcome == "no_workers":
+        hint = t("No workers in the Rex window: nothing to watch.")
+    else:
+        hint = t("No event: glance at visible_tail for a wrong track, do not disturb meaningful work, start "
+                 "`{prog} --watch` again.", prog=prog)
+    if outcome in ("event", "timeout", "no_workers") and parked_count > 0 and free_slots > 0 and "rate_limit" not in kinds:
+        hint += t(" {parked} open board item(s) are parked without ⟳ while {slots} worker slot(s) are free: "
+                  "check now which independent tasks can start in parallel (use isolated git worktrees under "
+                  "$WORK_DIR or disjoint file boundaries for the same Git repo) instead of leaving them waiting.",
+                  parked=parked_count, slots=free_slots)
+    return hint
 
 
 def compaction_count(entry, cache):
@@ -1813,7 +1822,7 @@ def cmd_watch(adapter, prog, argv):
     except ValueError:
         interval = 1.5
     confirm_delay = min(0.5, interval)
-    rotation = config.load().worker_rotation_percent
+    cfg = config.load()
 
     try:
         ctx = adapter.context()
@@ -1840,12 +1849,6 @@ def cmd_watch(adapter, prog, argv):
         watched = [w["block_id"] for w in workers if w.get("block_id")]
     bus_dir = ctx.get("bus_dir")
     state_path = runtime(bus_dir, ".watch-state.json") if run_open(bus_dir) else None
-    if not watched:
-        print(json.dumps({"outcome": "no_workers", "window_id": ctx.get("window_id"),
-                          "hint": t("No workers in the Rex window: nothing to watch.")},
-                         ensure_ascii=False, indent=2))
-        sys.exit(2)
-
     start = time.time()
     deadline = start + timeout
     state = load_state(state_path)
@@ -1853,10 +1856,12 @@ def cmd_watch(adapter, prog, argv):
     pending_limit = {}  # block -> fingerprint of a rate limit message, confirmed the same way
     held = []      # triggers of the tick before that wait for the confirmation of a rate limit message
     snapshot = {}  # block -> last seen state for the output
+    last_workers = workers
     context_cache = {}
 
     def finish(outcome, triggers, code):
-        save_state(state_path, state)
+        if watched:
+            save_state(state_path, state)
         triggered = {trig["block_id"] for trig in triggers}
         report = []
         for block in watched:
@@ -1870,13 +1875,31 @@ def cmd_watch(adapter, prog, argv):
             else:
                 entry["visible_tail"] = tail[-TIMEOUT_TAIL_LINES:]
             report.append(entry)
+        window_id = ctx.get("window_id")
+        occupants = workers
+        if occupants is None:
+            # The report covers watched targets. Other panes from the last poll still occupy slots.
+            occupants = report + [w for w in last_workers if w.get("block_id") not in snapshot]
+        active_in_window = sum(1 for w in occupants
+                               if (not window_id or w.get("window_id") == window_id)
+                               and "closed" not in (w.get("status"), w.get("agent_status")))
+        free_slots = max(0, cfg.max_workers_in_window - active_in_window)
+        parked_total, parked_items = (protocol.parked_board_summary(protocol.bus_file(bus_dir, protocol.BOARD_FILE))
+                                      if bus_dir else (0, []))
         out = {
             "outcome": outcome, "elapsed_s": round(time.time() - start, 1), "interval_s": interval,
             "timeout_s": timeout, "bus_dir": bus_dir, "triggers": triggers, "workers": report,
-            "hint": watch_hint(prog, outcome, {trig["type"] for trig in triggers}),
+            "free_slots": free_slots, "parked_board_count": parked_total, "parked_board_items": parked_items,
+            "hint": watch_hint(prog, outcome, {trig["type"] for trig in triggers},
+                               free_slots=free_slots, parked_count=parked_total),
         }
+        if outcome == "no_workers":
+            out["window_id"] = window_id
         print(json.dumps(out, ensure_ascii=False, indent=2))
         sys.exit(code)
+
+    if not watched:
+        finish("no_workers", [], 2)
 
     def on_signal(signum, frame):
         finish("aborted", list(held), 128 + signum)
@@ -1897,6 +1920,7 @@ def cmd_watch(adapter, prog, argv):
                 workers = None  # short host hiccup: next tick. A query error is not "worker gone".
         first_poll = False
         if workers is not None:
+            last_workers = workers
             by_block = {w.get("block_id"): w for w in workers}
             for block in watched:
                 agent = by_block.get(block)
@@ -1940,7 +1964,7 @@ def cmd_watch(adapter, prog, argv):
                     memo.update(last_status=status, name=name)
                     if status == "working":
                         memo["seen_working"] = True  # proof of a working phase, kept across watch runs
-                        context = worker_context_event(bus_dir, agent, memo, context_cache, rotation)
+                        context = worker_context_event(bus_dir, agent, memo, context_cache, cfg.worker_rotation_percent)
                         if context:
                             trigger("context", context)
                     # Question episode: a proven lifecycle step (state_change_seq, completion_seq, status)
@@ -2020,7 +2044,7 @@ def cmd_watch(adapter, prog, argv):
                     new_pending = True
                     unconfirmed.add(block)
                 snapshot[block] = {"block_id": block, "name": name, "agent": agent.get("agent"),
-                                   "status": status, "result": compact, "tail": tail}
+                                   "window_id": agent.get("window_id"), "status": status, "result": compact, "tail": tail}
                 if limit_digest is not None:
                     snapshot[block]["rate_limit"] = limit_line
                 if agent.get("query_error"):
@@ -3492,6 +3516,7 @@ Workers:
                              context at the rotation threshold from config.toml, a new compaction, or a
                              usage or rate limit message of the client on the screen of a stopped worker
                              (rate_limit: hand its task to another free client).
+                             Reports free worker slots in this window and parked board items, including on timeout.
                              --timeout SECONDS (default 300, at most 3600); on expiry: exit 124.
   --read <TARGET> [--lines N]  The last N visible lines of a worker (default 40).
   --prompt <TARGET> <TEXT>   Sends text and Enter to a worker. Multi-line text goes as one paste.

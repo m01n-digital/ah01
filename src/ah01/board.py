@@ -142,11 +142,6 @@ def resolve_path(explicit=None, create=False, env=None, cwd=None, host=None, ctx
 # The Markdown model: parse, tick off, add
 # ---------------------------------------------------------------------------
 
-COMMENT = re.compile(r"<!--.*?-->", re.S)
-LINE_BREAKS = "\n\r\v\f\x1c\x1d\x1e\x85  "   # everything str.splitlines() splits at
-HEADING = re.compile(r"##+\s+(.*)")
-CHECKBOX = re.compile(r"(\s*)[-*+]\s+\[( |x|X|\?)\]\s+(.*)")
-BULLET = re.compile(r"(\s*)[-*+]\s+(.*)")
 CHECKBOX_LINE = re.compile(r"^(\s*[-*+]\s+\[)( |x|X|\?)(\]\s+.*)$", re.S)
 BULLET_LINE = re.compile(r"^(\s*)[-*+](\s+.*)$", re.S)
 
@@ -155,32 +150,6 @@ def _read(path, errors="strict"):
     # newline="" keeps every line ending as it is: line numbers and a rewritten file stay exact.
     with open(path, encoding="utf-8", errors=errors, newline="") as handle:
         return handle.read()
-
-
-def _scan(text):
-    """Every heading and every item of the board text, in file order, as (line, section, found):
-    `found` is None for the line of a heading, whose title is `section`, and (indent, mark, text) for
-    an item. Items before the first heading are in the section None.
-
-    A comment is removed in a way that keeps the line numbers: its line breaks stay."""
-    cleaned = COMMENT.sub(lambda match: "".join(ch for ch in match.group(0) if ch in LINE_BREAKS), text)
-    section = None
-    for line_idx, raw in enumerate(cleaned.splitlines()):
-        line = raw.rstrip()
-        if line.startswith("# "):
-            continue
-        match = HEADING.match(line)
-        if match:
-            section = match.group(1).strip()
-            yield line_idx, section, None
-            continue
-        match = CHECKBOX.match(line)
-        if match:
-            yield line_idx, section, (match.group(1), match.group(2).lower(), match.group(3))
-            continue
-        match = BULLET.match(line)
-        if match:
-            yield line_idx, section, (match.group(1), "", match.group(2))
 
 
 def parse(path, show_done=False):
@@ -196,7 +165,7 @@ def parse(path, show_done=False):
     except OSError as exc:
         return [("error", t("Cannot read {path}: {error}", path=path, error=exc.strerror or exc))], [], []
     blocks, items, sections, section = [], [], [], None
-    for line_idx, title, found in _scan(text):
+    for line_idx, title, found in protocol.scan_board(text):
         if found is None:
             sections.append(title)
             section = {"title": title, "items": [], "total": 0}
@@ -310,7 +279,7 @@ ANY_SECTION = object()   # the caller does not know the section of the item
 
 def _same_items(lines, text, section=ANY_SECTION):
     """The lines of all items whose parsed text is exactly `text`, within `section` if one is given."""
-    return [index for index, title, found in _scan("".join(lines))
+    return [index for index, title, found in protocol.scan_board("".join(lines))
             if found is not None and found[2] == text and (section is ANY_SECTION or title == section)]
 
 
@@ -382,7 +351,7 @@ def restore_line_in_file(path, line_idx, old, new=None, section=ANY_SECTION):
             if lines is None:
                 return False
             if new is not None:
-                same = [index for index, title, found in _scan("".join(lines))
+                same = [index for index, title, found in protocol.scan_board("".join(lines))
                         if found is not None and lines[index] == new
                         and (section is ANY_SECTION or title == section)]
                 if line_idx not in same:
@@ -420,7 +389,7 @@ def _add_item(path, text, section):
     new_line = f"- [ ] {text}{ending}"
     insert_at, in_target, has_sections = None, False, False
     for index, raw in enumerate(lines):
-        match = HEADING.match(raw.rstrip())
+        match = protocol.HEADING.match(raw.rstrip())
         if match:
             has_sections = True
             if in_target:
