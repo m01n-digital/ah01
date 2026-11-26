@@ -2,6 +2,8 @@
 import io
 import json
 import os
+from pathlib import Path
+import sqlite3
 import sys
 import unittest
 from unittest import mock
@@ -57,6 +59,79 @@ class HookCase(IsolatedCase):
     @staticmethod
     def prompt(text="hello", session="s1", event="UserPromptSubmit", **extra):
         return dict({"hook_event_name": event, "session_id": session, "prompt": text, "cwd": "/work"}, **extra)
+
+
+class CodexBackgroundTests(HookCase):
+    def setUp(self):
+        super().setUp()
+        self.worker()
+        self.rollout = self.write(os.path.join(self.tmp, "rollout.jsonl"), "")
+        hook.run_client(self.prompt(transcript_path=self.rollout), "codex")
+
+    def snapshot(self):
+        folders = (Path(self.hook_state), Path(runs.ctx_path(self.bus, "builder")).parent)
+        return {p: (p.read_bytes(), p.stat().st_mtime_ns)
+                for folder in folders for p in folder.iterdir()}
+
+    def assert_ignored(self, payload, client="codex"):
+        before = self.snapshot()
+        self.assertEqual(hook.run_client(payload, hook.recognize_client(client, payload)), {})
+        self.assertEqual(self.snapshot(), before)
+
+    def test_memory_worker_with_default_and_custom_home(self):
+        del os.environ["CODEX_HOME"]
+        self.assert_ignored(self.prompt(session="memory", cwd=os.path.join(self.home, ".codex", "memories"),
+                                        transcript_path=""))
+        os.environ["CODEX_HOME"] = os.path.join(self.tmp, "custom")
+        self.assert_ignored(self.prompt(session="memory", cwd=os.path.join(os.environ["CODEX_HOME"],
+                                                                           "memories", "nested"),
+                                        transcript_path="  "))
+
+    def test_shared_registration(self):
+        payload = self.prompt(session="memory", cwd=os.path.join(os.environ["CODEX_HOME"], "memories"))
+        self.assert_ignored(payload, "claude")
+        for key in ("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT"):
+            with mock.patch.dict(os.environ, {key: "1"}):
+                self.assertEqual(hook.recognize_client("claude", payload), "claude")
+
+    def test_interactive_sessions_in_memory_directory_and_its_sibling(self):
+        memories = os.path.join(os.environ["CODEX_HOME"], "memories")
+        for session, cwd, path in (("interactive", memories, self.rollout),
+                                   ("sibling", memories + "-backup", "")):
+            out = hook.run_client(self.prompt(session=session, cwd=cwd, transcript_path=path), "codex")
+            self.assertIn("[WORKER builder", context(out))
+            if path:
+                self.assertEqual(self.read_json(self.pane_file())["session_id"], session)
+
+    def test_payload_sources(self):
+        source = {"subagent": {"thread_spawn": {}}}
+        for key in ("source", "thread_source"):
+            for value in (source, json.dumps(source), "subagent", "memory_consolidation"):
+                with self.subTest(key=key, value=value):
+                    self.assert_ignored(self.prompt(session="child", transcript_path=self.rollout,
+                                                    **{key: value}))
+
+    def test_database_source_and_locked_database(self):
+        home = Path(os.environ["CODEX_HOME"])
+        home.mkdir(exist_ok=True)
+        db = sqlite3.connect(home / "state_5.sqlite")
+        self.addCleanup(db.close)
+        db.execute("CREATE TABLE threads (id TEXT, source TEXT)")
+        db.execute("INSERT INTO threads VALUES (?, ?)", ("child", '{"subagent":{"thread_spawn":{}}}'))
+        db.commit()
+        payload = self.prompt(session="child", transcript_path=self.rollout)
+        self.assert_ignored(payload)
+        db.execute("BEGIN EXCLUSIVE")
+        self.assertIn("[WORKER builder", context(hook.run_client(payload, "codex")))
+
+    def test_empty_transcript_preserves_live_binding_until_next_rollout(self):
+        before = self.read_json(self.pane_file())
+        hook.pane_binding("codex", "unknown", {})
+        self.assertEqual(self.read_json(self.pane_file()), before)
+        new_path = self.write(os.path.join(self.tmp, "next.jsonl"), "")
+        hook.pane_binding("codex", "next", {"transcript_path": new_path})
+        binding = self.read_json(self.pane_file())
+        self.assertEqual((binding["session_id"], binding["transcript_path"]), ("next", new_path))
 
 
 class ClientRoleTests(HookCase):

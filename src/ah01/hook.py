@@ -35,6 +35,7 @@ Turn deduplication:
   conversation id from there. Never for an isolated session.
 
 Isolation:
+  Codex memory consolidation and identified subagents receive no hook output and write no state.
   AH01_ISOLATED=1 (a fresh CLI session a worker started for itself): agy gets only the 75/90 percent
   warnings and the rotation notice, claude/codex get only context notices. Never a card, a compaction
   notice or a handover instruction, and the session never takes over the block's pane binding or
@@ -712,6 +713,39 @@ def run_agy(payload):
 # claude / codex (SessionStart, UserPromptSubmit)
 # ---------------------------------------------------------------------------
 
+def codex_memory_session(payload):
+    cwd = payload.get("cwd")
+    if not cwd or str(payload.get("transcript_path") or "").strip():
+        return False
+    core = core_module()
+    if core is None:
+        return False
+    memories = os.path.realpath(os.path.join(core.codex_home(), "memories"))
+    return os.path.commonpath((os.path.realpath(cwd), memories)) == memories
+
+
+def subagent_source(source):
+    if isinstance(source, str):
+        source = source.strip()
+        if source in ("subagent", "memory_consolidation"):
+            return True
+        if not source.startswith("{"):
+            return False
+        try:
+            source = json.loads(source)
+        except ValueError:
+            return False
+    return isinstance(source, dict) and "subagent" in source
+
+
+def codex_background_session(payload, session_id):
+    if codex_memory_session(payload) or any(subagent_source(payload.get(key))
+                                            for key in ("source", "thread_source")):
+        return True
+    core = core_module() if session_id else None
+    return core is not None and subagent_source(core.codex_thread_source(session_id))
+
+
 def recognize_client(client, payload):
     """Recognises Codex also when the call says --client claude (shared registration, direct calls)."""
     if client != "claude":
@@ -721,7 +755,7 @@ def recognize_client(client, payload):
         return "codex"
     if "/.claude/" in path or env("CLAUDECODE") or env("CLAUDE_CODE_ENTRYPOINT"):
         return "claude"
-    return "codex" if env("CODEX_THREAD_ID") else "claude"
+    return "codex" if env("CODEX_THREAD_ID") or codex_memory_session(payload) else "claude"
 
 
 def pane_binding(client, session_id, payload):
@@ -730,12 +764,23 @@ def pane_binding(client, session_id, payload):
     block = block_env()
     if not block or not session_id:
         return
-    save_state(os.path.join(state_folder(), f"pane-{safe_name(block)}.json"), {
+    path = os.path.join(state_folder(), f"pane-{safe_name(block)}.json")
+    transcript = str(payload.get("transcript_path") or "")
+    if client == "codex" and not transcript.strip():
+        previous = load_state(path)
+        if (previous.get("agent") == "codex" and previous.get("session_id") != session_id
+                and os.path.isfile(str(previous.get("transcript_path") or ""))):
+            return
+    save_state(path, {
         "agent": client, "session_id": session_id, "cwd": str(payload.get("cwd") or ""),
-        "transcript_path": str(payload.get("transcript_path") or ""), "seen": time.time()})
+        "transcript_path": transcript, "seen": time.time()})
 
 
 def run_client(payload, client="claude"):
+    session_id = str(payload.get("session_id") or payload.get("sessionId")
+                     or (env("CODEX_THREAD_ID") if client == "codex" else "") or "")
+    if client == "codex" and codex_background_session(payload, session_id):
+        return {}
     cfg = config.load()
     isolated = env("AH01_ISOLATED") == "1"
     name = env("AH01_WORKER")
@@ -750,8 +795,6 @@ def run_client(payload, client="claude"):
     if event not in ("UserPromptSubmit", "SessionStart"):
         event = "UserPromptSubmit"
     role = info["role"]
-    session_id = str(payload.get("session_id") or payload.get("sessionId")
-                     or (env("CODEX_THREAD_ID") if client == "codex" else "") or "")
     if not isolated:
         pane_binding(client, session_id, payload)
     if not role:

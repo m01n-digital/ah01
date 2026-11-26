@@ -356,8 +356,7 @@ def _sqlite_readonly(path, timeout=0.5):
                            uri=True, timeout=timeout)
 
 
-def codex_rollout_path(session_id):
-    """Rollout file of a Codex thread from state_5.sqlite. Read only, only the path column."""
+def _codex_thread_value(session_id, query):
     db = os.path.join(codex_home(), "state_5.sqlite")
     if not session_id or not os.path.isfile(db):
         return None
@@ -365,13 +364,21 @@ def codex_rollout_path(session_id):
     try:
         con = _sqlite_readonly(db)
         con.execute("PRAGMA query_only=ON")
-        row = con.execute("SELECT rollout_path FROM threads WHERE id = ?", (str(session_id),)).fetchone()
+        row = con.execute(query, (str(session_id),)).fetchone()
     except sqlite3.Error:
         return None
     finally:
         if con is not None:
             con.close()
     return row[0] if row and isinstance(row[0], str) and row[0] else None
+
+
+def codex_rollout_path(session_id):
+    return _codex_thread_value(session_id, "SELECT rollout_path FROM threads WHERE id = ?")
+
+
+def codex_thread_source(session_id):
+    return _codex_thread_value(session_id, "SELECT source FROM threads WHERE id = ?")
 
 
 def codex_entry(role, name, block_id, session_id, rollout_path):
