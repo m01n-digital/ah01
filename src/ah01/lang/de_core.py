@@ -262,6 +262,7 @@ Context handover:
                              client, model and effort. Use --agent, --model or --effort only for an explicit change.
                              Aliases: --nachfolger; for the file option --handoff.
   --handover [PATH]          Takes over as conductor from PATH (default $BUS_DIR/handover.md). Alias: --handoff.
+                             The previous pane becomes "old · <topic>" (German: "alt · <topic>").
   --handover-check [--json]  Checks the predecessor: still working, unsent input, late user messages.
                              --close <old conductor block> stays locked until ready_to_close; --force skips
                              that lock. Alias: --handoff-check.
@@ -291,7 +292,7 @@ Setup:
   --doctor [--json]          Checks Rex, Python, the agent CLIs, config, skill and hooks.
   --init [--lang en|de] [--agents a,b] [--conductor auto|agy|claude|codex]
          [--quota-limit AGENT=PERCENT|none ...] [--session-limit AGENT=PERCENT|none ...]
-         [--handover-threshold PERCENT] [--worker-rotation PERCENT] [--max-workers-in-window N]
+         [--handover-threshold PERCENT] [--worker-rotation PERCENT] [--max-workers-in-window N] [--conductor-prefix TEXT]
          [--install-skill] [--install-hooks]
                              Writes config.toml without asking anything. --quota-limit is the weekly
                              limit, --session-limit the limit of the rolling 5 hour window.
@@ -411,6 +412,7 @@ Kontext-Handover:
                              ausdrücklichen Wechsel.
                              Aliase: --nachfolger; für die Datei-Option --handoff.
   --handover [PFAD]          Übernimmt als Dirigent aus PFAD (Standard $BUS_DIR/handover.md). Alias: --handoff.
+                             Das bisherige Pane heißt danach "alt · <Thema>" (Englisch: "old · <Thema>").
   --handover-check [--json]  Prüft den Vorgänger: arbeitet noch, ungesendete Eingabe, späte Nutzernachrichten.
                              --close <alter Dirigenten-Block> bleibt bis ready_to_close gesperrt; --force
                              umgeht diese Sperre. Alias: --handoff-check.
@@ -441,7 +443,7 @@ Einrichtung:
   --doctor [--json]          Prüft Rex, Python, die Agenten-CLIs, Config, Skill und Hooks.
   --init [--lang en|de] [--agents a,b] [--conductor auto|agy|claude|codex]
          [--quota-limit AGENT=PROZENT|none ...] [--session-limit AGENT=PROZENT|none ...]
-         [--handover-threshold PROZENT] [--worker-rotation PROZENT] [--max-workers-in-window N]
+         [--handover-threshold PROZENT] [--worker-rotation PROZENT] [--max-workers-in-window N] [--conductor-prefix TEXT]
          [--install-skill] [--install-hooks]
                              Schreibt die config.toml ohne Rückfragen. --quota-limit ist die
                              Wochengrenze, --session-limit die Grenze des rollierenden 5-Stunden-Fensters.

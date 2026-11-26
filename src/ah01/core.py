@@ -32,7 +32,7 @@ from .agents import AGENT_MAP, VALID_AGENTS  # noqa: F401  (part of the core int
 from .i18n import t
 from .runs import RunError  # noqa: F401  (part of the core interface)
 
-CONDUCTOR_PREFIX = "ah01"
+RETIRED_CONDUCTOR_PREFIXES = ("old", "alt")
 BOARD_LABELS = {"board"}
 GALLERY_LABELS = {"gallery"}
 VIEWER_LABELS = BOARD_LABELS | GALLERY_LABELS
@@ -43,10 +43,28 @@ VIEWER_LABELS = BOARD_LABELS | GALLERY_LABELS
 RESERVED_NAMES = {"board", "ah01", "conductor", "dirigent"}
 
 
-def is_conductor_label(label):
-    """True for the label of a conductor block: `ah01` or `ah01 · <topic>`."""
+def conductor_prefix(cfg=None, env=None):
+    return (cfg or config.load(env)).conductor_prefix
+
+
+def conductor_label(topic, suffix="", cfg=None, env=None):
+    return f"{conductor_prefix(cfg, env)} · {topic}{suffix}"[:120]
+
+
+def retired_conductor_label(topic, lang=None):
+    prefix = "alt" if (lang or i18n.language()) == "de" else "old"
+    return f"{prefix} · {topic}"[:120]
+
+
+def is_retired_conductor_label(label):
+    return any((label or "").strip().startswith(prefix + " ·") for prefix in RETIRED_CONDUCTOR_PREFIXES)
+
+
+def is_conductor_label(label, prefix=None, cfg=None, env=None):
     text = (label or "").strip()
-    return text == CONDUCTOR_PREFIX or text.startswith(CONDUCTOR_PREFIX + " ·")
+    return not is_retired_conductor_label(text) and any(
+        text == name or text.startswith(name + " ·")
+        for name in (config.DEFAULT_CONDUCTOR_PREFIX, prefix or conductor_prefix(cfg, env)))
 
 
 def is_reserved(label):
@@ -54,7 +72,8 @@ def is_reserved(label):
     text = (label or "").strip()
     if not text:
         return False
-    return text.lower() in VIEWER_LABELS or is_conductor_label(text) or text.lower() in RESERVED_NAMES
+    return (text.lower() in VIEWER_LABELS or text.lower() in RESERVED_NAMES
+            or is_retired_conductor_label(text) or is_conductor_label(text))
 
 
 class HostError(RuntimeError):
@@ -3289,7 +3308,7 @@ def start(adapter, prog, opts):
             reg[ctx["block_id"]] = dict(entry if isinstance(entry, dict) else {}, pid=os.getpid())
 
         registry_update(bus_dir, report_pid)
-    adapter.start_mark(dict(ctx, bus_dir=bus_dir), worker, os.path.basename(os.getcwd()))
+    adapter.start_mark(dict(ctx, bus_dir=bus_dir, handover=opts["handover"]), worker, os.path.basename(os.getcwd()))
     if not worker:
         if not opts["handover"]:
             # First start, new piece of work or --continue: make sure the board exists and show it.
@@ -3498,6 +3517,7 @@ Context handover:
                              client, model and effort. Use --agent, --model or --effort only for an explicit change.
                              Aliases: --nachfolger; for the file option --handoff.
   --handover [PATH]          Takes over as conductor from PATH (default $BUS_DIR/handover.md). Alias: --handoff.
+                             The previous pane becomes "old · <topic>" (German: "alt · <topic>").
   --handover-check [--json]  Checks the predecessor: still working, unsent input, late user messages.
                              --close <old conductor block> stays locked until ready_to_close; --force skips
                              that lock. Alias: --handoff-check.
@@ -3527,7 +3547,7 @@ Setup:
   --doctor [--json]          Checks Rex, Python, the agent CLIs, config, skill and hooks.
   --init [--lang en|de] [--agents a,b] [--conductor auto|agy|claude|codex]
          [--quota-limit AGENT=PERCENT|none ...] [--session-limit AGENT=PERCENT|none ...]
-         [--handover-threshold PERCENT] [--worker-rotation PERCENT] [--max-workers-in-window N]
+         [--handover-threshold PERCENT] [--worker-rotation PERCENT] [--max-workers-in-window N] [--conductor-prefix TEXT]
          [--install-skill] [--install-hooks]
                              Writes config.toml without asking anything. --quota-limit is the weekly
                              limit, --session-limit the limit of the rolling 5 hour window.

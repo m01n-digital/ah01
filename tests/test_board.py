@@ -1256,6 +1256,8 @@ class CommandLineOfABoardTest(unittest.TestCase):
             "/usr/bin/python3 /site-packages/ah01/__main__.py --board /x.md": "/x.md",
             "ah01 --lang de --board /x.md": "/x.md",
             "ah01 --lang=de --board": "",
+            "/long/path/Python -B -P -E -m ah01 --board /a b": "/a b",
+            "python3 -m ah01 --lang de --board /b": "/b",
             "ah01 --board": "",
         }
         for cmd, expected in cases.items():
@@ -1263,7 +1265,7 @@ class CommandLineOfABoardTest(unittest.TestCase):
 
     def test_everything_else_is_no_live_board(self):
         for cmd in ("ah01 --board list", "ah01 --board --open-pane /x.md", "ah01 --board add buy milk",
-                    "ah01 --board check milk", "ah01 --board --help", "ah01 --watch", "vim --board /x.md",
+                    "ah01 --board check milk", "ah01 --board --help", "ah01 --watch", "vim --board /x.md", "vim ah01 --board /x.md",
                     "claude /site/ah01/__main__.py --pty-run {}", "grep -- --board notes.txt", "", None):
             self.assertIsNone(board.board_file_from_command(cmd), cmd)
 
@@ -1433,12 +1435,23 @@ class PaneTest(BoardCase):
                         ps=f"/venv/bin/python3.12 /venv/bin/ah01 --board {self.file}\n")
         self.assertEqual(self.open(fake), 0)
         self.assertEqual((self.splits(), self.closes()), ([], []))
-        self.assertIn(["ps", "-o", "args=", "-p", "4711"], fake.calls)
+        self.assertIn(["ps", "-ww", "-o", "args=", "-p", "4711"], fake.calls)
         fake = self.rex([CONDUCTOR, ("block:b", "board", [0.65, 0, 0.35, 1])],
                         {("block", "call", "block:b", "process"): BOARD_RUNS},
                         ps="/venv/bin/python3.12 /venv/bin/ah01 --board /another/board.md\n")
         self.assertEqual(self.open(fake), 0)
         self.assertEqual((len(self.splits()), self.closes()), (1, ["block:b"]))
+
+    def test_python_foreground_uses_full_command_or_matching_live_state(self):
+        process = {"foreground": {"pid": os.getpid(), "name": "Python"}}
+        for state in (False, True):
+            if state:
+                self.shows("block:b", self.file)
+            fake = self.rex([CONDUCTOR, ("block:b", "board", [0.65, 0, 0.35, 1])],
+                            {("block", "call", "block:b", "process"): process},
+                            ps="" if state else f"/long/Python -B -P -E -m ah01 --board {self.file}")
+            self.assertEqual(self.open(fake), 0)
+            self.assertEqual((self.splits(), self.closes()), ([], []))
 
     def test_failed_process_query_still_trusts_a_living_state_file(self):
         self.shows("block:b", self.file)
@@ -1452,7 +1465,8 @@ class PaneTest(BoardCase):
             return Completed("", 1, "block is locked") if argv[-1] == "block:b" else Completed("")
 
         fake = self.rex([CONDUCTOR, ("block:b", "board", [0.65, 0, 0.35, 1])],
-                        {("block", "call", "block:b", "process"): SHELL, ("block", "close"): close})
+                        {("block", "call", "block:b", "process"): SHELL, ("block", "close"): close,
+                         ("split",): {"block_ids": ["block:new", "block:b"]}})
         self.assertEqual(self.open(fake), 1)
         self.assertEqual(self.closes(), ["block:b", "block:new"])   # no silent second board stays behind
         self.assertIn("could not be replaced (block is locked)", self.err.getvalue())

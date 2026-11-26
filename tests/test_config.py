@@ -479,6 +479,23 @@ class ConductorTest(IsolatedCase):
 
 
 class InitTest(IsolatedCase):
+    def test_conductor_prefix_round_trip_and_validation(self):
+        glyph = "\ue0a0"
+        cfg = config.init(conductor_prefix=" " + glyph + " ")["config"]
+        self.assertEqual(config.init(language="de")["config"].conductor_prefix, glyph)
+        for parser in (config.parse_toml, config.parse_minimal_toml):
+            for text in (config.render(cfg), '[layout]\nconductor_prefix = "\\ue0a0"'):
+                self.assertEqual(config.from_data(parser(text), "").as_dict()["conductor_prefix"], glyph)
+        for bad in (False, 1, "", "x" * 17, "ALt", "OLD", "Board", "GALLERY", "a·b", "\0x",
+                    "x\x7f", "a\u200db", "\udfff", "x\u2028y", "x\u2029y"):
+            with self.subTest(bad=bad):
+                loaded = config.from_data({"layout": {"conductor_prefix": bad}}, "")
+                self.assertEqual(loaded.conductor_prefix, "ah01")
+                self.assertIn("conductor_prefix", loaded.warnings[0])
+                with self.assertRaises(ValueError):
+                    config.init(conductor_prefix=bad)
+        self.assertEqual(config.load().conductor_prefix, glyph)
+
     def test_worker_limit_round_trip_and_update(self):
         cfg = config.init(max_workers_in_window=4)["config"]
         for parser in (config.parse_toml, config.parse_minimal_toml):

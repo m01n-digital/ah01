@@ -1,6 +1,11 @@
 """German texts of the setup commands: cli.py, doctor.py, installer.py, config.py."""
 
 MESSAGES = {
+    "Choose a conductor prefix of 1 to 16 characters without controls or ·. "
+    "The names old, alt, board and gallery are reserved.":
+        "Das Dirigenten-Präfix muss 1 bis 16 Zeichen lang sein und darf weder Steuerzeichen noch · enthalten. "
+        "Die Namen old, alt, board und gallery sind reserviert.",
+    "  conductor prefix:        {value}": "  Dirigenten-Präfix:       {value}",
     # cli.py
     "unchanged": "unverändert",
     "created": "angelegt",

@@ -8,6 +8,7 @@ listed in Config.warnings (shown by `ah01 --config` and `ah01 --doctor`).
 import os
 import re
 import stat
+import unicodedata
 from dataclasses import dataclass, field
 
 from . import agents
@@ -18,6 +19,7 @@ try:  # Python 3.11+
 except ImportError:  # Python 3.10
     _toml = None
 
+DEFAULT_CONDUCTOR_PREFIX = "ah01"
 DEFAULT_LANGUAGE = "en"
 DEFAULT_QUOTA_LIMITS = {"claude": 70, "codex": 85, "agy": None}  # weekly usage in percent, None = no limit
 # Usage of the rolling 5 hour window in percent, None = no limit. Antigravity reports no such value.
@@ -71,6 +73,7 @@ class Config:
     board_viewer: tuple = ()                   # an own viewer command; replaces the built-in board
     warnings: tuple = ()
     max_workers_in_window: int = DEFAULT_MAX_WORKERS_IN_WINDOW
+    conductor_prefix: str = DEFAULT_CONDUCTOR_PREFIX
 
     def is_enabled(self, kind):
         return kind in self.enabled_agents
@@ -88,6 +91,7 @@ class Config:
                 "enabled_agents": list(self.enabled_agents), "default_conductor": self.conductor,
                 "quota_limits": dict(self.quota_limits), "session_limits": dict(self.session_limits),
                 "roles": dict(self.roles),
+                "conductor_prefix": self.conductor_prefix,
                 "max_workers_in_window": self.max_workers_in_window,
                 "handover_percent": self.handover_percent,
                 "worker_rotation_percent": self.worker_rotation_percent,
@@ -374,6 +378,15 @@ def _word(value, default):
     return value.strip().lower() if isinstance(value, str) else ""
 
 
+def _prefix(value):
+    prefix = value.strip() if isinstance(value, str) else ""
+    if (not 1 <= len(prefix) <= 16 or "·" in prefix
+            or prefix.casefold() in {"old", "alt", "board", "gallery"}
+            or any(unicodedata.category(ch) in {"Cc", "Cf", "Cs", "Zl", "Zp"} for ch in value)):
+        return None
+    return prefix
+
+
 def from_data(data, path, exists=True):
     """Builds a validated Config from parsed TOML. Unknown keys are ignored, bad values are replaced
     by the default and reported in warnings. Every value is checked for its type before it is used:
@@ -428,6 +441,11 @@ def from_data(data, path, exists=True):
     roles = _roles(data.get("roles"), warnings, language)
 
     layout = _table(data, "layout", warnings)
+    raw_prefix = layout.get("conductor_prefix", DEFAULT_CONDUCTOR_PREFIX)
+    prefix = _prefix(raw_prefix)
+    if prefix is None:
+        prefix = DEFAULT_CONDUCTOR_PREFIX
+        warnings.append(f"layout.conductor_prefix = {raw_prefix!a} → {prefix}")
     workers = layout.get("max_workers_in_window", DEFAULT_MAX_WORKERS_IN_WINDOW)
     if not _valid_worker_count(workers):
         warnings.append(f"layout.max_workers_in_window = {workers!r} → {DEFAULT_MAX_WORKERS_IN_WINDOW} "
@@ -465,7 +483,7 @@ def from_data(data, path, exists=True):
                   handover_percent=handover,
                   worker_rotation_percent=rotation, agy_window_tokens=window, fetch_claude_usage=fetch,
                   board_auto_open=auto_open, board_editor=editor, board_viewer=viewer,
-                  warnings=tuple(warnings), max_workers_in_window=workers)
+                  conductor_prefix=prefix, warnings=tuple(warnings), max_workers_in_window=workers)
 
 
 _cache = {}
@@ -576,6 +594,8 @@ def render(cfg):
         f"fetch_claude_usage = {'true' if cfg.fetch_claude_usage else 'false'}",
         "",
         "[layout]",
+        "# Text or symbol before the active conductor topic in Rex.",
+        f"conductor_prefix = {_toml_string(cfg.conductor_prefix)}",
         "# Maximum number of simultaneous workers in the conductor's window (besides the live board).",
         "# Workers 1 to 3 stack on the right; workers 4 to 6 split those rows into a 2x3 grid below the board.",
         '# Further workers go into a separate "<topic> workers" tab once the limit is reached. Whole number from 1 to 12.',
@@ -597,7 +617,7 @@ def render(cfg):
 
 
 def init(env=None, language=None, enabled=None, conductor=None, quota_limits=None, handover=None,
-         rotation=None, session_limits=None, max_workers_in_window=None):
+         rotation=None, session_limits=None, max_workers_in_window=None, conductor_prefix=None):
     """Creates or updates config.toml without asking anything.
 
     Values that are not passed keep what the existing file says (or the default). The [roles] list is
@@ -655,7 +675,12 @@ def init(env=None, language=None, enabled=None, conductor=None, quota_limits=Non
     roles = current.roles
     if not current.exists or (language != current.language and roles == default_roles(current.language)):
         roles = default_roles(language)
+    prefix = current.conductor_prefix if conductor_prefix is None else _prefix(conductor_prefix)
+    if prefix is None:
+        raise ValueError(t("Choose a conductor prefix of 1 to 16 characters without controls or ·. "
+                           "The names old, alt, board and gallery are reserved."))
     new = Config(path=path, exists=True, language=language, enabled_agents=enabled, conductor=conductor,
+                 conductor_prefix=prefix,
                  max_workers_in_window=max_workers_in_window,
                  quota_limits=limits, session_limits=session, roles=roles,
                  handover_percent=current.handover_percent if handover is None else int(handover),

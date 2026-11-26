@@ -207,6 +207,14 @@ class ViewerTests(IsolatedCase):
 
 
 class PaneTests(IsolatedCase):
+    def test_env_launcher_with_language_option_uses_untruncated_arguments(self):
+        host = mock.Mock()
+        host.block_call.return_value = {"foreground": {"pid": 123}}
+        command = "env AH01_STATE_DIR=/data /venv/bin/ah01 --lang de --gallery /media/gallery.json"
+        with mock.patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 0, command)) as ps:
+            self.assertTrue(gallery.viewer_running(host, {}, "block:g", os.environ))
+            self.assertEqual(ps.call_args.args[0], ["ps", "-ww", "-o", "args=", "-p", "123"])
+
     def test_split_at_worker_limit_reuse_switch_and_toggle(self):
         host = mock.Mock()
         env = dict(os.environ, REX_BLOCK="c", BUS_DIR=self.tmp)

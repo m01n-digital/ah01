@@ -259,6 +259,7 @@ agy_window_tokens = 270000                     # context window of the Antigravi
 fetch_claude_usage = true                      # see "What ah01 reads" below
 
 [layout]
+conductor_prefix = "ah01"                      # text or symbol before the active conductor topic
 max_workers_in_window = 6                      # simultaneous workers beside the conductor, from 1 to 12
 
 [board]
@@ -295,6 +296,8 @@ ah01 --init --lang en --agents claude,codex --conductor claude \
      --quota-limit claude=75 --quota-limit codex=85 --session-limit claude=85 \
      --handover-threshold 65 --worker-rotation 60 --max-workers-in-window 6 --install-skill --install-hooks
 ```
+
+Set the active pane prefix with `ah01 --init --conductor-prefix TEXT`. After handover the previous pane is labelled `old · <topic>` (German `alt · <topic>`).
 
 Set the worker limit with `ah01 --init --max-workers-in-window N` (1 to 12). Existing configurations without this setting use 6.
 

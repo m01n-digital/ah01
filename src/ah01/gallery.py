@@ -415,7 +415,7 @@ def viewer_running(host, ctx, block, env):
     try:
         foreground = host.block_call(ctx, block, "process").get("foreground") or {}
         pid = int(foreground["pid"])
-        result = subprocess.run(["ps", "-o", "args=", "-p", str(pid)], capture_output=True,
+        result = subprocess.run(["ps", "-ww", "-o", "args=", "-p", str(pid)], capture_output=True,
                                 text=True, timeout=2.0)
     except (core.HostError, KeyError, TypeError, ValueError, OSError, subprocess.SubprocessError):
         return False
@@ -464,7 +464,7 @@ def open_or_toggle_pane_rex(toggle=False, explicit_file=None, host=None, env=Non
                 return 0
             except core.HostError:
                 pass  # The viewer stopped responding. Replace it at the same position.
-        conductor = next((b for b in labels if core.is_conductor_label(labels[b])), None)
+        conductor = next((b for b in labels if core.is_conductor_label(labels[b], env=env)), None)
         conductor = conductor or ctx.get("block_id") or win.get("focused_block_id")
         if not conductor:
             raise ValueError(t("The Rex window has no block for the gallery."))

@@ -1216,6 +1216,50 @@ class StatusTest(HostCase):
         status.close()
         self.assertTrue(status.stop.is_set())
 
+    def test_successor_marks_predecessor_and_excludes_it_even_with_stale_label(self):
+        prefix = "\ue0a0"
+        self.write(self.config_file, f'[layout]\nconductor_prefix = "{prefix}"')
+        self.rex_env.update(AH01_CONFIG=self.config_file, AH01_LANG="de")
+        self.write(os.path.join(self.bus, "brief.md"), f"# {prefix} · Steckbrief — Release")
+        previous = "block:w1"
+        self.write(core.runtime(self.bus, "previous-conductor.json"), json.dumps({"conductor_block_id": previous}))
+        runs.write_manifest(self.bus, {"conductor_block_id": OWN})
+        ctx = dict(self.ctx(), handover=True)
+        answers = self.answers()
+        blocks = [{"block_id": previous, "label": "ah01 · Release"}, {"block_id": OWN, "label": ""}]
+        answers[("session", "inspect")] = session(window(WINDOW, blocks))
+        host = self.host(answers, popen=self.no_stream)
+        host.start_mark(ctx, "", "folder")
+        calls = self.fake.sent("api", "call", "session.set_block_label")
+        self.assertEqual([json.loads(argv[-1]) for argv in calls],
+                         [{"block_id": previous, "label": "alt · Release"}, {"block_id": OWN, "label": prefix + " · Release"}])
+        self.assertTrue(core.is_conductor_label(prefix + " · Release"))
+        self.assertTrue(host.is_foreign(ctx, previous, "stale"))
+        for retired in ("old · Release", " alt · Release "):
+            self.assertFalse(core.is_conductor_label(retired))
+            self.assertTrue(core.is_reserved(retired))
+            self.assertTrue(host.is_foreign(ctx, "block:other", retired))
+
+    def test_retirement_stops_poll_and_preserves_snapshot_of_another_owner(self):
+        host = self.host(self.answers(), popen=self.no_stream)
+        status = host.status_sync(False)
+        self.addCleanup(status.close)
+        self.write(core.runtime(self.bus, "previous-conductor.json"), json.dumps({"conductor_block_id": OWN}))
+        status.sync_once()
+        self.assertFalse(status.stop.is_set())  # a failed split never took ownership
+        snapshot = core.runtime(self.bus, host_rex.SNAPSHOT_NAME)
+        self.assertTrue(os.path.exists(snapshot))
+        runs.write_manifest(self.bus, {"conductor_block_id": "block:next"})
+        successor = {"block_id": "block:next", "pid": os.getpid()}
+        self.write(snapshot, json.dumps(successor))
+        before = len(self.fake.calls)
+        status.sync_once()
+        status.sync_once()
+        self.assertTrue(status.stop.is_set())
+        self.assertEqual(len(self.fake.calls) - before, 1)
+        self.assertEqual(json.loads(self.fake.calls[-1][-1]), {"block_id": OWN, "label": "old · " + status.last_topic})
+        self.assertEqual(core.load_state(snapshot), successor)
+
     def test_hex_window_default_uses_topic_at_start_and_sync(self):
         answers = self.answers()
         answers[("session", "inspect")] = session(window(WINDOW, [], label="Window 9f3362af"))

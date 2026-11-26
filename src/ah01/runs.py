@@ -7,6 +7,7 @@ result-<name>.md, handover.md. Everything volatile sits in <bus>/.runtime/.
 
 This module knows nothing about Rex. Paths are resolved in core.resolve_bus_dir.
 """
+import contextlib
 import datetime
 import errno
 import fcntl
@@ -23,7 +24,7 @@ import tempfile
 import time
 import unicodedata
 
-from . import protocol
+from . import config, protocol
 from .i18n import t
 
 SCHEMA_VERSION = 1
@@ -324,15 +325,26 @@ def write_manifest(run_dir, manifest):
     write_atomic(os.path.join(run_dir, MANIFEST), json.dumps(manifest, ensure_ascii=False, indent=2) + "\n")
 
 
-def update_manifest(run_dir, **fields):
-    """Read-modify-write of the manifest under a lock on the run directory. Without a manifest nothing
-    happens. Returns the manifest or None."""
+@contextlib.contextmanager
+def locked_run(run_dir):
     try:
         lock = os.open(run_dir, os.O_RDONLY | os.O_DIRECTORY)
     except OSError:
-        return None
+        yield False
+        return
     try:
         fcntl.flock(lock, fcntl.LOCK_EX)
+        yield True
+    finally:
+        os.close(lock)
+
+
+def update_manifest(run_dir, **fields):
+    """Read-modify-write of the manifest under a lock on the run directory. Without a manifest nothing
+    happens. Returns the manifest or None."""
+    with locked_run(run_dir) as locked:
+        if not locked:
+            return None
         manifest = read_manifest(run_dir)
         if manifest is None:
             return None
@@ -340,8 +352,6 @@ def update_manifest(run_dir, **fields):
             manifest.update(fields)
             write_manifest(run_dir, manifest)
         return manifest
-    finally:
-        os.close(lock)
 
 
 def new_manifest(run_id, name, project_slug, root, ctx, cwd, agent, now, previous_run=None, model=None, effort=None):
@@ -483,7 +493,9 @@ def remember_brief(state, run_dir, project_slug, when=None):
 # ---------------------------------------------------------------------------
 
 def clean_topic(raw):
-    return re.sub(r"^(?:(?:ah01\s*·|(?:board|brief|steckbrief)\s*:)\s*)+", "", raw.strip(), flags=re.I)
+    prefix = re.escape(config.load().conductor_prefix)
+    pattern = rf"^(?:(?:(?:{prefix}|ah01)\s*·|(?:board|brief|steckbrief)\s*[:—–-])\s*)+"
+    return re.sub(pattern, "", raw.strip(), flags=re.I)
 
 
 def topic_of(run_dir):

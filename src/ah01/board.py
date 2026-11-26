@@ -1373,6 +1373,10 @@ def poll_target(seen, env=None):
 def board_shows(block_id, env=None):
     """The real path of the file a living board in this block shows according to its state file, or None."""
     state = read_state(state_file(block_id, "json", env))
+    return _live_board_file(state)
+
+
+def _live_board_file(state):
     if not isinstance(state.get("file"), str) or not runs.pid_alive(state.get("pid")):
         return None
     return os.path.realpath(state["file"])
@@ -1411,23 +1415,16 @@ def board_file_from_command(cmd):
 
 def viewer_file_from_command(cmd, option, subcommands):
     """Return the optional path from a long-running ah01 viewer, excluding its CLI subcommands."""
-    words = (cmd or "").split()
-    try:
-        index = words.index(option)
-    except ValueError:
+    # ps prints flattened argv. Consume the launcher and options, leaving the file (including spaces) intact.
+    env = r"(?:(?:\S*/)?env\s+(?:[A-Za-z_]\w*=\S*\s+)*)?"
+    python = r"(?:\S*/)?(?i:python)(?:\d+(?:\.\d+)*)?\s+(?:-[bBdEIOPqRsSuvx]+\s+)*"
+    script = r"(?:\S*/)?ah01(?:/__main__\.py)?"
+    launcher = rf"(?:{python}(?:-m\s+ah01|{script})|{script})"
+    language = r"(?:\s+--lang(?:=|\s+)\S+)*"
+    match = re.match(rf"^\s*{env}{launcher}{language}\s+{re.escape(option)}(?=\s|$)", cmd or "")
+    if not match:
         return None
-    head, skip = [], False
-    for word in words[:index]:
-        if skip or word.startswith("--lang="):
-            skip = False
-        elif word == "--lang":
-            skip = True
-        else:
-            head.append(word)
-    program = head[-1].replace(os.sep, "/") if head else ""
-    if os.path.basename(program) != "ah01" and not program.endswith("ah01/__main__.py"):
-        return None
-    rest = cmd.split(option, 1)[1].strip()
+    rest = cmd[match.end():].strip()
     if not rest:
         return ""
     if rest.split()[0] in subcommands or rest.startswith("-"):
@@ -1435,18 +1432,21 @@ def viewer_file_from_command(cmd, option, subcommands):
     return os.path.expanduser(rest)
 
 
-def file_from_process(pid, run=subprocess.run):
-    """The file a running board shows according to its command line (a board without a state file)."""
+def _board_argument(pid, run):
     try:
-        result = run(["ps", "-o", "args=", "-p", str(int(pid))], capture_output=True, text=True, timeout=2.0)
+        result = run(["ps", "-ww", "-o", "args=", "-p", str(int(pid))], capture_output=True, text=True, timeout=2.0)
     except (OSError, ValueError, TypeError, subprocess.SubprocessError):
         return None
-    named = board_file_from_command((result.stdout or "").strip())
+    return board_file_from_command(result.stdout) if result.returncode == 0 else None
+
+
+def file_from_process(pid, run=subprocess.run):
+    named = _board_argument(pid, run)
     # A relative path belongs to the working directory of that process, which is not known here.
     return os.path.realpath(named) if named and os.path.isabs(named) else None
 
 
-def board_program(host, ctx, block_id):
+def board_program(host, ctx, block_id, run=subprocess.run):
     """(does ah01 run in the foreground of the block?, its pid). The first value is None if Rex
     could not be asked."""
     try:
@@ -1458,7 +1458,9 @@ def board_program(host, ctx, block_id):
     script = str(foreground.get("script") or "").replace(os.sep, "/")
     names = {os.path.basename(str(foreground.get(key) or "")).lower()
              for key in ("script", "name", "argv0", "invoked_path")}
-    return "ah01" in names or script.endswith("ah01/__main__.py"), foreground.get("pid")
+    pid = foreground.get("pid")
+    recognised = "ah01" in names or script.endswith("ah01/__main__.py")
+    return recognised or (pid is not None and _board_argument(pid, run) is not None), pid
 
 
 def _close_quietly(host, ctx, block_id):
@@ -1539,18 +1541,20 @@ def open_or_toggle_pane_rex(toggle=False, explicit_file=None, launcher=None, hos
                               "ah01 --board"))
             # The label alone proves nothing: look at the program and at the file it shows.
             wanted = os.path.realpath(target)
-            shows = board_shows(block, env)
-            if shows and read_state(state_file(block, "json", env)).get("editing"):
+            state = read_state(state_file(block, "json", env))
+            shows = _live_board_file(state)
+            if shows and state.get("editing"):
                 # The board has given its terminal to an editor: the editor is in the foreground now
                 # and the board cannot answer. The block is never replaced under an open editor.
                 if shows == wanted:
                     return 0
                 return fail(t("The board in {block} has an editor open. Close the editor, then try again.",
                               block=block))
-            running, pid = board_program(host, ctx, block)
-            if running is not False and shows == wanted:
+            running, pid = board_program(host, ctx, block, run)
+            trusted = running is not False or (pid is not None and state.get("pid") == pid)
+            if trusted and shows == wanted:
                 return 0  # the board already runs on exactly this file
-            if running is not False and shows and request_switch(block, target, env, sleep=sleep, now=now):
+            if trusted and shows and request_switch(block, target, env, sleep=sleep, now=now):
                 return 0  # the same board now shows the new file
             if running and not shows and file_from_process(pid, run) == wanted:
                 return 0  # a board without a state file, on the same file according to its command line
@@ -1563,8 +1567,8 @@ def open_or_toggle_pane_rex(toggle=False, explicit_file=None, launcher=None, hos
             except core.HostError as exc:
                 # The old block could not be closed: take the replacement away again, no silent
                 # second board.
-                for block_id in new:
-                    _close_quietly(host, ctx, block_id)
+                if new[0] != block:
+                    _close_quietly(host, ctx, new[0])
                 return fail(t("The board block {block} could not be replaced ({error}).", block=block, error=exc))
             return 0
 
@@ -1572,8 +1576,8 @@ def open_or_toggle_pane_rex(toggle=False, explicit_file=None, launcher=None, hos
         # board goes to the top right and gets about a quarter of that column.
         own = ctx.get("block_id")
         labels = {block["block_id"]: block.get("label") for block in blocks}
-        conductor = own if core.is_conductor_label(labels.get(own)) else next(
-            (block_id for block_id, label in labels.items() if core.is_conductor_label(label)), None)
+        conductor = own if core.is_conductor_label(labels.get(own), env=env) else next(
+            (block_id for block_id, label in labels.items() if core.is_conductor_label(label, env=env)), None)
         conductor = conductor or own or win.get("focused_block_id") or next(iter(labels), None)
         if not conductor:
             return fail(t("The Rex window has no block to put the board next to."))

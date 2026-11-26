@@ -7,6 +7,7 @@ RexStatus    keeps the label of the conductor block and the tab names up to date
 A failed query is always an error (HostError or agent_status "error"). It is never reported as an
 empty result and never as "idle".
 """
+import contextlib
 import hashlib
 import json
 import os
@@ -17,7 +18,7 @@ import threading
 import time
 
 from . import config, core, protocol, runs
-from .i18n import t
+from .i18n import language, t
 
 WORKING_GRACE_S = 3.0   # for this long after spawn or prompt a working record without spinner still counts as working
 CODEX_COMPOSER = re.compile(r"^\s*›(?!\s*\d+[.)]\s)")  # input line, not the menu option "› 1. Yes"
@@ -36,6 +37,16 @@ STREAM_PAUSE_S = (1.0, 2.0, 5.0, 10.0)  # waiting times before reconnecting the 
 FIND_NEW_BLOCK_POLLS = 12
 # Session events that change neither windows nor blocks nor layout.
 EVENTS_WITHOUT_STRUCTURE = ("client_connected", "client_disconnected", "block_owner_changed")
+
+
+def active_conductor(ctx):
+    return (runs.read_manifest(ctx.get("bus_dir")) or {}).get("conductor_block_id")
+
+
+def previous_conductor(ctx):
+    if ctx.get("bus_dir"):
+        return core.load_state(core.runtime(ctx["bus_dir"], "previous-conductor.json")).get("conductor_block_id")
+    return None
 
 
 def automatic_tab(label, previous):
@@ -594,7 +605,8 @@ class RexHost:
         """True for the own block and for board and conductor: they are never workers."""
         label = label or ""
         return (not block_id or block_id == ctx.get("block_id") or label.strip().lower() in core.VIEWER_LABELS
-                or core.is_conductor_label(label))
+                or core.is_conductor_label(label) or core.is_retired_conductor_label(label)
+                or block_id == previous_conductor(ctx))
 
     @staticmethod
     def is_worker(info, label, bus_dir):
@@ -1010,11 +1022,17 @@ class RexHost:
             self.label(ctx, ctx["block_id"], worker)
             return
         try:
-            current = self.window(ctx).get("label")
+            window = self.window(ctx)
         except core.HostError:
-            current = None
-        topic = conductor_topic(ctx.get("bus_dir"), current, folder)
-        self.label(ctx, ctx["block_id"], f"{core.CONDUCTOR_PREFIX} · {topic}"[:120])
+            window = {}
+        topic = conductor_topic(ctx.get("bus_dir"), window.get("label"), folder)
+        if ctx.get("handover") and active_conductor(ctx) == ctx["block_id"]:
+            old = previous_conductor(ctx)
+            if old and old != ctx["block_id"] and any(
+                    b.get("block_id") == old and core.is_conductor_label(b.get("label"), env=self.env)
+                    for b in self.blocks_of(window)):
+                self.label(ctx, old, core.retired_conductor_label(topic, language(self.env)))
+        self.label(ctx, ctx["block_id"], core.conductor_label(topic, env=self.env))
 
     def status_sync(self, worker_mode):
         return None if worker_mode else RexStatus(self)
@@ -1187,7 +1205,11 @@ class RexCollector:
             self._reap(proc)
         if self._written:
             try:
-                os.unlink(self._written)
+                with runs.locked_run(self.ctx["bus_dir"]) as locked:
+                    snapshot = core.load_state(self._written)
+                    if (locked and snapshot.get("block_id") == self.ctx.get("block_id")
+                            and snapshot.get("pid") == os.getpid()):
+                        os.unlink(self._written)
             except OSError:
                 pass
             self._written = None
@@ -1304,8 +1326,12 @@ class RexCollector:
         state.update({"error": error} if error else {"workers": workers})
         target = core.runtime(bus_dir, SNAPSHOT_NAME)
         try:
-            runs.write_atomic(target, json.dumps(state, ensure_ascii=False))
-            self._written = target
+            with runs.locked_run(bus_dir) as locked:
+                active = active_conductor(self.ctx)
+                if not locked or self._closed or (active and active != self.ctx.get("block_id")):
+                    return
+                runs.write_atomic(target, json.dumps(state, ensure_ascii=False))
+                self._written = target
         except OSError:
             pass
 
@@ -1343,6 +1369,7 @@ class RexStatus:
         self.collector = RexCollector(host, self.ctx)
         self.stop = self.collector.stop
         self.last_label = None
+        self.last_topic = None
         self._rename_blocked = {}    # window_id -> earliest next attempt after a failure
         self._thread = None
 
@@ -1359,10 +1386,35 @@ class RexStatus:
                     return title[:48]
         return folder or os.path.basename(os.getcwd().rstrip("/")) or "conductor"
 
+    def _superseded(self):
+        active = active_conductor(self.ctx)
+        return active and active != self.ctx["block_id"]
+
+    def _retire(self):
+        topic = self.last_topic or self.topic(self.ctx.get("bus_dir"))
+        self.host.label(self.ctx, self.ctx["block_id"],
+                        core.retired_conductor_label(topic, language(self.host.env)))
+        self.stop.set()
+
     def sync_once(self):
         if not self.ctx.get("session_id") or not self.ctx.get("block_id"):
             return
+        if self.stop.is_set():
+            return
+        if self._superseded():
+            self._retire()
+            return
         self.collector.tick()
+        # Handover may have happened during the Rex queries. Serialize the final label and tab
+        # updates with the manifest change, so an in-flight poll finishes before the successor starts.
+        bus = self.ctx.get("bus_dir")
+        with runs.locked_run(bus) if bus else contextlib.nullcontext():
+            if not self._superseded():
+                self._sync_labels()
+                return
+        self._retire()
+
+    def _sync_labels(self):
         marks = {"working": "●", "blocked": "!", "idle": "·", "done": "✓"}
         labels = []
         for worker in self.collector.workers() or []:
@@ -1372,7 +1424,8 @@ class RexStatus:
             labels.append(text)
         suffix = " · " + ", ".join(labels) if labels else ""
         topic = self._rename("conductor", self.ctx.get("window_id"), self.topic(self.ctx.get("bus_dir")))
-        new_label = f"{core.CONDUCTOR_PREFIX} · {topic}{suffix}"[:120]
+        self.last_topic = topic
+        new_label = core.conductor_label(topic, suffix, env=self.host.env)
         if new_label != self.last_label and self.host.label(self.ctx, self.ctx["block_id"], new_label):
             self.last_label = new_label
         self._rename("worker", self.collector.worker_window(), f"{topic[:120]} workers")
