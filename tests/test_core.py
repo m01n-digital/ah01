@@ -2082,6 +2082,65 @@ class Handover(CoreCase):
             core.cmd_successor(other, "ah01", ["--agent", "claude", "--handoff", handover])
 
 
+class SuccessorSettings(CoreCase):
+    def setUp(self):
+        super().setUp()
+        self.configure('default_conductor = "agy"\n')
+        _, self.bus = self.make_run(model="fable", effort="high")
+        self.adapter = FakeAdapter(self.bus)
+        os.environ["AH01_DRY_RUN"] = "1"
+
+    def successor(self, *args):
+        code, _, _ = self.run_json(core.cmd_successor, self.adapter, "ah01", list(args))
+        self.assertEqual(code, 0)
+        sent = self.adapter.successors[-1]
+        return sent["kind"], sent["model"], sent["effort"]
+
+    def test_environment_agent_owns_its_settings(self):
+        os.environ.update(AH01_AGENT=" CODEX ", AH01_MODEL=" local ", AH01_EFFORT=" LOW ")
+        self.assertEqual(self.successor(), ("codex", "local", "low"))
+        del os.environ["AH01_MODEL"]
+        os.environ["AH01_EFFORT"] = "invalid"
+        self.assertEqual(self.successor(), ("codex", None, None))
+
+    def test_matching_manifest_fills_missing_settings_independently(self):
+        os.environ.update(AH01_AGENT="claude", AH01_MODEL="sonnet")
+        self.assertEqual(self.successor("--kind=claude"), ("claude", "sonnet", "high"))
+        del os.environ["AH01_MODEL"]
+        os.environ["AH01_EFFORT"] = "low"
+        self.assertEqual(self.successor(), ("claude", "fable", "low"))
+        self.assertEqual(self.successor("--model", "opus", "--effort", "medium"), ("claude", "opus", "medium"))
+
+    def test_manifest_agent_ignores_orphaned_environment_settings(self):
+        os.environ.update(AH01_MODEL="orphan", AH01_EFFORT="low")
+        self.assertEqual(self.successor(), ("claude", "fable", "high"))
+        os.environ["AH01_AGENT"] = "unknown"
+        runs.update_manifest(self.bus, agent=" CLAUDE ", model=" fable ", effort=" HIGH ")
+        self.assertEqual(self.successor(), ("claude", "fable", "high"))
+
+    def test_old_or_corrupt_manifest(self):
+        manifest = runs.read_manifest(self.bus)
+        del manifest["model"], manifest["effort"]
+        runs.write_manifest(self.bus, manifest)
+        self.assertEqual(self.successor(), ("claude", None, None))
+        runs.update_manifest(self.bus, model=12, effort="unknown")
+        self.assertEqual(self.successor(), ("claude", None, None))
+        runs.update_manifest(self.bus, model="  ", effort=["bad"])
+        self.assertEqual(self.successor(), ("claude", None, None))
+
+    def test_configured_default_when_no_source_identifies_the_conductor(self):
+        os.environ.update(AH01_MODEL="orphan", AH01_EFFORT="high")
+        os.unlink(os.path.join(self.bus, runs.MANIFEST))
+        self.assertEqual(self.successor(), ("agy", None, None))
+
+    def test_switch_uses_only_explicit_settings(self):
+        os.environ.update(AH01_AGENT="claude", AH01_MODEL="fable", AH01_EFFORT="high")
+        self.assertEqual(self.successor("--agy"), ("agy", None, None))
+        self.assertEqual(self.successor("--agent", "agy", "--model", "new-model"), ("agy", "new-model", None))
+        self.assertEqual(self.successor("--codex", "--model", "new-model", "--effort", "low"),
+                         ("codex", "new-model", "low"))
+
+
 class Close(CoreCase):
     def setUp(self):
         super().setUp()
@@ -2276,6 +2335,26 @@ class Start(CoreCase):
         self.assertIsNone(out["role_env"]["AH01_WORKER"])
         self.assertEqual(out["role_env"]["AH01_AGENT"], "claude")
         self.assertFalse(os.path.exists(self.state), "a dry run creates no run")
+
+    def test_conductor_start_sets_and_clears_manifest_and_process_settings(self):
+        del os.environ["AH01_DRY_RUN"]
+        self.fake_bin("claude")
+        self.fake_bin("agy")
+        self.configure('[board]\nauto_open = false\n[quota]\nfetch_claude_usage = false\n')
+        with mock.patch("os.execv", side_effect=SystemExit(0)):
+            code, _, _ = self.start("--claude", "--model", "fable", "--effort", "high")
+            self.assertEqual(code, 0)
+            bus = os.environ["BUS_DIR"]
+            manifest = runs.read_manifest(bus)
+            self.assertEqual((manifest["agent"], manifest["model"], manifest["effort"]), ("claude", "fable", "high"))
+            self.assertEqual((os.environ["AH01_MODEL"], os.environ["AH01_EFFORT"]), ("fable", "high"))
+
+            code, _, _ = self.start("--agy", "--handover")
+            self.assertEqual(code, 0)
+            manifest = runs.read_manifest(bus)
+            self.assertEqual((manifest["agent"], manifest["model"], manifest["effort"]), ("agy", None, None))
+            self.assertNotIn("AH01_MODEL", os.environ)
+            self.assertNotIn("AH01_EFFORT", os.environ)
 
     def test_claude_without_a_hook_gets_the_card_as_system_prompt(self):
         from ah01 import cards

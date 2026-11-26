@@ -427,8 +427,9 @@ def conductor_handover_notice(k, pct, bus_dir, launcher_path="ah01", lang=None):
                 f"1) Schreibe {handover} (offene Punkte nach Spur: Spur 2 als Worker-Aufträge, Spur 1 direkt oder "
                 f"mit 1 Worker) und aktualisiere {brief}. "
                 "2) Beantworte die offene Frage des Nutzers zuerst sichtbar im aktuellen Chat. "
-                f"3) Starte den Nachfolger mit Fokus: {launcher_path} --successor --agent <agent> "
-                f"--handover {handover}. "
+                f"3) Starte den Nachfolger mit Fokus: `{launcher_path} --successor --handover {handover}`. "
+                "Der Nachfolger übernimmt automatisch denselben Dirigenten-Client samt Modell und Denkstufe. "
+                "Wechsle Client oder Modell nur auf ausdrücklichen Wunsch des Nutzers. "
                 "4) Beende deinen Turn; kein Timer und kein Selbst-Schließen. Den alten Dirigenten-Block schließt "
                 "der Nachfolger erst nach frischer Prüfung: belegte sichtbare Antwort, keine neue offene Frage, "
                 "Turn-Ende (idle/done); bei unklarem Nachweis bleibt er offen.]")
@@ -437,8 +438,9 @@ def conductor_handover_notice(k, pct, bus_dir, launcher_path="ah01", lang=None):
             f"1) Write {handover} (open items by track: track 2 as worker tasks, track 1 directly or with "
             f"1 worker) and update {brief}. "
             "2) Answer the user's open question visibly in the current chat first. "
-            f"3) Start the successor with focus: {launcher_path} --successor --agent <agent> "
-            f"--handover {handover}. "
+            f"3) Start the successor with focus: `{launcher_path} --successor --handover {handover}`. "
+            "The successor automatically keeps the same conductor client, model and effort. "
+            "Change the client or model only if the user explicitly requests it. "
             "4) End your turn; no timer and no closing of your own block. The successor closes the old "
             "conductor block only after a fresh check: visible answer on record, no new open question, turn "
             "ended (idle/done); if the evidence is unclear, the block stays open.]")

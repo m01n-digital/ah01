@@ -70,6 +70,13 @@ class RunTest(IsolatedCase):
         self.assertFalse(os.path.exists(run_dir))
         self.assertFalse(os.path.exists(self.state))
 
+    def test_new_manifest_stores_optional_conductor_settings(self):
+        args = ("demo-id", "demo", "demo", None, CTX, self.tmp, "claude", 1.0)
+        for options, expected in (({}, (None, None)), ({"model": "fable", "effort": "high"}, ("fable", "high"))):
+            with self.subTest(options=options):
+                manifest = runs.new_manifest(*args, **options)
+                self.assertEqual((manifest["model"], manifest["effort"]), expected)
+
     def test_manifest_roundtrip_and_update(self):
         run_id, run_dir = self.make_run()
         manifest = runs.read_manifest(run_dir)

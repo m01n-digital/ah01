@@ -132,7 +132,7 @@ STECKBRIEF: $BUS_DIR/brief.md
 - **Dirigenten-Handover** (Standard: bei 64 % Kontext, `handover_percent`; der Hook meldet, wenn es so weit ist):
   1. Beantworte offene Fragen des Nutzers zuerst sichtbar im aktuellen Chat.
   2. Schreibe `$BUS_DIR/handover.md` gründlich: eine Kopie des Steckbriefs, die genauen Vorgaben des Nutzers und was nie verändert werden darf, aktive Worker, offene Punkte, die letzte Frage samt Antwortstatus und die eigene Block-ID (`$REX_BLOCK`).
-  3. Starte den Nachfolger mit Fokus: `ah01 --successor --handover "$BUS_DIR/handover.md"`, und beende deinen Turn ohne Timer.
+  3. Starte den Nachfolger mit Fokus: `ah01 --successor --handover "$BUS_DIR/handover.md"`. Der Nachfolger übernimmt automatisch denselben Dirigenten-Client samt Modell und Denkstufe. Wechsle Client oder Modell nur auf ausdrücklichen Wunsch des Nutzers. Beende deinen Turn ohne Timer.
   4. Der Nachfolger liest sich zuerst wirklich in `handover.md`, `brief.md`, das Board und den echten Projektstand ein und schließt das alte Pane erst, wenn `ah01 --handover-check` `ready_to_close: true` meldet.
 
 ## 9. Befehlsreferenz

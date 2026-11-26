@@ -252,7 +252,8 @@ Board:
 
 Context handover:
   --successor                Opens the successor block with focus and starts {prog} --handover there in the
-                             same run. Default: the same agent and $BUS_DIR/handover.md.
+                             same run. By default it reads $BUS_DIR/handover.md and keeps the same conductor
+                             client, model and effort. Use --agent, --model or --effort only for an explicit change.
                              Aliases: --nachfolger; for the file option --handoff.
   --handover [PATH]          Takes over as conductor from PATH (default $BUS_DIR/handover.md). Alias: --handoff.
   --handover-check [--json]  Checks the predecessor: still working, unsent input, late user messages.
@@ -393,7 +394,9 @@ Board:
 
 Kontext-Handover:
   --successor                Öffnet den Nachfolger-Block mit Fokus und startet dort {prog} --handover im
-                             selben Lauf. Standard: derselbe Agent und $BUS_DIR/handover.md.
+                             selben Lauf. Standardmäßig liest er $BUS_DIR/handover.md und übernimmt Dirigenten-Client,
+                             Modell und Denkstufe. Nutze --agent, --model oder --effort nur für einen
+                             ausdrücklichen Wechsel.
                              Aliase: --nachfolger; für die Datei-Option --handoff.
   --handover [PFAD]          Übernimmt als Dirigent aus PFAD (Standard $BUS_DIR/handover.md). Alias: --handoff.
   --handover-check [--json]  Prüft den Vorgänger: arbeitet noch, ungesendete Eingabe, späte Nutzernachrichten.

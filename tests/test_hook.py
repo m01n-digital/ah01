@@ -8,7 +8,7 @@ from unittest import mock
 
 from tests.helpers import IsolatedCase
 
-from ah01 import hook, protocol, runs
+from ah01 import cards, hook, protocol, runs
 
 
 def context(out):
@@ -310,10 +310,26 @@ class ThresholdTests(HookCase):
         text = context(hook.run_client(self.prompt(), "claude"))
         self.assertIn("You are the conductor.", text)
         self.assertIn("[SYSTEM INSTRUCTION (AH01 HANDOVER AT ~70% / 140k TOKENS)]", text)
-        self.assertIn(f"{os.environ['AH01_EXECUTABLE']} --successor --agent <agent> --handover {self.bus}/handover.md",
+        self.assertIn(f"{os.environ['AH01_EXECUTABLE']} --successor --handover {self.bus}/handover.md",
                       text)
         self.assertNotIn("SYSTEM WARNING", text)
         self.assertEqual(hook.run_client(self.prompt("next"), "claude"), {})
+
+    def test_handover_notice_keeps_the_client_in_both_languages(self):
+        launcher = os.environ["AH01_EXECUTABLE"]
+        command = f"`{launcher} --successor --handover {self.bus}/handover.md`"
+        for lang, settings, restriction in (
+                ("en", "same conductor client, model and effort",
+                 "Change the client or model only if the user explicitly requests it"),
+                ("de", "denselben Dirigenten-Client samt Modell und Denkstufe",
+                 "Wechsle Client oder Modell nur auf ausdrücklichen Wunsch des Nutzers")):
+            with self.subTest(lang=lang):
+                notice = cards.conductor_handover_notice(140, 70, self.bus, launcher, lang)
+                self.assertIn(command, notice)
+                self.assertNotIn("--agent", notice)
+                self.assertNotIn("<agent>", notice)
+                self.assertIn(settings, notice)
+                self.assertIn(restriction, notice)
 
     def test_handover_threshold_comes_from_the_config(self):
         self.conductor()

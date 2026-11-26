@@ -132,7 +132,7 @@ BRIEF: $BUS_DIR/brief.md
 - **Conductor handover** (default: at 64 % context, `handover_percent`; the hook tells you when it is time):
   1. Answer the user's open questions visibly in the current chat first.
   2. Write `$BUS_DIR/handover.md` thoroughly: a copy of the brief, the user's exact requirements and what must never be changed, active workers, open items, the last question and whether it was answered, and your own block id (`$REX_BLOCK`).
-  3. Start the successor with focus: `ah01 --successor --handover "$BUS_DIR/handover.md"`, then end your turn without a timer.
+  3. Start the successor with focus: `ah01 --successor --handover "$BUS_DIR/handover.md"`. The successor automatically keeps the same conductor client, model and effort. Change the client or model only if the user explicitly requests it. End your turn without a timer.
   4. The successor first really reads `handover.md`, `brief.md`, the board and the real project state, and closes the old pane only when `ah01 --handover-check` reports `ready_to_close: true`.
 
 ## 9. Command reference

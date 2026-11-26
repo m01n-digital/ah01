@@ -364,14 +364,24 @@ class WorkerVerbTest(FlowCase):
         self.assertEqual((quota["claude"]["session_threshold_percent"], quota["codex"]["session_threshold_percent"]),
                          (80, None))
 
+    def test_successor_rejects_invalid_options_even_without_rex(self):
+        for args, error in ((["--bad"], "Unknown option"), (["--agent", "bad"], "Invalid agent"),
+                            (["--agy"], "not enabled"), (["--effort", "bad"], "Invalid --effort")):
+            with self.subTest(args=args):
+                result = self.cli("--successor", *args)
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn(error, result.stderr)
+
     def test_successor_dry_run(self):
         bus = self.make_run()
         self.write(os.path.join(bus, "handover.md"), "# handover\n")
-        result = self.cli("--successor", "--agent", "claude", env=self.rex_env(AH01_DRY_RUN="1"))
+        runs.update_manifest(bus, agent="codex", model="test-model", effort="high")
+        result = self.cli("--successor", env=self.rex_env(AH01_DRY_RUN="1"))
         self.assertEqual(result.returncode, 0, result.stderr)
         plan = json.loads(result.stdout)["result"]
         command = plan["host_argv"][plan["host_argv"].index("--") + 1:]
         self.assertEqual(command[command.index("--handover") + 1], os.path.join(bus, "handover.md"))
+        self.assertEqual(command[1:7], ["--agent", "codex", "--model", "test-model", "--effort", "high"])
         self.assertIn("--focus=true", plan["host_argv"])
         german_alias = self.cli("--nachfolger", "--agent", "claude", env=self.rex_env(AH01_DRY_RUN="1"))
         self.assertEqual(german_alias.returncode, 0, german_alias.stderr)

@@ -98,6 +98,18 @@ class LanguageTest(IsolatedCase):
         self.assertEqual(i18n.language(), "en")
         self.assertEqual(i18n.t("Skill:"), "Skill:")
 
+    def test_successor_help_describes_settings_and_overrides(self):
+        for lang, settings, flags in (
+                ("en", "same conductor client, model and effort", "--agent, --model or --effort only for an explicit change"),
+                ("de", "Dirigenten-Client, Modell und Denkstufe", "--agent, --model oder --effort nur für einen ausdrücklichen Wechsel")):
+            with self.subTest(lang=lang):
+                help_text = self.cli("--help", env={"AH01_LANG": lang})
+                self.assertEqual(help_text.returncode, 0, help_text.stderr)
+                section = help_text.stdout.split("\n  --successor ", 1)[1].split("\n  --handover ", 1)[0]
+                self.assertIn("$BUS_DIR/handover.md", section)
+                self.assertIn(settings, " ".join(section.split()))
+                self.assertIn(flags, " ".join(section.split()))
+
     def test_env_selects_german(self):
         from ah01 import i18n
         os.environ["AH01_LANG"] = "de_DE.UTF-8"

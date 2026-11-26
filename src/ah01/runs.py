@@ -341,13 +341,14 @@ def update_manifest(run_dir, **fields):
         os.close(lock)
 
 
-def new_manifest(run_id, name, project_slug, root, ctx, cwd, agent, now, previous_run=None):
+def new_manifest(run_id, name, project_slug, root, ctx, cwd, agent, now, previous_run=None, model=None, effort=None):
     return {
         "schema_version": SCHEMA_VERSION, "run_id": run_id, "project": name, "project_slug": project_slug,
         "project_root": root, "status": "active", "created_at": iso(now), "created_ts": now,
         "archived_at": None, "host": "rex", "session_id": ctx.get("session_id") or "",
         "window_id": ctx.get("window_id") or "", "conductor_block_id": ctx.get("block_id") or "",
-        "conductor_pid": os.getpid(), "cwd": cwd, "agent": agent, "previous_run": previous_run,
+        "conductor_pid": os.getpid(), "cwd": cwd, "agent": agent, "model": model, "effort": effort,
+        "previous_run": previous_run,
     }
 
 

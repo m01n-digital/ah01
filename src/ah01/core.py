@@ -2472,6 +2472,13 @@ def cmd_close(adapter, prog, argv):
     return 1 if failed else 0
 
 
+def _successor_kind(kind):
+    if kind not in VALID_AGENTS:
+        raise UsageError(t("Invalid agent {agent!r} (allowed: agy, claude, codex).", agent=kind), 2)
+    require_enabled(kind, 2)
+    return kind
+
+
 def cmd_successor(adapter, prog, argv):
     """Opens the successor block with focus and starts the launcher there with --handover."""
     kind, handover, model, effort, i = None, "", None, None, 0
@@ -2490,10 +2497,9 @@ def cmd_successor(adapter, prog, argv):
             effort, i = option_value(argv, i, "--effort")
         else:
             raise UsageError(t("Unknown option for --successor: {option}", option=a), 2)
-    kind = kind or default_kind()
-    if kind not in VALID_AGENTS:
-        raise UsageError(t("Invalid agent {agent!r} (allowed: agy, claude, codex).", agent=kind), 2)
-    require_enabled(kind, 2)
+    if kind is not None:
+        _successor_kind(kind)
+    explicit_effort = effort is not None
     effort = normalize_effort(effort)
     # Asked fresh, like at the start of an agent: after the tab moved to another session the inherited
     # REX_SESSION and REX_WINDOW_ID are out of date, and the split of the successor and the run of
@@ -2503,10 +2509,33 @@ def cmd_successor(adapter, prog, argv):
         raise HostError(adapter.no_context())
     if not ctx.get("bus_dir"):
         raise HostError(t("There is no run for this window that a successor could take over."))
+    manifest = runs.read_manifest(ctx["bus_dir"]) or {}
+    env_agent = (os.environ.get("AH01_AGENT") or "").strip().lower()
+    manifest_agent = str(manifest.get("agent") or "").strip().lower()
+    current_kind = env_agent if env_agent in VALID_AGENTS else None
+    if current_kind is None and manifest_agent in VALID_AGENTS:
+        current_kind = manifest_agent
+    if kind is None:
+        kind = _successor_kind(current_kind or config.default_conductor())
+
+    if kind == current_kind:
+        # An option belongs to the client identified by its own source.
+        sources = []
+        if env_agent == kind:
+            sources.append((os.environ.get("AH01_MODEL"), os.environ.get("AH01_EFFORT")))
+        if manifest_agent == kind:
+            sources.append((manifest.get("model"), manifest.get("effort")))
+        for source_model, source_effort in sources:
+            if model is None and isinstance(source_model, str) and source_model.strip():
+                model = source_model.strip()
+            if not explicit_effort and effort is None and isinstance(source_effort, str):
+                value = source_effort.strip().lower()
+                if value in EFFORTS:
+                    effort = value
+
     handover = handover or os.path.join(ctx["bus_dir"], protocol.HANDOVER_FILE)
     if not dry_run():
         require_installed(kind)
-        manifest = runs.read_manifest(ctx["bus_dir"]) or {}
         block = manifest.get("conductor_block_id") or ctx.get("block_id")
         if block != ctx.get("block_id"):
             raise HostError(t("Only the current conductor may start a successor."))
@@ -3064,10 +3093,12 @@ def start(adapter, prog, opts):
                 runs.write_template(bus_dir, template)
             previous_run = (template or {}).get("previous_run") or (old or {}).get("bus_dir")
             runs.write_manifest(bus_dir, runs.new_manifest(
-                run_id, name, project_slug, root, ctx, os.getcwd(), kind, time.time(), previous_run=previous_run))
+                run_id, name, project_slug, root, ctx, os.getcwd(), kind, time.time(), previous_run=previous_run,
+                model=opts["model"], effort=opts["effort"]))
             runs.write_binding(state, window, run_id, bus_dir, ctx.get("session_id"))
     if not dry and not worker and runs.read_manifest(bus_dir) is not None:
-        fields = {"agent": kind, "conductor_pid": os.getpid(), "conductor_block_id": ctx.get("block_id") or "",
+        fields = {"agent": kind, "model": opts["model"], "effort": opts["effort"],
+                  "conductor_pid": os.getpid(), "conductor_block_id": ctx.get("block_id") or "",
                   "session_id": ctx.get("session_id") or "", "window_id": ctx.get("window_id") or "",
                   "host": "rex"}
         if (runs.read_manifest(bus_dir) or {}).get("status") == "archived":
@@ -3083,6 +3114,11 @@ def start(adapter, prog, opts):
     board = protocol.bus_file(bus_dir, protocol.BOARD_FILE)
     env["AH01_EXECUTABLE"] = launcher
     env["AH01_AGENT"] = kind
+    for option, key in (("model", "AH01_MODEL"), ("effort", "AH01_EFFORT")):
+        if opts[option]:
+            env[key] = opts[option]
+        else:
+            env.pop(key, None)
     env["AH01_LANG"] = lang
     env["BUS_DIR"] = bus_dir
     env["AH01_BOARD_FILE"] = board
@@ -3363,7 +3399,8 @@ Board:
 
 Context handover:
   --successor                Opens the successor block with focus and starts {prog} --handover there in the
-                             same run. Default: the same agent and $BUS_DIR/handover.md.
+                             same run. By default it reads $BUS_DIR/handover.md and keeps the same conductor
+                             client, model and effort. Use --agent, --model or --effort only for an explicit change.
                              Aliases: --nachfolger; for the file option --handoff.
   --handover [PATH]          Takes over as conductor from PATH (default $BUS_DIR/handover.md). Alias: --handoff.
   --handover-check [--json]  Checks the predecessor: still working, unsent input, late user messages.
