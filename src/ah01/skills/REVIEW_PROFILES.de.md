@@ -10,7 +10,7 @@ Im Review stehen immer zwei echte Fragen im Zentrum: (1) Erfüllt das fertige Er
 
 **Nachprüfung:** Geprüft werden nur die offenen Mängel, ohne neuen Suchlauf. Ist derselbe Punkt nach zwei Runden noch offen, legt der Dirigent ihn dem Nutzer mit Aufwand und Risiko vor, statt eine dritte Runde zu starten.
 
-**Spur 1 (Routine, kein Reviewer):** Builder oder Dirigent wenden das Profil als Selbst-Check am Zielsystem an und schreiben einen Block `SELBST-CHECK:` in den Bericht (Befehl, Ergebnis, Exit-Code, HTTP-Status oder Zustellnachweis). Schlägt ein Punkt fehl, wird die Aufgabe Spur 2.
+**Spur 1 (Routine und eindeutige Mini-Änderungen, kein Reviewer):** gilt für umkehrbare Routine mit festem Werkzeug sowie für eindeutige Mini-Änderungen ohne Logik-, Architektur- oder Sicherheitsrisiko (zum Beispiel ein vom Nutzer wörtlich vorgegebener Text, ein Tippfehler oder ein Einzelwert, samt vereinbartem Staging- oder Ziel-Deploy in einem Zug). Builder oder Dirigent wenden das Profil als Selbst-Check am echten Zielsystem an und schreiben einen Block `SELBST-CHECK:` in den Bericht (Befehl, Ergebnis, Exit-Code, HTTP-Status oder Zustellnachweis). Schlägt ein Punkt fehl oder weitet sich der Diff unerwartet auf Logik, Layout oder Sicherheit aus, wird die Aufgabe Spur 2.
 
 ## Profil: code
 - Prüfe den echten Arbeitsbaum mit `git status` und `git diff` auf Vollständigkeit, Dateigrenzen und unbeabsichtigte Nebenwirkungen.

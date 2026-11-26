@@ -10,7 +10,7 @@ A review always has two real questions at its centre: (1) Does the finished resu
 
 **Re-review:** only the open defects are checked, without a new search. If the same point is still open after two rounds, the conductor puts it to the user with effort and risk instead of starting a third round.
 
-**Track 1 (routine, no reviewer):** the builder or the conductor applies the profile as a self-check on the target and writes a `SELF-CHECK:` block into the report (command, result, exit code, HTTP status or delivery receipt). If one point fails, the task becomes track 2.
+**Track 1 (routine and unambiguous mini changes, no reviewer):** applies to reversible routine with a fixed tool and to unambiguous mini changes without logic, architecture or security risk (for example verbatim user-supplied copy, a typo or a single value, including an agreed staging or target deploy in one pass). The builder or the conductor applies the profile as a self-check on the real target and writes a `SELF-CHECK:` block into the report (command, result, exit code, HTTP status or delivery receipt). If a check fails or the diff unexpectedly widens into logic, layout or safety, the task becomes track 2.
 
 ## Profile: code
 - Check the real working tree with `git status` and `git diff` for completeness, file boundaries and unintended side effects.
