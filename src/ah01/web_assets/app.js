@@ -4170,20 +4170,40 @@
       }
     }
 
-    // The bars or the window changed size: an enlarged picture stays inside its limits.
+    // The bars or the window changed size, for example because the phone was turned. The limits of an
+    // enlarged picture are different now, so whatever was moving it stops here and it comes to rest inside
+    // the new stage: at the level it had or was heading for, centred on an axis that fits.
     function onStageResize() {
       const z = state.gallery.zoom;
       measureStageBars();
-      if (!isZoomed() || z.gesture || z.wheel || z.animTimer) {
+      const move = z.gesture;
+      const held = Boolean(move) && (move.mode === "pinch" || move.mode === "pan");
+      if (!held && !z.wheel && !z.animTimer && !isZoomed()) {
+        return;
+      }
+      // During an animation the state already holds its destination.
+      const scale = z.scale;
+      const x = z.x;
+      const y = z.y;
+      if (held) {
+        // The fingers measured against the old stage. They are ignored until they lift.
+        z.gesture = { mode: "dead" };
+        els.lightbox.classList.remove("is-panning");
+      }
+      freezeZoom();
+      if (!z.full || scale <= ZOOM_SNAP) {
+        // On its way to the fitted picture, or a pinch that had not opened it: it ends fitted. The bars stay
+        // as they are, only a pinch that had hidden them on its own gives them back.
+        restZoom(z.immersive && (!held || z.byTap));
         return;
       }
       const geo = zoomGeometry();
-      if (geo) {
-        const limits = zoomLimits(geo, z.scale);
-        z.x = clampTo(z.x, limits.minX, limits.maxX);
-        z.y = clampTo(z.y, limits.minY, limits.maxY);
-        renderZoom();
+      if (!geo) {
+        return;
       }
+      const target = Math.min(ZOOM_MAX, scale);
+      const limits = zoomLimits(geo, target);
+      animateZoom(target, clampTo(x, limits.minX, limits.maxX), clampTo(y, limits.minY, limits.maxY), false);
     }
 
     function clearStageMotion() {
@@ -4361,11 +4381,11 @@
       animateZoom(1, 0, 0, false);
     }
 
-    // Zoom reset through the pill, a double tap or a key: bars that a tap had hidden stay hidden.
+    // Zooming back to the fitted picture through the pill, a double tap or the zero key always brings
+    // the bars back, also when a tap had hidden them before: voting and closing are one touch away again.
     function resetZoom() {
-      const z = state.gallery.zoom;
       freezeZoom();
-      restZoom(z.immersive && z.byTap);
+      restZoom(false);
     }
 
     // Shows or hides the bars. The fitted picture grows into the freed room, an enlarged one keeps its zoom.
@@ -4405,7 +4425,8 @@
         return;
       }
       if (scale <= ZOOM_SNAP) {
-        restZoom(z.immersive && z.byTap);
+        // Down from an enlarged picture the bars return. A fitted one keeps what a tap had chosen.
+        restZoom(move.fromRest && z.immersive && z.byTap);
         return;
       }
       hideBarsForZoom(move);
@@ -4452,7 +4473,8 @@
       }
       // Opened only a little on a picture the bars had made smaller: it takes the whole screen.
       const opened = move.fitted && !g.noteOpen && z.scale > move.startScale && z.scale > move.rest * ZOOM_SNAP;
-      restZoom(opened || (z.immersive && z.byTap));
+      // Zoomed back from an enlarged picture the bars return. A fitted one keeps what a tap had chosen.
+      restZoom(opened || (move.fromRest && z.immersive && z.byTap));
     }
 
     // Past its limits the picture follows the fingers with growing resistance.
