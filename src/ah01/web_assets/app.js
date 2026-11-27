@@ -17,6 +17,23 @@
   const MEDIA_CACHE_LIMIT = 14;
   const PRELOAD_ALL_LIMIT = 12;
   const VIDEO_CONTROLS_PX = 76;
+  const ZOOM_MAX = 6;
+  const ZOOM_DOUBLE_TAP = 2.5;
+  const ZOOM_KEY_STEP = 1.5;
+  // A released zoom below this level falls back to the fitted picture.
+  const ZOOM_SNAP = 1.04;
+  // From here on the bars step aside and the zoom pill shows.
+  const ZOOM_SHOWN = 1.05;
+  // Up to here a horizontal drag still changes the picture.
+  const ZOOM_SWIPE_MAX = 1.01;
+  const ZOOM_ANIM_MS = 240;
+  const ZOOM_GLIDE_MS = 520;
+  const TAP_SLOP_PX = 10;
+  const TAP_MAX_MS = 500;
+  // A single tap waits this long for a second one before it hides or shows the bars.
+  const DOUBLE_TAP_MS = 250;
+  const DOUBLE_TAP_PX = 40;
+  const WHEEL_SETTLE_MS = 180;
   const THUMB_PX = 132;
   const OVERLAY_GALLERY = "gallery";
   const OVERLAY_NEW = "new";
@@ -84,6 +101,7 @@
       itemOf: "Eintrag {i} von {n}",
       previousItem: "Zurück",
       nextItem: "Weiter",
+      zoomReset: "Zoom zurücksetzen",
       voteUp: "Daumen hoch",
       voteDown: "Daumen runter",
       note: "Notiz",
@@ -189,6 +207,7 @@
       itemOf: "Item {i} of {n}",
       previousItem: "Previous",
       nextItem: "Next",
+      zoomReset: "Reset zoom",
       voteUp: "Thumbs up",
       voteDown: "Thumbs down",
       note: "Note",
@@ -1433,7 +1452,26 @@
         enter: 0,
         preloadQueue: [],
         preloading: false,
-        drag: null,
+        // Zoom and position of the shown picture, in the coordinates of the current stage layout.
+        zoom: {
+          scale: 1,
+          x: 0,
+          y: 0,
+          full: false,
+          immersive: false,
+          byTap: false,
+          pointers: new Map(),
+          gesture: null,
+          wheel: null,
+          lastTap: null,
+          tapTimer: 0,
+          animTimer: 0,
+          // Level a running animation is heading for.
+          goal: 1,
+          wheelTimer: 0,
+          insetTop: 0,
+          insetBottom: 0
+        },
         seenCount: -1,
         resumeNoteId: "",
         returnFocus: null
@@ -1528,7 +1566,10 @@
       lightboxUp: document.getElementById("lightbox-up"),
       lightboxDown: document.getElementById("lightbox-down"),
       lightboxName: document.getElementById("lightbox-name"),
+      lightboxTop: document.getElementById("lightbox-top"),
       lightboxClose: document.getElementById("lightbox-close"),
+      zoomPill: document.getElementById("zoom-pill"),
+      zoomPillText: document.getElementById("zoom-pill-text"),
       lightboxStage: document.getElementById("lightbox-stage"),
       lightboxMedia: document.getElementById("lightbox-media"),
       lightboxStatus: document.getElementById("lightbox-status"),
@@ -1538,6 +1579,7 @@
       lightboxNext: document.getElementById("lightbox-next"),
       lightboxStrip: document.getElementById("lightbox-strip"),
       lightboxStripTrack: document.getElementById("lightbox-strip-track"),
+      lightboxBottom: document.getElementById("lightbox-bottom"),
       lightboxDock: document.getElementById("lightbox-dock"),
       lightboxNotice: document.getElementById("lightbox-notice"),
       lightboxNoticeText: document.getElementById("lightbox-notice-text"),
@@ -1663,6 +1705,7 @@
         [els.newConductorBtn, "newConductor"],
         [els.lightbox, "gallery"],
         [els.lightboxClose, "close"],
+        [els.zoomPill, "zoomReset"],
         [els.lightboxPrev, "previousItem"],
         [els.lightboxNext, "nextItem"],
         [els.voteUp, "voteUp"],
@@ -1919,7 +1962,9 @@
       let keyboard = false;
 
       if (vv) {
-        if (vv.scale && Math.abs(vv.scale - 1) > 0.01) {
+        const pageZoomed = Boolean(vv.scale) && Math.abs(vv.scale - 1) > 0.01;
+        els.lightbox.classList.toggle("is-page-zoomed", pageZoomed);
+        if (pageZoomed) {
           return; // Pinch zoom: keep the last stable layout.
         }
         height = Math.round(vv.height);
@@ -3224,8 +3269,10 @@
       const g = state.gallery;
       parkOpenNote();
       releaseStageVideo();
+      resetStageZoom(null);
+      g.zoom.pointers.clear();
       els.lightbox.hidden = true;
-      els.lightbox.classList.remove("is-noting");
+      els.lightbox.classList.remove("is-noting", "is-panning");
       els.lightboxMedia.textContent = "";
       els.lightboxStripTrack.textContent = "";
       g.session = null;
@@ -3241,7 +3288,6 @@
       g.tilesSig = "";
       g.shownKey = "";
       g.preloadQueue = [];
-      g.drag = null;
       g.resumeNoteId = "";
       restoreFocus(g.returnFocus);
       g.returnFocus = null;
@@ -3865,6 +3911,8 @@
       const g = state.gallery;
       const key = item && !item.missing ? mediaKey(item) : "";
       if (key !== g.shownKey) {
+        // Every other picture starts fitted again.
+        resetStageZoom(item);
         releaseStageVideo();
         g.shownKey = key;
         els.lightboxMedia.textContent = "";
@@ -3880,6 +3928,7 @@
         preloadNeighbours();
       }
       g.enter = 0;
+      els.lightboxStage.classList.toggle("is-image", Boolean(key) && item.kind === "image");
 
       let text = "";
       let spinner = false;
@@ -3998,6 +4047,17 @@
       els.lightboxDock.hidden = !item && !g.noteOpen;
       els.lightbox.classList.toggle("is-noting", g.noteOpen);
       els.noteForm.hidden = !g.noteOpen;
+      renderLightboxDock(item);
+      // A note is never written behind hidden bars.
+      if (g.noteOpen && g.zoom.immersive) {
+        setImmersive(false);
+      }
+      renderZoom();
+      measureStageBars();
+    }
+
+    function renderLightboxDock(item) {
+      const g = state.gallery;
       if (!item && !g.noteOpen) {
         return;
       }
@@ -4034,65 +4094,490 @@
       els.finishLabel.textContent = tr(done ? "close" : "finishReview");
     }
 
-    function onStageTouchStart(event) {
+    /* ----------------------------------------------------------------
+     * Gallery stage: zoom, panning and the full screen without the bars
+     * ---------------------------------------------------------------- */
+
+    function clampTo(value, low, high) {
+      return Math.min(high, Math.max(low, value));
+    }
+
+    function stageItem() {
       const g = state.gallery;
-      g.drag = null;
-      if (event.touches.length !== 1 || !g.data || g.data.items.length === 0) {
+      return g.data ? g.data.items[g.index] || null : null;
+    }
+
+    // The picture on the stage, once it is loaded. Videos and missing files never zoom.
+    function stageImage() {
+      const g = state.gallery;
+      const node = g.shownKey ? g.nodes.get(g.shownKey) : null;
+      return node && node.kind === "image" && node.state === "ready" && node.el.isConnected ? node.el : null;
+    }
+
+    function pageZoomed() {
+      const vv = window.visualViewport;
+      return Boolean(vv && vv.scale) && Math.abs(vv.scale - 1) > 0.01;
+    }
+
+    function isZoomed() {
+      const z = state.gallery.zoom;
+      return z.full && z.scale > ZOOM_SWIPE_MAX;
+    }
+
+    function formatZoom(scale) {
+      const value = Math.round(Math.min(ZOOM_MAX, scale) * 10) / 10;
+      return value.toLocaleString(state.lang === "de" ? "de-DE" : "en-US", { maximumFractionDigits: 1 }) + "×";
+    }
+
+    // Writes the zoom state to the page: the transform of the picture, the bars and the zoom pill.
+    function renderZoom() {
+      const z = state.gallery.zoom;
+      const img = stageImage();
+      if (img) {
+        const fitted = z.scale === 1 && z.x === 0 && z.y === 0;
+        img.style.transform = fitted
+          ? ""
+          : "translate3d(" + z.x.toFixed(2) + "px, " + z.y.toFixed(2) + "px, 0) scale(" + z.scale.toFixed(4) + ")";
+      }
+      els.lightbox.classList.toggle("is-immersive", z.immersive);
+      els.lightbox.classList.toggle("is-zoomed", isZoomed());
+      const shown = z.full && z.scale > ZOOM_SHOWN;
+      const label = shown ? formatZoom(z.scale) : "";
+      if (els.zoomPill.hidden === shown) {
+        els.zoomPill.hidden = !shown;
+      }
+      if (shown && els.zoomPillText.textContent !== label) {
+        els.zoomPillText.textContent = label;
+      }
+    }
+
+    // The bars float over the stage. The fitted picture keeps clear of them through the stage padding,
+    // which follows their real height.
+    function measureStageBars() {
+      if (els.lightbox.hidden) {
         return;
       }
-      // A zoomed page pans with the finger instead of changing the picture.
-      if (window.visualViewport && Math.abs(window.visualViewport.scale - 1) > 0.01) {
+      const z = state.gallery.zoom;
+      const top = Math.ceil(parseFloat(window.getComputedStyle(els.lightboxTop).height)) || 0;
+      const bottom = Math.ceil(parseFloat(window.getComputedStyle(els.lightboxBottom).height)) || 0;
+      if (top !== z.insetTop) {
+        z.insetTop = top;
+        els.lightbox.style.setProperty("--stage-top", top + "px");
+      }
+      if (bottom !== z.insetBottom) {
+        z.insetBottom = bottom;
+        els.lightbox.style.setProperty("--stage-bottom", bottom + "px");
+      }
+    }
+
+    // The bars or the window changed size: an enlarged picture stays inside its limits.
+    function onStageResize() {
+      const z = state.gallery.zoom;
+      measureStageBars();
+      if (!isZoomed() || z.gesture || z.wheel || z.animTimer) {
         return;
       }
-      const touch = event.touches[0];
-      const target = event.target;
-      if (target && target.closest && target.closest(".lightbox-arrow")) {
+      const geo = zoomGeometry();
+      if (geo) {
+        const limits = zoomLimits(geo, z.scale);
+        z.x = clampTo(z.x, limits.minX, limits.maxX);
+        z.y = clampTo(z.y, limits.minY, limits.maxY);
+        renderZoom();
+      }
+    }
+
+    function clearStageMotion() {
+      els.lightboxMedia.classList.remove("is-settling", "is-enter-next", "is-enter-prev");
+      els.lightboxMedia.style.transform = "";
+    }
+
+    // An animation that is still running stops where it is, so the next gesture takes over without a jump.
+    function freezeZoom() {
+      const z = state.gallery.zoom;
+      window.clearTimeout(z.animTimer);
+      window.clearTimeout(z.wheelTimer);
+      z.animTimer = 0;
+      z.wheelTimer = 0;
+      z.wheel = null;
+      const img = stageImage();
+      if (!img || !(img.classList.contains("is-zooming") || img.classList.contains("is-gliding"))) {
         return;
       }
-      if (target && target.tagName === "VIDEO") {
-        // The native timeline and buttons at the lower edge keep their own gestures.
-        if (touch.clientY > target.getBoundingClientRect().bottom - VIDEO_CONTROLS_PX) {
-          return;
-        }
+      const matrix = new DOMMatrixReadOnly(window.getComputedStyle(img).transform);
+      img.classList.remove("is-zooming", "is-gliding");
+      z.scale = matrix.a || 1;
+      z.x = matrix.e;
+      z.y = matrix.f;
+      renderZoom();
+    }
+
+    function animateZoom(scale, x, y, glide) {
+      const z = state.gallery.zoom;
+      const img = stageImage();
+      const moves = Math.abs(z.scale - scale) > 0.0005 || Math.abs(z.x - x) > 0.25 || Math.abs(z.y - y) > 0.25;
+      window.clearTimeout(z.animTimer);
+      z.animTimer = 0;
+      z.scale = scale;
+      z.x = x;
+      z.y = y;
+      z.goal = scale;
+      if (img && moves) {
+        void img.offsetWidth; // the transition starts from the transform that is on screen now
+        img.classList.remove("is-zooming", "is-gliding");
+        img.classList.add(glide ? "is-gliding" : "is-zooming");
+        z.animTimer = window.setTimeout(() => {
+          z.animTimer = 0;
+          img.classList.remove("is-zooming", "is-gliding");
+        }, (glide ? ZOOM_GLIDE_MS : ZOOM_ANIM_MS) + 60);
       }
-      g.drag = {
-        x: touch.clientX,
-        y: touch.clientY,
-        dx: 0,
-        axis: "",
-        time: Date.now(),
-        width: els.lightboxStage.clientWidth || 1
+      renderZoom();
+    }
+
+    // Switches between the fitted stage, where the bars keep their room, and the full one. The picture
+    // stays exactly where it is on screen: scale and position are converted to the new layout.
+    // Returns the size of the fitted picture relative to the full one.
+    function setStageFull(full) {
+      const z = state.gallery.zoom;
+      if (z.full === full) {
+        return 1;
+      }
+      const img = stageImage();
+      const before = img ? img.getBoundingClientRect() : null;
+      z.full = full;
+      els.lightbox.classList.toggle("is-full", full);
+      if (!before || !before.width) {
+        return 1;
+      }
+      const after = img.getBoundingClientRect();
+      if (!after.width) {
+        return 1;
+      }
+      const oldBase = before.width / z.scale;
+      const newBase = after.width / z.scale;
+      const centreX = after.left + after.width / 2 - z.x;
+      const centreY = after.top + after.height / 2 - z.y;
+      z.scale = before.width / newBase;
+      z.x = before.left + before.width / 2 - centreX;
+      z.y = before.top + before.height / 2 - centreY;
+      renderZoom();
+      return full ? oldBase / newBase : newBase / oldBase;
+    }
+
+    // Size and centre of the unscaled picture and the stage around it, in viewport coordinates.
+    function zoomGeometry() {
+      const z = state.gallery.zoom;
+      const img = stageImage();
+      const rect = img ? img.getBoundingClientRect() : null;
+      if (!rect || !rect.width || !rect.height) {
+        return null;
+      }
+      return {
+        width: rect.width / z.scale,
+        height: rect.height / z.scale,
+        centreX: rect.left + rect.width / 2 - z.x,
+        centreY: rect.top + rect.height / 2 - z.y,
+        stage: els.lightboxStage.getBoundingClientRect()
       };
     }
 
-    function onStageTouchMove(event) {
+    // How far the picture may move at a zoom level. An axis that still fits stays centred, a larger one
+    // moves exactly until its picture edge reaches the edge of the visible room. With the bars shown
+    // that room ends at the bars, so nothing gets stuck behind them.
+    function zoomLimits(geo, scale) {
+      const z = state.gallery.zoom;
+      const stage = geo.stage;
+      let top = stage.top;
+      let bottom = stage.bottom;
+      if (!z.immersive && stage.height - z.insetTop - z.insetBottom >= 80) {
+        top += z.insetTop;
+        bottom -= z.insetBottom;
+      }
+      const axis = (low, high, centre, size) => {
+        if (size <= high - low + 0.5) {
+          const middle = (low + high) / 2 - centre;
+          return [middle, middle];
+        }
+        return [high - centre - size / 2, low - centre + size / 2];
+      };
+      const [minX, maxX] = axis(stage.left, stage.right, geo.centreX, geo.width * scale);
+      const [minY, maxY] = axis(top, bottom, geo.centreY, geo.height * scale);
+      return {
+        minX: minX,
+        maxX: maxX,
+        minY: minY,
+        maxY: maxY,
+        midX: (stage.left + stage.right) / 2,
+        midY: (top + bottom) / 2
+      };
+    }
+
+    // Every zoom starts on the full stage: the picture keeps its place on screen and can grow under the bars.
+    function beginZoom() {
+      const z = state.gallery.zoom;
+      if (!stageImage()) {
+        return null;
+      }
+      freezeZoom();
+      clearStageMotion();
+      const fromRest = !isZoomed();
+      const fitted = !z.full;
+      const ratio = setStageFull(true);
+      const geo = zoomGeometry();
+      if (!geo) {
+        setStageFull(!fitted);
+        return null;
+      }
+      return {
+        geo: geo,
+        fromRest: fromRest,
+        // Came from the fitted picture between the bars, which is `rest` times the size of the full one.
+        fitted: fitted,
+        rest: fitted ? ratio : 1,
+        startScale: z.scale,
+        floor: z.immersive ? 1 : fitted ? ratio : 1
+      };
+    }
+
+    // Zooming in from the fitted picture hides the bars, except while a note is being written.
+    function hideBarsForZoom(move) {
       const g = state.gallery;
-      const drag = g.drag;
-      if (!drag || !g.data) {
+      const z = g.zoom;
+      if (move.fromRest && !z.immersive && !g.noteOpen) {
+        z.immersive = true;
+        z.byTap = false;
+      }
+    }
+
+    // Back to the fitted picture, with or without the bars.
+    function restZoom(immersive) {
+      const g = state.gallery;
+      const z = g.zoom;
+      const item = stageItem();
+      z.immersive = Boolean(immersive) && !g.noteOpen && Boolean(item) && item.kind !== "video";
+      if (!z.immersive) {
+        z.byTap = false;
+      }
+      setStageFull(z.immersive);
+      animateZoom(1, 0, 0, false);
+    }
+
+    // Zoom reset through the pill, a double tap or a key: bars that a tap had hidden stay hidden.
+    function resetZoom() {
+      const z = state.gallery.zoom;
+      freezeZoom();
+      restZoom(z.immersive && z.byTap);
+    }
+
+    // Shows or hides the bars. The fitted picture grows into the freed room, an enlarged one keeps its zoom.
+    function setImmersive(on) {
+      const z = state.gallery.zoom;
+      freezeZoom();
+      z.byTap = on;
+      if (!isZoomed()) {
+        restZoom(on);
         return;
       }
-      if (event.touches.length !== 1) {
-        onStageTouchCancel();
+      z.immersive = on;
+      const geo = zoomGeometry();
+      if (!geo) {
+        renderZoom();
         return;
       }
-      const touch = event.touches[0];
-      const dx = touch.clientX - drag.x;
-      const dy = touch.clientY - drag.y;
-      if (!drag.axis) {
-        if (Math.abs(dx) < 10 && Math.abs(dy) < 10) {
-          return;
+      const limits = zoomLimits(geo, z.scale);
+      animateZoom(z.scale, clampTo(z.x, limits.minX, limits.maxX), clampTo(z.y, limits.minY, limits.maxY), false);
+    }
+
+    function toggleImmersive() {
+      const g = state.gallery;
+      const item = stageItem();
+      if (els.lightbox.hidden || g.noteOpen || !item || item.kind === "video") {
+        return;
+      }
+      setImmersive(!g.zoom.immersive);
+    }
+
+    // Animated zoom to a level. The point of the picture under (pointX, pointY) stays where it is,
+    // with `centre` it moves to the middle of the visible room.
+    function zoomTo(scale, pointX, pointY, centre) {
+      const z = state.gallery.zoom;
+      const move = beginZoom();
+      if (!move) {
+        return;
+      }
+      if (scale <= ZOOM_SNAP) {
+        restZoom(z.immersive && z.byTap);
+        return;
+      }
+      hideBarsForZoom(move);
+      const target = Math.min(ZOOM_MAX, scale);
+      const factor = target / z.scale;
+      const geo = move.geo;
+      const limits = zoomLimits(geo, target);
+      const x = (centre ? limits.midX : pointX) - geo.centreX - (pointX - geo.centreX - z.x) * factor;
+      const y = (centre ? limits.midY : pointY) - geo.centreY - (pointY - geo.centreY - z.y) * factor;
+      animateZoom(target, clampTo(x, limits.minX, limits.maxX), clampTo(y, limits.minY, limits.maxY), false);
+    }
+
+    // Keyboard: plus and minus zoom around the middle of the stage.
+    function stepZoom(direction) {
+      const z = state.gallery.zoom;
+      if (!stageImage()) {
+        return;
+      }
+      // Quick presses add up: each one continues from the level the last one is still heading for.
+      const current = z.animTimer ? z.goal : isZoomed() ? z.scale : 1;
+      const stage = els.lightboxStage.getBoundingClientRect();
+      zoomTo(
+        direction > 0 ? current * ZOOM_KEY_STEP : current / ZOOM_KEY_STEP,
+        stage.left + stage.width / 2,
+        stage.top + stage.height / 2,
+        false
+      );
+    }
+
+    // A finished pinch or wheel zoom comes to rest between 1× and 6× with the picture edges inside the stage.
+    function settleZoom(move, pointX, pointY) {
+      const g = state.gallery;
+      const z = g.zoom;
+      if (z.scale > ZOOM_SNAP) {
+        hideBarsForZoom(move);
+        const target = Math.min(ZOOM_MAX, z.scale);
+        const factor = target / z.scale;
+        const geo = move.geo;
+        const limits = zoomLimits(geo, target);
+        const x = pointX - geo.centreX - (pointX - geo.centreX - z.x) * factor;
+        const y = pointY - geo.centreY - (pointY - geo.centreY - z.y) * factor;
+        animateZoom(target, clampTo(x, limits.minX, limits.maxX), clampTo(y, limits.minY, limits.maxY), false);
+        return;
+      }
+      // Opened only a little on a picture the bars had made smaller: it takes the whole screen.
+      const opened = move.fitted && !g.noteOpen && z.scale > move.startScale && z.scale > move.rest * ZOOM_SNAP;
+      restZoom(opened || (z.immersive && z.byTap));
+    }
+
+    // Past its limits the picture follows the fingers with growing resistance.
+    function resistScale(raw, floor) {
+      if (raw < floor) {
+        return floor * Math.pow(raw / floor, 0.45);
+      }
+      if (raw > ZOOM_MAX) {
+        return ZOOM_MAX * Math.pow(raw / ZOOM_MAX, 0.45);
+      }
+      return raw;
+    }
+
+    function startPinch() {
+      const z = state.gallery.zoom;
+      const move = beginZoom();
+      if (!move) {
+        z.gesture = { mode: "dead" };
+        return;
+      }
+      const [a, b] = Array.from(z.pointers.values());
+      move.mode = "pinch";
+      move.distance = Math.max(1, Math.hypot(a.x - b.x, a.y - b.y));
+      move.pointX = (a.x + b.x) / 2;
+      move.pointY = (a.y + b.y) / 2;
+      move.lastX = move.pointX;
+      move.lastY = move.pointY;
+      move.x = z.x;
+      move.y = z.y;
+      z.gesture = move;
+    }
+
+    // The point between both fingers stays under them while they spread, close and move.
+    function movePinch(move) {
+      const z = state.gallery.zoom;
+      const [a, b] = Array.from(z.pointers.values());
+      if (!a || !b) {
+        return;
+      }
+      const pointX = (a.x + b.x) / 2;
+      const pointY = (a.y + b.y) / 2;
+      const raw = move.startScale * Math.hypot(a.x - b.x, a.y - b.y) / move.distance;
+      const scale = resistScale(raw, move.floor);
+      const factor = scale / move.startScale;
+      z.scale = scale;
+      z.x = pointX - move.geo.centreX - (move.pointX - move.geo.centreX - move.x) * factor;
+      z.y = pointY - move.geo.centreY - (move.pointY - move.geo.centreY - move.y) * factor;
+      move.lastX = pointX;
+      move.lastY = pointY;
+      if (scale > move.rest * ZOOM_SHOWN) {
+        hideBarsForZoom(move);
+      }
+      renderZoom();
+    }
+
+    function startPan(move, point, time) {
+      const z = state.gallery.zoom;
+      freezeZoom();
+      const geo = zoomGeometry();
+      if (!geo) {
+        move.mode = "dead";
+        return;
+      }
+      move.mode = "pan";
+      move.limits = zoomLimits(geo, z.scale);
+      move.originX = point.x;
+      move.originY = point.y;
+      move.x = z.x;
+      move.y = z.y;
+      move.samples = [{ time: time, x: point.x, y: point.y }];
+      els.lightbox.classList.add("is-panning");
+    }
+
+    // One finger moves the enlarged picture in every direction. An axis that fits stays centred, the
+    // other one gives way softly beyond its picture edge and returns on release.
+    function movePan(move, point, time) {
+      const z = state.gallery.zoom;
+      const limits = move.limits;
+      const soften = (value, low, high) => {
+        if (low === high) {
+          return low;
         }
-        // Only a clearly horizontal drag becomes a swipe.
-        drag.axis = Math.abs(dx) > Math.abs(dy) * 1.2 ? "x" : "y";
-        if (drag.axis === "x") {
-          els.lightboxMedia.classList.remove("is-settling", "is-enter-next", "is-enter-prev");
+        if (value < low) {
+          return low + (value - low) * 0.3;
         }
+        return value > high ? high + (value - high) * 0.3 : value;
+      };
+      z.x = soften(move.x + point.x - move.originX, limits.minX, limits.maxX);
+      z.y = soften(move.y + point.y - move.originY, limits.minY, limits.maxY);
+      move.samples.push({ time: time, x: point.x, y: point.y });
+      while (move.samples.length > 2 && time - move.samples[0].time > 100) {
+        move.samples.shift();
       }
-      if (drag.axis !== "x") {
-        return;
+      renderZoom();
+    }
+
+    // A flick lets the picture glide on a little, a finger that came to rest leaves it where it is.
+    // Either way it ends inside its limits.
+    function endPan(move, cancelled, time) {
+      const z = state.gallery.zoom;
+      const limits = move.limits;
+      els.lightbox.classList.remove("is-panning");
+      let velocityX = 0;
+      let velocityY = 0;
+      const first = move.samples[0];
+      const last = move.samples[move.samples.length - 1];
+      const elapsed = last.time - first.time;
+      if (!cancelled && elapsed >= 16 && time - last.time < 80) {
+        velocityX = limits.minX === limits.maxX ? 0 : clampTo((last.x - first.x) / elapsed, -3, 3);
+        velocityY = limits.minY === limits.maxY ? 0 : clampTo((last.y - first.y) / elapsed, -3, 3);
       }
+      const glide = Math.hypot(velocityX, velocityY) > 0.2;
+      animateZoom(
+        z.scale,
+        clampTo(z.x + (glide ? velocityX * 240 : 0), limits.minX, limits.maxX),
+        clampTo(z.y + (glide ? velocityY * 240 : 0), limits.minY, limits.maxY),
+        glide
+      );
+    }
+
+    function moveSwipe(move, point) {
+      const g = state.gallery;
+      const dx = point.x - move.x;
       const atEdge = (dx > 0 && g.index === 0) || (dx < 0 && g.index === g.data.items.length - 1);
-      drag.dx = dx;
+      move.dx = dx;
       els.lightboxMedia.style.transform = "translate3d(" + Math.round(atEdge ? dx * 0.3 : dx) + "px, 0, 0)";
     }
 
@@ -4102,28 +4587,304 @@
       window.setTimeout(() => els.lightboxMedia.classList.remove("is-settling"), 280);
     }
 
-    function onStageTouchEnd() {
-      const g = state.gallery;
-      const drag = g.drag;
-      g.drag = null;
-      if (!drag || drag.axis !== "x") {
-        return;
-      }
-      const distance = Math.abs(drag.dx);
-      const elapsed = Math.max(1, Date.now() - drag.time);
+    function endSwipe(move, cancelled, time) {
+      const distance = Math.abs(move.dx);
+      const elapsed = Math.max(1, time - move.time);
       const flick = distance > 28 && distance / elapsed > 0.45;
-      const far = distance > Math.max(56, drag.width * 0.2);
-      if (!(flick || far) || !stepGallery(drag.dx < 0 ? 1 : -1)) {
+      const far = distance > Math.max(56, move.width * 0.2);
+      if (cancelled || !(flick || far) || !stepGallery(move.dx < 0 ? 1 : -1)) {
         settleStage();
       }
     }
 
-    function onStageTouchCancel() {
-      const drag = state.gallery.drag;
-      state.gallery.drag = null;
-      if (drag && drag.axis === "x") {
-        settleStage();
+    function singleGesture(id, point, time, flags) {
+      return Object.assign({
+        mode: "",
+        id: id,
+        x: point.x,
+        y: point.y,
+        dx: 0,
+        time: time,
+        width: els.lightboxStage.clientWidth || 1,
+        video: false,
+        mouse: false,
+        second: false,
+        tap: true
+      }, flags);
+    }
+
+    function onStagePointerDown(event) {
+      const g = state.gallery;
+      const z = g.zoom;
+      if (!g.data || g.data.items.length === 0 || z.pointers.size >= 2) {
+        return;
       }
+      if (event.pointerType === "mouse" && event.button !== 0) {
+        return;
+      }
+      // A zoomed page pans and zooms with the browser.
+      if (pageZoomed()) {
+        return;
+      }
+      const target = event.target;
+      if (target && target.closest && target.closest(".lightbox-arrow")) {
+        return;
+      }
+      const video = Boolean(target) && target.tagName === "VIDEO";
+      if (video) {
+        // Mouse clicks and the native timeline and buttons at the lower edge stay with the player.
+        if (event.pointerType === "mouse" || event.clientY > target.getBoundingClientRect().bottom - VIDEO_CONTROLS_PX) {
+          return;
+        }
+      } else {
+        try {
+          // Moves keep arriving when the finger leaves the stage or the picture is replaced.
+          els.lightboxStage.setPointerCapture(event.pointerId);
+        } catch (_) {
+          // The gesture works without capture as long as it stays on the stage.
+        }
+      }
+      if (event.isPrimary && z.pointers.size > 0) {
+        // A first finger or the mouse starts over: a touch whose end never arrived must not count as a second finger.
+        z.pointers.clear();
+        z.gesture = null;
+        els.lightbox.classList.remove("is-panning");
+      }
+      const point = { x: event.clientX, y: event.clientY };
+      z.pointers.set(event.pointerId, point);
+      if (z.pointers.size === 2) {
+        const running = z.gesture;
+        z.gesture = null;
+        window.clearTimeout(z.tapTimer);
+        z.tapTimer = 0;
+        z.lastTap = null;
+        if (running && running.mode === "swipe") {
+          settleStage();
+        } else if (running && running.mode === "pan") {
+          els.lightbox.classList.remove("is-panning");
+        }
+        startPinch();
+        return;
+      }
+      const last = z.lastTap;
+      const second = Boolean(last) &&
+        event.timeStamp - last.time < DOUBLE_TAP_MS &&
+        Math.hypot(point.x - last.x, point.y - last.y) < DOUBLE_TAP_PX;
+      if (second) {
+        // The single tap waits for what this second touch turns into.
+        window.clearTimeout(z.tapTimer);
+        z.tapTimer = 0;
+      }
+      z.gesture = singleGesture(event.pointerId, point, event.timeStamp, {
+        video: video,
+        mouse: event.pointerType === "mouse",
+        second: second
+      });
+    }
+
+    function onStagePointerMove(event) {
+      const g = state.gallery;
+      const z = g.zoom;
+      const point = z.pointers.get(event.pointerId);
+      if (!point) {
+        return;
+      }
+      point.x = event.clientX;
+      point.y = event.clientY;
+      const move = z.gesture;
+      if (!move || !g.data) {
+        return;
+      }
+      if (move.mode === "pinch") {
+        movePinch(move);
+        return;
+      }
+      if (move.id !== event.pointerId || move.mode === "dead") {
+        return;
+      }
+      if (!move.mode) {
+        const dx = point.x - move.x;
+        const dy = point.y - move.y;
+        if (Math.abs(dx) < TAP_SLOP_PX && Math.abs(dy) < TAP_SLOP_PX) {
+          return;
+        }
+        if (!move.video && isZoomed()) {
+          // An enlarged picture owns the finger: it moves, the gallery never turns the page.
+          startPan(move, point, event.timeStamp);
+        } else if (!move.mouse && !move.swipeOff && Math.abs(dx) > Math.abs(dy) * 1.2) {
+          // Only a clearly horizontal drag on a fitted picture becomes a swipe.
+          move.mode = "swipe";
+          els.lightboxMedia.classList.remove("is-settling", "is-enter-next", "is-enter-prev");
+        } else {
+          move.mode = "dead";
+        }
+      }
+      if (move.mode === "pan") {
+        movePan(move, point, event.timeStamp);
+      } else if (move.mode === "swipe") {
+        moveSwipe(move, point);
+      }
+    }
+
+    function onStagePointerEnd(event) {
+      const z = state.gallery.zoom;
+      if (!z.pointers.delete(event.pointerId)) {
+        return;
+      }
+      const cancelled = event.type === "pointercancel";
+      const move = z.gesture;
+      if (!move) {
+        return;
+      }
+      if (move.mode === "pinch") {
+        z.gesture = null;
+        settleZoom(move, move.lastX, move.lastY);
+        const rest = Array.from(z.pointers.entries())[0];
+        if (rest) {
+          // The finger that stays can go on moving an enlarged picture, but it never taps or swipes.
+          z.gesture = singleGesture(rest[0], rest[1], event.timeStamp, { tap: false, swipeOff: true });
+        }
+        return;
+      }
+      if (move.id !== event.pointerId) {
+        return;
+      }
+      z.gesture = null;
+      if (move.mode === "pan") {
+        endPan(move, cancelled, event.timeStamp);
+      } else if (move.mode === "swipe") {
+        endSwipe(move, cancelled, event.timeStamp);
+      } else if (!move.mode && !cancelled && move.tap && !move.video && event.timeStamp - move.time < TAP_MAX_MS) {
+        onStageTap(move, event);
+      }
+    }
+
+    // One tap hides or shows the bars once it is clear that no second tap follows. Two taps zoom at once.
+    function onStageTap(move, event) {
+      const z = state.gallery.zoom;
+      window.clearTimeout(z.tapTimer);
+      z.tapTimer = 0;
+      if (move.second) {
+        z.lastTap = null;
+        onStageDoubleTap(event.clientX, event.clientY);
+        return;
+      }
+      z.lastTap = { time: event.timeStamp, x: event.clientX, y: event.clientY };
+      z.tapTimer = window.setTimeout(() => {
+        z.tapTimer = 0;
+        z.lastTap = null;
+        toggleImmersive();
+      }, DOUBLE_TAP_MS);
+    }
+
+    function onStageDoubleTap(pointX, pointY) {
+      if (!stageImage()) {
+        return;
+      }
+      freezeZoom();
+      if (isZoomed()) {
+        resetZoom();
+      } else {
+        zoomTo(ZOOM_DOUBLE_TAP, pointX, pointY, true);
+      }
+    }
+
+    // Trackpad pinch and Ctrl or Cmd with the wheel zoom around the pointer. A plain wheel moves an enlarged picture.
+    function onStageWheel(event) {
+      const z = state.gallery.zoom;
+      if (!stageImage() || pageZoomed()) {
+        return;
+      }
+      const zooming = event.ctrlKey || event.metaKey;
+      if (!zooming && !isZoomed()) {
+        return;
+      }
+      event.preventDefault();
+      const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? window.innerHeight : 1;
+      if (!zooming) {
+        freezeZoom();
+        const geo = zoomGeometry();
+        if (geo) {
+          const limits = zoomLimits(geo, z.scale);
+          z.x = clampTo(z.x - event.deltaX * unit, limits.minX, limits.maxX);
+          z.y = clampTo(z.y - event.deltaY * unit, limits.minY, limits.maxY);
+          renderZoom();
+        }
+        return;
+      }
+      let move = z.wheel;
+      if (!move) {
+        move = beginZoom();
+        if (!move) {
+          return;
+        }
+        z.wheel = move;
+      }
+      const geo = move.geo;
+      if (move.pointX !== event.clientX || move.pointY !== event.clientY) {
+        // The spot of the picture under the pointer is the anchor for as long as the pointer rests.
+        move.pointX = event.clientX;
+        move.pointY = event.clientY;
+        move.anchorX = (event.clientX - geo.centreX - z.x) / z.scale;
+        move.anchorY = (event.clientY - geo.centreY - z.y) / z.scale;
+      }
+      const scale = clampTo(z.scale * Math.exp(-clampTo(event.deltaY * unit, -40, 40) * 0.01), move.floor, ZOOM_MAX);
+      const barsShown = !z.immersive;
+      if (scale > move.rest * ZOOM_SHOWN) {
+        hideBarsForZoom(move);
+      }
+      // The anchor stays under the pointer wherever the picture edges allow it. No black shows inside the stage.
+      const limits = zoomLimits(geo, scale);
+      const x = clampTo(event.clientX - geo.centreX - move.anchorX * scale, limits.minX, limits.maxX);
+      const y = clampTo(event.clientY - geo.centreY - move.anchorY * scale, limits.minY, limits.maxY);
+      if (barsShown && z.immersive) {
+        // The bars just left and the visible room grew: this one step is eased instead of jumping.
+        animateZoom(scale, x, y, false);
+      } else {
+        z.scale = scale;
+        z.x = x;
+        z.y = y;
+        renderZoom();
+      }
+      window.clearTimeout(z.wheelTimer);
+      z.wheelTimer = window.setTimeout(() => {
+        z.wheelTimer = 0;
+        z.wheel = null;
+        settleZoom(move, move.pointX, move.pointY);
+      }, WHEEL_SETTLE_MS);
+    }
+
+    // Another picture, or the closed gallery: the zoom is gone at once. Bars hidden by a tap stay hidden
+    // from picture to picture, a video always gets them back.
+    function resetStageZoom(nextItem) {
+      const g = state.gallery;
+      const z = g.zoom;
+      window.clearTimeout(z.tapTimer);
+      window.clearTimeout(z.animTimer);
+      window.clearTimeout(z.wheelTimer);
+      z.tapTimer = 0;
+      z.animTimer = 0;
+      z.wheelTimer = 0;
+      z.lastTap = null;
+      z.gesture = null;
+      z.wheel = null;
+      const node = g.shownKey ? g.nodes.get(g.shownKey) : null;
+      if (node) {
+        node.el.classList.remove("is-zooming", "is-gliding");
+        node.el.style.transform = "";
+      }
+      const keep = z.immersive && z.byTap && !g.noteOpen && Boolean(nextItem) && nextItem.kind !== "video";
+      z.scale = 1;
+      z.x = 0;
+      z.y = 0;
+      z.immersive = keep;
+      z.byTap = keep;
+      z.full = keep;
+      els.lightbox.classList.toggle("is-full", keep);
+      els.lightbox.classList.remove("is-panning");
+      els.lightbox.classList.toggle("is-immersive", keep);
+      els.lightbox.classList.remove("is-zoomed");
+      els.zoomPill.hidden = true;
     }
 
     /* ----------------------------------------------------------------
@@ -4849,10 +5610,12 @@
     els.noteInput.addEventListener("focus", scheduleViewportSync);
     els.noteInput.addEventListener("blur", scheduleViewportSync);
 
-    els.lightboxStage.addEventListener("touchstart", onStageTouchStart, { passive: true });
-    els.lightboxStage.addEventListener("touchmove", onStageTouchMove, { passive: true });
-    els.lightboxStage.addEventListener("touchend", onStageTouchEnd);
-    els.lightboxStage.addEventListener("touchcancel", onStageTouchCancel);
+    els.zoomPill.addEventListener("click", resetZoom);
+    els.lightboxStage.addEventListener("pointerdown", onStagePointerDown);
+    els.lightboxStage.addEventListener("pointermove", onStagePointerMove);
+    els.lightboxStage.addEventListener("pointerup", onStagePointerEnd);
+    els.lightboxStage.addEventListener("pointercancel", onStagePointerEnd);
+    els.lightboxStage.addEventListener("wheel", onStageWheel, { passive: false });
 
     els.newConductorBtn.addEventListener("click", openNewSheet);
     els.emptyNewBtn.addEventListener("click", openNewSheet);
@@ -4921,6 +5684,18 @@
           } else if (event.key === "ArrowRight") {
             event.preventDefault();
             stepGallery(1);
+          } else if (!event.ctrlKey && !event.metaKey && !event.altKey && stageImage()) {
+            // Plus and minus zoom the picture, zero fits it again. With Ctrl or Cmd they stay browser shortcuts.
+            if (event.key === "+" || event.key === "=") {
+              event.preventDefault();
+              stepZoom(1);
+            } else if (event.key === "-") {
+              event.preventDefault();
+              stepZoom(-1);
+            } else if (event.key === "0" && isZoomed()) {
+              event.preventDefault();
+              resetZoom();
+            }
           }
         }
         return;
@@ -4990,6 +5765,10 @@
       chromeObserver.observe(els.chatTop);
       chromeObserver.observe(els.chatBottom);
       chromeObserver.observe(els.messages);
+      const stageObserver = new ResizeObserver(onStageResize);
+      stageObserver.observe(els.lightboxStage);
+      stageObserver.observe(els.lightboxTop);
+      stageObserver.observe(els.lightboxBottom);
     }
 
     applyStaticTranslations();

@@ -1842,8 +1842,6 @@ a:focus-visible {
   right: 0;
   height: var(--app-height, 100vh);
   z-index: 50;
-  display: flex;
-  flex-direction: column;
   overflow: hidden;
   background: var(--stage-bg);
   -webkit-backdrop-filter: blur(30px) saturate(150%);
@@ -1852,6 +1850,15 @@ a:focus-visible {
   color-scheme: dark;
   overscroll-behavior: contain;
   animation: lightbox-in 260ms var(--ease-out) both;
+  transition: background-color 200ms ease;
+  /* Room the bars take from the fitted picture. The script keeps both heights at their measured size. */
+  --stage-top: calc(56px + var(--safe-top));
+  --stage-bottom: calc(96px + var(--safe-bottom));
+  --stage-side: 0px;
+}
+
+.lightbox.is-immersive {
+  background: var(--stage-solid);
 }
 
 @supports (height: 100dvh) {
@@ -1864,13 +1871,58 @@ a:focus-visible {
   outline-color: var(--stage-accent);
 }
 
+/* Both bars float over the stage and step aside together when the picture takes the whole screen. */
+.lightbox-top,
+.lightbox-bottom {
+  position: absolute;
+  left: 0;
+  right: 0;
+  z-index: 3;
+  transition: opacity 200ms ease, transform 240ms var(--ease-out), visibility 0s;
+}
+
 .lightbox-top {
-  flex: 0 0 auto;
+  top: 0;
   display: flex;
   align-items: center;
   gap: 12px;
   min-height: calc(56px + var(--safe-top));
   padding: calc(6px + var(--safe-top)) calc(8px + var(--safe-right)) 6px calc(18px + var(--safe-left));
+  background: linear-gradient(to bottom, rgba(0, 0, 0, 0.72) 0%, rgba(0, 0, 0, 0.42) 62%, rgba(0, 0, 0, 0) 100%);
+}
+
+.lightbox-bottom {
+  bottom: 0;
+  display: flex;
+  flex-direction: column;
+  background: linear-gradient(to top, rgba(0, 0, 0, 0.72) 0%, rgba(0, 0, 0, 0.42) 62%, rgba(0, 0, 0, 0) 100%);
+  /* Only the strip and the dock take touches, the gaps beside them belong to the picture. */
+  pointer-events: none;
+}
+
+.lightbox-bottom > * {
+  pointer-events: auto;
+}
+
+.lightbox.is-immersive .lightbox-top,
+.lightbox.is-immersive .lightbox-bottom,
+.lightbox.is-immersive .lightbox-arrow {
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transition: opacity 200ms ease, transform 240ms var(--ease-out), visibility 0s linear 200ms;
+}
+
+.lightbox.is-immersive .lightbox-bottom > * {
+  pointer-events: none;
+}
+
+.lightbox.is-immersive .lightbox-top {
+  transform: translateY(-10px);
+}
+
+.lightbox.is-immersive .lightbox-bottom {
+  transform: translateY(10px);
 }
 
 .lightbox-heading {
@@ -1948,21 +2000,92 @@ a:focus-visible {
   transform: scale(0.92);
 }
 
+/* The zoom level, shown while the picture is enlarged. A tap goes back to the fitted picture. */
+.zoom-pill {
+  position: absolute;
+  z-index: 4;
+  top: calc(6px + var(--safe-top));
+  right: calc(54px + var(--safe-right));
+  min-width: 56px;
+  height: 44px;
+  display: grid;
+  place-items: center;
+  color: var(--stage-ink);
+  animation: fade-in 200ms ease both;
+  transition: right 240ms var(--ease-out);
+}
+
+.lightbox.is-immersive .zoom-pill {
+  right: calc(8px + var(--safe-right));
+}
+
+.zoom-pill-face {
+  min-width: 52px;
+  padding: 6px 12px;
+  border-radius: var(--radius-pill);
+  background: var(--stage-glass);
+  -webkit-backdrop-filter: var(--glass-blur);
+  backdrop-filter: var(--glass-blur);
+  border: 1px solid var(--stage-border);
+  font-size: 0.8125rem;
+  line-height: 1.25;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+  transition: background-color 160ms ease, transform 160ms var(--ease-out);
+}
+
+.zoom-pill:active .zoom-pill-face {
+  background: var(--stage-control-hover);
+  transform: scale(0.94);
+}
+
+/* The heading makes room for the pill next to the close button. */
+.lightbox.is-zoomed .lightbox-heading {
+  margin-right: 58px;
+}
+
 .lightbox-stage {
-  position: relative;
-  flex: 1 1 0;
-  min-height: 0;
+  position: absolute;
+  inset: 0;
+  z-index: 1;
   overflow: hidden;
-  /* Horizontal drags belong to the swipe navigation, vertical ones and pinch stay with the browser. */
+  -webkit-user-select: none;
+  user-select: none;
+  /* Videos: horizontal drags belong to the swipe navigation, vertical ones and pinch stay with the browser. */
   touch-action: pan-y pinch-zoom;
 }
 
+/* Pictures zoom and move inside the stage, so every touch on them goes to the script. */
+.lightbox-stage.is-image {
+  touch-action: none;
+}
+
+/* A zoomed page keeps the browser gestures, otherwise there would be no way back out of it. */
+.lightbox.is-page-zoomed .lightbox-stage.is-image {
+  touch-action: auto;
+}
+
+.lightbox.is-zoomed .lightbox-stage.is-image {
+  cursor: grab;
+}
+
+.lightbox.is-panning .lightbox-stage.is-image {
+  cursor: grabbing;
+}
+
+/* The fitted picture keeps clear of both bars. Zoomed or without the bars it has the whole stage. */
 .lightbox-media {
   position: absolute;
   inset: 0;
   display: flex;
   align-items: center;
   justify-content: center;
+  padding: var(--stage-top) var(--stage-side) var(--stage-bottom);
+}
+
+.lightbox.is-full .lightbox-media {
+  padding: 0;
 }
 
 .lightbox-media.is-settling {
@@ -1977,7 +2100,8 @@ a:focus-visible {
   animation: media-in-prev 280ms var(--ease-out) both;
 }
 
-/* Never upscaled and never cropped: the picture keeps its own pixels and proportions. */
+/* Fitted: never upscaled and never cropped, the picture keeps its own pixels and proportions.
+   Its box is exactly the visible picture, which is what the zoom limits are measured from. */
 .lightbox-media img {
   display: block;
   flex: 0 1 auto;
@@ -1989,6 +2113,7 @@ a:focus-visible {
   height: auto;
   object-fit: contain;
   opacity: 0;
+  transform-origin: 50% 50%;
   transition: opacity 200ms ease;
   -webkit-user-select: none;
   user-select: none;
@@ -1998,6 +2123,15 @@ a:focus-visible {
 
 .lightbox-media img.is-ready {
   opacity: 1;
+}
+
+/* Fingers move the picture directly. Only a release, a double tap or a key animates it. */
+.lightbox-media img.is-zooming {
+  transition: transform 240ms var(--ease-out), opacity 200ms ease;
+}
+
+.lightbox-media img.is-gliding {
+  transition: transform 520ms cubic-bezier(0.16, 0.84, 0.3, 1), opacity 200ms ease;
 }
 
 .lightbox-media video {
@@ -2017,7 +2151,7 @@ a:focus-visible {
   align-items: center;
   justify-content: center;
   gap: 14px;
-  padding: 24px;
+  padding: calc(var(--stage-top) + 24px) 24px calc(var(--stage-bottom) + 24px);
   text-align: center;
   pointer-events: none;
 }
@@ -2049,7 +2183,8 @@ a:focus-visible {
 /* Arrows are for pointer and tablet layouts; phones swipe. */
 .lightbox-arrow {
   position: absolute;
-  top: 50%;
+  /* Centred on the room between the bars, not on the whole stage. */
+  top: calc(var(--stage-top) + (100% - var(--stage-top) - var(--stage-bottom)) / 2);
   z-index: 2;
   width: 44px;
   height: 44px;
@@ -2085,6 +2220,7 @@ a:focus-visible {
 .lightbox-strip {
   position: relative;
   flex: 0 0 auto;
+  min-width: 0;
   overflow-x: auto;
   overflow-y: hidden;
   padding: 8px calc(12px + var(--safe-right)) 4px calc(12px + var(--safe-left));
@@ -2193,6 +2329,8 @@ a:focus-visible {
   gap: 10px;
   border-radius: 24px;
   background: var(--stage-glass);
+  -webkit-backdrop-filter: var(--glass-blur);
+  backdrop-filter: var(--glass-blur);
   border: 1px solid var(--stage-border);
   box-shadow: inset 0 0.5px 0 rgba(255, 255, 255, 0.14), 0 18px 44px -18px rgba(0, 0, 0, 0.7);
 }
@@ -3015,13 +3153,21 @@ a:focus-visible {
     display: grid;
   }
 
-  .lightbox-media {
-    padding: 0 72px;
+  .lightbox {
+    --stage-side: 72px;
   }
 
   .lightbox-top {
     padding-left: calc(24px + var(--safe-left));
     padding-right: calc(14px + var(--safe-right));
+  }
+
+  .zoom-pill {
+    right: calc(60px + var(--safe-right));
+  }
+
+  .lightbox.is-immersive .zoom-pill {
+    right: calc(14px + var(--safe-right));
   }
 
   .sheet-scrim {
@@ -3053,6 +3199,119 @@ a:focus-visible {
 }
 
 /* Mobile 2-Screen Navigation (< 840px) */
+/* Phones held sideways (and any other low window): slim bars, so the picture keeps most of the height. */
+@media (max-height: 520px) {
+  .lightbox-top {
+    min-height: calc(44px + var(--safe-top));
+    padding-top: var(--safe-top);
+    padding-bottom: 0;
+  }
+
+  .lightbox-heading {
+    flex-direction: row;
+    align-items: baseline;
+    gap: 10px;
+  }
+
+  .lightbox-name {
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+
+  .zoom-pill {
+    top: var(--safe-top);
+  }
+
+  .lightbox-strip {
+    padding-top: 4px;
+    padding-bottom: 4px;
+  }
+
+  .strip-tile {
+    width: 36px;
+    height: 36px;
+    border-radius: 9px;
+  }
+
+  .lightbox-dock {
+    margin: 2px 0 calc(6px + var(--safe-bottom));
+    padding: 6px;
+    gap: 6px;
+    border-radius: 19px;
+  }
+
+  .lightbox-notice {
+    padding: 6px 10px;
+  }
+
+  .lightbox-caption {
+    max-height: 2.9em;
+  }
+
+  .note-preview {
+    padding: 8px 10px;
+  }
+
+  .note-preview-text {
+    -webkit-line-clamp: 1;
+    line-clamp: 1;
+  }
+
+  .note-input {
+    min-height: 44px;
+    max-height: 24vh;
+  }
+
+  .vote-btn {
+    width: 44px;
+    height: 44px;
+    border-radius: 13px;
+  }
+
+  .note-dot {
+    top: 7px;
+    right: 7px;
+  }
+
+  .finish-btn {
+    min-height: 44px;
+    border-radius: 13px;
+  }
+}
+
+/* Sideways with enough width: the strip and the dock share one row at the lower edge. */
+@media (max-height: 520px) and (min-width: 560px) {
+  .lightbox-bottom {
+    flex-direction: row;
+    align-items: flex-end;
+    justify-content: center;
+    gap: 8px;
+    padding: 0 calc(10px + var(--safe-right)) calc(6px + var(--safe-bottom)) calc(10px + var(--safe-left));
+  }
+
+  .lightbox-strip {
+    flex: 1 1 0;
+    padding: 4px 2px 10px;
+  }
+
+  .lightbox-dock {
+    flex: 0 1 auto;
+    align-self: flex-end;
+    width: auto;
+    max-width: min(640px, 64%);
+    margin: 0;
+  }
+
+  .lightbox.is-noting .lightbox-dock {
+    flex: 1 1 auto;
+    max-width: 640px;
+  }
+
+  .lightbox-rate {
+    flex-wrap: nowrap;
+  }
+}
+
 @media (max-width: 839px) {
   .app-shell[data-view="list"] .chat-pane {
     display: none;

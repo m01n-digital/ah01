@@ -12,12 +12,12 @@
   <meta name="apple-mobile-web-app-title" content="ah01">
   <title>ah01</title>
   <link rel="manifest" href="/manifest.webmanifest">
-  <link rel="icon" type="image/svg+xml" href="/assets/icon.svg?v=3">
-  <link rel="icon" type="image/png" sizes="192x192" href="/assets/icon-192.png?v=3">
-  <link rel="apple-touch-icon" href="/assets/icon-192.png?v=3">
-  <link rel="stylesheet" href="/assets/style.css?v=3">
+  <link rel="icon" type="image/svg+xml" href="/assets/icon.svg?v=4">
+  <link rel="icon" type="image/png" sizes="192x192" href="/assets/icon-192.png?v=4">
+  <link rel="apple-touch-icon" href="/assets/icon-192.png?v=4">
+  <link rel="stylesheet" href="/assets/style.css?v=4">
   <!-- Loaded in the head on purpose: the cached Rex theme is applied before the first paint. -->
-  <script src="/assets/app.js?v=3"></script>
+  <script src="/assets/app.js?v=4"></script>
 </head>
 <body>
   <div id="app" class="app-shell" data-view="list">
@@ -34,7 +34,7 @@
         <div id="sidebar-scroll" class="sidebar-scroll">
           <div class="list-toolbar">
             <div class="brand">
-              <img class="brand-icon" src="/assets/icon.svg?v=3" alt="" width="26" height="26">
+              <img class="brand-icon" src="/assets/icon.svg?v=4" alt="" width="26" height="26">
               <span class="brand-copy">
                 <span class="brand-name">ah01</span>
                 <span id="toolbar-title" class="toolbar-title" aria-hidden="true"></span>
@@ -235,7 +235,7 @@
     </div>
 
     <div id="lightbox" class="lightbox" role="dialog" aria-modal="true" aria-label="Gallery" hidden>
-      <header class="lightbox-top">
+      <header id="lightbox-top" class="lightbox-top">
         <div class="lightbox-heading">
           <div class="lightbox-counter-row">
             <span id="lightbox-counter" class="lightbox-counter" aria-live="polite"></span>
@@ -257,6 +257,10 @@
         </button>
       </header>
 
+      <button id="zoom-pill" type="button" class="zoom-pill" aria-label="Reset zoom" hidden>
+        <span id="zoom-pill-text" class="zoom-pill-face"></span>
+      </button>
+
       <div id="lightbox-stage" class="lightbox-stage">
         <div id="lightbox-media" class="lightbox-media"></div>
         <div id="lightbox-status" class="lightbox-status" hidden>
@@ -275,69 +279,71 @@
         </button>
       </div>
 
-      <div id="lightbox-strip" class="lightbox-strip" hidden>
-        <div id="lightbox-strip-track" class="lightbox-strip-track"></div>
-      </div>
-
-      <div id="lightbox-dock" class="lightbox-dock" hidden>
-        <div id="lightbox-notice" class="lightbox-notice" role="status" aria-live="polite" hidden>
-          <svg class="notice-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <path d="M5 12.5l4.5 4.5L19 7.5"/>
-          </svg>
-          <span id="lightbox-notice-text"></span>
+      <div id="lightbox-bottom" class="lightbox-bottom">
+        <div id="lightbox-strip" class="lightbox-strip" hidden>
+          <div id="lightbox-strip-track" class="lightbox-strip-track"></div>
         </div>
 
-        <p id="lightbox-caption" class="lightbox-caption" hidden></p>
-
-        <button id="note-preview" type="button" class="note-preview" hidden>
-          <svg class="note-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <path d="M5 19.5h3.4L19 8.9a2 2 0 0 0 0-2.8l-1.1-1.1a2 2 0 0 0-2.8 0L4.5 15.6V19a.5.5 0 0 0 .5.5z"/>
-            <path d="M13.4 6.7l3.9 3.9"/>
-          </svg>
-          <span id="note-preview-text" class="note-preview-text"></span>
-        </button>
-
-        <form id="note-form" class="note-form" novalidate hidden>
-          <textarea
-            id="note-input"
-            class="note-input"
-            rows="2"
-            maxlength="300"
-            enterkeyhint="done"
-            autocomplete="off"
-            autocorrect="on"
-            autocapitalize="sentences"
-            spellcheck="true"
-          ></textarea>
-          <div class="note-actions">
-            <span id="note-counter" class="note-counter" aria-hidden="true"></span>
-            <button id="note-cancel" type="button" class="note-action"></button>
-            <button id="note-save" type="submit" class="note-action note-save"></button>
+        <div id="lightbox-dock" class="lightbox-dock" hidden>
+          <div id="lightbox-notice" class="lightbox-notice" role="status" aria-live="polite" hidden>
+            <svg class="notice-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M5 12.5l4.5 4.5L19 7.5"/>
+            </svg>
+            <span id="lightbox-notice-text"></span>
           </div>
-        </form>
 
-        <div id="lightbox-rate" class="lightbox-rate">
-          <button id="vote-up" type="button" class="vote-btn vote-up" aria-pressed="false">
-            <svg class="vote-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linejoin="round" aria-hidden="true">
-              <path d="M12 5.6l7.6 12.6H4.4z"/>
-            </svg>
-          </button>
-          <button id="vote-down" type="button" class="vote-btn vote-down" aria-pressed="false">
-            <svg class="vote-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linejoin="round" aria-hidden="true">
-              <path d="M12 18.4L4.4 5.8h15.2z"/>
-            </svg>
-          </button>
-          <button id="note-btn" type="button" class="vote-btn note-btn" aria-expanded="false" aria-controls="note-form">
+          <p id="lightbox-caption" class="lightbox-caption" hidden></p>
+
+          <button id="note-preview" type="button" class="note-preview" hidden>
             <svg class="note-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <path d="M5 19.5h3.4L19 8.9a2 2 0 0 0 0-2.8l-1.1-1.1a2 2 0 0 0-2.8 0L4.5 15.6V19a.5.5 0 0 0 .5.5z"/>
               <path d="M13.4 6.7l3.9 3.9"/>
             </svg>
-            <span class="note-dot" aria-hidden="true"></span>
+            <span id="note-preview-text" class="note-preview-text"></span>
           </button>
-          <button id="finish-btn" type="button" class="finish-btn">
-            <span id="finish-label" class="btn-label"></span>
-            <span class="btn-spinner" aria-hidden="true"></span>
-          </button>
+
+          <form id="note-form" class="note-form" novalidate hidden>
+            <textarea
+              id="note-input"
+              class="note-input"
+              rows="2"
+              maxlength="300"
+              enterkeyhint="done"
+              autocomplete="off"
+              autocorrect="on"
+              autocapitalize="sentences"
+              spellcheck="true"
+            ></textarea>
+            <div class="note-actions">
+              <span id="note-counter" class="note-counter" aria-hidden="true"></span>
+              <button id="note-cancel" type="button" class="note-action"></button>
+              <button id="note-save" type="submit" class="note-action note-save"></button>
+            </div>
+          </form>
+
+          <div id="lightbox-rate" class="lightbox-rate">
+            <button id="vote-up" type="button" class="vote-btn vote-up" aria-pressed="false">
+              <svg class="vote-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linejoin="round" aria-hidden="true">
+                <path d="M12 5.6l7.6 12.6H4.4z"/>
+              </svg>
+            </button>
+            <button id="vote-down" type="button" class="vote-btn vote-down" aria-pressed="false">
+              <svg class="vote-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linejoin="round" aria-hidden="true">
+                <path d="M12 18.4L4.4 5.8h15.2z"/>
+              </svg>
+            </button>
+            <button id="note-btn" type="button" class="vote-btn note-btn" aria-expanded="false" aria-controls="note-form">
+              <svg class="note-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M5 19.5h3.4L19 8.9a2 2 0 0 0 0-2.8l-1.1-1.1a2 2 0 0 0-2.8 0L4.5 15.6V19a.5.5 0 0 0 .5.5z"/>
+                <path d="M13.4 6.7l3.9 3.9"/>
+              </svg>
+              <span class="note-dot" aria-hidden="true"></span>
+            </button>
+            <button id="finish-btn" type="button" class="finish-btn">
+              <span id="finish-label" class="btn-label"></span>
+              <span class="btn-spinner" aria-hidden="true"></span>
+            </button>
+          </div>
         </div>
       </div>
     </div>
