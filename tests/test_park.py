@@ -1444,6 +1444,23 @@ class ResumeTests(ParkCase):
         self.assertFalse(fake.sent("block", "call", "other"))
         self.assertEqual(len(fake.sent("send")), 3)
 
+    def test_live_recognizes_running_viewers_when_only_ps_has_the_arguments(self):
+        bids = ["block:b", "block:g"]
+        win = window("window:1", [(bids[0], "board", [0, 0, 0.5, 1]), (bids[1], "gallery", [0.5, 0, 0.5, 1])])
+        processes = {bid: {"foreground": {"pid": pid, "script": "/venv/bin/ah01", "argv0": "python"}}
+                     for bid, pid in zip(bids, (101, 102))}
+        fake = self.rex(bids, processes, extra={("session", "inspect", "session:1"): {"windows": [win]}})
+        fake.ps = ("101 1 01:00 python -m ah01 --board /work/board.md\n"
+                   "102 1 01:00 python /venv/bin/ah01 --lang de --gallery /work/gallery.json")
+
+        code, out = self.run_resume(fake, "--json")
+        report = json.loads(out)
+        self.assertEqual((code, report["source"]), (0, "live"))
+        self.assertEqual({b["block_id"]: (b["kind"], b["status"]) for b in report["blocks"]},
+                         {"block:b": ("board", "already_running"), "block:g": ("gallery", "already_running")})
+        self.assertFalse(fake.sent("send"))
+        self.assertFalse(fake.sent("send-key"))
+
     def test_live_scope_duplicate_protection_and_instance_change(self):
         self.make_run()
         fake = self.rex(["block:1"], {"block:1": self.SHELL})

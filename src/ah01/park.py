@@ -1684,6 +1684,7 @@ class Resume:
                                    "lists every parked session as to be created; what Rex restores by "
                                    "itself at its start is not known yet.", error=exc))
         self.instance = server_instance(self.situation)
+        self.table = process_table(self.situation.run, self.situation.now())
         inspected = {}
         if automatic:
             for session in present:
@@ -1701,7 +1702,6 @@ class Resume:
                 return self
         parked_instance = self.manifest.get("server_instance") or ""
         self.server_new = bool(parked_instance and self.instance and self.instance != parked_instance)
-        self.table = process_table(self.situation.run, self.situation.now())
         chosen = [s for s in self.manifest.get("sessions") or []
                   if not only_session or only_session in (s.get("session_id"), s.get("label"))]
         if only_session and not chosen:
