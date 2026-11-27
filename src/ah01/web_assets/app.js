@@ -11,6 +11,15 @@
   const FONT_STEPS = [0.9, 1, 1.15, 1.3];
   const FONT_STEP_LABELS = ["fontCompact", "fontStandard", "fontLarge", "fontXLarge"];
   const FONT_DEFAULT_STEP = 1;
+  const DRAFTS_STORAGE_KEY = "ah01-web-drafts-v1";
+  const STARTING_GRACE_MS = 120000;
+  const NOTE_MAX_LENGTH = 300;
+  const MEDIA_CACHE_LIMIT = 14;
+  const PRELOAD_ALL_LIMIT = 12;
+  const VIDEO_CONTROLS_PX = 76;
+  const THUMB_PX = 132;
+  const OVERLAY_GALLERY = "gallery";
+  const OVERLAY_NEW = "new";
 
   const I18N = {
     de: {
@@ -20,7 +29,7 @@
       back: "Zurück",
       switchLang: "Sprache wechseln",
       emptyListTitle: "Keine aktiven Dirigenten gefunden",
-      emptyListHint: "Starte einen Dirigenten mit ah01 in Rex, dann erscheint er hier automatisch.",
+      emptyListHint: "Starte hier einen neuen Dirigenten oder mit ah01 direkt in Rex. Laufende Dirigenten erscheinen automatisch.",
       placeholderTitle: "Dirigent auswählen",
       placeholderHint: "Wähle links einen laufenden Dirigenten, um den Verlauf zu lesen und Nachrichten zu schicken.",
       emptyChat: "Noch keine Nachrichten in diesem Verlauf.",
@@ -61,7 +70,54 @@
       fontCompact: "Kompakt",
       fontStandard: "Standard",
       fontLarge: "Groß",
-      fontXLarge: "Sehr groß"
+      fontXLarge: "Sehr groß",
+      close: "Schließen",
+      cancel: "Abbrechen",
+      gallery: "Galerie",
+      galleryReviewed: "bewertet",
+      galleryLoading: "Galerie wird geladen...",
+      galleryEmpty: "Diese Galerie ist leer.",
+      galleryLoadError: "Galerie konnte nicht geladen werden.",
+      galleryConflict: "Die Galerie hat sich geändert und wurde neu geladen.",
+      mediaMissing: "Diese Datei ist nicht mehr vorhanden.",
+      mediaError: "Diese Datei konnte nicht geladen werden.",
+      itemOf: "Eintrag {i} von {n}",
+      previousItem: "Zurück",
+      nextItem: "Weiter",
+      voteUp: "Daumen hoch",
+      voteDown: "Daumen runter",
+      note: "Notiz",
+      notePlaceholder: "Notiz schreiben oder diktieren...",
+      noteSave: "Speichern",
+      finishReview: "Bewertung fertig",
+      reviewDone: "Bewertung abgeschlossen",
+      reviewSent: "Bewertung an Dirigent gesendet",
+      reviewSaved: "Bewertung gespeichert",
+      reviewErrorFallback: "Bewertung konnte nicht gespeichert werden.",
+      newConductor: "Neuer Dirigent",
+      startConductor: "Dirigent starten",
+      startingConductor: "Dirigent wird gestartet...",
+      startErrorFallback: "Dirigent konnte nicht gestartet werden.",
+      conductorStarting: "Dirigent startet...",
+      conductorStartingHint: "Du kannst deine erste Nachricht schon schreiben oder diktieren.",
+      options: "Optionen",
+      optionsLoading: "Optionen werden geladen...",
+      optionsError: "Optionen konnten nicht geladen werden.",
+      noAgents: "Kein Dirigenten-Agent verfügbar. Installiere agy oder claude und aktiviere ihn in ah01.",
+      optDefault: "Standard",
+      agentLabel: "Agent",
+      folderLabel: "Projektordner",
+      folderPlaceholder: "Pfad zum Projektordner",
+      sessionLabel: "Rex-Session",
+      sessionExisting: "Bestehende Session",
+      sessionNew: "Neue Session",
+      sessionNamePlaceholder: "Name der Session (optional)",
+      windowNamePlaceholder: "Tab-Name (optional)",
+      tabsOne: "1 Tab",
+      tabsMany: "{n} Tabs",
+      modelLabel: "Modell",
+      effortLabel: "Denkstufe",
+      modelEffortLabel: "Modell und Denkstufe"
     },
     en: {
       appTitle: "ah01",
@@ -70,7 +126,7 @@
       back: "Back",
       switchLang: "Switch language",
       emptyListTitle: "No active conductors found",
-      emptyListHint: "Start a conductor with ah01 in Rex and it will appear here automatically.",
+      emptyListHint: "Start a new conductor here or with ah01 in Rex. Running conductors appear automatically.",
       placeholderTitle: "Select a conductor",
       placeholderHint: "Choose an active conductor on the left to read the thread and send messages.",
       emptyChat: "No messages in this thread yet.",
@@ -111,7 +167,54 @@
       fontCompact: "Compact",
       fontStandard: "Default",
       fontLarge: "Large",
-      fontXLarge: "Extra large"
+      fontXLarge: "Extra large",
+      close: "Close",
+      cancel: "Cancel",
+      gallery: "Gallery",
+      galleryReviewed: "reviewed",
+      galleryLoading: "Loading gallery...",
+      galleryEmpty: "This gallery is empty.",
+      galleryLoadError: "Could not load the gallery.",
+      galleryConflict: "The gallery changed and was reloaded.",
+      mediaMissing: "This file is no longer available.",
+      mediaError: "Could not load this file.",
+      itemOf: "Item {i} of {n}",
+      previousItem: "Previous",
+      nextItem: "Next",
+      voteUp: "Thumbs up",
+      voteDown: "Thumbs down",
+      note: "Note",
+      notePlaceholder: "Type or dictate a note...",
+      noteSave: "Save",
+      finishReview: "Finish review",
+      reviewDone: "Review finished",
+      reviewSent: "Review sent to the conductor",
+      reviewSaved: "Review saved",
+      reviewErrorFallback: "Could not save the review.",
+      newConductor: "New conductor",
+      startConductor: "Start conductor",
+      startingConductor: "Starting conductor...",
+      startErrorFallback: "Could not start the conductor.",
+      conductorStarting: "Conductor is starting...",
+      conductorStartingHint: "You can already type or dictate your first message.",
+      options: "Options",
+      optionsLoading: "Loading options...",
+      optionsError: "Could not load the options.",
+      noAgents: "No conductor agent available. Install agy or claude and enable it in ah01.",
+      optDefault: "Default",
+      agentLabel: "Agent",
+      folderLabel: "Project folder",
+      folderPlaceholder: "Path to the project folder",
+      sessionLabel: "Rex session",
+      sessionExisting: "Existing session",
+      sessionNew: "New session",
+      sessionNamePlaceholder: "Session name (optional)",
+      windowNamePlaceholder: "Tab name (optional)",
+      tabsOne: "1 tab",
+      tabsMany: "{n} tabs",
+      modelLabel: "Model",
+      effortLabel: "Effort",
+      modelEffortLabel: "Model and effort"
     }
   };
 
@@ -593,6 +696,178 @@
   }
 
   /* ------------------------------------------------------------------
+   * Strict normalization of API payloads (gallery, start options, drafts)
+   * ------------------------------------------------------------------ */
+
+  function cleanText(value, max, keepBreaks) {
+    if (typeof value !== "string") {
+      return "";
+    }
+    const controls = keepBreaks ? /[\u0000-\u0009\u000b-\u001f\u007f]/g : /[\u0000-\u001f\u007f]/g;
+    return value.replace(controls, " ").trim().slice(0, max);
+  }
+
+  function cleanList(value, maxItems, maxLength) {
+    const out = [];
+    for (const entry of Array.isArray(value) ? value : []) {
+      const text = cleanText(entry, maxLength);
+      if (text && out.indexOf(text) < 0 && out.length < maxItems) {
+        out.push(text);
+      }
+    }
+    return out;
+  }
+
+  const MEDIA_URL_RE = /^\/api\/conductors\/([A-Za-z0-9._~%:@-]+)\/gallery\/[0-9]{1,6}\/media(?:\?[A-Za-z0-9._~%&=+-]*)?$/;
+
+  // Gallery media only ever loads from this server's own gallery route: relative, no host, no traversal.
+  function sanitizeMediaUrl(rawUrl) {
+    if (typeof rawUrl !== "string" || rawUrl.length > 1024) {
+      return null;
+    }
+    const match = MEDIA_URL_RE.exec(rawUrl);
+    if (!match || /^(?:\.|%2e){1,2}$/i.test(match[1])) {
+      return null;
+    }
+    return rawUrl;
+  }
+
+  function normalizeGallery(raw) {
+    const data = raw && typeof raw === "object" ? raw : {};
+    const items = (Array.isArray(data.items) ? data.items : []).slice(0, 500).map((entry, position) => {
+      const item = entry && typeof entry === "object" ? entry : {};
+      const mediaUrl = sanitizeMediaUrl(item.media_url);
+      return {
+        index: Number.isInteger(item.index) && item.index >= 0 ? item.index : position,
+        id: cleanText(item.id, 64) || "item-" + position,
+        kind: item.kind === "video" ? "video" : "image",
+        name: cleanText(item.name, 160),
+        caption: cleanText(item.caption, 600, true),
+        vote: item.vote === "up" || item.vote === "down" ? item.vote : null,
+        note: cleanText(item.note, NOTE_MAX_LENGTH),
+        missing: item.missing === true || !mediaUrl,
+        mediaUrl: mediaUrl
+      };
+    });
+    const current = Number.isInteger(data.current) ? data.current : 0;
+    return {
+      revision: Number.isInteger(data.revision) ? data.revision : 0,
+      current: Math.min(Math.max(0, current), Math.max(0, items.length - 1)),
+      reviewDone: Boolean(data.review),
+      items: items
+    };
+  }
+
+  function gallerySummary(items) {
+    const summary = { total: items.length, up: 0, down: 0, notes: 0 };
+    for (const item of items) {
+      if (item.vote === "up") {
+        summary.up += 1;
+      } else if (item.vote === "down") {
+        summary.down += 1;
+      }
+      if (item.note) {
+        summary.notes += 1;
+      }
+    }
+    return summary;
+  }
+
+  function pathBaseName(path) {
+    const trimmed = String(path == null ? "" : path).replace(/\/+$/, "");
+    if (!trimmed) {
+      return path ? "/" : "";
+    }
+    return trimmed.slice(trimmed.lastIndexOf("/") + 1);
+  }
+
+  function tildePath(path, home) {
+    const full = String(path == null ? "" : path);
+    const base = String(home == null ? "" : home).replace(/\/+$/, "");
+    if (base && (full === base || full === base + "/")) {
+      return "~";
+    }
+    if (base && full.startsWith(base + "/")) {
+      return "~" + full.slice(base.length);
+    }
+    return full;
+  }
+
+  function normalizeConductorOptions(raw) {
+    const data = raw && typeof raw === "object" ? raw : {};
+    const agents = [];
+    for (const entry of Array.isArray(data.agents) ? data.agents.slice(0, 8) : []) {
+      const agent = entry && typeof entry === "object" ? entry : {};
+      const id = cleanText(agent.id, 32);
+      // Codex is never offered as a conductor here, whatever a server sends.
+      if (!id || id === "codex" || agents.some((known) => known.id === id)) {
+        continue;
+      }
+      const models = [];
+      for (const rawModel of Array.isArray(agent.models) ? agent.models.slice(0, 80) : []) {
+        const model = rawModel && typeof rawModel === "object" ? rawModel : {};
+        const slug = cleanText(model.slug, 120);
+        if (slug && !models.some((known) => known.slug === slug)) {
+          models.push({ slug: slug, label: cleanText(model.label, 120) || slug, efforts: cleanList(model.efforts, 12, 24) });
+        }
+      }
+      agents.push({
+        id: id,
+        label: cleanText(agent.label, 64) || id,
+        defaultModel: cleanText(agent.default_model, 120),
+        defaultEffort: cleanText(agent.default_effort, 24),
+        efforts: cleanList(agent.efforts, 12, 24),
+        models: models
+      });
+    }
+    const sessions = [];
+    for (const entry of Array.isArray(data.sessions) ? data.sessions.slice(0, 60) : []) {
+      const session = entry && typeof entry === "object" ? entry : {};
+      const id = cleanText(session.id, 160);
+      if (id && !sessions.some((known) => known.id === id)) {
+        const count = Number(session.window_count);
+        sessions.push({
+          id: id,
+          label: cleanText(session.label, 80) || id,
+          windowCount: Number.isFinite(count) && count >= 0 ? Math.floor(count) : null
+        });
+      }
+    }
+    const recent = [];
+    for (const entry of Array.isArray(data.recent_cwds) ? data.recent_cwds.slice(0, 12) : []) {
+      const folder = entry && typeof entry === "object" ? entry : {};
+      const path = cleanText(folder.path, 1024);
+      if (path && !recent.some((known) => known.path === path)) {
+        recent.push({ path: path, name: cleanText(folder.name, 80) || pathBaseName(path) });
+      }
+    }
+    const defaultAgent = cleanText(data.default_agent, 32);
+    const defaultSession = cleanText(data.default_session_id, 160);
+    return {
+      agents: agents,
+      sessions: sessions,
+      recent: recent,
+      homeDir: cleanText(data.home_dir, 1024),
+      defaultAgent: agents.some((agent) => agent.id === defaultAgent) ? defaultAgent : (agents[0] ? agents[0].id : ""),
+      defaultCwd: cleanText(data.default_cwd, 1024) || (recent[0] ? recent[0].path : ""),
+      defaultSessionId: sessions.some((session) => session.id === defaultSession)
+        ? defaultSession
+        : (sessions[0] ? sessions[0].id : "")
+    };
+  }
+
+  // What stays in the composer after a confirmed send: text typed or dictated in the meantime survives.
+  function remainingDraft(current, sentRaw) {
+    if (current === sentRaw) {
+      return "";
+    }
+    if (sentRaw && current.startsWith(sentRaw)) {
+      return current.slice(sentRaw.length).replace(/^\s+/, "");
+    }
+    return current;
+  }
+
+  /* ------------------------------------------------------------------
    * Rex client theme: strict validation, WCAG contrast math, token derivation
    * ------------------------------------------------------------------ */
 
@@ -788,6 +1063,13 @@
     };
 
     const accent = ensureContrast(theme.accent, surface, 3);
+    // Accent text on the sheet: its controls sit one step above the elevated surface.
+    const raisedControl = mixHex(elevated, ink, dark ? 0.1 : 0.07);
+    const accentInkRaised = ensureContrast(
+      ensureContrast(softOn(accent), mixHex(raisedControl, accent, 0.16), 4.5),
+      elevated,
+      4.5
+    );
     const ok = ensureContrast(theme.ansi[2], surface, 3);
     const warn = ensureContrast(theme.ansi[3], surface, 3);
     const danger = ensureContrast(theme.ansi[1], surface, 3);
@@ -796,6 +1078,29 @@
       ? theme.selection_fg
       : ensureContrast(ink, theme.selection_bg, 4.5);
     const shadowBase = dark ? "#000000" : mixHex(rawFg, "#000000", 0.45);
+
+    // The media stage stays dark in every theme so pictures keep their colors; it only takes the theme's tint.
+    let stage = dark ? mixHex(bg, "#000000", 0.55) : mixHex(rawFg, "#000000", 0.72);
+    for (let step = 0; step < 6 && relativeLuminance(stage) > 0.02; step += 1) {
+      stage = mixHex(stage, "#000000", 0.35);
+    }
+    const stageRaised = mixHex(stage, "#ffffff", 0.09);
+    const stageInk = ensureContrast(dark ? rawFg : mixHex(bg, "#ffffff", 0.5), stageRaised, 7);
+    const stageInkSecondary = ensureContrast(mixHex(stageInk, stage, 0.3), stageRaised, 4.5);
+    const stageInkMuted = ensureContrast(mixHex(stageInk, stage, 0.48), stageRaised, 3.2);
+    // Text in its own tint: the tint brightens together with the text, so the pair is settled in a few passes.
+    const stageSoftOn = (color) => {
+      let tinted = color;
+      for (let pass = 0; pass < 4; pass += 1) {
+        tinted = ensureContrast(tinted, mixHex(stageRaised, tinted, 0.18), 4.5);
+      }
+      return tinted;
+    };
+    const fillInk = (color) => (contrastRatio(INK_DARK, color) >= contrastRatio(INK_LIGHT, color) ? INK_DARK : INK_LIGHT);
+    const voteUp = stageSoftOn(theme.ansi[2]);
+    const voteDown = stageSoftOn(theme.ansi[1]);
+    const stageWarn = stageSoftOn(theme.ansi[3]);
+    const stageAccent = stageSoftOn(theme.accent);
 
     const vars = {
       "--bg-canvas": bg,
@@ -813,6 +1118,8 @@
       "--bg-code-head": codeHead,
       "--bg-glass": rgbaOf(bg, 0.78),
       "--bg-glass-strong": rgbaOf(elevated, 0.86),
+      // Sheets and the stage stay readable even where the backdrop blur is not available.
+      "--bg-sheet": rgbaOf(elevated, 0.95),
       "--border-subtle": rgbaOf(rawFg, dark ? 0.08 : 0.1),
       "--border-medium": rgbaOf(rawFg, dark ? 0.15 : 0.17),
       "--border-strong": rgbaOf(rawFg, dark ? 0.24 : 0.28),
@@ -823,6 +1130,7 @@
       "--ink-muted": inkMuted,
       "--accent": accent,
       "--accent-ink": softOn(accent),
+      "--accent-ink-raised": accentInkRaised,
       "--accent-soft": rgbaOf(accent, 0.16),
       "--accent-ring": rgbaOf(accent, 0.55),
       "--accent-pulse": rgbaOf(accent, 0.5),
@@ -853,7 +1161,27 @@
       "--glow-a": rgbaOf(theme.accent, dark ? 0.06 : 0.05),
       "--glow-b": rgbaOf(theme.cursor, dark ? 0.045 : 0.035),
       "--shadow-soft": rgbaOf(shadowBase, dark ? 0.28 : 0.07),
-      "--shadow-strong": rgbaOf(shadowBase, dark ? 0.55 : 0.16)
+      "--shadow-strong": rgbaOf(shadowBase, dark ? 0.55 : 0.16),
+      "--scrim": rgbaOf(shadowBase, dark ? 0.58 : 0.34),
+      "--stage-bg": rgbaOf(stage, 0.96),
+      "--stage-solid": stage,
+      "--stage-glass": rgbaOf(stageRaised, 0.8),
+      "--stage-control": rgbaOf(stageInk, 0.1),
+      "--stage-control-hover": rgbaOf(stageInk, 0.18),
+      "--stage-border": rgbaOf(stageInk, 0.14),
+      "--stage-ink": stageInk,
+      "--stage-ink-secondary": stageInkSecondary,
+      "--stage-ink-muted": stageInkMuted,
+      "--stage-accent": stageAccent,
+      "--stage-accent-soft": rgbaOf(stageAccent, 0.2),
+      "--stage-warn": stageWarn,
+      "--stage-warn-soft": rgbaOf(stageWarn, 0.18),
+      "--vote-up": voteUp,
+      "--vote-up-ink": fillInk(voteUp),
+      "--vote-up-soft": rgbaOf(voteUp, 0.18),
+      "--vote-down": voteDown,
+      "--vote-down-ink": fillInk(voteDown),
+      "--vote-down-soft": rgbaOf(voteDown, 0.18)
     };
 
     return { appearance: dark ? "dark" : "light", themeColor: bg, vars: vars };
@@ -869,6 +1197,13 @@
       parseMarkdownBlocks: parseMarkdownBlocks,
       renderMarkdownToHtml: renderMarkdownToHtml,
       plainPreview: plainPreview,
+      sanitizeMediaUrl: sanitizeMediaUrl,
+      normalizeGallery: normalizeGallery,
+      gallerySummary: gallerySummary,
+      normalizeConductorOptions: normalizeConductorOptions,
+      pathBaseName: pathBaseName,
+      tildePath: tildePath,
+      remainingDraft: remainingDraft,
       DEFAULT_THEME: DEFAULT_THEME,
       contrastRatio: contrastRatio,
       normalizeTheme: normalizeTheme,
@@ -1055,7 +1390,56 @@
       keyboardOpen: false,
       viewportWidth: 0,
       viewportMaxHeight: 0,
-      fontTrigger: null
+      fontTrigger: null,
+      overlay: null,
+      skipPop: 0,
+      starting: new Map(),
+      gallery: {
+        session: null,
+        data: null,
+        index: 0,
+        loading: false,
+        error: "",
+        reqSeq: 0,
+        pendingOps: [],
+        noteOpen: false,
+        noteTarget: null,
+        notice: null,
+        completing: false,
+        nodes: new Map(),
+        tiles: new Map(),
+        tilesSig: "",
+        shownKey: "",
+        stripIndex: -1,
+        enter: 0,
+        preloadQueue: [],
+        preloading: false,
+        drag: null,
+        seenCount: -1,
+        returnFocus: null
+      },
+      newSheet: {
+        options: null,
+        loading: false,
+        loadError: false,
+        error: "",
+        submitting: false,
+        optionsOpen: false,
+        touched: false,
+        picker: "",
+        reqSeq: 0,
+        returnFocus: null,
+        form: {
+          agent: "",
+          cwd: "",
+          sessionMode: "existing",
+          sessionId: "",
+          sessionName: "",
+          windowName: "",
+          model: "",
+          effort: ""
+        }
+      }
     };
 
     const els = {
@@ -1111,7 +1495,88 @@
       fontSmaller: document.getElementById("font-smaller"),
       fontLarger: document.getElementById("font-larger"),
       fontValue: document.getElementById("font-value"),
-      fontLevel: document.getElementById("font-level")
+      fontLevel: document.getElementById("font-level"),
+      workspace: document.querySelector(".workspace"),
+      newConductorBtn: document.getElementById("new-conductor-btn"),
+      emptyNewBtn: document.getElementById("empty-new-btn"),
+      emptyNewLabel: document.getElementById("empty-new-label"),
+      galleryBtn: document.getElementById("gallery-btn"),
+      galleryCount: document.getElementById("gallery-count"),
+      lightbox: document.getElementById("lightbox"),
+      lightboxCounter: document.getElementById("lightbox-counter"),
+      lightboxSummary: document.getElementById("lightbox-summary"),
+      lightboxUp: document.getElementById("lightbox-up"),
+      lightboxDown: document.getElementById("lightbox-down"),
+      lightboxName: document.getElementById("lightbox-name"),
+      lightboxClose: document.getElementById("lightbox-close"),
+      lightboxStage: document.getElementById("lightbox-stage"),
+      lightboxMedia: document.getElementById("lightbox-media"),
+      lightboxStatus: document.getElementById("lightbox-status"),
+      lightboxSpinner: document.getElementById("lightbox-spinner"),
+      lightboxStatusText: document.getElementById("lightbox-status-text"),
+      lightboxPrev: document.getElementById("lightbox-prev"),
+      lightboxNext: document.getElementById("lightbox-next"),
+      lightboxStrip: document.getElementById("lightbox-strip"),
+      lightboxStripTrack: document.getElementById("lightbox-strip-track"),
+      lightboxDock: document.getElementById("lightbox-dock"),
+      lightboxNotice: document.getElementById("lightbox-notice"),
+      lightboxNoticeText: document.getElementById("lightbox-notice-text"),
+      lightboxCaption: document.getElementById("lightbox-caption"),
+      notePreview: document.getElementById("note-preview"),
+      notePreviewText: document.getElementById("note-preview-text"),
+      noteForm: document.getElementById("note-form"),
+      noteInput: document.getElementById("note-input"),
+      noteCounter: document.getElementById("note-counter"),
+      noteCancel: document.getElementById("note-cancel"),
+      noteSave: document.getElementById("note-save"),
+      voteUp: document.getElementById("vote-up"),
+      voteDown: document.getElementById("vote-down"),
+      noteBtn: document.getElementById("note-btn"),
+      finishBtn: document.getElementById("finish-btn"),
+      finishLabel: document.getElementById("finish-label"),
+      sheetScrim: document.getElementById("sheet-scrim"),
+      newTitle: document.getElementById("new-title"),
+      newClose: document.getElementById("new-close"),
+      newBody: document.getElementById("new-body"),
+      newStatus: document.getElementById("new-status"),
+      newStatusSpinner: document.getElementById("new-status-spinner"),
+      newStatusText: document.getElementById("new-status-text"),
+      newRetry: document.getElementById("new-retry"),
+      newSummary: document.getElementById("new-summary"),
+      newSumAgentKey: document.getElementById("new-sum-agent-key"),
+      newSumAgent: document.getElementById("new-sum-agent"),
+      newSumFolderKey: document.getElementById("new-sum-folder-key"),
+      newSumFolder: document.getElementById("new-sum-folder"),
+      newSumPath: document.getElementById("new-sum-path"),
+      newSumSessionKey: document.getElementById("new-sum-session-key"),
+      newSumSession: document.getElementById("new-sum-session"),
+      newSumModelKey: document.getElementById("new-sum-model-key"),
+      newSumModel: document.getElementById("new-sum-model"),
+      newOptionsToggle: document.getElementById("new-options-toggle"),
+      newOptionsLabel: document.getElementById("new-options-label"),
+      newFields: document.getElementById("new-fields"),
+      newFolderLabel: document.getElementById("new-folder-label"),
+      newFolderChips: document.getElementById("new-folder-chips"),
+      newCwd: document.getElementById("new-cwd"),
+      newSessionLabel: document.getElementById("new-session-label"),
+      newSessionMode: document.getElementById("new-session-mode"),
+      newSessionExisting: document.getElementById("new-session-existing"),
+      newSessionToggle: document.getElementById("new-session-toggle"),
+      newSessionValue: document.getElementById("new-session-value"),
+      newSessionList: document.getElementById("new-session-list"),
+      newSessionName: document.getElementById("new-session-name"),
+      newWindowName: document.getElementById("new-window-name"),
+      newAgentLabel: document.getElementById("new-agent-label"),
+      newAgentChoices: document.getElementById("new-agent-choices"),
+      newModelLabel: document.getElementById("new-model-label"),
+      newModelToggle: document.getElementById("new-model-toggle"),
+      newModelValue: document.getElementById("new-model-value"),
+      newModelList: document.getElementById("new-model-list"),
+      newEffortLabel: document.getElementById("new-effort-label"),
+      newEffortChoices: document.getElementById("new-effort-choices"),
+      newError: document.getElementById("new-error"),
+      newStart: document.getElementById("new-start"),
+      newStartLabel: document.getElementById("new-start-label")
     };
 
     const coarsePointer = window.matchMedia ? window.matchMedia("(pointer: coarse)") : null;
@@ -1173,6 +1638,48 @@
       els.fontLarger.setAttribute("aria-label", tr("fontLarger"));
       els.fontLarger.title = tr("fontLarger");
       renderFontControls();
+
+      const labelled = [
+        [els.newConductorBtn, "newConductor"],
+        [els.lightbox, "gallery"],
+        [els.lightboxClose, "close"],
+        [els.lightboxPrev, "previousItem"],
+        [els.lightboxNext, "nextItem"],
+        [els.voteUp, "voteUp"],
+        [els.voteDown, "voteDown"],
+        [els.noteBtn, "note"],
+        [els.noteInput, "note"],
+        [els.newClose, "close"],
+        [els.newSessionName, "sessionNamePlaceholder"],
+        [els.newWindowName, "windowNamePlaceholder"]
+      ];
+      for (const [el, key] of labelled) {
+        el.setAttribute("aria-label", tr(key));
+        if (el.tagName === "BUTTON") {
+          el.title = tr(key);
+        }
+      }
+      // The preview button reads its own note text aloud, so it only gets a tooltip.
+      els.notePreview.title = tr("note");
+      els.emptyNewLabel.textContent = tr("newConductor");
+      els.noteInput.placeholder = tr("notePlaceholder");
+      els.noteCancel.textContent = tr("cancel");
+      els.noteSave.textContent = tr("noteSave");
+      els.newTitle.textContent = tr("newConductor");
+      els.newRetry.textContent = tr("retry");
+      els.newSumAgentKey.textContent = tr("agentLabel");
+      els.newSumFolderKey.textContent = tr("folderLabel");
+      els.newSumSessionKey.textContent = tr("sessionLabel");
+      els.newSumModelKey.textContent = tr("modelEffortLabel");
+      els.newOptionsLabel.textContent = tr("options");
+      els.newFolderLabel.textContent = tr("folderLabel");
+      els.newCwd.placeholder = tr("folderPlaceholder");
+      els.newSessionLabel.textContent = tr("sessionLabel");
+      els.newSessionName.placeholder = tr("sessionNamePlaceholder");
+      els.newWindowName.placeholder = tr("windowNamePlaceholder");
+      els.newAgentLabel.textContent = tr("agentLabel");
+      els.newModelLabel.textContent = tr("modelLabel");
+      els.newEffortLabel.textContent = tr("effortLabel");
     }
 
     function formatRelativeTime(isoString) {
@@ -1298,7 +1805,8 @@
 
     function updateSendButtonState() {
       const hasText = els.composerInput.value.trim().length > 0;
-      const disabled = !state.selectedId || state.sending || !hasText;
+      // A conductor that is still booting can be written to, sending waits until it is there.
+      const disabled = !state.selectedId || state.sending || !hasText || Boolean(startingInfo(state.selectedId));
       els.sendBtn.disabled = disabled;
       els.sendBtn.classList.toggle("is-sending", state.sending);
     }
@@ -1513,6 +2021,105 @@
     }
 
     /* ----------------------------------------------------------------
+     * Overlays (gallery lightbox, new conductor sheet) and small DOM helpers
+     * ---------------------------------------------------------------- */
+
+    function setOverlay(name) {
+      state.overlay = name;
+      // Everything behind an open overlay is out of reach for focus and screen readers.
+      els.workspace.inert = Boolean(name);
+    }
+
+    // The overlay owns one history entry, so the Android back gesture closes it before leaving the chat.
+    function openOverlay(name) {
+      closeFontPopover(false);
+      setOverlay(name);
+      try {
+        window.history.pushState({ overlay: name }, "", window.location.href);
+      } catch (_) {
+        // Without the entry the overlay still closes through its own controls.
+      }
+    }
+
+    function hideOverlay() {
+      const name = state.overlay;
+      if (!name) {
+        return;
+      }
+      setOverlay(null);
+      if (name === OVERLAY_GALLERY) {
+        hideGallery();
+      } else {
+        hideNewSheet();
+      }
+    }
+
+    function dismissOverlay() {
+      const name = state.overlay;
+      if (!name) {
+        return;
+      }
+      hideOverlay();
+      const top = window.history.state;
+      if (top && top.overlay === name) {
+        state.skipPop += 1;
+        window.history.back();
+      }
+    }
+
+    // Focus goes back to the control that opened an overlay, but never into a text field (no keyboard pop-up).
+    function restoreFocus(el) {
+      if (el && el.isConnected && el.tagName === "BUTTON" && el.offsetParent !== null) {
+        el.focus({ preventScroll: true });
+      }
+    }
+
+    function svgIcon(paths, className) {
+      const ns = "http://www.w3.org/2000/svg";
+      const svg = document.createElementNS(ns, "svg");
+      svg.setAttribute("class", className);
+      svg.setAttribute("viewBox", "0 0 24 24");
+      svg.setAttribute("fill", "none");
+      svg.setAttribute("stroke", "currentColor");
+      svg.setAttribute("stroke-width", "2");
+      svg.setAttribute("stroke-linecap", "round");
+      svg.setAttribute("stroke-linejoin", "round");
+      svg.setAttribute("aria-hidden", "true");
+      for (const d of paths) {
+        const path = document.createElementNS(ns, "path");
+        path.setAttribute("d", d);
+        svg.appendChild(path);
+      }
+      return svg;
+    }
+
+    const ICON_IMAGE = [
+      "M6.5 4.5h11A3.5 3.5 0 0 1 21 8v8a3.5 3.5 0 0 1-3.5 3.5h-11A3.5 3.5 0 0 1 3 16V8a3.5 3.5 0 0 1 3.5-3.5z",
+      "M8.7 8.2a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3z",
+      "M3.6 16.6l4.6-4.3a1.6 1.6 0 0 1 2.2 0l3.3 3.2 1.7-1.6a1.6 1.6 0 0 1 2.2 0l2.8 2.7"
+    ];
+    const ICON_PLAY = ["M9 6.8v10.4l8.6-5.2z"];
+
+    // A conductor started from here counts as "starting" until the server lists it (or the grace time is over).
+    function startingInfo(conductorId) {
+      const info = conductorId ? state.starting.get(conductorId) : null;
+      if (!info) {
+        return null;
+      }
+      if (Date.now() - info.since > STARTING_GRACE_MS) {
+        state.starting.delete(conductorId);
+        return null;
+      }
+      return info;
+    }
+
+    function clearStarting(conductorId) {
+      if (state.starting.delete(conductorId)) {
+        updateSendButtonState();
+      }
+    }
+
+    /* ----------------------------------------------------------------
      * Conductor list
      * ---------------------------------------------------------------- */
 
@@ -1535,6 +2142,8 @@
           c.status || "",
           c.context_percent == null ? "" : c.context_percent,
           c.worker_count || 0,
+          c.gallery_count || 0,
+          c.gallery_review_done ? 1 : 0,
           c.updated_at || "",
           c.last_message ? c.last_message.role + ":" + c.last_message.timestamp + ":" + c.last_message.text : ""
         ].join("~")).join("||")
@@ -1629,6 +2238,17 @@
           badges.appendChild(workerPill);
         }
 
+        const galleryCount = Number(c.gallery_count);
+        if (Number.isFinite(galleryCount) && galleryCount > 0) {
+          const done = c.gallery_review_done === true;
+          const galleryPill = document.createElement("span");
+          galleryPill.className = "metric-pill gallery-pill" + (done ? " is-done" : "");
+          galleryPill.title = tr("gallery") + " (" + galleryCount + ")" + (done ? ", " + tr("galleryReviewed") : "");
+          galleryPill.appendChild(svgIcon(ICON_IMAGE, "gallery-pill-icon"));
+          galleryPill.appendChild(document.createTextNode(galleryCount > 99 ? "99+" : String(galleryCount)));
+          badges.appendChild(galleryPill);
+        }
+
         if (badges.childNodes.length > 0) {
           body.appendChild(badges);
         }
@@ -1672,7 +2292,23 @@
         state.conductors.find((item) => item.id === state.selectedId) ||
         null;
 
+      renderGalleryButton(conductor);
+
       if (!conductor) {
+        const pending = startingInfo(state.selectedId);
+        if (pending) {
+          els.chatStatusDot.dataset.status = "working";
+          els.chatTitle.textContent = pending.title || tr("newConductor");
+          els.chatSession.hidden = true;
+          els.chatMeta.textContent = pending.meta;
+          els.chatContext.hidden = true;
+          els.chatWorkers.hidden = true;
+        }
+        els.captureBanner.hidden = true;
+        els.blockedBanner.hidden = true;
+        els.inactiveBanner.hidden = Boolean(pending) || !state.conductorInactive;
+        els.workingBar.hidden = true;
+        measureChrome();
         return;
       }
 
@@ -1964,6 +2600,28 @@
       return row;
     }
 
+    function createStartingElement() {
+      const wrap = document.createElement("div");
+      wrap.className = "messages-starting";
+      wrap.setAttribute("role", "status");
+      const dots = document.createElement("span");
+      dots.className = "working-dots";
+      dots.setAttribute("aria-hidden", "true");
+      for (let i = 0; i < 3; i += 1) {
+        dots.appendChild(document.createElement("span"));
+      }
+      const title = document.createElement("div");
+      title.className = "starting-title";
+      title.textContent = tr("conductorStarting");
+      const hint = document.createElement("div");
+      hint.className = "starting-hint";
+      hint.textContent = tr("conductorStartingHint");
+      wrap.appendChild(dots);
+      wrap.appendChild(title);
+      wrap.appendChild(hint);
+      return wrap;
+    }
+
     function createTimelineNode(item) {
       if (item.type === "handover") {
         return createHandoverElement(item.timestamp);
@@ -1972,7 +2630,7 @@
         return createNoteElement(item.text);
       }
       if (item.type === "state") {
-        return createStateElement(item.className, item.text);
+        return item.starting ? createStartingElement() : createStateElement(item.className, item.text);
       }
       return createMessageRow(item.msg, item.optimistic);
     }
@@ -2009,7 +2667,9 @@
       }
 
       let items = buildTimeline(conductorId);
-      if (items.length === 0) {
+      if (items.length === 0 && startingInfo(conductorId)) {
+        items = [{ type: "state", key: "state:starting", sig: state.lang + "~starting", starting: true }];
+      } else if (items.length === 0) {
         const loading = state.messagesLoading;
         items = [{
           type: "state",
@@ -2150,7 +2810,13 @@
         }
       }
 
-      if (opts.pushHistory) {
+      if (opts.replaceHistory) {
+        // The sheet's own history entry turns into the new chat, so Back leads to where the sheet was opened.
+        if (!parseHashConductorId()) {
+          state.pushedFromList = true;
+        }
+        window.history.replaceState({ conductorId: conductorId }, "", "#chat/" + encodeURIComponent(conductorId));
+      } else if (opts.pushHistory) {
         const targetHash = "#chat/" + encodeURIComponent(conductorId);
         if (window.location.hash !== targetHash) {
           state.pushedFromList = true;
@@ -2214,6 +2880,18 @@
         state.conductorsLoaded = true;
         setConnectionError(false);
 
+        // A started conductor has arrived: its waiting state turns into the real chat.
+        for (const item of list) {
+          if (state.starting.has(item.id)) {
+            clearStarting(item.id);
+            if (item.id === state.selectedId) {
+              state.messagesLoading = true;
+              renderMessages({ force: false });
+              fetchMessages({ initialScroll: true });
+            }
+          }
+        }
+
         if (state.selectedId) {
           const match = list.find((item) => item.id === state.selectedId);
           if (match) {
@@ -2221,6 +2899,7 @@
             state.activeConductor = match;
             state.conductorInactive = false;
             renderChatHeader();
+            followGalleryChanges(match);
           }
         }
 
@@ -2237,6 +2916,12 @@
       const opts = options || {};
       const conductorId = state.selectedId;
       if (!conductorId) {
+        return;
+      }
+      // A booting conductor is not listed yet. The list poll announces it, so nothing is requested
+      // (and nothing can look "no longer active") until then.
+      if (startingInfo(conductorId)) {
+        state.messagesLoading = false;
         return;
       }
 
@@ -2276,10 +2961,12 @@
           return;
         }
 
+        clearStarting(conductorId);
         const previousMessages = state.messages;
         if (data && data.conductor) {
           trackHandover(data.conductor, previousMessages);
           state.activeConductor = data.conductor;
+          followGalleryChanges(data.conductor);
         }
 
         const nextMessages = Array.isArray(data && data.messages) ? data.messages : [];
@@ -2324,8 +3011,10 @@
         return;
       }
 
-      const text = els.composerInput.value.trim();
-      if (!text) {
+      // Dictation can keep writing into the field while the request is on its way.
+      const sentRaw = els.composerInput.value;
+      const text = sentRaw.trim();
+      if (!text || startingInfo(state.selectedId)) {
         return;
       }
 
@@ -2357,10 +3046,19 @@
           return;
         }
 
-        // Only clear text after confirmed 200 OK.
-        if (state.selectedId === conductorId) {
-          els.composerInput.value = "";
+        // Only after the confirmed 200 OK, and only what was really sent: text added meanwhile stays.
+        const onScreen = state.selectedId === conductorId;
+        const current = onScreen ? els.composerInput.value : state.draftByConductor.get(conductorId) || "";
+        const rest = remainingDraft(current, sentRaw);
+        if (rest) {
+          state.draftByConductor.set(conductorId, rest);
+        } else {
           state.draftByConductor.delete(conductorId);
+        }
+        if (onScreen) {
+          if (rest !== current) {
+            els.composerInput.value = rest;
+          }
           resizeComposer();
         }
 
@@ -2398,6 +3096,1213 @@
         state.sending = false;
         updateSendButtonState();
       }
+    }
+
+    /* ----------------------------------------------------------------
+     * Gallery lightbox: viewing, swiping, voting, notes, finishing the review
+     * ---------------------------------------------------------------- */
+
+    function galleryUrl(conductorId) {
+      return "/api/conductors/" + encodeURIComponent(conductorId) + "/gallery";
+    }
+
+    // One key per shown file: a new revision keeps the element, a changed file gets a new one.
+    function mediaKey(item) {
+      const version = item.mediaUrl ? /[?&]v=([^&]*)/.exec(item.mediaUrl) : null;
+      return [item.index, item.id, item.kind, version ? version[1] : ""].join("|");
+    }
+
+    // Votes and notes that are still on their way show at once and fall away again if the server refuses them.
+    function galleryItems() {
+      const g = state.gallery;
+      if (!g.data) {
+        return [];
+      }
+      if (g.pendingOps.length === 0) {
+        return g.data.items;
+      }
+      return g.data.items.map((item) => {
+        let view = item;
+        for (const op of g.pendingOps) {
+          if (op.patch && op.patch.index === item.index && op.patch.id === item.id) {
+            view = Object.assign({}, view, op.patch.values);
+          }
+        }
+        return view;
+      });
+    }
+
+    function galleryReviewDone() {
+      const g = state.gallery;
+      return Boolean(g.data && g.data.reviewDone) && !g.pendingOps.some((op) => op.patch);
+    }
+
+    function setGalleryNotice(text, kind) {
+      state.gallery.notice = text ? { text: text, kind: kind } : null;
+    }
+
+    function renderGalleryButton(conductor) {
+      const count = conductor ? Number(conductor.gallery_count) : 0;
+      const visible = Number.isFinite(count) && count > 0;
+      els.galleryBtn.hidden = !visible;
+      if (!visible) {
+        return;
+      }
+      const done = conductor.gallery_review_done === true;
+      const label = tr("gallery") + " (" + count + ")" + (done ? ", " + tr("galleryReviewed") : "");
+      els.galleryCount.textContent = count > 99 ? "99+" : String(count);
+      els.galleryBtn.classList.toggle("is-done", done);
+      els.galleryBtn.setAttribute("aria-label", label);
+      els.galleryBtn.title = label;
+    }
+
+    function openGallery() {
+      const conductorId = state.selectedId;
+      if (!conductorId || state.overlay) {
+        return;
+      }
+      const g = state.gallery;
+      g.session = { conductorId: conductorId, revision: 0, gen: 0, chain: Promise.resolve() };
+      g.data = null;
+      g.index = 0;
+      g.error = "";
+      g.notice = null;
+      g.pendingOps = [];
+      g.noteOpen = false;
+      g.noteTarget = null;
+      g.completing = false;
+      g.stripIndex = -1;
+      g.seenCount = state.activeConductor ? Number(state.activeConductor.gallery_count) : -1;
+      g.returnFocus = document.activeElement;
+      els.lightbox.hidden = false;
+      openOverlay(OVERLAY_GALLERY);
+      renderLightbox();
+      els.lightboxClose.focus({ preventScroll: true });
+      fetchGallery();
+    }
+
+    function hideGallery() {
+      const g = state.gallery;
+      commitNote();
+      releaseStageVideo();
+      els.lightbox.hidden = true;
+      els.lightbox.classList.remove("is-noting");
+      els.lightboxMedia.textContent = "";
+      els.lightboxStripTrack.textContent = "";
+      g.session = null;
+      g.data = null;
+      g.pendingOps = [];
+      g.notice = null;
+      g.completing = false;
+      g.loading = false;
+      g.error = "";
+      g.reqSeq += 1;
+      g.nodes.clear();
+      g.tiles.clear();
+      g.tilesSig = "";
+      g.shownKey = "";
+      g.preloadQueue = [];
+      g.drag = null;
+      restoreFocus(g.returnFocus);
+      g.returnFocus = null;
+      // Badge and check mark in the header follow the review right away.
+      refreshAll(false);
+    }
+
+    function applyGalleryData(data) {
+      const g = state.gallery;
+      const last = Math.max(0, data.items.length - 1);
+      const previous = g.data ? g.data.items[g.index] : null;
+      let index = data.current;
+      if (previous) {
+        const same = data.items.findIndex((item) => item.id === previous.id && item.index === previous.index);
+        const moved = same >= 0 ? same : data.items.findIndex((item) => item.id === previous.id);
+        index = moved >= 0 ? moved : Math.min(g.index, last);
+      }
+      g.data = data;
+      g.index = Math.min(Math.max(0, index), last);
+      g.error = "";
+      if (g.session) {
+        g.session.revision = data.revision;
+      }
+    }
+
+    async function fetchGallery() {
+      const g = state.gallery;
+      const session = g.session;
+      if (!session) {
+        return;
+      }
+      const seq = ++g.reqSeq;
+      const current = () => seq === g.reqSeq && g.session === session;
+      g.loading = true;
+      renderLightbox();
+      try {
+        const res = await fetch(galleryUrl(session.conductorId), {
+          method: "GET",
+          cache: "no-store",
+          headers: { Accept: "application/json" }
+        });
+        if (!res.ok) {
+          throw new Error("HTTP " + res.status);
+        }
+        const data = normalizeGallery(await res.json());
+        if (current()) {
+          applyGalleryData(data);
+        }
+      } catch (_) {
+        if (current() && !g.data) {
+          g.error = tr("galleryLoadError");
+        }
+      } finally {
+        if (current()) {
+          g.loading = false;
+          renderLightbox();
+        }
+      }
+    }
+
+    // New pictures from the conductor show up while the lightbox is open.
+    function followGalleryChanges(conductor) {
+      const g = state.gallery;
+      if (!g.session || !g.data || g.session.conductorId !== conductor.id) {
+        return;
+      }
+      const count = Number(conductor.gallery_count);
+      if (!Number.isFinite(count) || count === g.seenCount) {
+        return;
+      }
+      g.seenCount = count;
+      if (count !== g.data.items.length && g.pendingOps.length === 0 && !g.loading) {
+        fetchGallery();
+      }
+    }
+
+    // Review requests run strictly one after another, each with the revision the server answered last.
+    function queueReview(body, patch) {
+      const g = state.gallery;
+      const session = g.session;
+      if (!session || !g.data) {
+        return Promise.resolve(null);
+      }
+      const op = { gen: session.gen, patch: patch || null };
+      g.pendingOps.push(op);
+      const run = session.chain.then(() => runReview(session, body, op));
+      session.chain = run;
+      renderLightbox();
+      return run;
+    }
+
+    async function runReview(session, body, op) {
+      const g = state.gallery;
+      const release = () => {
+        const at = g.pendingOps.indexOf(op);
+        if (at >= 0) {
+          g.pendingOps.splice(at, 1);
+        }
+      };
+      if (op.gen !== session.gen) {
+        release();
+        return null;
+      }
+
+      let res = null;
+      let payload = null;
+      try {
+        res = await fetch(galleryUrl(session.conductorId) + "/review", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "X-Requested-With": "ah01-web"
+          },
+          body: JSON.stringify(Object.assign({}, body, { revision: session.revision }))
+        });
+        try {
+          payload = await res.json();
+        } catch (_) {
+          payload = null;
+        }
+      } catch (_) {
+        res = null;
+      }
+
+      release();
+      const onScreen = g.session === session;
+      if (res && res.ok && payload) {
+        const data = normalizeGallery(payload);
+        session.revision = data.revision;
+        if (onScreen) {
+          applyGalleryData(data);
+          renderLightbox();
+        }
+        return payload;
+      }
+
+      // After a conflict or an error the queued indices may point at other pictures: drop them and reload.
+      session.gen += 1;
+      if (onScreen) {
+        g.pendingOps = [];
+        if (res && res.status === 409) {
+          setGalleryNotice(tr("galleryConflict"), "warn");
+        } else {
+          setGalleryNotice(payload && payload.error ? cleanText(String(payload.error), 240) : tr("reviewErrorFallback"), "error");
+        }
+        await fetchGallery();
+      }
+      return null;
+    }
+
+    function castVote(direction) {
+      const g = state.gallery;
+      const item = galleryItems()[g.index];
+      if (!item || g.completing) {
+        return;
+      }
+      // Tapping the active thumb takes the vote back.
+      const vote = item.vote === direction ? "clear" : direction;
+      setGalleryNotice("", "");
+      queueReview(
+        { action: "vote", index: item.index, vote: vote },
+        { index: item.index, id: item.id, values: { vote: vote === "clear" ? null : vote } }
+      );
+    }
+
+    function updateNoteCounter() {
+      els.noteCounter.textContent = els.noteInput.value.length + " / " + NOTE_MAX_LENGTH;
+    }
+
+    function resizeNoteInput() {
+      const input = els.noteInput;
+      input.style.height = "auto";
+      input.style.height = Math.min(input.scrollHeight + 2, 132) + "px";
+    }
+
+    function openNoteEditor() {
+      const g = state.gallery;
+      const item = galleryItems()[g.index];
+      if (!item || g.completing) {
+        return;
+      }
+      g.noteOpen = true;
+      g.noteTarget = { index: item.index, id: item.id, original: item.note };
+      els.noteInput.value = item.note;
+      updateNoteCounter();
+      renderLightbox();
+      resizeNoteInput();
+      els.noteInput.focus({ preventScroll: true });
+      els.noteInput.setSelectionRange(item.note.length, item.note.length);
+      scheduleViewportSync();
+    }
+
+    // Saves the open note if it changed. Leaving a picture or the lightbox never loses dictated text.
+    function commitNote() {
+      const g = state.gallery;
+      if (!g.noteOpen) {
+        return;
+      }
+      const target = g.noteTarget;
+      const text = cleanText(els.noteInput.value, NOTE_MAX_LENGTH);
+      g.noteOpen = false;
+      g.noteTarget = null;
+      if (target && text !== target.original) {
+        setGalleryNotice("", "");
+        queueReview(
+          { action: "note", index: target.index, note: text },
+          { index: target.index, id: target.id, values: { note: text } }
+        );
+      }
+    }
+
+    function closeNoteEditor(save) {
+      const g = state.gallery;
+      if (!g.noteOpen) {
+        return;
+      }
+      if (save) {
+        commitNote();
+      } else {
+        g.noteOpen = false;
+        g.noteTarget = null;
+      }
+      els.noteInput.blur();
+      renderLightbox();
+      els.noteBtn.focus({ preventScroll: true });
+      scheduleViewportSync();
+    }
+
+    async function finishReview() {
+      const g = state.gallery;
+      const session = g.session;
+      if (!session || !g.data || g.completing) {
+        return;
+      }
+      if (galleryReviewDone()) {
+        dismissOverlay();
+        return;
+      }
+      commitNote();
+      g.completing = true;
+      setGalleryNotice("", "");
+      const payload = await queueReview({ action: "complete" }, null);
+      if (g.session !== session) {
+        return;
+      }
+      g.completing = false;
+      if (payload) {
+        const fallback = tr(payload.delivery === "sent" ? "reviewSent" : "reviewSaved");
+        setGalleryNotice(cleanText(payload.message, 200) || fallback, "ok");
+        if (state.activeConductor && state.activeConductor.id === session.conductorId) {
+          state.activeConductor.gallery_review_done = true;
+          renderChatHeader();
+        }
+      }
+      renderLightbox();
+    }
+
+    function showGalleryIndex(next) {
+      const g = state.gallery;
+      const total = g.data ? g.data.items.length : 0;
+      if (next < 0 || next >= total || next === g.index) {
+        return false;
+      }
+      commitNote();
+      g.enter = next > g.index ? 1 : -1;
+      g.index = next;
+      renderLightbox();
+      return true;
+    }
+
+    function stepGallery(delta) {
+      return showGalleryIndex(state.gallery.index + delta);
+    }
+
+    // The strip thumbnail is painted from the picture that is already loaded: no second download.
+    function paintThumb(key, img) {
+      const tile = state.gallery.tiles.get(key);
+      const width = img.naturalWidth;
+      const height = img.naturalHeight;
+      if (!tile || tile.painted || !width || !height) {
+        return;
+      }
+      const canvas = document.createElement("canvas");
+      canvas.width = THUMB_PX;
+      canvas.height = THUMB_PX;
+      const ctx = canvas.getContext("2d");
+      if (!ctx) {
+        return;
+      }
+      const side = Math.min(width, height);
+      try {
+        ctx.imageSmoothingQuality = "high";
+        ctx.drawImage(img, (width - side) / 2, (height - side) / 2, side, side, 0, 0, THUMB_PX, THUMB_PX);
+      } catch (_) {
+        return;
+      }
+      tile.painted = true;
+      tile.el.classList.add("has-thumb");
+      tile.el.insertBefore(canvas, tile.el.firstChild);
+    }
+
+    // One element per file, kept while the lightbox is open: preloading and showing share the same download.
+    function mediaNode(item) {
+      const g = state.gallery;
+      const key = mediaKey(item);
+      let node = g.nodes.get(key);
+      if (node) {
+        g.nodes.delete(key);
+        g.nodes.set(key, node);
+        return node;
+      }
+      const el = document.createElement(item.kind === "video" ? "video" : "img");
+      node = { key: key, kind: item.kind, state: "loading", el: el };
+      const settle = (next) => {
+        if (g.nodes.get(key) !== node) {
+          return;
+        }
+        node.state = next;
+        el.classList.toggle("is-ready", next === "ready");
+        if (next === "ready" && node.kind === "image") {
+          paintThumb(key, el);
+        }
+        if (g.shownKey === key) {
+          renderLightbox();
+        }
+      };
+      if (item.kind === "video") {
+        el.controls = true;
+        el.playsInline = true;
+        el.setAttribute("playsinline", "");
+        el.preload = "metadata";
+        el.addEventListener("loadedmetadata", () => settle("ready"));
+      } else {
+        el.alt = item.caption || item.name;
+        el.decoding = "async";
+        el.draggable = false;
+        el.addEventListener("load", () => settle("ready"));
+      }
+      el.addEventListener("error", () => settle("error"));
+      // The media fragment makes phones paint the first frame instead of a black box before playback.
+      el.src = item.kind === "video" ? item.mediaUrl + "#t=0.001" : item.mediaUrl;
+      g.nodes.set(key, node);
+      for (const oldKey of Array.from(g.nodes.keys())) {
+        if (g.nodes.size <= MEDIA_CACHE_LIMIT) {
+          break;
+        }
+        if (oldKey !== g.shownKey && oldKey !== key) {
+          g.nodes.delete(oldKey);
+        }
+      }
+      return node;
+    }
+
+    // A video stops playing and loading as soon as it leaves the stage.
+    function releaseStageVideo() {
+      const g = state.gallery;
+      const node = g.nodes.get(g.shownKey);
+      if (!node || node.kind !== "video") {
+        return;
+      }
+      g.nodes.delete(g.shownKey);
+      try {
+        node.el.pause();
+        node.el.removeAttribute("src");
+        node.el.load();
+      } catch (_) {
+        // The element is discarded either way.
+      }
+    }
+
+    // Small galleries load completely in the background, large ones only the direct neighbours.
+    function preloadNeighbours() {
+      const g = state.gallery;
+      const items = g.data ? g.data.items : [];
+      const reach = items.length <= PRELOAD_ALL_LIMIT ? items.length : 2;
+      const queue = [];
+      for (let distance = 1; distance < reach; distance += 1) {
+        for (const at of [g.index + distance, g.index - distance]) {
+          const item = items[at];
+          if (item && item.kind === "image" && !item.missing) {
+            queue.push(item);
+          }
+        }
+      }
+      g.preloadQueue = queue;
+      pumpPreload();
+    }
+
+    // One picture at a time, nearest first, so the visible one keeps the line to itself.
+    function pumpPreload() {
+      const g = state.gallery;
+      if (g.preloading) {
+        return;
+      }
+      let item = g.preloadQueue.shift();
+      while (item && g.nodes.has(mediaKey(item))) {
+        item = g.preloadQueue.shift();
+      }
+      if (!item) {
+        return;
+      }
+      const node = mediaNode(item);
+      g.preloading = true;
+      const next = () => {
+        g.preloading = false;
+        pumpPreload();
+      };
+      node.el.addEventListener("load", next, { once: true });
+      node.el.addEventListener("error", next, { once: true });
+    }
+
+    function renderStage(item) {
+      const g = state.gallery;
+      const key = item && !item.missing ? mediaKey(item) : "";
+      if (key !== g.shownKey) {
+        releaseStageVideo();
+        g.shownKey = key;
+        els.lightboxMedia.textContent = "";
+        els.lightboxMedia.style.transform = "";
+        els.lightboxMedia.classList.remove("is-settling", "is-enter-next", "is-enter-prev");
+        if (key) {
+          els.lightboxMedia.appendChild(mediaNode(item).el);
+          if (g.enter) {
+            void els.lightboxMedia.offsetWidth; // restarts the entrance animation
+            els.lightboxMedia.classList.add(g.enter > 0 ? "is-enter-next" : "is-enter-prev");
+          }
+        }
+        preloadNeighbours();
+      }
+      g.enter = 0;
+
+      let text = "";
+      let spinner = false;
+      if (!g.data) {
+        spinner = g.loading;
+        text = g.loading ? tr("galleryLoading") : g.error;
+      } else if (!item) {
+        text = tr("galleryEmpty");
+      } else if (item.missing) {
+        text = tr("mediaMissing");
+      } else {
+        const node = g.nodes.get(key);
+        spinner = Boolean(node) && node.state === "loading";
+        text = node && node.state === "error" ? tr("mediaError") : "";
+      }
+      els.lightboxSpinner.hidden = !spinner;
+      els.lightboxStatusText.hidden = !text;
+      els.lightboxStatusText.textContent = text;
+      els.lightboxStatus.hidden = !spinner && !text;
+    }
+
+    function renderStrip(items) {
+      const g = state.gallery;
+      const visible = items.length > 1 && !g.noteOpen;
+      els.lightboxStrip.hidden = !visible;
+      if (items.length <= 1) {
+        return;
+      }
+
+      const sig = items.map(mediaKey).join("\u0001");
+      const rebuilt = sig !== g.tilesSig;
+      if (rebuilt) {
+        g.tilesSig = sig;
+        g.tiles.clear();
+        els.lightboxStripTrack.textContent = "";
+        items.forEach((item, position) => {
+          const key = mediaKey(item);
+          const el = document.createElement("button");
+          el.type = "button";
+          el.className = "strip-tile";
+          if (item.kind === "video") {
+            el.appendChild(svgIcon(ICON_PLAY, "icon-svg"));
+          } else {
+            // The number holds the place until the thumbnail is painted.
+            const number = document.createElement("span");
+            number.className = "strip-number";
+            number.textContent = String(position + 1);
+            el.appendChild(number);
+          }
+          const mark = document.createElement("span");
+          mark.className = "strip-vote";
+          mark.setAttribute("aria-hidden", "true");
+          el.appendChild(mark);
+          el.addEventListener("click", () => showGalleryIndex(position));
+          els.lightboxStripTrack.appendChild(el);
+          g.tiles.set(key, { el: el, painted: false });
+          const node = g.nodes.get(key);
+          if (node && node.kind === "image" && node.state === "ready") {
+            paintThumb(key, node.el);
+          }
+        });
+      }
+
+      let currentEl = null;
+      items.forEach((item, position) => {
+        const tile = g.tiles.get(mediaKey(item));
+        if (!tile) {
+          return;
+        }
+        const current = position === g.index;
+        tile.el.classList.toggle("is-current", current);
+        tile.el.setAttribute("aria-current", current ? "true" : "false");
+        tile.el.dataset.vote = item.vote || "";
+        tile.el.setAttribute(
+          "aria-label",
+          tr("itemOf", { i: position + 1, n: items.length }) + (item.name ? ": " + item.name : "")
+        );
+        if (current) {
+          currentEl = tile.el;
+        }
+      });
+
+      if (visible && currentEl && (rebuilt || g.stripIndex !== g.index)) {
+        const strip = els.lightboxStrip;
+        const left = currentEl.offsetLeft - (strip.clientWidth - currentEl.offsetWidth) / 2;
+        strip.scrollTo({ left: Math.max(0, left), behavior: rebuilt || g.stripIndex < 0 ? "auto" : "smooth" });
+        g.stripIndex = g.index;
+      }
+    }
+
+    function renderLightbox() {
+      if (els.lightbox.hidden) {
+        return;
+      }
+      const g = state.gallery;
+      const items = galleryItems();
+      const total = items.length;
+      if (g.index > total - 1) {
+        g.index = Math.max(0, total - 1);
+      }
+      const item = total > 0 ? items[g.index] : null;
+      const summary = gallerySummary(items);
+
+      els.lightboxCounter.textContent = item ? (g.index + 1) + " / " + total : tr("gallery");
+      els.lightboxName.textContent = item ? item.name : "";
+      els.lightboxSummary.hidden = !item;
+      els.lightboxUp.textContent = "▲ " + summary.up;
+      els.lightboxDown.textContent = "▼ " + summary.down;
+      els.lightboxPrev.disabled = !item || g.index <= 0;
+      els.lightboxNext.disabled = !item || g.index >= total - 1;
+
+      renderStage(item);
+      renderStrip(items);
+
+      els.lightboxDock.hidden = !item;
+      els.lightbox.classList.toggle("is-noting", g.noteOpen);
+      if (!item) {
+        return;
+      }
+
+      const done = galleryReviewDone() && !g.completing;
+      const notice = g.notice || (done ? { text: tr("reviewDone"), kind: "ok" } : null);
+      els.lightboxNotice.hidden = !notice || g.noteOpen;
+      if (notice) {
+        els.lightboxNotice.dataset.kind = notice.kind;
+        els.lightboxNoticeText.textContent = notice.text;
+      }
+
+      els.lightboxCaption.hidden = !item.caption || g.noteOpen;
+      els.lightboxCaption.textContent = item.caption;
+      els.notePreview.hidden = !item.note || g.noteOpen;
+      els.notePreviewText.textContent = item.note;
+      els.noteForm.hidden = !g.noteOpen;
+
+      els.voteUp.setAttribute("aria-pressed", String(item.vote === "up"));
+      els.voteDown.setAttribute("aria-pressed", String(item.vote === "down"));
+      els.noteBtn.classList.toggle("has-note", Boolean(item.note));
+      els.noteBtn.setAttribute("aria-expanded", String(g.noteOpen));
+
+      // A finished review turns the primary button into the easy way out.
+      els.finishBtn.classList.toggle("is-close", done);
+      els.finishBtn.classList.toggle("is-busy", g.completing);
+      els.finishBtn.disabled = g.completing;
+      els.finishLabel.textContent = tr(done ? "close" : "finishReview");
+    }
+
+    function onStageTouchStart(event) {
+      const g = state.gallery;
+      g.drag = null;
+      if (event.touches.length !== 1 || !g.data || g.data.items.length === 0) {
+        return;
+      }
+      // A zoomed page pans with the finger instead of changing the picture.
+      if (window.visualViewport && Math.abs(window.visualViewport.scale - 1) > 0.01) {
+        return;
+      }
+      const touch = event.touches[0];
+      const target = event.target;
+      if (target && target.closest && target.closest(".lightbox-arrow")) {
+        return;
+      }
+      if (target && target.tagName === "VIDEO") {
+        // The native timeline and buttons at the lower edge keep their own gestures.
+        if (touch.clientY > target.getBoundingClientRect().bottom - VIDEO_CONTROLS_PX) {
+          return;
+        }
+      }
+      g.drag = {
+        x: touch.clientX,
+        y: touch.clientY,
+        dx: 0,
+        axis: "",
+        time: Date.now(),
+        width: els.lightboxStage.clientWidth || 1
+      };
+    }
+
+    function onStageTouchMove(event) {
+      const g = state.gallery;
+      const drag = g.drag;
+      if (!drag || !g.data) {
+        return;
+      }
+      if (event.touches.length !== 1) {
+        onStageTouchCancel();
+        return;
+      }
+      const touch = event.touches[0];
+      const dx = touch.clientX - drag.x;
+      const dy = touch.clientY - drag.y;
+      if (!drag.axis) {
+        if (Math.abs(dx) < 10 && Math.abs(dy) < 10) {
+          return;
+        }
+        // Only a clearly horizontal drag becomes a swipe.
+        drag.axis = Math.abs(dx) > Math.abs(dy) * 1.2 ? "x" : "y";
+        if (drag.axis === "x") {
+          els.lightboxMedia.classList.remove("is-settling", "is-enter-next", "is-enter-prev");
+        }
+      }
+      if (drag.axis !== "x") {
+        return;
+      }
+      const atEdge = (dx > 0 && g.index === 0) || (dx < 0 && g.index === g.data.items.length - 1);
+      drag.dx = dx;
+      els.lightboxMedia.style.transform = "translate3d(" + Math.round(atEdge ? dx * 0.3 : dx) + "px, 0, 0)";
+    }
+
+    function settleStage() {
+      els.lightboxMedia.classList.add("is-settling");
+      els.lightboxMedia.style.transform = "";
+      window.setTimeout(() => els.lightboxMedia.classList.remove("is-settling"), 280);
+    }
+
+    function onStageTouchEnd() {
+      const g = state.gallery;
+      const drag = g.drag;
+      g.drag = null;
+      if (!drag || drag.axis !== "x") {
+        return;
+      }
+      const distance = Math.abs(drag.dx);
+      const elapsed = Math.max(1, Date.now() - drag.time);
+      const flick = distance > 28 && distance / elapsed > 0.45;
+      const far = distance > Math.max(56, drag.width * 0.2);
+      if (!(flick || far) || !stepGallery(drag.dx < 0 ? 1 : -1)) {
+        settleStage();
+      }
+    }
+
+    function onStageTouchCancel() {
+      const drag = state.gallery.drag;
+      state.gallery.drag = null;
+      if (drag && drag.axis === "x") {
+        settleStage();
+      }
+    }
+
+    /* ----------------------------------------------------------------
+     * New conductor sheet: one tap with the defaults, options on demand
+     * ---------------------------------------------------------------- */
+
+    function defaultNewForm(options) {
+      return {
+        agent: options.defaultAgent,
+        cwd: options.defaultCwd,
+        sessionMode: options.sessions.length > 0 ? "existing" : "new",
+        sessionId: options.defaultSessionId,
+        sessionName: "",
+        windowName: "",
+        model: "",
+        effort: ""
+      };
+    }
+
+    function newAgent() {
+      const s = state.newSheet;
+      return s.options ? s.options.agents.find((agent) => agent.id === s.form.agent) || null : null;
+    }
+
+    // A model can bring its own effort levels, otherwise the agent's list applies.
+    function newEfforts() {
+      const agent = newAgent();
+      if (!agent) {
+        return [];
+      }
+      const model = agent.models.find((entry) => entry.slug === state.newSheet.form.model);
+      return model && model.efforts.length > 0 ? model.efforts : agent.efforts;
+    }
+
+    // Keeps every selection inside what the server offers right now.
+    function reconcileNewForm() {
+      const s = state.newSheet;
+      const options = s.options;
+      const form = s.form;
+      if (!options) {
+        return;
+      }
+      if (!options.agents.some((agent) => agent.id === form.agent)) {
+        form.agent = options.defaultAgent;
+      }
+      const agent = newAgent();
+      if (!agent || !agent.models.some((model) => model.slug === form.model)) {
+        form.model = "";
+      }
+      if (newEfforts().indexOf(form.effort) < 0) {
+        form.effort = "";
+      }
+      if (!options.sessions.some((session) => session.id === form.sessionId)) {
+        form.sessionId = options.defaultSessionId;
+      }
+      if (options.sessions.length === 0) {
+        form.sessionMode = "new";
+      }
+    }
+
+    function updateNewForm(patch) {
+      const s = state.newSheet;
+      Object.assign(s.form, patch);
+      s.touched = true;
+      s.picker = "";
+      s.error = "";
+      reconcileNewForm();
+      renderNewSheet();
+    }
+
+    function syncInput(input, value) {
+      if (input.value !== value) {
+        input.value = value;
+      }
+    }
+
+    function fillChoices(container, entries, selected, className, onPick) {
+      const sig = entries
+        .map((entry) => [entry.value, entry.label, entry.title || "", entry.disabled ? 1 : 0].join("\u0002"))
+        .join("\u0001");
+      if (container._sig !== sig) {
+        container._sig = sig;
+        container.textContent = "";
+        for (const entry of entries) {
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = className;
+          btn.dataset.value = entry.value;
+          btn.textContent = entry.label;
+          btn.disabled = Boolean(entry.disabled);
+          if (entry.title) {
+            btn.title = entry.title;
+          }
+          btn.addEventListener("click", () => onPick(entry.value));
+          container.appendChild(btn);
+        }
+      }
+      const role = container.getAttribute("role");
+      for (const btn of Array.from(container.children)) {
+        const on = btn.dataset.value === selected;
+        btn.classList.toggle("is-selected", on);
+        if (role === "radiogroup") {
+          btn.setAttribute("role", "radio");
+          btn.setAttribute("aria-checked", String(on));
+        } else if (role === "listbox") {
+          btn.setAttribute("role", "option");
+          btn.setAttribute("aria-selected", String(on));
+        } else {
+          btn.setAttribute("aria-pressed", String(on));
+        }
+      }
+    }
+
+    // An inline dropdown in the look of the sheet instead of a native select: WebKit reports a CSP error for the
+    // internal stylesheet of a select under the strict style-src, and its popup would not follow the theme.
+    function renderPicker(name, toggle, valueEl, list, entries, selected, onPick) {
+      const open = state.newSheet.picker === name;
+      const current = entries.find((entry) => entry.value === selected) || entries[0];
+      valueEl.textContent = current ? current.label : "";
+      toggle.setAttribute("aria-expanded", String(open));
+      list.hidden = !open;
+      fillChoices(list, entries, selected, "picker-option", onPick);
+    }
+
+    function togglePicker(name, list) {
+      const s = state.newSheet;
+      s.picker = s.picker === name ? "" : name;
+      renderNewSheet();
+      if (s.picker) {
+        // The opened list is brought fully into view.
+        const overflow = list.offsetTop + list.offsetHeight + 10 - (els.newBody.scrollTop + els.newBody.clientHeight);
+        if (overflow > 0) {
+          els.newBody.scrollTo({ top: els.newBody.scrollTop + overflow, behavior: "smooth" });
+        }
+      }
+    }
+
+    function renderNewSheet() {
+      if (els.sheetScrim.hidden) {
+        return;
+      }
+      const s = state.newSheet;
+      const options = s.options;
+      const form = s.form;
+      const agent = newAgent();
+      const usable = Boolean(options && agent);
+
+      let statusText = "";
+      if (!options) {
+        statusText = tr(s.loadError ? "optionsError" : "optionsLoading");
+      } else if (!agent) {
+        statusText = tr("noAgents");
+      }
+      els.newStatus.hidden = usable;
+      els.newStatusText.textContent = statusText;
+      els.newStatusSpinner.hidden = usable || !s.loading;
+      els.newRetry.hidden = usable || s.loading;
+      els.newSummary.hidden = !usable;
+      els.newOptionsToggle.hidden = !usable;
+      els.newOptionsToggle.setAttribute("aria-expanded", String(s.optionsOpen));
+      els.newFields.hidden = !usable || !s.optionsOpen;
+      els.newFields.disabled = s.submitting;
+      els.newClose.disabled = s.submitting;
+
+      els.newError.hidden = !s.error;
+      els.newError.textContent = s.error;
+      els.newStart.disabled = !usable || s.submitting;
+      els.newStart.classList.toggle("is-busy", s.submitting);
+      els.newStartLabel.textContent = tr(s.submitting ? "startingConductor" : "startConductor");
+      if (!usable) {
+        return;
+      }
+
+      const defaultLabel = tr("optDefault");
+      const cwd = form.cwd.trim();
+      const shortPath = tildePath(cwd, options.homeDir);
+      const folderName = pathBaseName(cwd) || shortPath || defaultLabel;
+      const session = options.sessions.find((entry) => entry.id === form.sessionId) || null;
+      const model = agent.models.find((entry) => entry.slug === form.model) || null;
+      const efforts = newEfforts();
+
+      // The calm summary of what one tap on the start button will do.
+      els.newSumAgent.textContent = agent.label;
+      els.newSumFolder.textContent = folderName;
+      els.newSumPath.textContent = shortPath;
+      els.newSumPath.hidden = !shortPath || shortPath === folderName;
+      els.newSumSession.textContent = form.sessionMode === "new"
+        ? [tr("sessionNew"), form.sessionName.trim()].filter(Boolean).join(": ")
+        : (session ? session.label : defaultLabel);
+      els.newSumModel.textContent = form.model || form.effort
+        ? [model ? model.label : defaultLabel, form.effort || defaultLabel].join(" · ")
+        : defaultLabel;
+
+      fillChoices(
+        els.newFolderChips,
+        options.recent.map((folder) => ({
+          value: folder.path,
+          label: folder.name,
+          title: tildePath(folder.path, options.homeDir)
+        })),
+        cwd,
+        "pill-option",
+        (path) => updateNewForm({ cwd: path })
+      );
+      els.newFolderChips.hidden = options.recent.length === 0;
+      syncInput(els.newCwd, form.cwd);
+
+      fillChoices(
+        els.newSessionMode,
+        [
+          { value: "existing", label: tr("sessionExisting"), disabled: options.sessions.length === 0 },
+          { value: "new", label: tr("sessionNew") }
+        ],
+        form.sessionMode,
+        "segment",
+        (mode) => updateNewForm({ sessionMode: mode })
+      );
+      const existing = form.sessionMode === "existing";
+      els.newSessionExisting.hidden = !existing;
+      els.newSessionName.hidden = existing;
+      renderPicker(
+        "session",
+        els.newSessionToggle,
+        els.newSessionValue,
+        els.newSessionList,
+        options.sessions.map((entry) => {
+          const tabs = entry.windowCount === null
+            ? ""
+            : " (" + (entry.windowCount === 1 ? tr("tabsOne") : tr("tabsMany", { n: entry.windowCount })) + ")";
+          return { value: entry.id, label: entry.label + tabs };
+        }),
+        form.sessionId,
+        (id) => updateNewForm({ sessionId: id })
+      );
+      syncInput(els.newSessionName, form.sessionName);
+      syncInput(els.newWindowName, form.windowName);
+
+      fillChoices(
+        els.newAgentChoices,
+        options.agents.map((entry) => ({ value: entry.id, label: entry.label })),
+        form.agent,
+        "segment",
+        (id) => updateNewForm({ agent: id, model: "" })
+      );
+
+      // The first entry is always the default with an empty value: the launcher then decides itself.
+      const presetModel = agent.models.find((entry) => entry.slug === agent.defaultModel);
+      const presetModelName = presetModel ? presetModel.label : agent.defaultModel;
+      renderPicker(
+        "model",
+        els.newModelToggle,
+        els.newModelValue,
+        els.newModelList,
+        [{ value: "", label: defaultLabel + (presetModelName ? " (" + presetModelName + ")" : "") }].concat(
+          agent.models.map((entry) => ({ value: entry.slug, label: entry.label }))
+        ),
+        form.model,
+        (slug) => updateNewForm({ model: slug })
+      );
+      fillChoices(
+        els.newEffortChoices,
+        [{ value: "", label: defaultLabel + (agent.defaultEffort ? " (" + agent.defaultEffort + ")" : "") }].concat(
+          efforts.map((effort) => ({ value: effort, label: effort }))
+        ),
+        form.effort,
+        "pill-option",
+        (effort) => updateNewForm({ effort: effort })
+      );
+    }
+
+    async function fetchNewOptions() {
+      const s = state.newSheet;
+      const seq = ++s.reqSeq;
+      s.loading = true;
+      s.loadError = false;
+      renderNewSheet();
+      try {
+        const res = await fetch("/api/new-conductor-options", {
+          method: "GET",
+          cache: "no-store",
+          headers: { Accept: "application/json" }
+        });
+        if (!res.ok) {
+          throw new Error("HTTP " + res.status);
+        }
+        const options = normalizeConductorOptions(await res.json());
+        if (seq !== s.reqSeq) {
+          return;
+        }
+        s.options = options;
+        if (!s.submitting) {
+          // Untouched defaults follow the fresh answer, own choices stay as far as they still exist.
+          if (s.touched) {
+            reconcileNewForm();
+          } else {
+            s.form = defaultNewForm(options);
+          }
+        }
+      } catch (_) {
+        if (seq !== s.reqSeq) {
+          return;
+        }
+        s.loadError = true;
+      } finally {
+        if (seq === s.reqSeq) {
+          s.loading = false;
+          renderNewSheet();
+        }
+      }
+    }
+
+    function openNewSheet() {
+      if (state.overlay) {
+        return;
+      }
+      const s = state.newSheet;
+      s.returnFocus = document.activeElement;
+      s.error = "";
+      s.submitting = false;
+      s.optionsOpen = false;
+      s.touched = false;
+      s.picker = "";
+      if (s.options) {
+        // The last answer shows at once, a fresh one replaces it in the background.
+        s.form = defaultNewForm(s.options);
+      }
+      els.sheetScrim.hidden = false;
+      openOverlay(OVERLAY_NEW);
+      renderNewSheet();
+      els.newStart.focus({ preventScroll: true });
+      fetchNewOptions();
+    }
+
+    function hideNewSheet() {
+      const s = state.newSheet;
+      els.sheetScrim.hidden = true;
+      restoreFocus(s.returnFocus);
+      s.returnFocus = null;
+    }
+
+    function dismissNewSheet() {
+      // A running start is never interrupted by a stray tap.
+      if (state.overlay === OVERLAY_NEW && !state.newSheet.submitting) {
+        dismissOverlay();
+      }
+    }
+
+    async function startConductor() {
+      const s = state.newSheet;
+      const agent = newAgent();
+      if (s.submitting || !s.options || !agent) {
+        return;
+      }
+      const form = s.form;
+      const cwd = form.cwd.trim();
+      const windowName = form.windowName.trim();
+      // No first prompt on purpose: the new conductor starts empty and is written to in its own chat.
+      const body = { agent: agent.id, session_mode: form.sessionMode };
+      if (cwd) {
+        body.cwd = cwd;
+      }
+      if (form.sessionMode === "existing") {
+        if (form.sessionId) {
+          body.session_id = form.sessionId;
+        }
+      } else if (form.sessionName.trim()) {
+        body.session_name = form.sessionName.trim();
+      }
+      if (windowName) {
+        body.window_name = windowName;
+      }
+      if (form.model) {
+        body.model = form.model;
+      }
+      if (form.effort) {
+        body.effort = form.effort;
+      }
+
+      s.submitting = true;
+      s.error = "";
+      renderNewSheet();
+
+      let res = null;
+      let payload = null;
+      try {
+        res = await fetch("/api/conductors", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "X-Requested-With": "ah01-web"
+          },
+          body: JSON.stringify(body)
+        });
+        try {
+          payload = await res.json();
+        } catch (_) {
+          payload = null;
+        }
+      } catch (_) {
+        res = null;
+      }
+      s.submitting = false;
+
+      const windowId = payload && typeof payload.window_id === "string" ? payload.window_id : "";
+      if (!res || !res.ok || !windowId) {
+        s.error = payload && payload.error ? cleanText(String(payload.error), 240) : tr("startErrorFallback");
+        renderNewSheet();
+        return;
+      }
+
+      const listed = payload.conductor && typeof payload.conductor === "object" && typeof payload.conductor.id === "string"
+        ? payload.conductor
+        : null;
+      const conductorId = listed ? listed.id : windowId;
+      if (listed && payload.ready === true) {
+        if (!state.conductors.some((item) => item.id === conductorId)) {
+          state.conductors = [listed].concat(state.conductors);
+          state.conductorsLoaded = true;
+        }
+      } else {
+        // Still booting in Rex: the chat opens in a calm waiting state and polling takes over from there.
+        state.starting.set(conductorId, {
+          since: Date.now(),
+          title: windowName,
+          meta: [agent.label, pathBaseName(cwd)].filter(Boolean).join(" · ")
+        });
+      }
+
+      const top = window.history.state;
+      const replace = Boolean(top && top.overlay === OVERLAY_NEW);
+      if (state.overlay === OVERLAY_NEW) {
+        hideOverlay();
+      }
+      openConductor(conductorId, replace ? { replaceHistory: true } : { pushHistory: true });
+      refreshAll(false);
     }
 
     /* ----------------------------------------------------------------
@@ -2450,12 +4355,58 @@
       renderConductorList(true);
       renderChatHeader();
       renderMessages({ force: true });
+      renderLightbox();
+      renderNewSheet();
     }
+
+    // Drafts survive the one automatic reload after an app update.
+    function stashDraftsForReload() {
+      saveCurrentDraft();
+      try {
+        const entries = Array.from(state.draftByConductor.entries()).filter((entry) => entry[1]);
+        if (entries.length > 0) {
+          window.sessionStorage.setItem(DRAFTS_STORAGE_KEY, JSON.stringify(entries));
+        }
+      } catch (_) {
+        // Ignore storage restrictions.
+      }
+    }
+
+    function restoreStashedDrafts() {
+      try {
+        const stored = window.sessionStorage.getItem(DRAFTS_STORAGE_KEY);
+        if (!stored) {
+          return;
+        }
+        window.sessionStorage.removeItem(DRAFTS_STORAGE_KEY);
+        const entries = JSON.parse(stored);
+        for (const entry of Array.isArray(entries) ? entries : []) {
+          if (Array.isArray(entry) && typeof entry[0] === "string" && typeof entry[1] === "string") {
+            state.draftByConductor.set(entry[0], entry[1]);
+          }
+        }
+      } catch (_) {
+        // Ignore storage restrictions and broken entries.
+      }
+    }
+
+    let swReloading = false;
 
     function registerServiceWorker() {
       if (!("serviceWorker" in navigator)) {
         return;
       }
+      // A new app version takes over an open page exactly once. The very first install has no
+      // controller yet and must not restart the app.
+      const hadController = Boolean(navigator.serviceWorker.controller);
+      navigator.serviceWorker.addEventListener("controllerchange", () => {
+        if (!hadController || swReloading) {
+          return;
+        }
+        swReloading = true;
+        stashDraftsForReload();
+        window.location.reload();
+      });
       const register = () => {
         navigator.serviceWorker.register("/sw.js").catch(() => {});
       };
@@ -2546,6 +4497,80 @@
     els.fontLarger.addEventListener("click", () => setFontStep(fontStep + 1));
     els.fontReset.addEventListener("click", () => setFontStep(FONT_DEFAULT_STEP));
 
+    els.galleryBtn.addEventListener("click", openGallery);
+    els.lightboxClose.addEventListener("click", dismissOverlay);
+    els.lightboxPrev.addEventListener("click", () => stepGallery(-1));
+    els.lightboxNext.addEventListener("click", () => stepGallery(1));
+    els.voteUp.addEventListener("click", () => castVote("up"));
+    els.voteDown.addEventListener("click", () => castVote("down"));
+    els.noteBtn.addEventListener("click", openNoteEditor);
+    els.notePreview.addEventListener("click", openNoteEditor);
+    els.noteCancel.addEventListener("click", () => closeNoteEditor(false));
+    els.finishBtn.addEventListener("click", finishReview);
+
+    els.noteForm.addEventListener("submit", (event) => {
+      event.preventDefault();
+      closeNoteEditor(true);
+    });
+
+    els.noteInput.addEventListener("input", () => {
+      updateNoteCounter();
+      resizeNoteInput();
+    });
+
+    els.noteInput.addEventListener("keydown", (event) => {
+      if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
+        event.preventDefault();
+        closeNoteEditor(true);
+      }
+    });
+
+    els.noteInput.addEventListener("focus", scheduleViewportSync);
+    els.noteInput.addEventListener("blur", scheduleViewportSync);
+
+    els.lightboxStage.addEventListener("touchstart", onStageTouchStart, { passive: true });
+    els.lightboxStage.addEventListener("touchmove", onStageTouchMove, { passive: true });
+    els.lightboxStage.addEventListener("touchend", onStageTouchEnd);
+    els.lightboxStage.addEventListener("touchcancel", onStageTouchCancel);
+
+    els.newConductorBtn.addEventListener("click", openNewSheet);
+    els.emptyNewBtn.addEventListener("click", openNewSheet);
+    els.newClose.addEventListener("click", dismissNewSheet);
+    els.newRetry.addEventListener("click", fetchNewOptions);
+    els.newStart.addEventListener("click", startConductor);
+
+    els.sheetScrim.addEventListener("click", (event) => {
+      if (event.target === els.sheetScrim) {
+        dismissNewSheet();
+      }
+    });
+
+    els.newOptionsToggle.addEventListener("click", () => {
+      const s = state.newSheet;
+      s.optionsOpen = !s.optionsOpen;
+      renderNewSheet();
+      if (s.optionsOpen) {
+        // The opened options move up so all of them are in view.
+        els.newBody.scrollTo({ top: els.newOptionsToggle.offsetTop - 4, behavior: "smooth" });
+      }
+    });
+
+    els.newCwd.addEventListener("input", () => updateNewForm({ cwd: els.newCwd.value }));
+    els.newSessionName.addEventListener("input", () => updateNewForm({ sessionName: els.newSessionName.value }));
+    els.newWindowName.addEventListener("input", () => updateNewForm({ windowName: els.newWindowName.value }));
+    els.newSessionToggle.addEventListener("click", () => togglePicker("session", els.newSessionList));
+    els.newModelToggle.addEventListener("click", () => togglePicker("model", els.newModelList));
+
+    // "Done" on the phone keyboard closes it. Starting stays a deliberate tap on the button.
+    [els.newCwd, els.newSessionName, els.newWindowName].forEach((input) => {
+      input.addEventListener("keydown", (event) => {
+        if (event.key === "Enter") {
+          event.preventDefault();
+          input.blur();
+        }
+      });
+    });
+
     // A tap anywhere else or Escape dismisses the popover.
     document.addEventListener("pointerdown", (event) => {
       if (!state.fontTrigger) {
@@ -2559,12 +4584,48 @@
     }, true);
 
     document.addEventListener("keydown", (event) => {
+      if (state.overlay === OVERLAY_GALLERY) {
+        const tag = event.target && event.target.tagName;
+        if (event.key === "Escape") {
+          event.preventDefault();
+          if (state.gallery.noteOpen) {
+            closeNoteEditor(false);
+          } else {
+            dismissOverlay();
+          }
+        } else if (tag !== "TEXTAREA" && tag !== "INPUT" && tag !== "VIDEO") {
+          if (event.key === "ArrowLeft") {
+            event.preventDefault();
+            stepGallery(-1);
+          } else if (event.key === "ArrowRight") {
+            event.preventDefault();
+            stepGallery(1);
+          }
+        }
+        return;
+      }
+      if (state.overlay === OVERLAY_NEW) {
+        if (event.key === "Escape") {
+          event.preventDefault();
+          dismissNewSheet();
+        }
+        return;
+      }
       if (event.key === "Escape" && state.fontTrigger) {
         closeFontPopover(true);
       }
     });
 
     window.addEventListener("popstate", () => {
+      // The entry of an overlay that was closed through its own controls is consumed silently.
+      if (state.skipPop > 0) {
+        state.skipPop -= 1;
+        return;
+      }
+      if (state.overlay) {
+        hideOverlay();
+        return;
+      }
       const hashId = parseHashConductorId();
       if (hashId) {
         openConductor(hashId, { pushHistory: false });
@@ -2612,6 +4673,7 @@
 
     applyStaticTranslations();
     updateThemeLabel();
+    restoreStashedDrafts();
     registerServiceWorker();
 
     const initialId = parseHashConductorId();

@@ -12,12 +12,12 @@
   <meta name="apple-mobile-web-app-title" content="ah01">
   <title>ah01</title>
   <link rel="manifest" href="/manifest.webmanifest">
-  <link rel="icon" type="image/svg+xml" href="/assets/icon.svg?v=2">
-  <link rel="icon" type="image/png" sizes="192x192" href="/assets/icon-192.png?v=2">
-  <link rel="apple-touch-icon" href="/assets/icon-192.png?v=2">
-  <link rel="stylesheet" href="/assets/style.css?v=2">
+  <link rel="icon" type="image/svg+xml" href="/assets/icon.svg?v=3">
+  <link rel="icon" type="image/png" sizes="192x192" href="/assets/icon-192.png?v=3">
+  <link rel="apple-touch-icon" href="/assets/icon-192.png?v=3">
+  <link rel="stylesheet" href="/assets/style.css?v=3">
   <!-- Loaded in the head on purpose: the cached Rex theme is applied before the first paint. -->
-  <script src="/assets/app.js?v=2"></script>
+  <script src="/assets/app.js?v=3"></script>
 </head>
 <body>
   <div id="app" class="app-shell" data-view="list">
@@ -34,7 +34,7 @@
         <div id="sidebar-scroll" class="sidebar-scroll">
           <div class="list-toolbar">
             <div class="brand">
-              <img class="brand-icon" src="/assets/icon.svg?v=2" alt="" width="26" height="26">
+              <img class="brand-icon" src="/assets/icon.svg?v=3" alt="" width="26" height="26">
               <span class="brand-copy">
                 <span class="brand-name">ah01</span>
                 <span id="toolbar-title" class="toolbar-title" aria-hidden="true"></span>
@@ -49,6 +49,12 @@
                   <path d="M3 3v5h5"/>
                   <path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/>
                   <path d="M16 16h5v5"/>
+                </svg>
+              </button>
+              <button id="new-conductor-btn" type="button" class="glass-btn new-btn" aria-label="New conductor" aria-haspopup="dialog">
+                <svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" aria-hidden="true">
+                  <path d="M12 5.5v13"/>
+                  <path d="M5.5 12h13"/>
                 </svg>
               </button>
             </div>
@@ -77,6 +83,13 @@
             </div>
             <h2 id="list-empty-title" class="empty-title"></h2>
             <p id="list-empty-hint" class="empty-hint"></p>
+            <button id="empty-new-btn" type="button" class="empty-action" aria-haspopup="dialog">
+              <svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" aria-hidden="true">
+                <path d="M12 5.5v13"/>
+                <path d="M5.5 12h13"/>
+              </svg>
+              <span id="empty-new-label"></span>
+            </button>
           </section>
         </div>
       </aside>
@@ -117,6 +130,17 @@
               </div>
 
               <div class="chat-actions">
+                <button id="gallery-btn" type="button" class="gallery-btn" aria-label="Gallery" aria-haspopup="dialog" hidden>
+                  <svg class="gallery-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <rect x="3" y="4.5" width="18" height="15" rx="3.5"/>
+                    <circle cx="8.7" cy="9.7" r="1.5"/>
+                    <path d="M3.6 16.6l4.6-4.3a1.6 1.6 0 0 1 2.2 0l3.3 3.2 1.7-1.6a1.6 1.6 0 0 1 2.2 0l2.8 2.7"/>
+                  </svg>
+                  <span id="gallery-count" class="gallery-count"></span>
+                  <svg class="gallery-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M5 12.5l4.5 4.5L19 7.5"/>
+                  </svg>
+                </button>
                 <button id="chat-font-btn" type="button" class="nav-btn font-trigger" aria-label="Text size" aria-haspopup="dialog" aria-expanded="false" aria-controls="font-popover">Aa</button>
                 <button id="chat-refresh-btn" type="button" class="nav-btn" aria-label="Refresh">
                   <svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -208,6 +232,223 @@
       <div class="font-dots" aria-hidden="true">
         <span></span><span></span><span></span><span></span>
       </div>
+    </div>
+
+    <div id="lightbox" class="lightbox" role="dialog" aria-modal="true" aria-label="Gallery" hidden>
+      <header class="lightbox-top">
+        <div class="lightbox-heading">
+          <div class="lightbox-counter-row">
+            <span id="lightbox-counter" class="lightbox-counter" aria-live="polite"></span>
+            <span id="lightbox-summary" class="lightbox-summary" hidden>
+              <span id="lightbox-up" class="sum-up"></span>
+              <span class="sum-sep" aria-hidden="true">&middot;</span>
+              <span id="lightbox-down" class="sum-down"></span>
+            </span>
+          </div>
+          <span id="lightbox-name" class="lightbox-name"></span>
+        </div>
+        <button id="lightbox-close" type="button" class="lightbox-close" aria-label="Close">
+          <span class="close-circle">
+            <svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" aria-hidden="true">
+              <path d="M6.5 6.5l11 11"/>
+              <path d="M17.5 6.5l-11 11"/>
+            </svg>
+          </span>
+        </button>
+      </header>
+
+      <div id="lightbox-stage" class="lightbox-stage">
+        <div id="lightbox-media" class="lightbox-media"></div>
+        <div id="lightbox-status" class="lightbox-status" hidden>
+          <span id="lightbox-spinner" class="lightbox-spinner" aria-hidden="true" hidden></span>
+          <span id="lightbox-status-text" class="lightbox-status-text" role="status" hidden></span>
+        </div>
+        <button id="lightbox-prev" type="button" class="lightbox-arrow lightbox-prev" aria-label="Previous">
+          <svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M15 5.5L8.5 12l6.5 6.5"/>
+          </svg>
+        </button>
+        <button id="lightbox-next" type="button" class="lightbox-arrow lightbox-next" aria-label="Next">
+          <svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M9 5.5l6.5 6.5L9 18.5"/>
+          </svg>
+        </button>
+      </div>
+
+      <div id="lightbox-strip" class="lightbox-strip" hidden>
+        <div id="lightbox-strip-track" class="lightbox-strip-track"></div>
+      </div>
+
+      <div id="lightbox-dock" class="lightbox-dock" hidden>
+        <div id="lightbox-notice" class="lightbox-notice" role="status" aria-live="polite" hidden>
+          <svg class="notice-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M5 12.5l4.5 4.5L19 7.5"/>
+          </svg>
+          <span id="lightbox-notice-text"></span>
+        </div>
+
+        <p id="lightbox-caption" class="lightbox-caption" hidden></p>
+
+        <button id="note-preview" type="button" class="note-preview" hidden>
+          <svg class="note-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M5 19.5h3.4L19 8.9a2 2 0 0 0 0-2.8l-1.1-1.1a2 2 0 0 0-2.8 0L4.5 15.6V19a.5.5 0 0 0 .5.5z"/>
+            <path d="M13.4 6.7l3.9 3.9"/>
+          </svg>
+          <span id="note-preview-text" class="note-preview-text"></span>
+        </button>
+
+        <form id="note-form" class="note-form" novalidate hidden>
+          <textarea
+            id="note-input"
+            class="note-input"
+            rows="2"
+            maxlength="300"
+            enterkeyhint="done"
+            autocomplete="off"
+            autocorrect="on"
+            autocapitalize="sentences"
+            spellcheck="true"
+          ></textarea>
+          <div class="note-actions">
+            <span id="note-counter" class="note-counter" aria-hidden="true"></span>
+            <button id="note-cancel" type="button" class="note-action"></button>
+            <button id="note-save" type="submit" class="note-action note-save"></button>
+          </div>
+        </form>
+
+        <div id="lightbox-rate" class="lightbox-rate">
+          <button id="vote-up" type="button" class="vote-btn vote-up" aria-pressed="false">
+            <svg class="vote-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linejoin="round" aria-hidden="true">
+              <path d="M12 5.6l7.6 12.6H4.4z"/>
+            </svg>
+          </button>
+          <button id="vote-down" type="button" class="vote-btn vote-down" aria-pressed="false">
+            <svg class="vote-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linejoin="round" aria-hidden="true">
+              <path d="M12 18.4L4.4 5.8h15.2z"/>
+            </svg>
+          </button>
+          <button id="note-btn" type="button" class="vote-btn note-btn" aria-expanded="false" aria-controls="note-form">
+            <svg class="note-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M5 19.5h3.4L19 8.9a2 2 0 0 0 0-2.8l-1.1-1.1a2 2 0 0 0-2.8 0L4.5 15.6V19a.5.5 0 0 0 .5.5z"/>
+              <path d="M13.4 6.7l3.9 3.9"/>
+            </svg>
+            <span class="note-dot" aria-hidden="true"></span>
+          </button>
+          <button id="finish-btn" type="button" class="finish-btn">
+            <span id="finish-label" class="btn-label"></span>
+            <span class="btn-spinner" aria-hidden="true"></span>
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <div id="sheet-scrim" class="sheet-scrim" hidden>
+      <section id="new-sheet" class="sheet" role="dialog" aria-modal="true" aria-labelledby="new-title">
+        <div class="sheet-grabber" aria-hidden="true"></div>
+        <header class="sheet-head">
+          <h2 id="new-title" class="sheet-title"></h2>
+          <button id="new-close" type="button" class="sheet-close" aria-label="Close">
+            <span class="close-circle">
+              <svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" aria-hidden="true">
+                <path d="M6.5 6.5l11 11"/>
+                <path d="M17.5 6.5l-11 11"/>
+              </svg>
+            </span>
+          </button>
+        </header>
+
+        <div id="new-body" class="sheet-body">
+          <div id="new-status" class="sheet-status" hidden>
+            <span id="new-status-spinner" class="sheet-spinner" aria-hidden="true" hidden></span>
+            <span id="new-status-text" role="status"></span>
+            <button id="new-retry" type="button" class="ghost-btn" hidden></button>
+          </div>
+
+          <div id="new-summary" class="summary-card" hidden>
+            <div class="summary-row">
+              <span id="new-sum-agent-key" class="summary-key"></span>
+              <span id="new-sum-agent" class="summary-val"></span>
+            </div>
+            <div class="summary-row">
+              <span id="new-sum-folder-key" class="summary-key"></span>
+              <span class="summary-stack">
+                <span id="new-sum-folder" class="summary-val"></span>
+                <span id="new-sum-path" class="summary-sub"></span>
+              </span>
+            </div>
+            <div class="summary-row">
+              <span id="new-sum-session-key" class="summary-key"></span>
+              <span id="new-sum-session" class="summary-val"></span>
+            </div>
+            <div class="summary-row">
+              <span id="new-sum-model-key" class="summary-key"></span>
+              <span id="new-sum-model" class="summary-val"></span>
+            </div>
+          </div>
+
+          <button id="new-options-toggle" type="button" class="options-toggle" aria-expanded="false" aria-controls="new-fields" hidden>
+            <span id="new-options-label"></span>
+            <svg class="options-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M9 5.5l6.5 6.5L9 18.5"/>
+            </svg>
+          </button>
+
+          <fieldset id="new-fields" class="sheet-fields" hidden>
+            <div class="field">
+              <span id="new-folder-label" class="field-label"></span>
+              <div id="new-folder-chips" class="chip-row"></div>
+              <input id="new-cwd" class="text-input mono-input" type="text" maxlength="1024" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="done" aria-labelledby="new-folder-label">
+            </div>
+
+            <div class="field">
+              <span id="new-session-label" class="field-label"></span>
+              <div id="new-session-mode" class="segmented" role="radiogroup" aria-labelledby="new-session-label"></div>
+              <div id="new-session-existing" class="picker">
+                <button id="new-session-toggle" type="button" class="picker-toggle" aria-haspopup="listbox" aria-expanded="false" aria-controls="new-session-list" aria-labelledby="new-session-label new-session-value">
+                  <span id="new-session-value" class="picker-value"></span>
+                  <svg class="picker-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M5.5 9l6.5 6.5L18.5 9"/>
+                  </svg>
+                </button>
+                <div id="new-session-list" class="picker-list" role="listbox" aria-labelledby="new-session-label" hidden></div>
+              </div>
+              <input id="new-session-name" class="text-input" type="text" maxlength="64" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="done" hidden>
+              <input id="new-window-name" class="text-input" type="text" maxlength="64" autocomplete="off" autocorrect="off" spellcheck="false" enterkeyhint="done">
+            </div>
+
+            <div class="field">
+              <span id="new-agent-label" class="field-label"></span>
+              <div id="new-agent-choices" class="segmented" role="radiogroup" aria-labelledby="new-agent-label"></div>
+            </div>
+
+            <div class="field">
+              <span id="new-model-label" class="field-label"></span>
+              <div class="picker">
+                <button id="new-model-toggle" type="button" class="picker-toggle" aria-haspopup="listbox" aria-expanded="false" aria-controls="new-model-list" aria-labelledby="new-model-label new-model-value">
+                  <span id="new-model-value" class="picker-value"></span>
+                  <svg class="picker-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M5.5 9l6.5 6.5L18.5 9"/>
+                  </svg>
+                </button>
+                <div id="new-model-list" class="picker-list" role="listbox" aria-labelledby="new-model-label" hidden></div>
+              </div>
+            </div>
+
+            <div class="field">
+              <span id="new-effort-label" class="field-label"></span>
+              <div id="new-effort-choices" class="pill-row" role="radiogroup" aria-labelledby="new-effort-label"></div>
+            </div>
+          </fieldset>
+        </div>
+
+        <footer class="sheet-foot">
+          <div id="new-error" class="sheet-error" role="alert" hidden></div>
+          <button id="new-start" type="button" class="primary-btn" disabled>
+            <span id="new-start-label" class="btn-label"></span>
+            <span class="btn-spinner" aria-hidden="true"></span>
+          </button>
+        </footer>
+      </section>
     </div>
   </div>
 </body>

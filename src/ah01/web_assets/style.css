@@ -18,6 +18,7 @@
   --bg-code-head: #121213;
   --bg-glass: rgba(0, 0, 0, 0.78);
   --bg-glass-strong: rgba(34, 34, 35, 0.86);
+  --bg-sheet: rgba(34, 34, 35, 0.95);
   --border-subtle: rgba(245, 245, 247, 0.08);
   --border-medium: rgba(245, 245, 247, 0.15);
   --border-strong: rgba(245, 245, 247, 0.24);
@@ -28,6 +29,7 @@
   --ink-muted: #7b7b7c;
   --accent: #0a84ff;
   --accent-ink: #2793ff;
+  --accent-ink-raised: #469fff;
   --accent-soft: rgba(10, 132, 255, 0.16);
   --accent-ring: rgba(10, 132, 255, 0.55);
   --accent-pulse: rgba(10, 132, 255, 0.5);
@@ -59,6 +61,26 @@
   --glow-b: rgba(10, 132, 255, 0.045);
   --shadow-soft: rgba(0, 0, 0, 0.28);
   --shadow-strong: rgba(0, 0, 0, 0.55);
+  --scrim: rgba(0, 0, 0, 0.58);
+  --stage-bg: rgba(0, 0, 0, 0.96);
+  --stage-solid: #000000;
+  --stage-glass: rgba(23, 23, 23, 0.8);
+  --stage-control: rgba(245, 245, 247, 0.1);
+  --stage-control-hover: rgba(245, 245, 247, 0.18);
+  --stage-border: rgba(245, 245, 247, 0.14);
+  --stage-ink: #f5f5f7;
+  --stage-ink-secondary: #adadaf;
+  --stage-ink-muted: #818182;
+  --stage-accent: #2793ff;
+  --stage-accent-soft: rgba(39, 147, 255, 0.2);
+  --stage-warn: #ff9f0a;
+  --stage-warn-soft: rgba(255, 159, 10, 0.18);
+  --vote-up: #30d158;
+  --vote-up-ink: #0b0b0f;
+  --vote-up-soft: rgba(48, 209, 88, 0.18);
+  --vote-down: #ff5c52;
+  --vote-down-ink: #0b0b0f;
+  --vote-down-soft: rgba(255, 92, 82, 0.18);
 
   --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", system-ui, "Segoe UI", Roboto, sans-serif;
   --font-mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
@@ -131,7 +153,8 @@ p {
 }
 
 button,
-textarea {
+textarea,
+input {
   font: inherit;
   color: inherit;
 }
@@ -310,6 +333,12 @@ a:focus-visible {
 
 .font-trigger[aria-expanded="true"] {
   background: var(--bg-control-hover);
+}
+
+.new-btn {
+  background: var(--accent-soft);
+  border-color: var(--border-selected);
+  color: var(--accent-ink);
 }
 
 .icon-svg {
@@ -650,6 +679,17 @@ a:focus-visible {
   color: var(--accent-ink);
 }
 
+.gallery-pill-icon {
+  width: 13px;
+  height: 13px;
+  display: block;
+}
+
+.gallery-pill.is-done {
+  background: var(--ok-soft);
+  color: var(--ok-ink);
+}
+
 .card-preview {
   font-size: 0.9375rem;
   line-height: 1.4;
@@ -754,6 +794,27 @@ a:focus-visible {
   line-height: 1.5;
 }
 
+.empty-action {
+  margin-top: 22px;
+  min-height: 46px;
+  padding: 0 20px 0 15px;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  border-radius: var(--radius-pill);
+  background: linear-gradient(180deg, var(--user-top) 0%, var(--user-bottom) 100%);
+  color: var(--user-ink);
+  font-size: 1rem;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  box-shadow: inset 0 0.5px 0 rgba(255, 255, 255, 0.28), 0 10px 24px -12px var(--user-shadow);
+  transition: transform 160ms var(--ease-out);
+}
+
+.empty-action:active {
+  transform: scale(0.96);
+}
+
 /* Chat Pane */
 .chat-pane {
   flex: 1 1 auto;
@@ -805,6 +866,63 @@ a:focus-visible {
 .chat-actions {
   display: flex;
   align-items: center;
+}
+
+/* Fixed px sizes on purpose: the header controls keep their place at every text size. */
+.gallery-btn {
+  position: relative;
+  flex: 0 0 auto;
+  height: 34px;
+  margin-right: 5px;
+  padding: 0 10px 0 9px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border-radius: var(--radius-pill);
+  background: var(--bg-control);
+  border: 1px solid var(--border-subtle);
+  box-shadow: inset 0 0.5px 0 var(--edge-light);
+  color: var(--accent);
+  transition: background-color 160ms ease, transform 160ms var(--ease-out);
+}
+
+/* Keeps the visual size compact while the touch target stays at 44 px. */
+.gallery-btn::after {
+  content: "";
+  position: absolute;
+  inset: -5px -2px;
+}
+
+.gallery-btn:active {
+  background: var(--bg-control-hover);
+  transform: scale(0.95);
+}
+
+.gallery-icon {
+  width: 19px;
+  height: 19px;
+  display: block;
+}
+
+.gallery-count {
+  min-width: 1ch;
+  font-size: 13px;
+  font-weight: 650;
+  line-height: 1;
+  color: var(--ink-primary);
+  font-variant-numeric: tabular-nums;
+}
+
+.gallery-check {
+  display: none;
+  width: 13px;
+  height: 13px;
+  margin-left: -2px;
+  color: var(--ok-ink);
+}
+
+.gallery-btn.is-done .gallery-check {
+  display: block;
 }
 
 .chat-title-row {
@@ -904,6 +1022,42 @@ a:focus-visible {
   color: var(--ink-muted);
   font-size: 0.9375rem;
   text-align: center;
+}
+
+.messages-starting {
+  margin: auto;
+  padding: 28px 20px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 9px;
+  text-align: center;
+  animation: fade-in 320ms ease both;
+}
+
+.messages-starting .working-dots {
+  gap: 6px;
+  margin-bottom: 8px;
+}
+
+.messages-starting .working-dots span {
+  width: 9px;
+  height: 9px;
+  background: var(--accent);
+}
+
+.starting-title {
+  font-size: 1.0625rem;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  color: var(--ink-primary);
+}
+
+.starting-hint {
+  max-width: 30ch;
+  font-size: 0.9375rem;
+  line-height: 1.45;
+  color: var(--ink-secondary);
 }
 
 .msg-row {
@@ -1650,6 +1804,1255 @@ a:focus-visible {
   transform: scale(1.35);
 }
 
+/* Shared pieces of the lightbox and the sheet */
+.close-circle {
+  width: 32px;
+  height: 32px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  transition: background-color 160ms ease, transform 160ms var(--ease-out);
+}
+
+.close-circle .icon-svg {
+  width: 16px;
+  height: 16px;
+}
+
+.btn-spinner {
+  display: none;
+  flex: 0 0 auto;
+  width: 18px;
+  height: 18px;
+  border: 2px solid currentColor;
+  border-top-color: transparent;
+  border-radius: 50%;
+  animation: spin 700ms linear infinite;
+}
+
+.is-busy > .btn-spinner {
+  display: block;
+}
+
+/* Gallery lightbox: a dark stage in every theme, pinned to the visual viewport like the shell */
+.lightbox {
+  position: fixed;
+  top: var(--app-top, 0px);
+  left: 0;
+  right: 0;
+  height: var(--app-height, 100vh);
+  z-index: 50;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--stage-bg);
+  -webkit-backdrop-filter: blur(30px) saturate(150%);
+  backdrop-filter: blur(30px) saturate(150%);
+  color: var(--stage-ink);
+  color-scheme: dark;
+  overscroll-behavior: contain;
+  animation: lightbox-in 260ms var(--ease-out) both;
+}
+
+@supports (height: 100dvh) {
+  .lightbox {
+    height: var(--app-height, 100dvh);
+  }
+}
+
+.lightbox button:focus-visible {
+  outline-color: var(--stage-accent);
+}
+
+.lightbox-top {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: calc(56px + var(--safe-top));
+  padding: calc(6px + var(--safe-top)) calc(8px + var(--safe-right)) 6px calc(18px + var(--safe-left));
+}
+
+.lightbox-heading {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.lightbox-counter-row {
+  display: flex;
+  align-items: baseline;
+  gap: 11px;
+  min-width: 0;
+}
+
+.lightbox-counter {
+  flex: 0 0 auto;
+  font-size: 1.0625rem;
+  line-height: 1.25;
+  font-weight: 650;
+  letter-spacing: -0.02em;
+  font-variant-numeric: tabular-nums;
+}
+
+.lightbox-summary {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 7px;
+  font-size: 0.8125rem;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.sum-up {
+  color: var(--vote-up);
+}
+
+.sum-down {
+  color: var(--vote-down);
+}
+
+.sum-sep {
+  color: var(--stage-ink-muted);
+}
+
+.lightbox-name {
+  font-size: 0.8125rem;
+  line-height: 1.35;
+  color: var(--stage-ink-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lightbox-close {
+  flex: 0 0 auto;
+  width: 44px;
+  height: 44px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  color: var(--stage-ink);
+}
+
+.lightbox-close .close-circle {
+  background: var(--stage-control);
+  box-shadow: inset 0 0 0 1px var(--stage-border);
+}
+
+.lightbox-close:active .close-circle {
+  background: var(--stage-control-hover);
+  transform: scale(0.92);
+}
+
+.lightbox-stage {
+  position: relative;
+  flex: 1 1 0;
+  min-height: 0;
+  overflow: hidden;
+  /* Horizontal drags belong to the swipe navigation, vertical ones and pinch stay with the browser. */
+  touch-action: pan-y pinch-zoom;
+}
+
+.lightbox-media {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.lightbox-media.is-settling {
+  transition: transform 240ms var(--ease-out);
+}
+
+.lightbox-media.is-enter-next {
+  animation: media-in-next 280ms var(--ease-out) both;
+}
+
+.lightbox-media.is-enter-prev {
+  animation: media-in-prev 280ms var(--ease-out) both;
+}
+
+/* Never upscaled and never cropped: the picture keeps its own pixels and proportions. */
+.lightbox-media img {
+  display: block;
+  flex: 0 1 auto;
+  min-width: 0;
+  min-height: 0;
+  max-width: 100%;
+  max-height: 100%;
+  width: auto;
+  height: auto;
+  object-fit: contain;
+  opacity: 0;
+  transition: opacity 200ms ease;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-user-drag: none;
+  -webkit-touch-callout: none;
+}
+
+.lightbox-media img.is-ready {
+  opacity: 1;
+}
+
+.lightbox-media video {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  background: transparent;
+  outline: none;
+}
+
+.lightbox-status {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  padding: 24px;
+  text-align: center;
+  pointer-events: none;
+}
+
+.lightbox-status-text {
+  max-width: 30ch;
+  font-size: 0.9375rem;
+  line-height: 1.45;
+  color: var(--stage-ink-secondary);
+}
+
+/* Appears only when loading takes a moment, so quick pictures never flash a spinner. */
+.lightbox-spinner,
+.sheet-spinner {
+  width: 26px;
+  height: 26px;
+  border: 2.5px solid var(--stage-control-hover);
+  border-top-color: var(--stage-ink);
+  border-radius: 50%;
+  opacity: 0;
+  animation: spin 800ms linear infinite, fade-in 200ms ease 240ms forwards;
+}
+
+.sheet-spinner {
+  border-color: var(--bg-control-hover);
+  border-top-color: var(--ink-secondary);
+}
+
+/* Arrows are for pointer and tablet layouts; phones swipe. */
+.lightbox-arrow {
+  position: absolute;
+  top: 50%;
+  z-index: 2;
+  width: 44px;
+  height: 44px;
+  margin-top: -22px;
+  display: none;
+  place-items: center;
+  border-radius: 50%;
+  background: var(--stage-glass);
+  -webkit-backdrop-filter: var(--glass-blur);
+  backdrop-filter: var(--glass-blur);
+  border: 1px solid var(--stage-border);
+  color: var(--stage-ink);
+  opacity: 0.82;
+  transition: opacity 160ms ease, transform 160ms var(--ease-out), background-color 160ms ease;
+}
+
+.lightbox-prev {
+  left: calc(14px + var(--safe-left));
+}
+
+.lightbox-next {
+  right: calc(14px + var(--safe-right));
+}
+
+.lightbox-arrow:active {
+  transform: scale(0.92);
+}
+
+.lightbox-arrow:disabled {
+  visibility: hidden;
+}
+
+.lightbox-strip {
+  position: relative;
+  flex: 0 0 auto;
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding: 8px calc(12px + var(--safe-right)) 4px calc(12px + var(--safe-left));
+  scrollbar-width: none;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior-x: contain;
+}
+
+.lightbox-strip::-webkit-scrollbar {
+  display: none;
+}
+
+.lightbox-strip-track {
+  display: flex;
+  gap: 7px;
+  width: max-content;
+  margin: 0 auto;
+}
+
+.strip-tile {
+  position: relative;
+  flex: 0 0 auto;
+  width: 44px;
+  height: 44px;
+  display: grid;
+  place-items: center;
+  border-radius: 11px;
+  overflow: hidden;
+  background: var(--stage-control);
+  box-shadow: inset 0 0 0 1px var(--stage-border);
+  color: var(--stage-ink-secondary);
+  font-size: 13px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  transition: color 200ms ease, box-shadow 200ms ease, transform 240ms var(--ease-out);
+}
+
+.strip-tile.is-current {
+  box-shadow: 0 0 0 2px var(--stage-ink);
+  color: var(--stage-ink);
+}
+
+.strip-tile:active {
+  transform: scale(0.93);
+}
+
+.strip-tile:focus-visible {
+  outline-offset: 3px;
+}
+
+/* Only the picture steps back on the other tiles, the vote marker stays clear. */
+.strip-tile canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+  opacity: 0.5;
+  transition: opacity 200ms ease;
+}
+
+.strip-tile.is-current canvas {
+  opacity: 1;
+}
+
+.strip-tile.has-thumb .strip-number {
+  display: none;
+}
+
+.strip-tile .icon-svg {
+  width: 17px;
+  height: 17px;
+}
+
+.strip-vote {
+  position: absolute;
+  z-index: 1;
+  top: 4px;
+  right: 4px;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  box-shadow: 0 0 0 1.5px var(--stage-solid);
+  display: none;
+}
+
+.strip-tile[data-vote="up"] .strip-vote {
+  display: block;
+  background: var(--vote-up);
+}
+
+.strip-tile[data-vote="down"] .strip-vote {
+  display: block;
+  background: var(--vote-down);
+}
+
+.lightbox-dock {
+  flex: 0 0 auto;
+  align-self: center;
+  width: calc(100% - 20px - var(--safe-left) - var(--safe-right));
+  max-width: 640px;
+  margin: 6px 0 calc(10px + var(--safe-bottom));
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  border-radius: 24px;
+  background: var(--stage-glass);
+  border: 1px solid var(--stage-border);
+  box-shadow: inset 0 0.5px 0 rgba(255, 255, 255, 0.14), 0 18px 44px -18px rgba(0, 0, 0, 0.7);
+}
+
+.lightbox-notice {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 12px;
+  border-radius: 13px;
+  font-size: 0.875rem;
+  font-weight: 550;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+  animation: fade-in 240ms ease both;
+}
+
+.lightbox-notice[data-kind="ok"] {
+  background: var(--vote-up-soft);
+  color: var(--vote-up);
+}
+
+.lightbox-notice[data-kind="warn"] {
+  background: var(--stage-warn-soft);
+  color: var(--stage-warn);
+}
+
+.lightbox-notice[data-kind="error"] {
+  background: var(--vote-down-soft);
+  color: var(--vote-down);
+}
+
+.notice-check {
+  display: none;
+  flex: 0 0 auto;
+  width: 16px;
+  height: 16px;
+}
+
+.lightbox-notice[data-kind="ok"] .notice-check {
+  display: block;
+}
+
+.lightbox-caption {
+  max-height: 4.3em;
+  padding: 0 4px;
+  overflow-y: auto;
+  font-size: 0.9375rem;
+  line-height: 1.42;
+  color: var(--stage-ink);
+  overflow-wrap: anywhere;
+  scrollbar-width: thin;
+}
+
+.note-preview {
+  width: 100%;
+  min-height: 44px;
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  padding: 10px 12px;
+  border-radius: 13px;
+  background: var(--stage-control);
+  color: var(--stage-ink);
+  font-size: 0.9375rem;
+  line-height: 1.4;
+  text-align: left;
+  transition: background-color 160ms ease;
+}
+
+.note-preview:active {
+  background: var(--stage-control-hover);
+}
+
+.note-icon {
+  flex: 0 0 auto;
+  width: 20px;
+  height: 20px;
+  display: block;
+}
+
+.note-preview .note-icon {
+  width: 17px;
+  height: 17px;
+  margin-top: 2px;
+  color: var(--stage-accent);
+}
+
+.note-preview-text {
+  min-width: 0;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+
+.note-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.note-input {
+  width: 100%;
+  min-height: 68px;
+  max-height: 30vh;
+  margin: 0;
+  padding: 11px 13px;
+  border-radius: 13px;
+  border: 1px solid var(--stage-border);
+  background: var(--stage-control);
+  color: var(--stage-ink);
+  caret-color: var(--stage-accent);
+  /* Never below 16 px, otherwise iOS zooms the page on focus. */
+  font-size: max(16px, 1rem);
+  line-height: 1.375;
+  resize: none;
+  outline: none;
+  transition: border-color 180ms ease, box-shadow 180ms ease;
+}
+
+.note-input:focus {
+  border-color: var(--stage-accent);
+  box-shadow: 0 0 0 3.5px var(--stage-accent-soft);
+}
+
+.note-input::placeholder {
+  color: var(--stage-ink-muted);
+  opacity: 1;
+}
+
+.note-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.note-counter {
+  flex: 1 1 auto;
+  padding-left: 4px;
+  font-size: 0.75rem;
+  color: var(--stage-ink-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.note-action {
+  flex: 0 0 auto;
+  min-height: 44px;
+  padding: 0 16px;
+  border-radius: var(--radius-pill);
+  background: var(--stage-control);
+  color: var(--stage-ink);
+  font-size: 0.9375rem;
+  font-weight: 600;
+  transition: background-color 160ms ease, transform 160ms var(--ease-out);
+}
+
+.note-action:active {
+  background: var(--stage-control-hover);
+  transform: scale(0.96);
+}
+
+.note-save {
+  background: linear-gradient(180deg, var(--user-top) 0%, var(--user-bottom) 100%);
+  color: var(--user-ink);
+}
+
+.lightbox-rate {
+  display: flex;
+  align-items: stretch;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.vote-btn {
+  position: relative;
+  flex: 0 0 auto;
+  width: 50px;
+  height: 50px;
+  display: grid;
+  place-items: center;
+  border-radius: 16px;
+  background: var(--stage-control);
+  border: 1px solid var(--stage-border);
+  color: var(--stage-ink);
+  transition: background-color 180ms ease, border-color 180ms ease, color 180ms ease, transform 320ms var(--ease-spring);
+}
+
+.vote-btn:active {
+  transform: scale(0.9);
+  transition-duration: 120ms;
+}
+
+.vote-icon {
+  width: 22px;
+  height: 22px;
+  display: block;
+}
+
+.vote-btn[aria-pressed="true"] .vote-icon {
+  fill: currentColor;
+}
+
+.vote-up[aria-pressed="true"] {
+  background: var(--vote-up);
+  border-color: var(--vote-up);
+  color: var(--vote-up-ink);
+  box-shadow: 0 8px 20px -10px var(--vote-up);
+}
+
+.vote-down[aria-pressed="true"] {
+  background: var(--vote-down);
+  border-color: var(--vote-down);
+  color: var(--vote-down-ink);
+  box-shadow: 0 8px 20px -10px var(--vote-down);
+}
+
+.note-dot {
+  position: absolute;
+  top: 9px;
+  right: 9px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--stage-accent);
+  box-shadow: 0 0 0 2px var(--stage-solid);
+  display: none;
+}
+
+.note-btn.has-note {
+  color: var(--stage-accent);
+}
+
+.note-btn.has-note .note-dot {
+  display: block;
+}
+
+.finish-btn {
+  flex: 1 0 auto;
+  max-width: 100%;
+  min-height: 50px;
+  padding: 0 14px;
+  white-space: nowrap;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 9px;
+  border-radius: 16px;
+  border: 1px solid transparent;
+  background: linear-gradient(180deg, var(--user-top) 0%, var(--user-bottom) 100%);
+  color: var(--user-ink);
+  font-size: 1rem;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+  box-shadow: inset 0 0.5px 0 rgba(255, 255, 255, 0.28), 0 10px 22px -12px var(--user-shadow);
+  transition: transform 160ms var(--ease-out), opacity 160ms ease;
+}
+
+.finish-btn:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+.finish-btn:disabled {
+  cursor: default;
+  opacity: 0.75;
+}
+
+.finish-btn.is-close {
+  background: var(--stage-control);
+  border-color: var(--stage-border);
+  color: var(--stage-ink);
+  box-shadow: none;
+}
+
+/* Writing a note: the keyboard takes half the screen, so everything but the picture and the field steps back. */
+.lightbox.is-noting .lightbox-rate {
+  display: none;
+}
+
+/* New conductor sheet */
+.sheet-scrim {
+  position: fixed;
+  top: var(--app-top, 0px);
+  left: 0;
+  right: 0;
+  height: var(--app-height, 100vh);
+  z-index: 40;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  overscroll-behavior: contain;
+}
+
+/* The dim layer fades on its own: an opacity animation on the container would cut the sheet's glass off from the page behind. */
+.sheet-scrim::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: var(--scrim);
+  animation: fade-in 220ms ease both;
+}
+
+@supports (height: 100dvh) {
+  .sheet-scrim {
+    height: var(--app-height, 100dvh);
+  }
+}
+
+.sheet {
+  position: relative;
+  width: 100%;
+  max-width: 560px;
+  max-height: calc(100% - 12px - var(--safe-top));
+  display: flex;
+  flex-direction: column;
+  border-radius: 24px 24px 0 0;
+  background: var(--bg-sheet);
+  -webkit-backdrop-filter: var(--glass-blur);
+  backdrop-filter: var(--glass-blur);
+  border: 1px solid var(--border-medium);
+  border-bottom: 0;
+  box-shadow: inset 0 0.5px 0 var(--edge-light), 0 -18px 60px -20px var(--shadow-strong);
+  animation: sheet-up 340ms var(--ease-out) both;
+}
+
+.sheet-grabber {
+  flex: 0 0 auto;
+  width: 36px;
+  height: 5px;
+  margin: 8px auto 0;
+  border-radius: 3px;
+  background: var(--border-strong);
+}
+
+.sheet-head {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px calc(10px + var(--safe-right)) 4px calc(20px + var(--safe-left));
+}
+
+.sheet-title {
+  min-width: 0;
+  font-size: 1.375rem;
+  line-height: 1.2;
+  font-weight: 700;
+  letter-spacing: -0.025em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sheet-close {
+  flex: 0 0 auto;
+  width: 44px;
+  height: 44px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  color: var(--ink-secondary);
+}
+
+.sheet-close .close-circle {
+  background: var(--bg-control);
+}
+
+.sheet-close:active .close-circle {
+  background: var(--bg-control-hover);
+  transform: scale(0.92);
+}
+
+.sheet-body {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-medium) transparent;
+  padding: 8px calc(18px + var(--safe-right)) 4px calc(18px + var(--safe-left));
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.sheet-body > * {
+  flex: 0 0 auto;
+}
+
+.sheet-status {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 13px;
+  padding: 30px 12px 26px;
+  text-align: center;
+  font-size: 0.9375rem;
+  line-height: 1.45;
+  color: var(--ink-secondary);
+}
+
+.ghost-btn {
+  min-height: 44px;
+  padding: 0 18px;
+  border-radius: var(--radius-pill);
+  background: var(--bg-control);
+  border: 1px solid var(--border-subtle);
+  color: var(--accent-ink-raised);
+  font-size: 0.9375rem;
+  font-weight: 600;
+  transition: background-color 160ms ease;
+}
+
+.ghost-btn:active {
+  background: var(--bg-control-hover);
+}
+
+.summary-card {
+  border-radius: var(--radius-card);
+  background: var(--bg-control);
+  border: 1px solid var(--border-subtle);
+  box-shadow: inset 0 0.5px 0 var(--edge-light);
+  overflow: hidden;
+}
+
+.summary-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  min-height: 48px;
+  padding: 9px 15px;
+}
+
+.summary-row + .summary-row {
+  border-top: 1px solid var(--border-subtle);
+}
+
+.summary-key {
+  flex: 0 0 auto;
+  font-size: 0.9375rem;
+  color: var(--ink-secondary);
+}
+
+.summary-stack {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+}
+
+.summary-val,
+.summary-sub {
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: right;
+}
+
+.summary-val {
+  font-size: 0.9375rem;
+  font-weight: 600;
+  color: var(--ink-primary);
+}
+
+.summary-sub {
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  color: var(--ink-muted);
+}
+
+.options-toggle {
+  width: 100%;
+  min-height: 44px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 0 8px 0 5px;
+  border-radius: var(--radius-md);
+  color: var(--accent-ink-raised);
+  font-size: 1rem;
+  font-weight: 600;
+  text-align: left;
+}
+
+.options-chevron {
+  flex: 0 0 auto;
+  width: 17px;
+  height: 17px;
+  display: block;
+  transition: transform 240ms var(--ease-out);
+}
+
+.options-toggle[aria-expanded="true"] .options-chevron {
+  transform: rotate(90deg);
+}
+
+.sheet-fields {
+  min-width: 0;
+  margin: 0;
+  padding: 0 0 8px;
+  border: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 15px;
+  animation: fade-in 240ms ease both;
+}
+
+.sheet-fields:disabled {
+  opacity: 0.55;
+}
+
+.field {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.field-label {
+  padding-left: 5px;
+  font-size: 0.8125rem;
+  font-weight: 600;
+  color: var(--ink-secondary);
+}
+
+.text-input,
+.picker-toggle {
+  width: 100%;
+  min-height: 46px;
+  margin: 0;
+  padding: 0 13px;
+  border-radius: 12px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-control);
+  color: var(--ink-primary);
+  /* Never below 16 px, otherwise iOS zooms the page on focus. */
+  font-size: max(16px, 1rem);
+  line-height: 1.3;
+  transition: border-color 180ms ease, box-shadow 180ms ease;
+}
+
+.text-input {
+  caret-color: var(--caret);
+  outline: none;
+  -webkit-appearance: none;
+  appearance: none;
+}
+
+.text-input:focus,
+.picker-toggle[aria-expanded="true"] {
+  border-color: var(--accent-ring);
+  box-shadow: 0 0 0 3.5px var(--accent-soft);
+}
+
+.text-input::placeholder {
+  color: var(--ink-muted);
+  opacity: 1;
+}
+
+.mono-input {
+  font-family: var(--font-mono);
+  font-size: max(16px, 0.9375rem);
+  letter-spacing: -0.02em;
+}
+
+/* Inline dropdown in the look of the sheet: the list opens in place, the sheet scrolls. */
+.picker {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.picker-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  text-align: left;
+}
+
+.picker-value {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.picker-chevron {
+  flex: 0 0 auto;
+  width: 16px;
+  height: 16px;
+  display: block;
+  color: var(--ink-secondary);
+  transition: transform 240ms var(--ease-out);
+}
+
+.picker-toggle[aria-expanded="true"] .picker-chevron {
+  transform: rotate(180deg);
+}
+
+.picker-list {
+  display: flex;
+  flex-direction: column;
+  border-radius: 12px;
+  background: var(--bg-control);
+  border: 1px solid var(--border-subtle);
+  overflow: hidden;
+  animation: fade-in 200ms ease both;
+}
+
+.picker-option {
+  position: relative;
+  min-height: 44px;
+  padding: 9px 42px 9px 13px;
+  color: var(--ink-primary);
+  font-size: 0.9375rem;
+  line-height: 1.35;
+  text-align: left;
+  overflow-wrap: anywhere;
+  transition: background-color 160ms ease;
+}
+
+.picker-option + .picker-option {
+  border-top: 1px solid var(--border-subtle);
+}
+
+.picker-option:active {
+  background: var(--bg-control-hover);
+}
+
+.picker-option:focus-visible {
+  outline-offset: -3px;
+}
+
+.picker-option.is-selected {
+  color: var(--accent-ink-raised);
+  font-weight: 600;
+}
+
+/* Check mark of the chosen entry. */
+.picker-option.is-selected::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  right: 17px;
+  width: 6px;
+  height: 11px;
+  margin-top: -8px;
+  border-right: 2px solid currentColor;
+  border-bottom: 2px solid currentColor;
+  transform: rotate(45deg);
+}
+
+.segmented {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px;
+  padding: 3px;
+  border-radius: 13px;
+  background: var(--bg-control);
+  border: 1px solid var(--border-subtle);
+}
+
+/* Two labels share a row while both fit; a long one moves to its own row instead of being cut. */
+.segment {
+  position: relative;
+  flex: 1 1 auto;
+  max-width: 100%;
+  min-height: 40px;
+  padding: 0 8px;
+  border-radius: 10px;
+  color: var(--ink-secondary);
+  font-size: 0.9375rem;
+  font-weight: 550;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  transition: background-color 180ms ease, color 180ms ease;
+}
+
+.segment.is-selected {
+  background: var(--accent-soft);
+  box-shadow: inset 0 0 0 1px var(--border-selected);
+  color: var(--accent-ink-raised);
+  font-weight: 600;
+}
+
+.segment:disabled,
+.pill-option:disabled {
+  cursor: default;
+}
+
+.segment:disabled:not(.is-selected) {
+  opacity: 0.4;
+}
+
+.pill-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.pill-option {
+  position: relative;
+  flex: 0 0 auto;
+  max-width: 100%;
+  min-height: 40px;
+  padding: 0 15px;
+  border-radius: var(--radius-pill);
+  background: var(--bg-control);
+  border: 1px solid var(--border-subtle);
+  color: var(--ink-secondary);
+  font-size: 0.9375rem;
+  font-weight: 550;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  transition: background-color 180ms ease, border-color 180ms ease, color 180ms ease;
+}
+
+/* 40 px visible, 44 px to touch. */
+.segment::after,
+.pill-option::after {
+  content: "";
+  position: absolute;
+  inset: -2px 0;
+}
+
+.pill-option.is-selected {
+  background: var(--accent-soft);
+  border-color: var(--border-selected);
+  color: var(--accent-ink-raised);
+  font-weight: 600;
+}
+
+/* Recent folders scroll sideways and bleed to the sheet edges. */
+.chip-row {
+  display: flex;
+  gap: 8px;
+  margin: 0 calc(-18px - var(--safe-right)) 0 calc(-18px - var(--safe-left));
+  padding: 2px calc(18px + var(--safe-right)) 2px calc(18px + var(--safe-left));
+  overflow-x: auto;
+  scrollbar-width: none;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior-x: contain;
+}
+
+.chip-row::-webkit-scrollbar {
+  display: none;
+}
+
+.chip-row .pill-option {
+  max-width: 220px;
+}
+
+.sheet-foot {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 10px calc(18px + var(--safe-right)) calc(16px + var(--safe-bottom)) calc(18px + var(--safe-left));
+}
+
+.sheet-error {
+  padding: 10px 13px;
+  border-radius: 13px;
+  background: var(--danger-soft);
+  border: 1px solid var(--danger-border);
+  color: var(--danger-ink);
+  font-size: 0.875rem;
+  font-weight: 500;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.primary-btn {
+  width: 100%;
+  min-height: 52px;
+  padding: 0 20px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  border-radius: 16px;
+  background: linear-gradient(180deg, var(--user-top) 0%, var(--user-bottom) 100%);
+  color: var(--user-ink);
+  font-size: 1.0625rem;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+  box-shadow: inset 0 0.5px 0 rgba(255, 255, 255, 0.28), 0 10px 24px -12px var(--user-shadow);
+  transition: transform 160ms var(--ease-out), background-color 200ms ease;
+}
+
+.primary-btn:active:not(:disabled) {
+  transform: scale(0.98);
+}
+
+.primary-btn:disabled {
+  cursor: default;
+}
+
+.primary-btn:disabled:not(.is-busy) {
+  background: var(--bg-chip);
+  color: var(--ink-muted);
+  box-shadow: none;
+}
+
+/* Tablet and desktop: the sheet becomes a centered card, the lightbox shows its arrows. */
+@media (min-width: 700px) {
+  .lightbox-arrow {
+    display: grid;
+  }
+
+  .lightbox-media {
+    padding: 0 72px;
+  }
+
+  .lightbox-top {
+    padding-left: calc(24px + var(--safe-left));
+    padding-right: calc(14px + var(--safe-right));
+  }
+
+  .sheet-scrim {
+    align-items: center;
+  }
+
+  .sheet {
+    max-width: 480px;
+    max-height: min(calc(100% - 48px), 780px);
+    border-radius: 24px;
+    border-bottom: 1px solid var(--border-medium);
+    box-shadow: inset 0 0.5px 0 var(--edge-light), 0 30px 80px -24px var(--shadow-strong);
+    animation-name: pop-in;
+    animation-duration: 240ms;
+    transform-origin: 50% 40%;
+  }
+
+  .sheet-grabber {
+    display: none;
+  }
+
+  .sheet-head {
+    padding-top: 14px;
+  }
+
+  .sheet-foot {
+    padding-bottom: 18px;
+  }
+}
+
 /* Mobile 2-Screen Navigation (< 840px) */
 @media (max-width: 839px) {
   .app-shell[data-view="list"] .chat-pane {
@@ -1758,6 +3161,50 @@ a:focus-visible {
   .msg-content a:hover {
     text-decoration-color: currentColor;
   }
+
+  .gallery-btn:hover,
+  .ghost-btn:hover,
+  .sheet-close:hover .close-circle {
+    background: var(--bg-control-hover);
+  }
+
+  .new-btn:hover {
+    background: var(--accent-soft);
+    border-color: var(--accent-ring);
+  }
+
+  .segment:hover:not(:disabled):not(.is-selected),
+  .pill-option:hover:not(:disabled):not(.is-selected) {
+    color: var(--ink-primary);
+  }
+
+  .options-toggle:hover {
+    background: var(--bg-control);
+  }
+
+  .picker-option:hover {
+    background: var(--bg-control-hover);
+  }
+
+  .lightbox-arrow {
+    display: grid;
+  }
+
+  .lightbox-arrow:hover {
+    opacity: 1;
+  }
+
+  .lightbox-close:hover .close-circle,
+  .note-preview:hover,
+  .note-action:hover:not(.note-save),
+  .vote-btn:hover:not([aria-pressed="true"]),
+  .finish-btn.is-close:hover {
+    background: var(--stage-control-hover);
+  }
+
+  .strip-tile:hover canvas {
+    opacity: 1;
+  }
 }
 
 @media (min-width: 840px) and (hover: hover) and (pointer: fine) {
@@ -1832,6 +3279,48 @@ a:focus-visible {
 @keyframes spin {
   to {
     transform: rotate(360deg);
+  }
+}
+
+@keyframes lightbox-in {
+  from {
+    opacity: 0;
+    transform: scale(1.03);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes media-in-next {
+  from {
+    opacity: 0;
+    transform: translateX(34px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes media-in-prev {
+  from {
+    opacity: 0;
+    transform: translateX(-34px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes sheet-up {
+  from {
+    transform: translateY(100%);
+  }
+  to {
+    transform: none;
   }
 }
 
