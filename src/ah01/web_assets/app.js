@@ -91,8 +91,15 @@
       noteSave: "Speichern",
       finishReview: "Bewertung fertig",
       reviewDone: "Bewertung abgeschlossen",
-      reviewSent: "Bewertung an Dirigent gesendet",
-      reviewSaved: "Bewertung gespeichert",
+      reviewSent: "Bewertung an den Dirigenten gesendet ({up} ▲, {down} ▼)",
+      reviewSaved: "Bewertung gespeichert ({up} ▲, {down} ▼) · Dirigent übernimmt beim nächsten Schritt",
+      noteConflict: "Die Galerie hat sich geändert. Deine Notiz ist noch nicht gespeichert. Prüfe sie und speichere erneut.",
+      noteServerNow: "Gespeichert ist derzeit: {note}",
+      noteServerEmpty: "Gespeichert ist derzeit keine Notiz.",
+      noteSaveError: "Die Notiz konnte nicht gespeichert werden. Dein Text bleibt erhalten.",
+      noteTargetGone: "Dieses Medium ist nicht mehr in der Galerie. Die Notiz wurde nicht gespeichert. Dein Text bleibt hier stehen, bis du abbrichst.",
+      noteDraftRestored: "Dein noch nicht gespeicherter Entwurf ist wieder da.",
+      noteParked: "Diese Notiz ist noch nicht gespeichert: {note}",
       reviewErrorFallback: "Bewertung konnte nicht gespeichert werden.",
       newConductor: "Neuer Dirigent",
       startConductor: "Dirigent starten",
@@ -100,6 +107,7 @@
       startErrorFallback: "Dirigent konnte nicht gestartet werden.",
       conductorStarting: "Dirigent startet...",
       conductorStartingHint: "Du kannst deine erste Nachricht schon schreiben oder diktieren.",
+      conductorStartingSlow: "Der Start dauert länger als erwartet. Die Verbindung wird weiter geprüft.",
       options: "Optionen",
       optionsLoading: "Optionen werden geladen...",
       optionsError: "Optionen konnten nicht geladen werden.",
@@ -188,8 +196,15 @@
       noteSave: "Save",
       finishReview: "Finish review",
       reviewDone: "Review finished",
-      reviewSent: "Review sent to the conductor",
-      reviewSaved: "Review saved",
+      reviewSent: "Review sent to conductor ({up} ▲, {down} ▼)",
+      reviewSaved: "Review saved ({up} ▲, {down} ▼) · conductor can read it next",
+      noteConflict: "The gallery changed. Your note is not saved yet. Check it and save again.",
+      noteServerNow: "Currently saved: {note}",
+      noteServerEmpty: "No note is saved at the moment.",
+      noteSaveError: "Could not save the note. Your text is kept.",
+      noteTargetGone: "This item is no longer in the gallery. The note was not saved. Your text stays here until you cancel.",
+      noteDraftRestored: "Your unsaved draft is back.",
+      noteParked: "This note is not saved yet: {note}",
       reviewErrorFallback: "Could not save the review.",
       newConductor: "New conductor",
       startConductor: "Start conductor",
@@ -197,6 +212,7 @@
       startErrorFallback: "Could not start the conductor.",
       conductorStarting: "Conductor is starting...",
       conductorStartingHint: "You can already type or dictate your first message.",
+      conductorStartingSlow: "Starting is taking longer than expected. Still checking.",
       options: "Options",
       optionsLoading: "Loading options...",
       optionsError: "Could not load the options.",
@@ -734,7 +750,7 @@
 
   function normalizeGallery(raw) {
     const data = raw && typeof raw === "object" ? raw : {};
-    const items = (Array.isArray(data.items) ? data.items : []).slice(0, 500).map((entry, position) => {
+    const items = (Array.isArray(data.items) ? data.items : []).map((entry, position) => {
       const item = entry && typeof entry === "object" ? entry : {};
       const mediaUrl = sanitizeMediaUrl(item.media_url);
       return {
@@ -1378,6 +1394,9 @@
       handoversByConductor: new Map(),
       optimisticByConductor: new Map(),
       draftByConductor: new Map(),
+      noteDrafts: new Map(),
+      noteResume: null,
+      swPendingReload: false,
       pushedFromList: false,
       hasUnreadBelow: false,
       seenKeys: new Set(),
@@ -1416,6 +1435,7 @@
         preloading: false,
         drag: null,
         seenCount: -1,
+        resumeNoteId: "",
         returnFocus: null
       },
       newSheet: {
@@ -2035,7 +2055,11 @@
       closeFontPopover(false);
       setOverlay(name);
       try {
-        window.history.pushState({ overlay: name }, "", window.location.href);
+        // After the automatic reload the entry of the reopened overlay is still on the stack.
+        const top = window.history.state;
+        if (!top || top.overlay !== name) {
+          window.history.pushState({ overlay: name }, "", window.location.href);
+        }
       } catch (_) {
         // Without the entry the overlay still closes through its own controls.
       }
@@ -2100,16 +2124,14 @@
     ];
     const ICON_PLAY = ["M9 6.8v10.4l8.6-5.2z"];
 
-    // A conductor started from here counts as "starting" until the server lists it (or the grace time is over).
+    // A conductor started from here counts as "starting" until the server lists it. A slow start only
+    // changes the hint: a conductor that was never seen is not reported as gone.
     function startingInfo(conductorId) {
       const info = conductorId ? state.starting.get(conductorId) : null;
       if (!info) {
         return null;
       }
-      if (Date.now() - info.since > STARTING_GRACE_MS) {
-        state.starting.delete(conductorId);
-        return null;
-      }
+      info.slow = Date.now() - info.since > STARTING_GRACE_MS;
       return info;
     }
 
@@ -2600,7 +2622,7 @@
       return row;
     }
 
-    function createStartingElement() {
+    function createStartingElement(slow) {
       const wrap = document.createElement("div");
       wrap.className = "messages-starting";
       wrap.setAttribute("role", "status");
@@ -2615,7 +2637,7 @@
       title.textContent = tr("conductorStarting");
       const hint = document.createElement("div");
       hint.className = "starting-hint";
-      hint.textContent = tr("conductorStartingHint");
+      hint.textContent = tr(slow ? "conductorStartingSlow" : "conductorStartingHint");
       wrap.appendChild(dots);
       wrap.appendChild(title);
       wrap.appendChild(hint);
@@ -2630,7 +2652,7 @@
         return createNoteElement(item.text);
       }
       if (item.type === "state") {
-        return item.starting ? createStartingElement() : createStateElement(item.className, item.text);
+        return item.starting ? createStartingElement(item.slow) : createStateElement(item.className, item.text);
       }
       return createMessageRow(item.msg, item.optimistic);
     }
@@ -2667,8 +2689,15 @@
       }
 
       let items = buildTimeline(conductorId);
-      if (items.length === 0 && startingInfo(conductorId)) {
-        items = [{ type: "state", key: "state:starting", sig: state.lang + "~starting", starting: true }];
+      const pending = items.length === 0 ? startingInfo(conductorId) : null;
+      if (pending) {
+        items = [{
+          type: "state",
+          key: "state:starting",
+          sig: state.lang + (pending.slow ? "~starting-slow" : "~starting"),
+          starting: true,
+          slow: pending.slow
+        }];
       } else if (items.length === 0) {
         const loading = state.messagesLoading;
         items = [{
@@ -2922,6 +2951,8 @@
       // (and nothing can look "no longer active") until then.
       if (startingInfo(conductorId)) {
         state.messagesLoading = false;
+        // Every poll passes here, so the hint for a slow start appears without any request.
+        renderMessages({ force: false });
         return;
       }
 
@@ -3095,6 +3126,7 @@
       } finally {
         state.sending = false;
         updateSendButtonState();
+        tryPendingReload();
       }
     }
 
@@ -3106,10 +3138,11 @@
       return "/api/conductors/" + encodeURIComponent(conductorId) + "/gallery";
     }
 
-    // One key per shown file: a new revision keeps the element, a changed file gets a new one.
+    // One key per shown file: a new revision or a new place in the list keeps the element (a running
+    // video plays on), a changed file gets a new one.
     function mediaKey(item) {
       const version = item.mediaUrl ? /[?&]v=([^&]*)/.exec(item.mediaUrl) : null;
-      return [item.index, item.id, item.kind, version ? version[1] : ""].join("|");
+      return [item.id, item.kind, version ? version[1] : ""].join("|");
     }
 
     // Votes and notes that are still on their way show at once and fall away again if the server refuses them.
@@ -3124,7 +3157,7 @@
       return g.data.items.map((item) => {
         let view = item;
         for (const op of g.pendingOps) {
-          if (op.patch && op.patch.index === item.index && op.patch.id === item.id) {
+          if (op.patch && op.patch.id === item.id) {
             view = Object.assign({}, view, op.patch.values);
           }
         }
@@ -3137,8 +3170,13 @@
       return Boolean(g.data && g.data.reviewDone) && !g.pendingOps.some((op) => op.patch);
     }
 
+    // The text may be a function, so a notice follows a language switch.
     function setGalleryNotice(text, kind) {
       state.gallery.notice = text ? { text: text, kind: kind } : null;
+    }
+
+    function noticeText(notice) {
+      return typeof notice.text === "function" ? notice.text() : notice.text;
     }
 
     function renderGalleryButton(conductor) {
@@ -3156,13 +3194,14 @@
       els.galleryBtn.title = label;
     }
 
-    function openGallery() {
+    function openGallery(resumeNoteId) {
       const conductorId = state.selectedId;
       if (!conductorId || state.overlay) {
         return;
       }
       const g = state.gallery;
-      g.session = { conductorId: conductorId, revision: 0, gen: 0, chain: Promise.resolve() };
+      g.session = { conductorId: conductorId, revision: 0, ids: [], gen: 0, chain: Promise.resolve() };
+      g.resumeNoteId = typeof resumeNoteId === "string" ? resumeNoteId : "";
       g.data = null;
       g.index = 0;
       g.error = "";
@@ -3183,7 +3222,7 @@
 
     function hideGallery() {
       const g = state.gallery;
-      commitNote();
+      parkOpenNote();
       releaseStageVideo();
       els.lightbox.hidden = true;
       els.lightbox.classList.remove("is-noting");
@@ -3203,27 +3242,44 @@
       g.shownKey = "";
       g.preloadQueue = [];
       g.drag = null;
+      g.resumeNoteId = "";
       restoreFocus(g.returnFocus);
       g.returnFocus = null;
       // Badge and check mark in the header follow the review right away.
       refreshAll(false);
+      tryPendingReload();
+    }
+
+    // Revision and item order always come from the same server answer.
+    function syncSession(session, data) {
+      session.revision = data.revision;
+      session.ids = data.items.map((item) => item.id);
     }
 
     function applyGalleryData(data) {
       const g = state.gallery;
       const last = Math.max(0, data.items.length - 1);
       const previous = g.data ? g.data.items[g.index] : null;
+      const target = g.noteOpen ? g.noteTarget : null;
+      // An open note stays with its own picture, wherever that moved to. The text in the field is never touched.
+      const followId = target ? target.id : previous ? previous.id : "";
       let index = data.current;
-      if (previous) {
-        const same = data.items.findIndex((item) => item.id === previous.id && item.index === previous.index);
-        const moved = same >= 0 ? same : data.items.findIndex((item) => item.id === previous.id);
+      if (followId) {
+        const moved = data.items.findIndex((item) => item.id === followId);
         index = moved >= 0 ? moved : Math.min(g.index, last);
+      }
+      if (target) {
+        const gone = !data.items.some((item) => item.id === target.id);
+        if (gone !== target.gone) {
+          target.gone = gone;
+          setGalleryNotice(gone ? () => tr("noteTargetGone") : "", "warn");
+        }
       }
       g.data = data;
       g.index = Math.min(Math.max(0, index), last);
       g.error = "";
       if (g.session) {
-        g.session.revision = data.revision;
+        syncSession(g.session, data);
       }
     }
 
@@ -3249,6 +3305,7 @@
         const data = normalizeGallery(await res.json());
         if (current()) {
           applyGalleryData(data);
+          resumeNoteAfterReload();
         }
       } catch (_) {
         if (current() && !g.data) {
@@ -3279,11 +3336,12 @@
     }
 
     // Review requests run strictly one after another, each with the revision the server answered last.
+    // A patch names its picture by id. Every call resolves to { ok, payload, conflict, gone, error }.
     function queueReview(body, patch) {
       const g = state.gallery;
       const session = g.session;
       if (!session || !g.data) {
-        return Promise.resolve(null);
+        return Promise.resolve({ ok: false });
       }
       const op = { gen: session.gen, patch: patch || null };
       g.pendingOps.push(op);
@@ -3303,53 +3361,66 @@
       };
       if (op.gen !== session.gen) {
         release();
-        return null;
+        return { ok: false };
+      }
+
+      // The index is looked up only now, in the same answer the revision comes from: a picture that
+      // moved keeps its vote or note, and one that left the gallery gets nothing sent at all.
+      const request = Object.assign({}, body, { revision: session.revision });
+      let gone = false;
+      if (op.patch) {
+        request.index = session.ids.indexOf(op.patch.id);
+        gone = request.index < 0;
       }
 
       let res = null;
       let payload = null;
-      try {
-        res = await fetch(galleryUrl(session.conductorId) + "/review", {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            "X-Requested-With": "ah01-web"
-          },
-          body: JSON.stringify(Object.assign({}, body, { revision: session.revision }))
-        });
+      if (!gone) {
         try {
-          payload = await res.json();
+          res = await fetch(galleryUrl(session.conductorId) + "/review", {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              "X-Requested-With": "ah01-web"
+            },
+            body: JSON.stringify(request)
+          });
+          try {
+            payload = await res.json();
+          } catch (_) {
+            payload = null;
+          }
         } catch (_) {
-          payload = null;
+          res = null;
         }
-      } catch (_) {
-        res = null;
       }
 
       release();
       const onScreen = g.session === session;
       if (res && res.ok && payload) {
         const data = normalizeGallery(payload);
-        session.revision = data.revision;
+        syncSession(session, data);
         if (onScreen) {
           applyGalleryData(data);
           renderLightbox();
         }
-        return payload;
+        return { ok: true, payload: payload };
       }
 
-      // After a conflict or an error the queued indices may point at other pictures: drop them and reload.
+      // After a conflict or an error the queue is dropped and the gallery is loaded again.
       session.gen += 1;
+      const conflict = gone || Boolean(res && res.status === 409);
+      const error = !conflict && payload && payload.error ? cleanText(String(payload.error), 240) : "";
       if (onScreen) {
         g.pendingOps = [];
-        if (res && res.status === 409) {
-          setGalleryNotice(tr("galleryConflict"), "warn");
+        if (conflict) {
+          setGalleryNotice(() => tr("galleryConflict"), "warn");
         } else {
-          setGalleryNotice(payload && payload.error ? cleanText(String(payload.error), 240) : tr("reviewErrorFallback"), "error");
+          setGalleryNotice(error || (() => tr("reviewErrorFallback")), "error");
         }
         await fetchGallery();
       }
-      return null;
+      return { ok: false, conflict: conflict, gone: gone, error: error };
     }
 
     function castVote(direction) {
@@ -3361,10 +3432,7 @@
       // Tapping the active thumb takes the vote back.
       const vote = item.vote === direction ? "clear" : direction;
       setGalleryNotice("", "");
-      queueReview(
-        { action: "vote", index: item.index, vote: vote },
-        { index: item.index, id: item.id, values: { vote: vote === "clear" ? null : vote } }
-      );
+      queueReview({ action: "vote", vote: vote }, { id: item.id, values: { vote: vote === "clear" ? null : vote } });
     }
 
     function updateNoteCounter() {
@@ -3377,57 +3445,214 @@
       input.style.height = Math.min(input.scrollHeight + 2, 132) + "px";
     }
 
-    function openNoteEditor() {
+    function noteDraftKey(conductorId, itemId) {
+      return conductorId + "\u0000" + itemId;
+    }
+
+    function noteText() {
+      return cleanText(els.noteInput.value, NOTE_MAX_LENGTH);
+    }
+
+    // True while the field holds text the server has not confirmed.
+    function noteDirty() {
       const g = state.gallery;
-      const item = galleryItems()[g.index];
-      if (!item || g.completing) {
-        return;
-      }
+      const target = g.noteTarget;
+      return Boolean(g.noteOpen && target) && (target.sent !== null || noteText() !== target.original);
+    }
+
+    // The editor remembers its picture by id, never by position.
+    function startNoteEditing(id, savedNote, gone) {
+      const g = state.gallery;
+      const key = noteDraftKey(g.session.conductorId, id);
+      // A draft that never reached the server comes back into the field, which owns it from here on.
+      const draft = state.noteDrafts.get(key);
+      state.noteDrafts.delete(key);
+      const restored = typeof draft === "string" && draft !== savedNote;
+      const text = restored ? draft : savedNote;
       g.noteOpen = true;
-      g.noteTarget = { index: item.index, id: item.id, original: item.note };
-      els.noteInput.value = item.note;
+      g.noteTarget = { id: id, original: savedNote, sent: null, gone: gone };
+      if (gone) {
+        setGalleryNotice(() => tr("noteTargetGone"), "warn");
+      } else {
+        setGalleryNotice(restored ? () => tr("noteDraftRestored") : "", "warn");
+      }
+      els.noteInput.value = text;
       updateNoteCounter();
       renderLightbox();
       resizeNoteInput();
       els.noteInput.focus({ preventScroll: true });
-      els.noteInput.setSelectionRange(item.note.length, item.note.length);
+      els.noteInput.setSelectionRange(text.length, text.length);
       scheduleViewportSync();
     }
 
-    // Saves the open note if it changed. Leaving a picture or the lightbox never loses dictated text.
-    function commitNote() {
+    function openNoteEditor() {
       const g = state.gallery;
-      if (!g.noteOpen) {
+      const item = g.data ? g.data.items[g.index] : null;
+      if (!item || g.completing || g.noteOpen) {
         return;
       }
-      const target = g.noteTarget;
-      const text = cleanText(els.noteInput.value, NOTE_MAX_LENGTH);
+      startNoteEditing(item.id, item.note, false);
+    }
+
+    // After the automatic reload for an app update the note that was being written is open again.
+    function resumeNoteAfterReload() {
+      const g = state.gallery;
+      const id = g.resumeNoteId;
+      if (!id || !g.data || !g.session || g.noteOpen) {
+        return;
+      }
+      g.resumeNoteId = "";
+      const at = g.data.items.findIndex((item) => item.id === id);
+      if (at >= 0) {
+        g.index = at;
+      }
+      startNoteEditing(id, at >= 0 ? g.data.items[at].note : "", at < 0);
+    }
+
+    function endNoteEditing(refocus) {
+      const g = state.gallery;
       g.noteOpen = false;
       g.noteTarget = null;
-      if (target && text !== target.original) {
-        setGalleryNotice("", "");
-        queueReview(
-          { action: "note", index: target.index, note: text },
-          { index: target.index, id: target.id, values: { note: text } }
-        );
+      setGalleryNotice("", "");
+      els.noteInput.blur();
+      renderLightbox();
+      if (refocus) {
+        els.noteBtn.focus({ preventScroll: true });
       }
+      scheduleViewportSync();
+      tryPendingReload();
+    }
+
+    // The editor closes only after the server has confirmed the note. Through a conflict, an error or a
+    // picture that left the gallery it stays open with the text. Resolves to true once it is closed.
+    async function saveNote() {
+      const g = state.gallery;
+      const session = g.session;
+      const target = g.noteTarget;
+      if (!g.noteOpen || !target || !session) {
+        return true;
+      }
+      if (target.sent !== null) {
+        return false;
+      }
+      const text = noteText();
+      if (target.gone) {
+        setGalleryNotice(() => tr("noteTargetGone"), "warn");
+        renderLightbox();
+        return false;
+      }
+      if (text === target.original) {
+        endNoteEditing(true);
+        return true;
+      }
+
+      target.sent = text;
+      setGalleryNotice("", "");
+      const result = await queueReview({ action: "note", note: text }, { id: target.id, values: { note: text } });
+      target.sent = null;
+      if (g.session !== session || g.noteTarget !== target) {
+        // The lightbox was closed meanwhile and parked the draft.
+        settleParkedNote(session, target.id, text, result);
+        return false;
+      }
+      if (result.ok) {
+        target.original = text;
+        if (noteText() === text) {
+          endNoteEditing(true);
+          return true;
+        }
+        // Dictation went on while the request was on its way: the rest waits for the next save.
+        renderLightbox();
+        tryPendingReload();
+        return false;
+      }
+
+      const item = g.data ? g.data.items.find((entry) => entry.id === target.id) : null;
+      target.gone = !item;
+      if (!item) {
+        setGalleryNotice(() => tr("noteTargetGone"), "warn");
+      } else if (result.conflict) {
+        // The draft stays in the field, next to what the server holds now.
+        const saved = item.note;
+        const changed = saved !== target.original && saved !== text;
+        target.original = saved;
+        setGalleryNotice(() => {
+          const now = saved ? tr("noteServerNow", { note: saved }) : tr("noteServerEmpty");
+          return tr("noteConflict") + (changed ? " " + now : "");
+        }, "warn");
+      } else {
+        target.original = item.note;
+        setGalleryNotice(result.error || (() => tr("noteSaveError")), "error");
+      }
+      renderLightbox();
+      tryPendingReload();
+      return false;
+    }
+
+    // Closing the lightbox never drops a note: the draft is parked, saved in the background and comes
+    // back into the editor of its picture as long as the server has not confirmed it.
+    function parkOpenNote() {
+      const g = state.gallery;
+      const session = g.session;
+      const target = g.noteTarget;
+      if (!g.noteOpen || !target || !session) {
+        return;
+      }
+      const text = noteText();
+      const dirty = noteDirty();
+      g.noteOpen = false;
+      g.noteTarget = null;
+      if (!dirty) {
+        return;
+      }
+      if (target.gone) {
+        if (text) {
+          showComposerError(tr("noteParked", { note: text }));
+        }
+        return;
+      }
+      state.noteDrafts.set(noteDraftKey(session.conductorId, target.id), text);
+      if (target.sent !== text) {
+        queueReview({ action: "note", note: text }, { id: target.id, values: { note: text } })
+          .then((result) => settleParkedNote(session, target.id, text, result));
+      }
+    }
+
+    function settleParkedNote(session, id, text, result) {
+      const key = noteDraftKey(session.conductorId, id);
+      if (state.noteDrafts.get(key) !== text) {
+        return; // a newer draft or the reopened editor has taken over
+      }
+      if (result.ok) {
+        state.noteDrafts.delete(key);
+      } else if (state.selectedId === session.conductorId) {
+        showComposerError(tr("noteParked", { note: text }));
+      }
+      tryPendingReload();
     }
 
     function closeNoteEditor(save) {
-      const g = state.gallery;
-      if (!g.noteOpen) {
+      if (!state.gallery.noteOpen) {
         return;
       }
       if (save) {
-        commitNote();
+        saveNote();
       } else {
-        g.noteOpen = false;
-        g.noteTarget = null;
+        endNoteEditing(true);
       }
-      els.noteInput.blur();
-      renderLightbox();
-      els.noteBtn.focus({ preventScroll: true });
-      scheduleViewportSync();
+    }
+
+    function reviewNoticeText(payload) {
+      const summary = payload.summary && typeof payload.summary === "object" ? payload.summary : {};
+      const counts = { up: Number(summary.up) || 0, down: Number(summary.down) || 0 };
+      if (payload.delivery === "sent") {
+        return () => tr("reviewSent", counts);
+      }
+      if (payload.delivery === "saved") {
+        return () => tr("reviewSaved", counts);
+      }
+      // The check mark is the icon next to the text already.
+      return cleanText(payload.message, 200).replace(/^[✓✔]\s*/, "") || (() => tr("reviewDone"));
     }
 
     async function finishReview() {
@@ -3440,17 +3665,21 @@
         dismissOverlay();
         return;
       }
-      commitNote();
+      if (g.noteOpen && !(await saveNote())) {
+        return;
+      }
+      if (g.session !== session || g.completing) {
+        return;
+      }
       g.completing = true;
       setGalleryNotice("", "");
-      const payload = await queueReview({ action: "complete" }, null);
+      const result = await queueReview({ action: "complete" }, null);
       if (g.session !== session) {
         return;
       }
       g.completing = false;
-      if (payload) {
-        const fallback = tr(payload.delivery === "sent" ? "reviewSent" : "reviewSaved");
-        setGalleryNotice(cleanText(payload.message, 200) || fallback, "ok");
+      if (result.ok) {
+        setGalleryNotice(reviewNoticeText(result.payload), "ok");
         if (state.activeConductor && state.activeConductor.id === session.conductorId) {
           state.activeConductor.gallery_review_done = true;
           renderChatHeader();
@@ -3465,7 +3694,20 @@
       if (next < 0 || next >= total || next === g.index) {
         return false;
       }
-      commitNote();
+      if (g.noteOpen) {
+        if (noteDirty()) {
+          // Unsaved text is saved first. The picture changes once the server has confirmed it.
+          const wanted = g.data.items[next].id;
+          saveNote().then((closed) => {
+            const at = closed && g.data ? g.data.items.findIndex((item) => item.id === wanted) : -1;
+            if (at >= 0) {
+              showGalleryIndex(at);
+            }
+          });
+          return false;
+        }
+        endNoteEditing(false);
+      }
       g.enter = next > g.index ? 1 : -1;
       g.index = next;
       renderLightbox();
@@ -3540,7 +3782,13 @@
         el.draggable = false;
         el.addEventListener("load", () => settle("ready"));
       }
-      el.addEventListener("error", () => settle("error"));
+      el.addEventListener("error", () => {
+        settle("error");
+        // The file behind this address was replaced or left the gallery: one fresh list shows what is there now.
+        if (g.nodes.get(key) === node && g.session && g.pendingOps.length === 0 && !g.loading) {
+          fetchGallery();
+        }
+      });
       // The media fragment makes phones paint the first frame instead of a black box before playback.
       el.src = item.kind === "video" ? item.mediaUrl + "#t=0.001" : item.mediaUrl;
       g.nodes.set(key, node);
@@ -3746,29 +3994,37 @@
       renderStage(item);
       renderStrip(items);
 
-      els.lightboxDock.hidden = !item;
+      // An open note keeps its place even when its picture, or the last one, has left the gallery.
+      els.lightboxDock.hidden = !item && !g.noteOpen;
       els.lightbox.classList.toggle("is-noting", g.noteOpen);
-      if (!item) {
+      els.noteForm.hidden = !g.noteOpen;
+      if (!item && !g.noteOpen) {
         return;
       }
 
+      // While a note is written only what concerns the note is shown.
       const done = galleryReviewDone() && !g.completing;
-      const notice = g.notice || (done ? { text: tr("reviewDone"), kind: "ok" } : null);
-      els.lightboxNotice.hidden = !notice || g.noteOpen;
+      const notice = g.notice || (done && !g.noteOpen ? { text: tr("reviewDone"), kind: "ok" } : null);
+      els.lightboxNotice.hidden = !notice;
       if (notice) {
         els.lightboxNotice.dataset.kind = notice.kind;
-        els.lightboxNoticeText.textContent = notice.text;
+        els.lightboxNoticeText.textContent = noticeText(notice);
       }
+      const target = g.noteTarget;
+      els.noteSave.disabled = Boolean(target && (target.sent !== null || target.gone));
 
-      els.lightboxCaption.hidden = !item.caption || g.noteOpen;
+      els.lightboxCaption.hidden = !item || !item.caption || g.noteOpen;
+      els.notePreview.hidden = !item || !item.note || g.noteOpen;
+      if (!item) {
+        return;
+      }
       els.lightboxCaption.textContent = item.caption;
-      els.notePreview.hidden = !item.note || g.noteOpen;
       els.notePreviewText.textContent = item.note;
-      els.noteForm.hidden = !g.noteOpen;
 
+      const parked = Boolean(g.session) && state.noteDrafts.has(noteDraftKey(g.session.conductorId, item.id));
       els.voteUp.setAttribute("aria-pressed", String(item.vote === "up"));
       els.voteDown.setAttribute("aria-pressed", String(item.vote === "down"));
-      els.noteBtn.classList.toggle("has-note", Boolean(item.note));
+      els.noteBtn.classList.toggle("has-note", Boolean(item.note) || parked);
       els.noteBtn.setAttribute("aria-expanded", String(g.noteOpen));
 
       // A finished review turns the primary button into the easy way out.
@@ -4337,6 +4593,7 @@
       if (document.hidden) {
         stopPolling();
       } else {
+        tryPendingReload();
         fetchTheme();
         refreshAll(false);
         startPolling();
@@ -4359,38 +4616,100 @@
       renderNewSheet();
     }
 
-    // Drafts survive the one automatic reload after an app update.
-    function stashDraftsForReload() {
+    // Text that exists only in this page: composer drafts, the note being written and notes whose
+    // save the server has not confirmed.
+    function collectUnsaved() {
       saveCurrentDraft();
-      try {
-        const entries = Array.from(state.draftByConductor.entries()).filter((entry) => entry[1]);
-        if (entries.length > 0) {
-          window.sessionStorage.setItem(DRAFTS_STORAGE_KEY, JSON.stringify(entries));
-        }
-      } catch (_) {
-        // Ignore storage restrictions.
+      const drafts = Array.from(state.draftByConductor.entries()).filter((entry) => entry[1]);
+      const notes = [];
+      state.noteDrafts.forEach((text, key) => {
+        const cut = key.indexOf("\u0000");
+        notes.push({ windowId: key.slice(0, cut), itemId: key.slice(cut + 1), text: text, open: false });
+      });
+      const g = state.gallery;
+      if (g.session && noteDirty()) {
+        notes.push({ windowId: g.session.conductorId, itemId: g.noteTarget.id, text: els.noteInput.value, open: true });
       }
+      return { drafts: drafts, notes: notes };
     }
 
-    function restoreStashedDrafts() {
+    // True only when the page can be thrown away: nothing is unsaved, or all of it was read back from
+    // the session storage. A full or disabled storage answers false, and the reload waits.
+    function stashForReload() {
+      const work = collectUnsaved();
+      if (work.drafts.length === 0 && work.notes.length === 0) {
+        return true;
+      }
+      const value = JSON.stringify(work);
+      let stored = false;
       try {
-        const stored = window.sessionStorage.getItem(DRAFTS_STORAGE_KEY);
-        if (!stored) {
-          return;
-        }
-        window.sessionStorage.removeItem(DRAFTS_STORAGE_KEY);
-        const entries = JSON.parse(stored);
-        for (const entry of Array.isArray(entries) ? entries : []) {
-          if (Array.isArray(entry) && typeof entry[0] === "string" && typeof entry[1] === "string") {
-            state.draftByConductor.set(entry[0], entry[1]);
-          }
-        }
+        window.sessionStorage.setItem(DRAFTS_STORAGE_KEY, value);
+        stored = window.sessionStorage.getItem(DRAFTS_STORAGE_KEY) === value;
       } catch (_) {
-        // Ignore storage restrictions and broken entries.
+        stored = false;
+      }
+      return stored;
+    }
+
+    function restoreStashed() {
+      let stored = null;
+      try {
+        stored = window.sessionStorage.getItem(DRAFTS_STORAGE_KEY);
+      } catch (_) {
+        return; // no storage, so nothing was stashed either
+      }
+      if (!stored) {
+        return;
+      }
+      try {
+        window.sessionStorage.removeItem(DRAFTS_STORAGE_KEY);
+      } catch (_) {
+        // The text below is restored either way.
+      }
+      let data = null;
+      try {
+        data = JSON.parse(stored);
+      } catch (_) {
+        return;
+      }
+      // An array is the format of the previous app version, which stashed composer drafts only.
+      const drafts = Array.isArray(data) ? data : data && Array.isArray(data.drafts) ? data.drafts : [];
+      for (const entry of drafts) {
+        if (Array.isArray(entry) && typeof entry[0] === "string" && typeof entry[1] === "string") {
+          state.draftByConductor.set(entry[0], entry[1]);
+        }
+      }
+      const notes = data && !Array.isArray(data) && Array.isArray(data.notes) ? data.notes : [];
+      for (const note of notes) {
+        if (!note || typeof note.text !== "string" || !note.windowId || !note.itemId
+            || typeof note.windowId !== "string" || typeof note.itemId !== "string") {
+          continue;
+        }
+        state.noteDrafts.set(noteDraftKey(note.windowId, note.itemId), note.text.slice(0, NOTE_MAX_LENGTH));
+        if (note.open === true) {
+          state.noteResume = { windowId: note.windowId, itemId: note.itemId };
+        }
       }
     }
 
     let swReloading = false;
+
+    // A new app version reloads the page once, but never over text that could not be kept. A postponed
+    // reload gets its next chance after sending, saving or closing, or the next time the app is opened.
+    function tryPendingReload() {
+      if (!state.swPendingReload || swReloading) {
+        return;
+      }
+      const target = state.gallery.noteTarget;
+      if (state.sending || (target && target.sent !== null)) {
+        return; // a request with this text is on its way; its answer comes back here
+      }
+      if (!stashForReload()) {
+        return;
+      }
+      swReloading = true;
+      window.location.reload();
+    }
 
     function registerServiceWorker() {
       if (!("serviceWorker" in navigator)) {
@@ -4400,12 +4719,11 @@
       // controller yet and must not restart the app.
       const hadController = Boolean(navigator.serviceWorker.controller);
       navigator.serviceWorker.addEventListener("controllerchange", () => {
-        if (!hadController || swReloading) {
+        if (!hadController) {
           return;
         }
-        swReloading = true;
-        stashDraftsForReload();
-        window.location.reload();
+        state.swPendingReload = true;
+        tryPendingReload();
       });
       const register = () => {
         navigator.serviceWorker.register("/sw.js").catch(() => {});
@@ -4460,6 +4778,9 @@
       resizeComposer();
       updateSendButtonState();
       saveCurrentDraft();
+      if (!els.composerInput.value) {
+        tryPendingReload();
+      }
     });
 
     els.composerInput.addEventListener("focus", () => {
@@ -4497,7 +4818,7 @@
     els.fontLarger.addEventListener("click", () => setFontStep(fontStep + 1));
     els.fontReset.addEventListener("click", () => setFontStep(FONT_DEFAULT_STEP));
 
-    els.galleryBtn.addEventListener("click", openGallery);
+    els.galleryBtn.addEventListener("click", () => openGallery(""));
     els.lightboxClose.addEventListener("click", dismissOverlay);
     els.lightboxPrev.addEventListener("click", () => stepGallery(-1));
     els.lightboxNext.addEventListener("click", () => stepGallery(1));
@@ -4673,15 +4994,19 @@
 
     applyStaticTranslations();
     updateThemeLabel();
-    restoreStashedDrafts();
+    restoreStashed();
     registerServiceWorker();
 
     const initialId = parseHashConductorId();
     if (initialId) {
       openConductor(initialId, { pushHistory: false });
+      if (state.noteResume && state.noteResume.windowId === initialId) {
+        openGallery(state.noteResume.itemId);
+      }
     } else {
       applyViewState();
     }
+    state.noteResume = null;
 
     syncViewport();
     refreshAll(false);

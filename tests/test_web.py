@@ -206,8 +206,51 @@ class WebTest(IsolatedCase):
             _, headers = self.request(movie, headers={"Range": value}, status=416)
             self.assertEqual(headers["Content-Range"], f"bytes */{len(raw)}")
         video.write_bytes(b"")
+        self.request(movie, status=404)
+        movie = self.request(self.chat + "gallery")[0]["items"][1]["media_url"]
         self.assertEqual(self.request(movie)[0], b"")
         self.request(movie, headers={"Range": "bytes=0-"}, status=416)
+
+    def test_issued_media_url_keeps_its_file_after_removals(self):
+        first = Path(self.tmp, "a.png").resolve()
+        kept, other = first.with_name("c.mp4"), first.with_name("d.mp4")
+        first.write_bytes(gallery.PNG_HEADER)
+        kept.write_bytes(b"C" * 70000)
+        other.write_bytes(b"D" * 90000)
+        path = self.bus / protocol.GALLERY_FILE
+        gallery.update_manifest(path, gallery.media_paths([first, kept, other]))
+        urls = [item["media_url"] for item in self.request(self.chat + "gallery")[0]["items"]]
+        self.assertIn("/gallery/1/media?", urls[1])
+        version = urls[1].rpartition("v=")[2]
+
+        def serves_kept(url):
+            body, headers = self.request(url)
+            self.assertEqual((body, headers.get_content_type()), (kept.read_bytes(), "video/mp4"))
+            body, headers = self.request(url, headers={"Range": "bytes=65536-"}, status=206)
+            self.assertEqual((body, headers["Content-Range"]), (b"C" * 4464, "bytes 65536-69999/70000"))
+
+        serves_kept(urls[1])
+        gallery.remove_items(path, [first])
+        # Index 1 now belongs to the other video. The issued URL still names its own file.
+        self.assertEqual(self.request(self.chat + "gallery/1/media")[0], other.read_bytes())
+        serves_kept(urls[1])
+        self.assertEqual(self.request(urls[2])[0], other.read_bytes())
+        self.request(urls[0], status=404)
+        fresh = [item["media_url"] for item in self.request(self.chat + "gallery")[0]["items"]]
+        self.assertIn("/gallery/0/media?", fresh[0])
+        serves_kept(fresh[0])
+        for query in ("v=", "v=" + version + "&v=" + version, "v=00000000", "&".join(["v=" + version] * 40)):
+            self.request(self.chat + "gallery/0/media?" + query, status=404)
+        os.utime(kept, ns=(1, 1))
+        for url in (urls[1], fresh[0]):
+            self.request(url, status=404)
+            self.request(url, headers={"Range": "bytes=0-"}, status=404)
+        serves_kept(self.request(self.chat + "gallery")[0]["items"][0]["media_url"])
+        gallery.remove_items(path, [kept])
+        for url in (urls[1], fresh[0]):
+            self.request(url, status=404)
+            self.request(url, headers={"Range": "bytes=0-"}, status=404)
+        self.assertEqual(self.request(urls[2])[0], other.read_bytes())
 
     def test_media_only_serves_registered_regular_files_within_limits(self):
         path, image, video = self.add_media()

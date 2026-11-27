@@ -2362,6 +2362,13 @@ a:focus-visible {
   color: var(--user-ink);
 }
 
+/* Saving, or nothing left to save to. */
+.note-save:disabled {
+  cursor: default;
+  opacity: 0.5;
+  transform: none;
+}
+
 .lightbox-rate {
   display: flex;
   align-items: stretch;
@@ -2871,7 +2878,7 @@ a:focus-visible {
   position: relative;
   flex: 1 1 auto;
   max-width: 100%;
-  min-height: 40px;
+  min-height: 44px;
   padding: 0 8px;
   border-radius: 10px;
   color: var(--ink-secondary);
@@ -2909,7 +2916,7 @@ a:focus-visible {
   position: relative;
   flex: 0 0 auto;
   max-width: 100%;
-  min-height: 40px;
+  min-height: 44px;
   padding: 0 15px;
   border-radius: var(--radius-pill);
   background: var(--bg-control);
@@ -2921,14 +2928,6 @@ a:focus-visible {
   text-overflow: ellipsis;
   white-space: nowrap;
   transition: background-color 180ms ease, border-color 180ms ease, color 180ms ease;
-}
-
-/* 40 px visible, 44 px to touch. */
-.segment::after,
-.pill-option::after {
-  content: "";
-  position: absolute;
-  inset: -2px 0;
 }
 
 .pill-option.is-selected {

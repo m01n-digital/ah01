@@ -592,19 +592,29 @@ def read_gallery(path):
     raise Failure(400, t("Invalid gallery manifest."))
 
 
+def media_version(name, modified):
+    """Path digest and the file version that a media URL carries as `v`."""
+    digest = hashlib.sha256(name.encode("utf-8", "surrogatepass")).hexdigest()
+    return digest, hashlib.sha256(f"{digest}:{modified}".encode()).hexdigest()[:8]
+
+
+def media_stamp(name):
+    path = Path(name)
+    try:
+        info = path.lstat()
+        present = stat.S_ISREG(info.st_mode) and os.path.realpath(path) == str(path)
+        modified = info.st_mtime_ns
+    except (OSError, ValueError):
+        present, modified = False, 0
+    return (*media_version(name, modified), present)
+
+
 def gallery_payload(wid, data):
     items = []
     base = "/api/conductors/" + quote(wid, safe="") + "/gallery/"
     for index, item in enumerate(data["items"]):
         path = Path(item["path"])
-        digest = hashlib.sha256(item["path"].encode("utf-8", "surrogatepass")).hexdigest()
-        try:
-            info = path.lstat()
-            present = stat.S_ISREG(info.st_mode) and os.path.realpath(path) == str(path)
-            modified = info.st_mtime_ns
-        except (OSError, ValueError):
-            present, modified = False, 0
-        version = hashlib.sha256(f"{digest}:{modified}".encode()).hexdigest()[:8]
+        digest, version, present = media_stamp(item["path"])
         items.append(dict(index=index, id=digest[:16], kind=item["kind"], name=path.name,
                           caption=item["caption"], vote=item.get("vote"), note=item.get("note") or "",
                           missing=not present, media_url=f"{base}{index}/media?rev={data['revision']}&v={version}"))
@@ -925,14 +935,27 @@ class Handler(BaseHTTPRequestHandler):
             raise missing()
         self.reply(200, data[1], MIME[Path(name).suffix], service_worker)
 
-    def media(self, target, index):
+    def media(self, target, index, query):
         items = read_gallery(target.bus / protocol.GALLERY_FILE)["items"]
         index = bounded_decimal(index, len(items))
-        if index == len(items):
+        try:
+            wanted = parse_qs(query, keep_blank_values=True, max_num_fields=32).get("v")
+        except ValueError:
+            raise missing() from None
+        item = items[index] if index < len(items) else None
+        if wanted is not None:
+            # An issued URL names one file version. Removing an earlier item shifts the index, so
+            # the version decides: the same file from its new place, or nothing at all.
+            if not item or [media_stamp(item["path"])[1]] != wanted:
+                found = [entry for entry in items if [media_stamp(entry["path"])[1]] == wanted]
+                item = found[0] if len(found) == 1 else None
+        if not item:
             raise missing()
-        path = Path(items[index]["path"])
+        path = Path(item["path"])
         with open_media(path) as stream:
             info = os.fstat(stream.fileno())
+            if wanted is not None and [media_version(item["path"], info.st_mtime_ns)[1]] != wanted:
+                raise missing()  # replaced between the lookup and the open
             suffix = path.suffix.lower()
             if info.st_size > (512 if suffix in protocol.VIDEOS else 64) * 1024 * 1024:
                 raise Failure(413, t("Media file too large."))
@@ -1046,7 +1069,7 @@ class Handler(BaseHTTPRequestHandler):
         if match[2] == "gallery":
             return self.reply(200, gallery_payload(wid, read_gallery(target.bus / protocol.GALLERY_FILE)))
         if match[3] is not None:
-            return self.media(target, match[3])
+            return self.media(target, match[3], query)
         if match[2] == "gallery/review":
             return self.reply(200, review_gallery(host, roots, target, body))
         if match[2] == "send":
