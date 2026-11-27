@@ -47,6 +47,20 @@ class ProjectTest(IsolatedCase):
     def test_home_is_never_a_project(self):
         self.assertEqual(runs.project(self.home, self.home), ("project", "project", None))
 
+    def test_template_scan_excludes_unavailable_or_unverified_roots(self):
+        root = os.path.join(self.home, "writing")
+        self.assertTrue(runs._is_workspace_container(root))
+        os.mkdir(root)
+        file = self.write(os.path.join(root, "chapter"), "Draft")
+        self.assertTrue(runs._is_workspace_container(file))
+        repo = os.path.join(self.home, "repo")
+        os.makedirs(os.path.join(repo, ".git"))
+        os.symlink(repo, os.path.join(root, "reference"))
+        self.assertFalse(runs._is_workspace_container(root))
+        for i in range(200):
+            os.mkdir(os.path.join(root, f"folder-{i}"))
+        self.assertTrue(runs._is_workspace_container(root))
+
 
 class RunTest(IsolatedCase):
     def make_run(self, slug="demo", **manifest):
@@ -155,7 +169,9 @@ class ArchiveTest(IsolatedCase):
     def setUp(self):
         super().setUp()
         self.run_id, self.run_dir = runs.create_run(self.state, "shop")
-        manifest = runs.new_manifest(self.run_id, "Shop", "shop", os.path.join(self.home, "shop"), CTX,
+        self.root = os.path.join(self.home, "shop")
+        os.mkdir(self.root)
+        manifest = runs.new_manifest(self.run_id, "Shop", "shop", self.root, CTX,
                                      self.tmp, "claude", time.time())
         runs.write_manifest(self.run_dir, manifest)
         self.write(os.path.join(self.run_dir, "brief.md"), "# Brief: Shop relaunch\n- build: make\n")
@@ -191,9 +207,12 @@ class ArchiveTest(IsolatedCase):
             index = handle.read()
         self.assertIn(self.run_id, index)
         self.assertIn("Checkout rewrite", index)
-        template = runs.template_for(self.state, "shop", os.path.join(self.home, "shop"))
+        template = runs.template_for(self.state, "shop", self.root)
         self.assertIn("build: make", template["text"])
-        self.assertIsNone(runs.template_for(self.state, "shop", os.path.join(self.home, "other-shop")))
+        other = os.path.join(self.tmp, "shop")
+        os.mkdir(other)
+        self.assertIsNone(runs.template_for(self.state, "shop", other))
+        self.assertIsNone(runs.template_for(self.state, "shop"))
         _, new_run = runs.create_run(self.state, "shop")
         self.assertTrue(runs.write_template(new_run, template))
         with open(os.path.join(new_run, "brief.md"), encoding="utf-8") as handle:
@@ -203,6 +222,51 @@ class ArchiveTest(IsolatedCase):
         runs.index_remove(self.state, self.run_id)
         with open(os.path.join(self.state, "index.md"), encoding="utf-8") as handle:
             self.assertNotIn(self.run_id, handle.read())
+
+    def test_container_cannot_save_or_load_even_with_matching_origin(self):
+        path = runs.remember_brief(self.state, self.run_dir, "shop")
+        self.assertIsNotNone(path)
+        os.makedirs(os.path.join(self.root, "nested", ".git"))
+        self.write(os.path.join(self.run_dir, "brief.md"), "# Other assignment\n")
+        self.assertIsNone(runs.archive(self.run_dir, self.state)["brief_template"])
+        self.assertIsNone(runs.template_for(self.state, "shop", self.root))
+        self.assertIn(b"Shop relaunch", runs.read_regular(path, 1024))
+
+    def test_git_worktree_with_nested_repository_keeps_its_brief(self):
+        self.write(os.path.join(self.root, ".git"), "gitdir: ../repo/worktrees/shop")
+        os.makedirs(os.path.join(self.root, "nested", ".git"))
+        self.assertIsNotNone(runs.archive(self.run_dir, self.state)["brief_template"])
+        self.assertEqual(runs.template_for(self.state, "shop", self.root)["previous_run"], self.run_dir)
+
+    def test_legacy_brief_requires_a_known_matching_root(self):
+        path = self.write(runs.template_path(self.state, "project"), "# Previous project\n")
+        meta = os.path.splitext(path)[0] + ".json"
+        self.assertIsNone(runs.template_for(self.state, "project", self.root))
+        for origin in ({}, {"project_root": None}, {"project_root": ""}):
+            with self.subTest(origin=origin):
+                self.write(meta, json.dumps(origin))
+                self.assertIsNone(runs.template_for(self.state, "project", self.root))
+        self.write(meta, json.dumps({"project_root": self.root}))
+        self.assertEqual(runs.template_for(self.state, "project", self.root)["text"], "# Previous project\n")
+
+    def test_partial_template_update_cannot_mix_projects(self):
+        path = runs.remember_brief(self.state, self.run_dir, "shop")
+        self.write(path, "# Different project with the same slug\n")
+        self.assertIsNone(runs.template_for(self.state, "shop", self.root))
+        runs.remember_brief(self.state, self.run_dir, "shop")
+        self.assertIn("Shop relaunch", runs.template_for(self.state, "shop", self.root)["text"])
+
+    def test_topic_ignores_an_unconfirmed_brief(self):
+        board = self.write(os.path.join(self.run_dir, "board.md"), "")
+        brief = os.path.join(self.run_dir, "brief.md")
+        for prefix in ("", "\n \t\n"):
+            self.write(brief, prefix + "<!-- Template from the previous run -->\n# Old topic\n")
+            self.assertEqual(runs.topic_of(self.run_dir), "")
+        self.write(board, "# Current board topic\n")
+        self.assertEqual(runs.topic_of(self.run_dir), "Current board topic")
+        self.write(board, "# Board\n")
+        self.write(brief, "# Confirmed topic\n")
+        self.assertEqual(runs.topic_of(self.run_dir), "Confirmed topic")
 
     def test_only_real_run_directories_are_archived(self):
         outside = os.path.join(self.tmp, "elsewhere")

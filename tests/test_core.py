@@ -2530,6 +2530,30 @@ class Start(CoreCase):
         self.assertEqual(out["role_env"]["AH01_AGENT"], "claude")
         self.assertFalse(os.path.exists(self.state), "a dry run creates no run")
 
+    def test_new_home_run_neither_saves_nor_inherits_a_brief(self):
+        del os.environ["AH01_DRY_RUN"]
+        os.chdir(self.home)
+        self.fake_bin("claude")
+        self.configure('[board]\nauto_open = false\n[quota]\nfetch_claude_usage = false\n')
+        with mock.patch("os.execv", side_effect=SystemExit(0)):
+            self.assertEqual(self.start("--claude")[0], 0)
+            first = os.environ["BUS_DIR"]
+            self.assertIsNone(runs.read_manifest(first)["project_root"])
+            self.write(os.path.join(first, "brief.md"), "# First assignment\n")
+            self.assertIsNone(runs.archive(first, self.state)["brief_template"])
+            legacy = runs.template_path(self.state, "project")
+            self.assertFalse(os.path.exists(legacy))
+            self.write(legacy, "# Unrelated assignment\n")
+            self.write(os.path.splitext(legacy)[0] + ".json", '{"project_root": null}')
+
+            del os.environ["BUS_DIR"]
+            self.adapter.ctx["window_id"] = "window:2"
+            self.assertEqual(self.start("--claude")[0], 0)
+            second = os.environ["BUS_DIR"]
+            self.assertNotEqual(first, second)
+            self.assertFalse(os.path.exists(os.path.join(second, "brief.md")))
+            self.assertEqual(runs.topic_of(second), "")
+
     def test_conductor_start_sets_and_clears_manifest_and_process_settings(self):
         del os.environ["AH01_DRY_RUN"]
         self.fake_bin("claude")

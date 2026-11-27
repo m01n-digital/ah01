@@ -1072,7 +1072,9 @@ class StatusTest(HostCase):
 
     def test_topic_reads_the_german_board_file_and_falls_back_to_the_directory(self):
         os.chdir(self.tmp)
+        runs.write_template(self.bus, {"date": "2026-01-01", "previous_run": None, "text": "# Previous topic\n"})
         self.assertEqual(RexStatus.topic(self.bus), os.path.basename(os.path.realpath(self.tmp)))
+        self.assertEqual(host_rex.conductor_topic(self.bus, "Shell", "current-folder"), "current-folder")
         self.write(os.path.join(self.bus, "offen.md"), "# Umzug Mailserver\n")
         self.assertEqual(RexStatus.topic(self.bus), "Umzug Mailserver")
 

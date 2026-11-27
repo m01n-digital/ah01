@@ -433,17 +433,45 @@ def _template_origin(state, project_slug):
     return _read_json(os.path.splitext(template_path(state, project_slug))[0] + ".json") or {}
 
 
+def _is_workspace_container(root):
+    """Exclude ambiguous roots. Limit directory probes and fail closed on an incomplete scan."""
+    if not root or not os.path.isdir(root):
+        return True
+    if os.path.lexists(os.path.join(root, ".git")):
+        return False
+    try:
+        with os.scandir(root) as entries:
+            for count, entry in enumerate(entries):
+                if count >= 200:
+                    return True
+                if entry.is_dir(follow_symlinks=False):
+                    try:
+                        os.lstat(os.path.join(entry.path, ".git"))
+                    except FileNotFoundError:
+                        continue
+                    return True
+    except OSError:
+        return True
+    return False
+
+
 def template_for(state, project_slug, root=None):
     """Brief template of the project as dict(text, previous_run, date), or None. Read only.
 
     A template that came from a different project directory with the same slug does not count."""
+    if _is_workspace_container(root):
+        return None
     path = template_path(state, project_slug)
     data = read_regular(path, 512 * 1024)
     if data is None:
         return None
     origin = _template_origin(state, project_slug)
     other = origin.get("project_root")
-    if other and root and os.path.realpath(other) != os.path.realpath(root):
+    if not isinstance(other, str) or not os.path.isabs(other) or "\x00" in other:
+        return None
+    if os.path.realpath(other) != os.path.realpath(root):
+        return None
+    if "sha256" in origin and origin["sha256"] != hashlib.sha256(data).hexdigest():
         return None
     previous = os.path.join(runs_dir(state), origin["run_id"]) if isinstance(origin.get("run_id"), str) else None
     try:
@@ -470,21 +498,32 @@ def remember_brief(state, run_dir, project_slug, when=None):
 
     Nothing is written if a template from a later archived run is already there."""
     manifest = read_manifest(run_dir) or {}
+    root = manifest.get("project_root")
+    if not isinstance(root, str) or not os.path.isabs(root) or _is_workspace_container(root):
+        return None
     data = read_regular(protocol.bus_file(run_dir, protocol.BRIEF_FILE), 512 * 1024)
     if data is None:
         return None
     when = (manifest.get("archived_ts") or 0) if when is None else when
     target = template_path(state, project_slug)
-    old = _template_origin(state, project_slug)
     run_id = manifest.get("run_id") or os.path.basename(run_dir)
-    if os.path.lexists(target) and old.get("run_id") != run_id and (old.get("archived_ts") or 0) > when:
-        return None
     text = _without_template_header(data.decode("utf-8", errors="replace"))
-    origin = {"run_id": run_id, "project_root": manifest.get("project_root"), "archived_ts": when}
-    if read_regular(target, 512 * 1024) != text.encode("utf-8"):
-        write_atomic(target, text, mode=0o600)
-    if old != origin:
-        write_atomic(os.path.splitext(target)[0] + ".json", json.dumps(origin, ensure_ascii=False) + "\n")
+    content = text.encode("utf-8")
+    origin = {"run_id": run_id, "project_root": root, "archived_ts": when,
+              "sha256": hashlib.sha256(content).hexdigest()}
+    folder = os.path.dirname(target)
+    os.makedirs(folder, mode=0o700, exist_ok=True)
+    with locked_run(folder) as locked:
+        if not locked:
+            return None
+        old = _template_origin(state, project_slug)
+        if os.path.lexists(target) and old.get("run_id") != run_id and (old.get("archived_ts") or 0) > when:
+            return None
+        # Publish the origin first: even an interrupted write cannot pair new text with a legacy origin.
+        if old != origin:
+            write_atomic(os.path.splitext(target)[0] + ".json", json.dumps(origin, ensure_ascii=False) + "\n")
+        if read_regular(target, 512 * 1024) != content:
+            write_atomic(target, text, mode=0o600)
     return target
 
 
@@ -506,7 +545,10 @@ def topic_of(run_dir):
         data = read_regular(protocol.bus_file(run_dir, name), 512 * 1024)
         if data is None:
             continue
-        for line in data.decode("utf-8", errors="replace").splitlines():
+        lines = data.decode("utf-8", errors="replace").lstrip().splitlines()
+        if name == protocol.BRIEF_FILE and lines and TEMPLATE_HEADER.fullmatch(lines[0]):
+            continue
+        for line in lines:
             if not line.lstrip().startswith("#"):
                 continue
             raw = clean_topic(line.lstrip().lstrip("#"))
