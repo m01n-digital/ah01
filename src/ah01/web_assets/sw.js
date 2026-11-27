@@ -1,11 +1,11 @@
-const CACHE_NAME = "ah01-web-shell-v1";
+const CACHE_NAME = "ah01-web-shell-v2";
 const SHELL_ASSETS = [
   "/",
-  "/assets/style.css",
-  "/assets/app.js",
-  "/assets/icon.svg",
-  "/assets/icon-192.png",
-  "/assets/icon-512.png",
+  "/assets/style.css?v=2",
+  "/assets/app.js?v=2",
+  "/assets/icon.svg?v=2",
+  "/assets/icon-192.png?v=2",
+  "/assets/icon-512.png?v=2",
   "/manifest.webmanifest"
 ];
 
