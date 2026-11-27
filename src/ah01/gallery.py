@@ -694,9 +694,19 @@ def usage():
        ah01 --gallery remove PATH... [--file FILE]
        ah01 --gallery prune [--downvoted] [FILE]
 
-Append files or directories and jump to the first named item. --replace starts a new selection.
-Browse with ←/→, h/l or Space. Home/g and End/G jump to the ends. Press o to open, r to reload,
-or q, Esc or Ctrl+C to close. Vote with ↑/↓, add a note with c, remove with x and finish with Enter/s.""")
+Append files or directories with `ah01 --show PATH...` and jump to the first named item;
+`ah01 --show --replace PATH...` starts a new selection. All actions only touch the manifest
+(default `$BUS_DIR/gallery.json`), never the original files on disk.
+Inspect votes and notes via `ah01 --gallery list --json` (or `$BUS_DIR/gallery.json`), and tidy
+entries with `remove`, `prune --downvoted` or `clear`.
+
+Keys in the gallery:
+  ←/→, h/l, Space   browse items (Home/g first, End/G last)
+  ↑/↓               vote (▲ upvote, ▼ downvote)
+  c                 add or edit a note
+  x                 remove item from gallery (original file stays on disk)
+  Enter or s        finish review and notify the conductor
+  o                 open externally     r   reload     q, Esc or Ctrl+C   close""")
 
 
 def show(args):

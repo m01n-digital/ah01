@@ -393,13 +393,17 @@ class SkillTest(IsolatedCase):
                 ("en", ("▶ Conductor: get ready", "two lines at most", "brief or board", "repository",
                         "other runs or panes")),
                 ("de", ("▶ Dirigent bereitmachen", "höchstens zwei Zeilen", "Steckbrief und kein Board",
-                        "Repository", "andere Läufe oder Panes"))):
+                        "Repository", "anderen Läufe oder Panes"))):
             with open(cards.skill_file(lang), encoding="utf-8") as handle:
                 start = handle.read().split("## 2.", 1)[1].split("\n1.", 1)[0]
             for marker in markers:
                 self.assertIn(marker, start, lang)
 
     def test_handbook_teaches_the_live_board_in_both_languages(self):
+        from ah01 import board as board_mod
+        from ah01 import i18n
+        previous = i18n.language()
+        self.addCleanup(i18n.set_language, previous)
         for lang, chapters in (("en", ("## 2. Work cycle", "## 7. Board, file bus and status values",
                                        "## 9. Command reference")),
                                ("de", ("## 2. Arbeitszyklus", "## 7. Board, Datei-Bus und Status-Werte",
@@ -415,23 +419,23 @@ class SkillTest(IsolatedCase):
             for part in (cycle, board):
                 self.assertIn("⟳", part, lang)
             self.assertIn("top right" if lang == "en" else "oben rechts", cycle)
-            for word in ("ah01 --board", "ah01 --board --open-pane", "ah01 --board add", "ah01 --board check",
-                         "- [?]", "- [x]", "- [ ]"):
+            for word in ("ah01 --board", "ah01 --board --help", "- [?]", "- [x]", "- [ ]"):
                 self.assertIn(word, board, (lang, word))
-            for word in ("ah01 --board list", "ah01 --board add", "ah01 --board check", "ah01 --board --open-pane"):
-                self.assertIn(word, reference, (lang, word))
+            self.assertIn("ah01 --board --help", reference, lang)
+            i18n.set_language(lang)
+            cli_help = board_mod.help_text()
+            for word in ("ah01 --board --open-pane", "ah01 --board list", "ah01 --board add",
+                         "ah01 --board check", "ah01 --board uncheck"):
+                self.assertIn(word, cli_help, (lang, word))
 
     def test_handbook_teaches_roles_model_levels_and_transparency_in_both_languages(self):
         for lang, words in (
-                ("en", ("the editable `[roles]` list", "- **The `[roles]` list.**", "it wins over the table above",
-                        "**1. Light, economical**", "**2. Standard**", "**3. Heavy**",
-                        "`high`, `xhigh` or `ultra`", "- **Say what you chose.**",
-                        "which agent, which model and which effort you chose for this task, and why")),
-                ("de", ("die editierbare `[roles]`-Liste", "- **Die `[roles]`-Liste.**", "geht der Tabelle oben vor",
-                        "**1. Leicht, sparsam**", "**2. Standard**", "**3. Schwer**",
-                        "`high`, `xhigh` oder `ultra`", "- **Sag, was du gewählt hast.**",
-                        "welchen Agenten, welches Modell und welche Denkstufe du für diese Aufgabe gewählt hast "
-                        "und warum"))):
+                ("en", ("`[roles]`", "**`[roles]` wins**", "**1. Light**", "**2. Standard**", "**3. Heavy**",
+                        "`high`/`xhigh`/`ultra`", "**Say what you chose:**",
+                        "agent, model, effort and why")),
+                ("de", ("`[roles]`", "**`[roles]` hat Vorrang**", "**1. Leicht**", "**2. Standard**", "**3. Schwer**",
+                        "`high`/`xhigh`/`ultra`", "**Sag, was du gewählt hast:**",
+                        "Agent, Modell, Denkstufe und Grund"))):
             target = os.path.join(self.tmp, f"skill-roles-{lang}")
             self.cli("--lang", lang, "--install-skill", "--dir", target)
             with open(os.path.join(target, "SKILL.md"), encoding="utf-8") as handle:
@@ -444,8 +448,6 @@ class SkillTest(IsolatedCase):
                 self.assertIn(word, chapter, (lang, word))
             for word in words[1:]:
                 self.assertIn(word, chapter, (lang, word))
-            for role in config.DEFAULT_ROLES:   # the handbook names the roles the config ships with
-                self.assertIn(f"`{role}`", chapter, (lang, role))
             # Nothing else was cut: board, handover, successor and park are still taught.
             for word in ("--park", "--resume-all", "--handover", "--board", "--successor"):
                 self.assertIn(word, text, (lang, word))
@@ -466,13 +468,12 @@ class SkillTest(IsolatedCase):
 
     def test_handbook_and_profiles_teach_change_scoped_checks_in_both_languages(self):
         expected = {
-            "en": {"cycle": "Name the areas the task touches and only the targeted checks that belong to them "
-                            "(plus the quick base check)",
-                   "levels": ("- **Base check** (quick, always)", "- **Area checks:**", "- **Full run:**",
-                              "only when its area was really touched", "before a release"),
-                   "review": ("**Test and review what the change touches.**", "what the diff really touches",
-                              "untouched suites that were already approved"),
-                   "template": "the touched areas and their targeted checks)",
+            "en": {"cycle": "touched areas and targeted checks (+ quick base check)",
+                   "levels": ("**Base check**", "**Area checks**", "**Full run**",
+                              "only when an area was touched", "before a release"),
+                   "review": ("**Test and review what the change touches**",
+                              "untouched approved suites"),
+                   "template": "touched areas and targeted checks)",
                    "preamble": ("**Scope (checks follow the change):**", "`git diff` and the task",
                                 "quick base check from `brief.md`", "before a release"),
                    "before": "**Re-review:**",
@@ -481,13 +482,12 @@ class SkillTest(IsolatedCase):
                                  "untouched views or wizards", "add an area filter"),
                    "web-ui": ("exactly those views and any directly affected neighbours",
                               "filter recurring check scripts")},
-            "de": {"cycle": "Nenne die berührten Bereiche und nur die dazu passenden gezielten Prüfungen "
-                            "(plus den schnellen Basis-Check)",
-                   "levels": ("- **Basis-Check** (schnell, immer)", "- **Bereichs-Checks:**", "- **Gesamtlauf:**",
-                              "nur, wenn dieser Bereich wirklich berührt wurde", "vor einem Release"),
-                   "review": ("**Änderungsbezogen testen und prüfen.**", "was der Diff tatsächlich anfasst",
-                              "Unberührte, bereits abgenommene Alt-Suiten"),
-                   "template": "die berührten Bereiche und die dazu passenden gezielten Prüfungen)",
+            "de": {"cycle": "berührten Bereichen und gezielten Prüfungen (+ Basis-Check)",
+                   "levels": ("**Basis-Check**", "**Bereichs-Checks**", "**Gesamtlauf**",
+                              "nur wenn ein Bereich berührt wurde", "vor einem Release"),
+                   "review": ("**Änderungsbezogen testen und prüfen**",
+                              "unberührte, bereits abgenommene Alt-Suiten"),
+                   "template": "berührte Bereiche und gezielte Prüfungen)",
                    "preamble": ("**Umfang (änderungsbezogen prüfen):**", "`git diff` und Auftrag",
                                 "schnelle Basis-Check aus `brief.md`", "vor einem Release"),
                    "before": "**Nachprüfung:**",

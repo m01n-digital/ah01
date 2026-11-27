@@ -3587,8 +3587,10 @@ Sessions and runs:
                              (exit 1) unless --force is given. --no-stop only saves, --dry-run changes nothing.
   --resume-all               After the restart: resumes exactly the parked conversation in every parked
                              block, with its run and role. Missing sessions, windows and blocks are created.
-                             Blocks where an agent already runs stay untouched, and no old command is ever
-                             run in a shell block. Can be called repeatedly.
+                             Blocks where an agent already runs stay untouched (status already_running: pass
+                             the command to resume that conversation by hand to the user; provably empty agy
+                             restarts are replaced), and no old command is ever run in a shell block. Can be
+                             called repeatedly.
   --archive [TARGET]         Archives a run: only the protocol files stay, everything else moves to $WORK_DIR,
                              and the run is listed in index.md. Refused while anything of the run is alive.
   --bus <PATH>               Sets the bus directory explicitly (--spawn and --successor always pass it).

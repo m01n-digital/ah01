@@ -1585,7 +1585,8 @@ def help_text():
 add, check and uncheck take -f FILE (or --file FILE) before the text to name the file.
 
 The board is a Markdown file: `## Section`, `- [ ] open`, `- [x] done`, `- [?] question for the user`.
-Done items are hidden until you press x. An item that contains ⟳ is the active one: the view follows it.
+Sections named `## Today` or `Urgent` (`## Heute`/`Dringend`) are highlighted. Done items are hidden
+until you press x. An item that contains ⟳ is the active one: the view follows it.
 
 Which file: FILE, otherwise $AH01_BOARD_FILE, otherwise the board of the run in this window, otherwise
 board.md, BOARD.md, TODO.md or offen.md in the working directory, otherwise boards/default.md in the

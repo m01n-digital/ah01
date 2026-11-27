@@ -58,9 +58,19 @@ MESSAGES = {
        ah01 --gallery remove PATH... [--file FILE]
        ah01 --gallery prune [--downvoted] [FILE]
 
-Append files or directories and jump to the first named item. --replace starts a new selection.
-Browse with ←/→, h/l or Space. Home/g and End/G jump to the ends. Press o to open, r to reload,
-or q, Esc or Ctrl+C to close. Vote with ↑/↓, add a note with c, remove with x and finish with Enter/s.""":
+Append files or directories with `ah01 --show PATH...` and jump to the first named item;
+`ah01 --show --replace PATH...` starts a new selection. All actions only touch the manifest
+(default `$BUS_DIR/gallery.json`), never the original files on disk.
+Inspect votes and notes via `ah01 --gallery list --json` (or `$BUS_DIR/gallery.json`), and tidy
+entries with `remove`, `prune --downvoted` or `clear`.
+
+Keys in the gallery:
+  ←/→, h/l, Space   browse items (Home/g first, End/G last)
+  ↑/↓               vote (▲ upvote, ▼ downvote)
+  c                 add or edit a note
+  x                 remove item from gallery (original file stays on disk)
+  Enter or s        finish review and notify the conductor
+  o                 open externally     r   reload     q, Esc or Ctrl+C   close""":
         """Aufruf: ah01 --show [--replace] [--caption TEXT] [--no-open] PFAD...
         ah01 --gallery [DATEI]
         ah01 --gallery --open-pane | --toggle-pane | --path | clear [DATEI]
@@ -68,7 +78,17 @@ or q, Esc or Ctrl+C to close. Vote with ↑/↓, add a note with c, remove with 
         ah01 --gallery remove PFAD... [--file DATEI]
         ah01 --gallery prune [--downvoted] [DATEI]
 
-Dateien oder Ordner anhängen und zum ersten genannten Eintrag springen. --replace ersetzt die Auswahl.
-Mit ←/→, h/l oder Leertaste blättern. Pos1/g und Ende/G springen zum Anfang und Ende. Mit o öffnen,
-mit r neu laden, mit q, Esc oder Strg+C schließen. Mit ↑/↓ bewerten, mit c kommentieren, mit x entfernen und mit Enter/s abschließen.""",
+Dateien oder Ordner mit `ah01 --show PFAD...` anhängen und zum ersten genannten Eintrag springen;
+`ah01 --show --replace PFAD...` startet eine neue Auswahl. Alle Aktionen ändern nur das Manifest
+(Standard `$BUS_DIR/gallery.json`), die Originaldateien bleiben immer auf der Platte.
+Bewertungen und Notizen stehen in `$BUS_DIR/gallery.json` (`ah01 --gallery list --json`);
+aufräumen mit `remove`, `prune --downvoted` oder `clear`.
+
+Tasten in der Galerie:
+  ←/→, h/l, Leertaste  blättern (Pos1/g Anfang, Ende/G Ende)
+  ↑/↓                  bewerten (▲ Upvote, ▼ Downvote)
+  c                    Notiz eintragen oder ändern
+  x                    aus der Galerie entfernen (Originaldatei bleibt auf der Platte)
+  Enter oder s         Bewertung abschließen und dem Dirigenten melden
+  o                    extern öffnen   r   neu laden   q, Esc oder Strg+C   schließen""",
 }

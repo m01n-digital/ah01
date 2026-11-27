@@ -364,16 +364,28 @@ class ShippedFilesTest(unittest.TestCase):
 
     def test_the_four_places_that_promise_a_resume_name_the_manual_case(self):
         # A block where an agent already runs again without confirming its parked conversation is left
-        # alone by --resume-all (status already_running, the command by hand): every place says so.
-        places = {"README.md": 2, os.path.join("docs", "AWESOME_REX_ENTRY.md"): 1,
-                  os.path.join("src", "ah01", "skills", "SKILL.md"): 1,
-                  os.path.join("src", "ah01", "skills", "SKILL.de.md"): 1}
+        # alone by --resume-all (status already_running, the command by hand): README, awesome-rex and
+        # the EN/DE CLI help all say so, while the slim handbooks point to `ah01 --help`.
+        from ah01 import core, i18n
+        previous = i18n.language()
+        self.addCleanup(i18n.set_language, previous)
+        places = {"README.md": 2, os.path.join("docs", "AWESOME_REX_ENTRY.md"): 1}
         for name, count in places.items():
             with open(os.path.join(REPO, name), encoding="utf-8") as handle:
                 text = handle.read()
             self.assertEqual(text.count("already_running"), count, name)
             flat = " ".join(text.replace("#", " ").split())
             self.assertRegex(flat, r"resume (that conversation )?by hand|Fortsetzen von Hand", name)
+        for lang, pattern in (("en", r"resume (that conversation )?by hand"), ("de", r"Fortsetzen von Hand")):
+            i18n.set_language(lang)
+            text = core.usage_text("ah01")
+            self.assertEqual(text.count("already_running"), 1, f"ah01 --help ({lang})")
+            self.assertRegex(" ".join(text.split()), pattern, f"ah01 --help ({lang})")
+        for skill in (os.path.join("src", "ah01", "skills", "SKILL.md"),
+                      os.path.join("src", "ah01", "skills", "SKILL.de.md")):
+            with open(os.path.join(REPO, skill), encoding="utf-8") as handle:
+                text = handle.read()
+            self.assertRegex(text, r"--park.*--resume-all.*ah01 --help", skill)
         with open(os.path.join(REPO, "src", "ah01", "park.py"), encoding="utf-8") as handle:
             self.assertIn('"already_running", hint, target', handle.read())
 

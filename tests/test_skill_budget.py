@@ -1,25 +1,35 @@
-"""Size budget, core rules, command coverage and typography checks for the ah01 skill handbooks."""
+"""Size budget, core rules, command coverage, CLI --help offload and typography checks for ah01."""
 import os
 import re
 import unittest
 
+from ah01 import board, core, gallery, i18n
 from tests.helpers import SRC
 
 SKILLS_DIR = os.path.join(SRC, "ah01", "skills")
-MAX_HANDBOOK_BYTES = 16500
+MAX_HANDBOOK_BYTES = 10000
 
 CORE_TOKENS = (
+    "--quota",
+    "--models",
+    "--config",
     "--spawn",
     "--watch",
+    "--list",
+    "--read",
+    "--send-key",
+    "--prompt",
+    "--close",
     "--show --replace",
     "--gallery list --json",
-    "--gallery remove",
-    "--gallery prune --downvoted",
     "--board",
     "--successor",
     "--handover-check --json",
     "--park",
     "--resume-all",
+    "ah01 --help",
+    "ah01 --board --help",
+    "ah01 --gallery --help",
     "git worktree",
     "$WORK_DIR",
     "decisions.md",
@@ -93,6 +103,74 @@ class SkillBudgetTest(unittest.TestCase):
                 for pattern in patterns:
                     with self.subTest(file=name, rule=rule, pattern=pattern):
                         self.assertRegex(text, re.compile(pattern, re.IGNORECASE | re.DOTALL))
+
+    def test_offloaded_syntax_lives_in_cli_help_in_both_languages(self):
+        previous = i18n.language()
+        self.addCleanup(i18n.set_language, previous)
+        for lang in ("en", "de"):
+            i18n.set_language(lang)
+            main_help = core.usage_text("ah01")
+            gallery_help = gallery.usage()
+            board_help = board.help_text()
+
+            for token in (
+                "--agy-window-tokens",
+                "--conductor-prefix",
+                "--worker-rotation",
+                "--handover-threshold",
+                "--max-workers-in-window",
+                "already_running",
+                "resume that conversation by hand" if lang == "en" else "Fortsetzen von Hand",
+                "empty agy" if lang == "en" else "leere agy-Neustarts",
+            ):
+                with self.subTest(lang=lang, source="core.usage_text", token=token):
+                    self.assertIn(token, " ".join(main_help.split()))
+
+            for token in (
+                "--show --replace",
+                "ah01 --show",
+                "--gallery list --json",
+                "remove",
+                "prune --downvoted",
+                "clear",
+                "--open-pane",
+                "--toggle-pane",
+                "--path",
+                "←/→",
+                "↑/↓",
+                "Enter",
+                "o",
+                "r",
+                "q",
+                "$BUS_DIR/gallery.json",
+                "original files on disk" if lang == "en" else "Originaldateien bleiben",
+            ):
+                with self.subTest(lang=lang, source="gallery.usage", token=token):
+                    self.assertIn(token, gallery_help)
+            self.assertRegex(gallery_help, r"\bc\b")
+            self.assertRegex(gallery_help, r"\bx\b")
+            self.assertRegex(gallery_help, r"\bs\b")
+
+            for token in (
+                "--open-pane",
+                "--toggle-pane",
+                "--path",
+                "list",
+                "add",
+                "check",
+                "uncheck",
+                "edit",
+                "- [ ]",
+                "- [x]",
+                "- [?]",
+                "⟳",
+                "## Today",
+                "Urgent",
+                "## Heute",
+                "Dringend",
+            ):
+                with self.subTest(lang=lang, source="board.help_text", token=token):
+                    self.assertIn(token, board_help)
 
     def test_review_profiles_include_track1_mini_changes(self):
         en_line = read_skill("REVIEW_PROFILES.md")
