@@ -109,19 +109,26 @@ Exit code 0 means no check failed. Warnings (an enabled agent that is not instal
 
 ## Optional: Mobile web interface
 
-After setup, you can chat with running conductors, review galleries, and launch new conductors from your phone or browser via the built-in PWA:
+After setup, you can chat with running conductors, review galleries, and launch new conductors from your phone or browser via the built-in PWA.
+
+Start the local web server and leave it running in this terminal:
 
 ```bash
 ah01 --web                 # listens on 127.0.0.1:8787 (no built-in login; loopback only)
-tailscale serve --bg 8787  # expose privately over HTTPS inside your Tailscale tailnet
+```
+
+In a second terminal, expose it privately over HTTPS inside your Tailscale tailnet:
+
+```bash
+tailscale serve --bg 8787  # any client allowed by your tailnet ACLs can send messages and start conductors
 ```
 
 Open `https://<machine>.<tailnet>.ts.net/` on your phone and type **`https://`** explicitly, because mobile browsers often try `http://` first for bare hostnames. Install it to your home screen from Chrome (**Install app** / **Add to Home screen**) or Safari (**Share** -> **Add to Home Screen**).
 
-To stop sharing it over Tailscale again:
+To stop sharing this path over Tailscale again:
 
 ```bash
-tailscale serve off
+tailscale serve --https=443 --set-path=/ off
 ```
 
 See [Mobile web interface](../README.md#mobile-web-interface) for custom ports (`--port`), additional state directories (`--state-dir`), and background options.

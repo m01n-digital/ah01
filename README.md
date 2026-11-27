@@ -240,8 +240,8 @@ ah01 --board --help
 
 Mobile terminal apps are built for raw shell output: narrow wrapped lines, ANSI redraws, and walls of tool calls. `ah01 --web` gives you a calm, mobile-first messenger PWA for Android, iOS, and desktop browsers that talks directly to every running conductor in your local Rex server:
 
-- **Focused chat, not terminal scrollback.** Reads conductor transcripts (falling back to terminal capture if no transcript exists yet), strips internal system messages and tool-call noise, and gives you a clean input box for typing or voice dictation, plus four adjustable text sizes (`Aa`) and an EN/DE toggle.
-- **Seamless history across handovers.** Older conductor rounds in the same run stitch into one continuous thread with a clear handover divider, so you never lose context when a conductor rotates.
+- **Focused chat, not terminal scrollback.** Reads the recent conductor transcript messages (up to 80 by default), strips internal system messages and tool-call noise, and gives you a clean input box for typing or voice dictation, plus four adjustable text sizes (`Aa`) and an EN/DE toggle. If no transcript exists yet, it falls back to the last 120 lines of terminal output with ANSI escape sequences stripped (unfiltered tool output may remain visible in that fallback view).
+- **Continuous recent history across handovers.** When the current transcript does not yet fill that 80-message window, earlier conductor rounds from the same run stitch in seamlessly with a clear handover divider between rounds.
 - **Live Rex theme on macOS.** Reads your active Rex theme (light or dark, built-in or custom) and mirrors its palette in the app. On Linux or without Rex preferences, it uses a clean dark default.
 - **Fullscreen mobile gallery.** Open a run's `gallery.json` right from the chat header, swipe through images and videos, vote with `▲` / `▼`, attach notes per item, and tap **Finish review** to save the review and wake an idle conductor immediately.
 - **One-tap conductor launch.** Tap **New conductor** to start `agy` or `claude` in an existing or new Rex session from your phone, with recent project directories plus model and effort pickers (following the same conductor recommendation as the CLI, without suggesting `codex`).
@@ -265,9 +265,9 @@ With [Tailscale](https://tailscale.com/) installed on your machine and phone, on
 tailscale serve --bg 8787
 ```
 
-- Reachable only by devices on your own tailnet at `https://<machine>.<tailnet>.ts.net/`.
+- Reachable only by devices allowed by your Tailscale tailnet ACLs at `https://<machine>.<tailnet>.ts.net/`. Because `ah01 --web` has no extra login, any client permitted by your tailnet rules can read chats, send messages, review galleries, and start new conductors.
 - Automatic HTTPS, no open firewall ports, no passwords to manage.
-- Stop sharing again at any time with `tailscale serve off`.
+- Stop sharing this path again at any time with `tailscale serve --https=443 --set-path=/ off`.
 
 > **Important:** Type **`https://`** explicitly in your phone's browser (`https://<machine>.<tailnet>.ts.net/`). Mobile browsers often try `http://` first for bare hostnames without a scheme, which Tailscale Serve does not serve.
 
@@ -460,7 +460,7 @@ ah01 has no telemetry and sends nothing anywhere, with one opt-out exception:
 
 - A running board records which file it displays in `~/.local/state/ah01/boards/rex-<block id>.json` (process ID, file path, block ID, timestamp; mode `0600` in a `0700` directory), and removes that file on exit. `ah01 --board --open-pane` reads it to check whether the board already shows the right file, and asks a running board to switch files via `rex-<block id>.target` beside it. The board reads and writes only the Markdown file it shows. Every change of a board (`add`, `check`, `uncheck`, ticking and undo in the view) holds an advisory lock for the moment of its read and write, so parallel changes never lose each other's ticks. The lock is an empty file `~/.local/state/ah01/boards/lock-<sha256 of the board's real path>.lock` (mode `0600`): nothing is ever put next to a board in your project folder.
 - `ah01 --install-skill` records the skill folders it wrote to in `~/.local/state/ah01/installed-skills.json` (mode `0600`): per folder the path and the agent, nothing else. `ah01 --uninstall-skill` reads it to know where ah01 itself installed the handbook, and removes the entry of every folder it has dealt with.
-- `ah01 --web` (only while you run it) reads local Rex sessions, windows, blocks, and foreground process status via the `rex` CLI, plus run manifests, conductor transcripts, and `gallery.json` (along with the local media files listed in it) from `~/.local/state/ah01/` and any `--state-dir` paths you pass. On macOS it optionally reads `~/Library/Preferences/com.superlogical.rex.plist` (and `~/Library/Preferences/.GlobalPreferences.plist` when Rex follows system appearance) plus Rex's local theme bundle (`themes.json` inside `Rex.app`) to mirror your active theme colours. Everything stays 100 % local: the web UI enforces a strict `default-src 'self'` Content Security Policy and makes zero external requests.
+- `ah01 --web` (only while you run it) reads local Rex sessions, windows, blocks, and foreground process status via the `rex` CLI. From `~/.local/state/ah01/` (or `$AH01_STATE_DIR` / `$XDG_STATE_HOME/ah01/`) and any `--state-dir` paths you pass, it reads run bindings, manifests, context records, and `gallery.json`. Conductor transcripts and gallery media files are opened from the absolute paths recorded in those files, which may live outside the state directory. On macOS it optionally reads `~/Library/Preferences/com.superlogical.rex.plist` (and `~/Library/Preferences/.GlobalPreferences.plist` when Rex follows system appearance) plus Rex's local theme bundle (`themes.json` inside `Rex.app`) to mirror your active theme colours. There is no external telemetry and the web UI enforces a strict `default-src 'self'` Content Security Policy so browsers make no third-party requests; when you expose the server through Tailscale Serve, chats, any terminal-capture fallback output, and gallery media are served to the browsers permitted by your tailnet ACLs.
 
 ## Development
 
