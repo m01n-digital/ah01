@@ -101,6 +101,6 @@ ah01 --watch --timeout 300  # background, then end turn
 ah01 --list; ah01 --read <name> --lines 40; ah01 --send-key <name> esc; ah01 --prompt <name> --wait "▶ <text>"; ah01 --close <name>
 ah01 --show --replace PATH...; ah01 --gallery list --json
 ah01 --successor --handover "$BUS_DIR/handover.md"; ah01 --handover-check --json
-ah01 --help; ah01 --board --help; ah01 --gallery --help
+ah01 --help; ah01 --board --help; ah01 --gallery --help; ah01 --web --help
 ```
 Only on user request: `ah01 --park` / `ah01 --resume-all` (details: `ah01 --help`).

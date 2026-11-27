@@ -5,13 +5,13 @@ Ready to copy. The repository is published at https://github.com/timposant/ah01.
 ## One-line entry
 
 ```markdown
-- [ah01](https://github.com/timposant/ah01) - Multi-agent conductor for Rex: one agent conducts Claude Code, Codex and Antigravity workers in visible panes over a plain file bus for code, writing, design, research and everyday projects, with a built-in live checklist board, Kitty Graphics gallery (`ah01 --show`), cross-model review, context handover and `--park`/`--resume-all` to carry identified agent conversations across a Rex restart.
+- [ah01](https://github.com/timposant/ah01) - Multi-agent conductor for Rex: one agent conducts Claude Code, Codex and Antigravity workers in visible panes over a plain file bus for code, writing, design, research and everyday projects, with a built-in live checklist board, Kitty Graphics gallery (`ah01 --show`), optional mobile PWA (`ah01 --web`), cross-model review, context handover and `--park`/`--resume-all` to carry identified agent conversations across a Rex restart.
 ```
 
 A shorter variant, if the list prefers short lines:
 
 ```markdown
-- [ah01](https://github.com/timposant/ah01) - Conduct Claude Code, Codex and Antigravity in visible Rex panes for code, writing, design and research: file bus, live board, terminal gallery, cross-model review, handover, park and resume.
+- [ah01](https://github.com/timposant/ah01) - Conduct Claude Code, Codex and Antigravity in visible Rex panes for code, writing, design and research: file bus, live board, terminal gallery, mobile PWA, cross-model review, handover, park and resume.
 ```
 
 ## Pull request
@@ -41,6 +41,9 @@ What it does with Rex:
   and questions for the user highlighted
 - displays UI screenshots, design drafts, generated images and video posters inline in a reusable
   Kitty Graphics gallery pane below the board (`ah01 --show`), without taking focus or a worker slot
+- offers an optional local mobile-first PWA (`ah01 --web`, loopback by default for Tailscale Serve)
+  that mirrors Rex's active theme on macOS and lets you chat with running conductors, review the
+  gallery and launch new conductors from your phone
 - reads worker status from program status records and the event stream, and wakes the conductor
   on a question, a result, a low context level or a worker that ran into its rate limit
 - `ah01 --park` records every session, window and block, plus the conversation id of each agent

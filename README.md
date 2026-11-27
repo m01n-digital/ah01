@@ -2,11 +2,11 @@
 
 **Turn a Rex window into a visible multi-agent team: Claude Code, Codex, and Antigravity working side by side over a plain file bus for software, writing, design, research, and everyday projects.**
 
-Hidden subagents run inside a black box. Manual copy-paste between terminal tabs falls apart the moment a project gets serious, whether you are shipping software, editing a book, reviewing visual designs, digging through primary sources, or organising a complex everyday project. **ah01** gives one agent the conductor's seat inside Rex (the terminal workspace by Superlogical) while specialists work in visible panes beside it, a built-in live checklist board tracks open work and questions at the top right, an inline gallery (`ah01 --show`) displays images and layouts right in the terminal, another model reviews the finished result on the real target, context hands over cleanly before compaction, your `[roles]` live in an editable `config.toml`, and `--park`/`--resume-all` carry sessions across Rex restarts.
+Hidden subagents run inside a black box. Manual copy-paste between terminal tabs falls apart the moment a project gets serious, whether you are shipping software, editing a book, reviewing visual designs, digging through primary sources, or organising a complex everyday project. **ah01** gives one agent the conductor's seat inside Rex (the terminal workspace by Superlogical) while specialists work in visible panes beside it, a built-in live checklist board tracks open work and questions at the top right, an inline gallery (`ah01 --show`) displays images and layouts right in the terminal, an optional mobile-first PWA (`ah01 --web`) lets you chat with every running conductor from your phone or browser in your active Rex theme, another model reviews the finished result on the real target, context hands over cleanly before compaction, your `[roles]` live in an editable `config.toml`, and `--park`/`--resume-all` carry sessions across Rex restarts.
 
 `Rex-native (public CLI only)` · `Claude Code + Codex + Antigravity` · `Python 3.10+` · `Zero dependencies` · `MIT` · `EN / DE`
 
-[What you can run](#what-you-can-run-with-it) · [How a run feels](#how-a-run-feels) · [Install by prompt](#install-by-prompt-recommended) · [The live board](#the-live-board) · [Configuration](#configuration) · [Commands](#commands) · [What ah01 reads](#what-ah01-reads)
+[What you can run](#what-you-can-run-with-it) · [How a run feels](#how-a-run-feels) · [Install by prompt](#install-by-prompt-recommended) · [The live board](#the-live-board) · [Mobile web interface](#mobile-web-interface) · [Configuration](#configuration) · [Commands](#commands) · [What ah01 reads](#what-ah01-reads)
 
 <!-- MEDIA SLOT: Insert 3-pane Rex screenshot and/or 20-second demo clip here once captured.
      Example:
@@ -37,6 +37,7 @@ ah01 does not promise that you can stop looking. It brings the discipline of a r
 - **Visible panes, zero black box.** Every worker runs in its own Rex block with its native CLI (`claude`, `codex`, `agy`). You watch every tool call in real time, scroll any pane, or type straight into it whenever you want.
 - **Structured briefings over a plain file bus.** A run is a directory of plain Markdown files (`brief.md`, `decisions.md`, `board.md`, `task-*.md`, `result-*.md`, `handover.md`). The brief describes the project in 8 to 15 lines and changes only when the project facts change. Binding user decisions, preferences, corrections and exclusions go straight into `decisions.md` as `- [YYYY-MM-DD HH:MM] ...`. Entries carry across handovers verbatim until the user explicitly changes them. Every task states the goal, the real build, check, or preview path, file boundaries, and what must not be touched.
 - **A live board instead of a hidden plan.** The run's checklist is a plain Markdown file that opens automatically in the top-right pane, follows the active item (`⟳`), highlights open questions for you (`[?]`), and lets you tick items off with keys or the mouse. See [The live board](#the-live-board).
+- **A calm mobile web app instead of phone terminal scrolling.** `ah01 --web` serves a mobile-first PWA for Android, iOS, and desktop browsers: every running conductor shows up as a clean messenger thread instead of raw terminal noise, picks up your active Rex theme on macOS, keeps the conversation continuous across handovers, includes a swipeable fullscreen gallery for voting and notes, and launches new conductors in one tap. See [Mobile web interface](#mobile-web-interface).
 - **Independent cross-model review on the real target.** Plans on paper are never reviewed. What one model produces (`claude` or `agy`), another model (`codex`) inspects on the actual target (and vice versa): a real build or diff, a redrafted text, a rendered layout, generated images in the terminal gallery (`ah01 --show`), or a source-backed research report. Mock-ups do not count as a delivery.
 - **Context handover instead of lossy compaction.** Hooks track context usage across all three clients. At a configurable threshold (default 80 %), the conductor writes `handover.md` and boots a fresh successor in the same run before compaction erases details you already verified.
 - **Editable `[roles]` and transparent model sizing.** `config.toml` ships with a practical `[roles]` map that belongs to you: edit, remove, or add any discipline you want. Model size and effort are not hard-wired; the conductor picks per task from 3 clear tiers via `ah01 --models` and states its reasoning in chat before spawning.
@@ -235,6 +236,52 @@ ah01 --board --help
 
 **An own viewer.** Set `viewer_command` under `[board]` to swap in another program instead of the built-in viewer. Setting `auto_open = false` keeps the board closed until you run `ah01 --board --open-pane`.
 
+## Mobile web interface
+
+Mobile terminal apps are built for raw shell output: narrow wrapped lines, ANSI redraws, and walls of tool calls. `ah01 --web` gives you a calm, mobile-first messenger PWA for Android, iOS, and desktop browsers that talks directly to every running conductor in your local Rex server:
+
+- **Focused chat, not terminal scrollback.** Reads conductor transcripts (falling back to terminal capture if no transcript exists yet), strips internal system messages and tool-call noise, and gives you a clean input box for typing or voice dictation, plus four adjustable text sizes (`Aa`) and an EN/DE toggle.
+- **Seamless history across handovers.** Older conductor rounds in the same run stitch into one continuous thread with a clear handover divider, so you never lose context when a conductor rotates.
+- **Live Rex theme on macOS.** Reads your active Rex theme (light or dark, built-in or custom) and mirrors its palette in the app. On Linux or without Rex preferences, it uses a clean dark default.
+- **Fullscreen mobile gallery.** Open a run's `gallery.json` right from the chat header, swipe through images and videos, vote with `▲` / `▼`, attach notes per item, and tap **Finish review** to save the review and wake an idle conductor immediately.
+- **One-tap conductor launch.** Tap **New conductor** to start `agy` or `claude` in an existing or new Rex session from your phone, with recent project directories plus model and effort pickers (following the same conductor recommendation as the CLI, without suggesting `codex`).
+
+### Step 1: Start locally
+
+```bash
+ah01 --web                      # listens on 127.0.0.1:8787
+ah01 --web --port 8787          # custom port (0 picks a free port)
+```
+
+> **Security note:** `ah01 --web` binds exclusively to `127.0.0.1` by default and deliberately has **no built-in authentication**. Never expose it directly to the public internet (do not pass `--host 0.0.0.0` on an untrusted network or open a router port). Reach it from your phone only through a private VPN or tunnel such as Tailscale.
+
+By default, `ah01 --web` discovers runs stored in `~/.local/state/ah01/` (or `$XDG_STATE_HOME/ah01/`). Pass `--state-dir PATH` (repeatable, or set `AH01_WEB_EXTRA_STATE_DIRS`) to include additional run state directories.
+
+### Step 2: Reach it securely from your phone (Tailscale Serve, recommended)
+
+With [Tailscale](https://tailscale.com/) installed on your machine and phone, one command puts the local server behind automatic Let's Encrypt HTTPS inside your private tailnet:
+
+```bash
+tailscale serve --bg 8787
+```
+
+- Reachable only by devices on your own tailnet at `https://<machine>.<tailnet>.ts.net/`.
+- Automatic HTTPS, no open firewall ports, no passwords to manage.
+- Stop sharing again at any time with `tailscale serve off`.
+
+> **Important:** Type **`https://`** explicitly in your phone's browser (`https://<machine>.<tailnet>.ts.net/`). Mobile browsers often try `http://` first for bare hostnames without a scheme, which Tailscale Serve does not serve.
+
+**Install as an app (PWA):**
+- **Android (Chrome):** open the page, tap the menu, and choose **Install app** (or **Add to Home screen**).
+- **iOS (Safari):** open the page, tap **Share**, and choose **Add to Home Screen**.
+
+Once added, `ah01` launches fullscreen from your home screen with its own app icon.
+
+### Step 3: Keep it running in the background (optional)
+
+- **Simplest way:** start `ah01 --web` in its own Rex tab. Rex keeps the server alive alongside your sessions without extra setup.
+- **Always on without a tab:** run the full path from `command -v ah01` with `--web` as a user background service: a `launchd` `LaunchAgent` plist in `~/Library/LaunchAgents/` (`RunAtLoad` + `KeepAlive`) on macOS, or a `systemd --user` service unit (`Restart=on-failure`) on Linux.
+
 ## Configuration
 
 `~/.config/ah01/config.toml` (or `$XDG_CONFIG_HOME/ah01/config.toml`, or `$AH01_CONFIG`). `ah01 --init` writes it; `ah01 --config` prints the active values.
@@ -337,6 +384,7 @@ Set the worker limit with `ah01 --init --max-workers-in-window N` (1 to 12). Exi
 | `ah01 --board [FILE]` | The live board in this terminal. See [The live board](#the-live-board). |
 | `ah01 --board --open-pane [FILE]` / `--toggle-pane` | Open the board block of this window or point it at a file, show or hide it. |
 | `ah01 --board list` / `add [-s SECTION] TEXT` / `check QUERY` / `uncheck QUERY` / `edit` / `--path` | Read and change the board from the command line. |
+| `ah01 --web [--host HOST] [--port PORT] [--state-dir PATH]...` | Serve the local mobile-first web chat and gallery PWA (default `127.0.0.1:8787`, port `0` picks a free port). See [Mobile web interface](#mobile-web-interface). |
 | `ah01 --quota` | Weekly and 5-hour usage with the configured limits per agent, and a recommendation. |
 | `ah01 --models` | Models and effort levels of the three agents. |
 | `ah01 --successor [--handover FILE]` | Start the successor conductor in the same run. Aliases: `--nachfolger`, and `--handoff` for `--handover`. |
@@ -363,6 +411,8 @@ src/ah01/
   host_rex.py   every call to the Rex CLI, the status collector, pane layout
   board.py      the live board: Markdown model, columns and viewport, keys and mouse, the board block in Rex
   gallery.py    run-scoped media gallery over the Kitty Graphics Protocol (--show, --gallery)
+  web.py        local HTTP server for the mobile web interface (chat history, gallery review, conductor launch, Rex theme)
+  web_assets/   self-contained PWA frontend (HTML, CSS, JS, service worker, icons)
   park.py       --park and --resume-all
   runs.py       run storage: run id, manifest, window binding, archive, index, brief memory
   hook.py       role cards, context thresholds and turn bookkeeping for the three agents
@@ -379,7 +429,7 @@ src/ah01/
 - **Rex.** ah01 uses only the public `rex` CLI: `split`, `send-key`, `capture`, `session inspect`, `block call`, `events`, `api call`. Worker status comes from Rex's program status records and event stream. A failed query is reported as `error`, never as `idle`.
 - **Layout.** The conductor takes 65 % of the window width on the left (at least 60 %). The board fills the top quarter of the right side. Below it, the first three workers stack vertically. Workers four to six split those rows from top to bottom into two columns. With a higher limit, each additional worker splits the bottom pane of the column with fewer workers. Once the configured limit is reached, the next worker opens in the `<topic> workers` tab. In a custom layout, ah01 appends panes at the edge.
 - **Roles.** The launcher sets `AH01_CONDUCTOR=1` or `AH01_WORKER=<name>` in the agent's environment. The hook turns that into a concise role card: who you are, where the bus is, the quota line, and core rules. The full handbook is read once per conductor conversation.
-- **No sandbox, no daemon.** Agents run directly through their own CLIs. ah01 keeps no background service: the conductor's launcher process collects status only while it runs.
+- **No sandbox, no daemon.** Agents run directly through their own CLIs. Standard `ah01` keeps no background service: the conductor's launcher process collects status only while it runs. Only when you explicitly start `ah01 --web` does the local HTTP server run for the web interface.
 
 ## Skill, hooks and status line
 
@@ -410,6 +460,7 @@ ah01 has no telemetry and sends nothing anywhere, with one opt-out exception:
 
 - A running board records which file it displays in `~/.local/state/ah01/boards/rex-<block id>.json` (process ID, file path, block ID, timestamp; mode `0600` in a `0700` directory), and removes that file on exit. `ah01 --board --open-pane` reads it to check whether the board already shows the right file, and asks a running board to switch files via `rex-<block id>.target` beside it. The board reads and writes only the Markdown file it shows. Every change of a board (`add`, `check`, `uncheck`, ticking and undo in the view) holds an advisory lock for the moment of its read and write, so parallel changes never lose each other's ticks. The lock is an empty file `~/.local/state/ah01/boards/lock-<sha256 of the board's real path>.lock` (mode `0600`): nothing is ever put next to a board in your project folder.
 - `ah01 --install-skill` records the skill folders it wrote to in `~/.local/state/ah01/installed-skills.json` (mode `0600`): per folder the path and the agent, nothing else. `ah01 --uninstall-skill` reads it to know where ah01 itself installed the handbook, and removes the entry of every folder it has dealt with.
+- `ah01 --web` (only while you run it) reads local Rex sessions, windows, blocks, and foreground process status via the `rex` CLI, plus run manifests, conductor transcripts, and `gallery.json` (along with the local media files listed in it) from `~/.local/state/ah01/` and any `--state-dir` paths you pass. On macOS it optionally reads `~/Library/Preferences/com.superlogical.rex.plist` (and `~/Library/Preferences/.GlobalPreferences.plist` when Rex follows system appearance) plus Rex's local theme bundle (`themes.json` inside `Rex.app`) to mirror your active theme colours. Everything stays 100 % local: the web UI enforces a strict `default-src 'self'` Content Security Policy and makes zero external requests.
 
 ## Development
 
