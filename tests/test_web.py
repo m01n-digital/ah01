@@ -250,7 +250,7 @@ class WebTest(IsolatedCase):
         for body in (dict(action="vote", index=True, vote="up"), dict(action="vote", index=2, vote="up"),
                      dict(action="vote", index=0, vote="bad"), dict(action="vote", index=0),
                      dict(action="note", index=0, note=None), dict(action="note", index=-1, note="n"),
-                     dict(action="complete", revision=True), dict(action="complete", revision=None), dict(action=[])):
+                     dict(action="complete", revision=True), dict(action="complete", revision="1"), dict(action=[])):
             self.json_post(url, body, 400)
         data = self.json_post(url, dict(action="note", index=0, note="A\nB " + "z" * 400))
         self.assertEqual(data["items"][0]["note"], "A B " + "z" * 296)
@@ -258,6 +258,17 @@ class WebTest(IsolatedCase):
         self.assertEqual(data, self.request(self.chat + "gallery")[0])
         self.json_post(url, dict(action="note", index=0, note=""))
         self.assertNotIn("note", json.loads(path.read_bytes())["items"][0])
+
+    def test_null_review_revision_uses_current_gallery(self):
+        self.add_media()
+        url = self.chat + "gallery/review"
+        actions = [dict(action="vote", index=1, vote="up"), dict(action="note", index=1, note="Good"),
+                   dict(action="complete")]
+        with patch.object(self.adapter, "handover_state", return_value={"idle": False}):
+            for revision, action in enumerate(actions, start=2):
+                result = self.json_post(url, dict(action, revision=None))
+                self.assertEqual(result["revision"], revision)
+        self.assertEqual(result["review"]["summary"], dict(total=2, up=1, down=0, neutral=1, notes=1))
 
     def test_concurrent_reviews_preserve_one_revision(self):
         self.add_media()
@@ -319,6 +330,9 @@ class WebTest(IsolatedCase):
         self.assertFalse(self.rex.calls)
 
     def start_fixture(self):
+        locations = patch.dict(web.agents._CANDIDATES, {agent: () for agent in web.agents.VALID_AGENTS})
+        locations.start()
+        self.addCleanup(locations.stop)
         self.fake_bin("agy")
         self.fake_bin("claude")
         self.server.launcher = "/opt/example/ah01"
@@ -389,6 +403,39 @@ class WebTest(IsolatedCase):
         self.assertFalse(self.rex.sent("api", "call", "block.event"))
         self.server.model_loader.assert_not_called()
 
+    def test_empty_and_null_start_fields_match_omitted_fields(self):
+        self.start_fixture()
+        fields = ("agent", "cwd", "session_id", "session_mode", "session_name", "window_name", "model", "effort")
+        url = "/api/conductors"
+        for existing in (True, False):
+            if not existing:
+                self.rex.answers[("ls", "--json")] = {"sessions": []}
+            baseline = self.json_post(url, {}, 201)
+            argv = self.rex.sent("new", "-c")[-1]
+            for value in ("", None):
+                bodies = [dict.fromkeys(fields, value)]
+                if existing:
+                    bodies.append(dict(session_mode="existing", session_id=value))
+                for body in bodies:
+                    with self.subTest(existing=existing, body=body):
+                        with patch.object(self.adapter, "rex_json", wraps=self.adapter.rex_json) as rex_json:
+                            self.assertEqual(self.json_post(url, body, 201), baseline)
+                        self.assertEqual(self.rex.sent("new", "-c")[-1], argv)
+                        separator = argv.index("--json")
+                        rex_json.assert_any_call(argv[2:separator], argv[separator+2:], timeout=5.0)
+
+    def test_claude_discovery_outside_path(self):
+        self.start_fixture()
+        Path(self.bin, "claude").unlink()
+        self.write(self.config_file, 'enabled_agents = ["claude"]\n')
+        executable = Path(self.home, ".local/share/claude/versions/1.2.3")
+        executable.parent.mkdir(parents=True)
+        executable.touch(mode=0o700)
+        self.assertIsNone(shutil.which("claude"))
+        self.assertEqual(self.request("/api/new-conductor-options")[0]["default_agent"], "claude")
+        self.json_post("/api/conductors", {}, 201)
+        self.assertEqual(self.rex.sent("new", "-c")[-1][-2:], ["--agent", "claude"])
+
     def test_explicit_new_session_names_options_and_ready_poll(self):
         self.start_fixture()
         self.server.ready_timeout = 1
@@ -413,10 +460,10 @@ class WebTest(IsolatedCase):
     def test_start_rejects_invalid_arguments_before_launch(self):
         self.start_fixture()
         self.fake_bin("codex")
-        for key, values in dict(agent=("codex", "-x", None), model=("--help", "a b", "a\nb", 3),
-                                cwd=("/no/such/directory", "", "a\x00b", "a\nb", None),
+        for key, values in dict(agent=("codex", "-x", False), model=("--help", "a b", "a\nb", 3),
+                                cwd=("/no/such/directory", "a\x00b", "a\nb", 0),
                                 session_id=("session:unknown", "--json"), effort=("wrong", [], "--high"),
-                                session_mode=(None, "replace"), session_name=(" -x ", "a\nb", "a"*65),
+                                session_mode=("weird", "replace"), session_name=(" -x ", "a\nb", "a"*65),
                                 window_name=(" -- ", "a\tb", "a"*65)).items():
             for value in values:
                 with self.subTest(key=key, value=value):

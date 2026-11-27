@@ -687,7 +687,7 @@ def review_gallery(host, roots, target, body):
     path = target.bus / protocol.GALLERY_FILE
     action, index = body.get("action"), body.get("index")
     revision = body.get("revision")
-    if (("revision" in body and type(revision) is not int)
+    if ((revision is not None and type(revision) is not int)
             or (action in ("note", "vote") and type(index) is not int)):
         raise Failure(400, t("Invalid gallery review request."))
     # Keep the locked snapshot for the response even if another edit commits next.
@@ -775,7 +775,8 @@ def start_sessions(host, roots):
 
 def start_options(server, with_models=True):
     cfg = config.load()
-    available = [kind for kind in ("agy", "claude") if cfg.is_enabled(kind) and shutil.which(kind)]
+    available = [kind for kind in agents.RECOMMENDED_CONDUCTORS
+                 if cfg.is_enabled(kind) and (agents.find_agent_binary(kind) or shutil.which(kind))]
     preferred = config.default_conductor(cfg)
     default = preferred if preferred in available else next(iter(available), "")
     catalog = {}
@@ -800,7 +801,9 @@ def start_options(server, with_models=True):
 
 
 def start_field(body, key, default=""):
-    value = body.get(key, default)
+    value = body.get(key)
+    if value is None or value == "":
+        value = default
     if not input_string(value):
         raise Failure(400, t("Invalid start option: {field}.", field=key))
     return value
@@ -855,7 +858,7 @@ def start_conductor(server, body):
             args.append(session_name)
     else:
         raise Failure(400, t("Invalid start option: {field}.", field="session_mode"))
-    result = server.rex.rex_json(args, command)
+    result = server.rex.rex_json(args, command, timeout=5.0)
     try:
         if mode == "new":
             sid = result["session_id"]
