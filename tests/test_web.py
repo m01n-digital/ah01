@@ -2,6 +2,7 @@
 import io
 import json
 import os
+import shutil
 import signal
 import subprocess
 import sys
@@ -13,6 +14,8 @@ from unittest.mock import patch
 
 from tests.helpers import Completed, FakeRex, IsolatedCase
 from ah01 import __version__, runs, web
+
+NODE = shutil.which("node")
 
 
 class WebTest(IsolatedCase):
@@ -313,3 +316,42 @@ class WebTest(IsolatedCase):
                 if proc.poll() is None:
                     proc.kill()
                 proc.communicate()
+
+    def test_markdown_link_parser_regression(self):
+        if not NODE:
+            self.skipTest("node not available")
+        app_js = Path(web.__file__).resolve().parent / "web_assets" / "app.js"
+        script = r"""
+const { parseInlineTokens } = require(process.argv[1]);
+const assert = require("assert");
+const cases = [
+  ["[a](https://example.com)", "https://example.com/"],
+  ["[a](https://example.com/Foo_(bar))", "https://example.com/Foo_(bar)"],
+  ["[a](https://example.com/(a)(b)/c)", "https://example.com/(a)(b)/c"],
+];
+for (const [input, expectedHref] of cases) {
+  const tokens = parseInlineTokens(input);
+  assert.strictEqual(tokens.length, 1, input);
+  assert.strictEqual(tokens[0].type, "link", input);
+  assert.strictEqual(tokens[0].href, expectedHref, input);
+}
+const unclosed = "[x](" + "a".repeat(5000);
+let start = process.hrtime.bigint();
+let tokens = parseInlineTokens(unclosed);
+let elapsedMs = Number(process.hrtime.bigint() - start) / 1e6;
+assert.ok(elapsedMs < 200, `slow parse (unclosed): ${elapsedMs}ms`);
+assert.ok(!tokens.some((tok) => tok.type === "link"));
+
+const unclosedUrl = "See [Doc](https://example.com/" + "a".repeat(200);
+start = process.hrtime.bigint();
+tokens = parseInlineTokens(unclosedUrl);
+elapsedMs = Number(process.hrtime.bigint() - start) / 1e6;
+assert.ok(elapsedMs < 200, `slow parse (unclosedUrl): ${elapsedMs}ms`);
+assert.ok(!tokens.some((tok) => tok.type === "link" && tok.children.some((c) => c.value === "Doc")));
+
+const unsafe = parseInlineTokens("[bad](javascript:alert(1))");
+assert.ok(!unsafe.some((tok) => tok.type === "link"));
+assert.strictEqual(unsafe.map((tok) => tok.value || "").join(""), "bad");
+"""
+        proc = subprocess.run([NODE, "-e", script, str(app_js)], capture_output=True, text=True, timeout=5)
+        self.assertEqual(proc.returncode, 0, proc.stderr or proc.stdout)

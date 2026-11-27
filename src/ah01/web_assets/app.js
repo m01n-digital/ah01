@@ -155,7 +155,7 @@
 
       // Markdown link: [label](url) (supports one level of balanced parentheses)
       if (rest[0] === "[") {
-        const linkMatch = rest.match(/^\[([^\]\n]+)\]\(((?:[^()\s]+|\([^()\s]*\))+)\)/);
+        const linkMatch = rest.match(/^\[([^\]\n]+)\]\(([^()\s]*(?:\([^()\s]*\)[^()\s]*)*)\)/);
         if (linkMatch) {
           const safeHref = sanitizeHttpUrl(linkMatch[2]);
           if (safeHref) {
