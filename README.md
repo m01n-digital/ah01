@@ -42,7 +42,7 @@ ah01 does not promise that you can stop looking. It brings the discipline of a r
 - **Independent cross-model review on the real target.** Plans on paper are never reviewed. What one model produces (`claude` or `agy`), another model (`codex`) inspects on the actual target (and vice versa): a real build or diff, a redrafted text, a rendered layout, generated images in the terminal gallery (`ah01 --show`), or a source-backed research report. Mock-ups do not count as a delivery.
 - **Context handover instead of lossy compaction.** Hooks track context usage across all three clients. At a configurable threshold (default 80 %), the conductor writes `handover.md` and boots a fresh successor in the same run before compaction erases details you already verified.
 - **Editable `[roles]` and transparent model sizing.** `config.toml` ships with a practical `[roles]` map that belongs to you: edit, remove, or add any discipline you want. Model size and effort are not hard-wired; the conductor picks per task from 3 clear tiers via `ah01 --models` and states its reasoning in chat before spawning.
-- **Survives a Rex restart.** `ah01 --park` records every Rex session, window, layout, board, and unambiguously attributed agent conversation before stopping Rex. After a restart, `ah01 --resume-all` rebuilds missing blocks and resumes every identified conversation in its own block, and deliberately starts ambiguous blocks fresh instead of loading a guessed, possibly wrong session. It never types into a block that is occupied: where an agent is already running again without confirming the parked conversation (typically a solo agent you started directly as the block's command, which Rex restarts itself), it leaves the block alone, reports `already_running`, and prints the command to resume that conversation by hand. Only a restarted agy session that is provably still empty is replaced automatically.
+- **Survives a Rex restart.** After an unexpected update or restart, run `ah01 --resume-all`. It uses the blocks Rex restored and ah01’s run records to restart conductors, workers, boards and galleries. A solo agent needs a matching hook record from the last 24 hours. Live recovery leaves ordinary shells and occupied blocks alone. For a planned shutdown, `ah01 --park` saves the layout and identified conversations before stopping Rex. A current park manifest can also rebuild missing sessions, windows and blocks.
 
 ## What you can run with it
 
@@ -393,7 +393,7 @@ Set the worker limit with `ah01 --init --max-workers-in-window N` (1 to 12). Exi
 | `ah01 --continue` | Re-attach to the last run of this window after a crash and resume the conductor's conversation. |
 | `ah01 --archive [RUN] [--force]` | Archive a run: protocol files stay, everything else moves to the work directory. |
 | `ah01 --park [--no-stop] [--dry-run]` | Record all Rex sessions, windows, blocks, boards, and unambiguously identified agent conversations, then stop Rex. |
-| `ah01 --resume-all [--dry-run]` | After a restart: restore missing blocks and resume every identified conversation in its own block (ambiguous blocks start fresh). A block where an agent is already running again without confirming its parked conversation is left alone: reported as `already_running`, with the command to resume by hand (only a provably empty agy restart is replaced). |
+| `ah01 --resume-all [--session LABEL\|ID] [--dry-run] [--json]` | Recover from a current park manifest or from the live Rex blocks after an unplanned restart. The report identifies the source. Use `--file PATH` to select a specific manifest. |
 | `ah01 --doctor [--json]` | Check Rex, Python, agent CLIs, config, skill and hooks. |
 | `ah01 --init ...` / `ah01 --config [--json]` | Write and show the configuration. |
 | `ah01 --install-skill [--target T] [--dir PATH]` | Install the handbook as a skill for claude, codex, agy or into any directory. |
@@ -401,7 +401,7 @@ Set the worker limit with `ah01 --init --max-workers-in-window N` (1 to 12). Exi
 | `ah01 --install-hooks [--target T]` / `--uninstall-hooks` | Register or remove the hook in the agents' config files. |
 | `ah01 --help` / `ah01 --version` | Full help, version. |
 
-`AH01_DRY_RUN=1` turns a start, `--spawn`, `--successor`, `--close`, `--archive`, `--park`, and `--resume-all` into dry runs that print what they would do without acting. A dry run of `--resume-all` never starts the Rex server: if Rex is not running, the preview is generated from the park manifest alone and says so.
+`AH01_DRY_RUN=1` turns a start, `--spawn`, `--successor`, `--close`, `--archive`, `--park`, and `--resume-all` into dry runs that print what they would do without acting. A dry run of `--resume-all` never starts the Rex server: if Rex is offline, it previews a saved manifest or reports that live recovery needs Rex.
 
 ## Architecture
 
@@ -456,6 +456,8 @@ ah01 has no telemetry and sends nothing anywhere, with one opt-out exception:
   - **Per session:** `session_id`, `label`, `active_window_id`, `cwd`, `windows`.
   - **Per window:** `window_id`, `label`, `index`, `focused_block_id`, `cwd`, `blocks`.
   - **Per block:** `block_id`, `label`, `flavor` (Rex's block type), `rect` (position in the layout), `kind` (conductor, worker, solo agent, board, gallery, shell or other) and `cwd`. For a block with an agent also `agent`, `model`, `effort`, `conversation_id`, `conversation_source`, `start` (start time of the agent process), `started_directly` and `status`. For a block of a run also `run_id`, `bus_dir`, `worker_name` and `worker_tab`. For a board block the `board_path`, the path of the Markdown file it shows. For a gallery, `gallery_path` identifies its manifest. Where it applies, a `note`, and after a failed Rex query the `status` error with a `query_error` that holds Rex's message.
+
+  By default, an empty Rex server uses the saved layout. With sessions present, newer run or hook activity makes ah01 use live recovery, leaving closed sessions closed. A registered agent with no usable conversation ID starts fresh. The JSON report includes `source` (`park` or `live`) and explains when the saved manifest was stale. Both modes use `recent-sends.json` to suppress repeated starts in the same block for 30 seconds per Rex server instance.
 
   Labels and folder paths are your own names, so treat the manifest as private. No prompt, no terminal content, and no process arguments are ever stored in it. `ah01 --resume-all` writes `resume-state.json` beside it: at the top level `parked_ts`, `restore_instance` (Rex's server ID) and `restore_started_ts`, and under `blocks` per parked block ID a `status`, a `ts` and the `target_block` (the replacement block ID).
 

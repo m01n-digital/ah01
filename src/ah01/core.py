@@ -3588,12 +3588,12 @@ Sessions and runs:
                              the conversation ids of all agents to park/rex-park.json in the state directory
                              and then stops the Rex server. If an agent is still working, Rex is not stopped
                              (exit 1) unless --force is given. --no-stop only saves, --dry-run changes nothing.
-  --resume-all               After the restart: resumes exactly the parked conversation in every parked
-                             block, with its run and role. Missing sessions, windows and blocks are created.
-                             Blocks where an agent already runs stay untouched (status already_running: pass
-                             the command to resume that conversation by hand to the user; provably empty agy
-                             restarts are replaced), and no old command is ever run in a shell block. Can be
-                             called repeatedly.
+  --resume-all               After a Rex restart or update, resume agents in their blocks. A current park
+                             manifest also restores missing layout. Without a prior --park, or with a stale
+                             manifest, use the blocks Rex restored and the saved run and hook records.
+                             --file selects one manifest explicitly. --dry-run previews without starting Rex.
+                             A parked direct agent may report already_running with a command to resume that
+                             conversation by hand. Only provably empty agy restarts can be replaced.
   --archive [TARGET]         Archives a run: only the protocol files stay, everything else moves to $WORK_DIR,
                              and the run is listed in index.md. Refused while anything of the run is alive.
   --bus <PATH>               Sets the bus directory explicitly (--spawn and --successor always pass it).

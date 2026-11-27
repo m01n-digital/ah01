@@ -95,8 +95,19 @@ MESSAGES = {
     " (dry run, nothing sent)": " (Probelauf, nichts gesendet)",
     "The park manifest {path} is locked for this process ({error}).":
         "Das Park-Manifest {path} ist für diesen Prozess gesperrt ({error}).",
-    "No park manifest at {path}. Run `{prog} --park` first.":
-        "Kein Park-Manifest unter {path}. Zuerst `{prog} --park` ausführen.",
+    "No park manifest at {path}.": "Kein Park-Manifest unter {path}.",
+    "No park manifest and Rex is unavailable. A dry run never starts Rex ({error}).":
+        "Kein Park-Manifest vorhanden und Rex ist nicht erreichbar. Ein Probelauf startet Rex nie ({error}).",
+    "Rex has no session {session!r}.": "Rex kennt keine Session {session!r}.",
+    "No known agent for this run block.": "Für diesen Lauf-Block ist kein Agent bekannt.",
+    "Source: live Rex blocks": "Quelle: aktuelle Rex-Blöcke",
+    "Source: park manifest": "Quelle: Park-Manifest",
+    "The park manifest is out of date. Using the current Rex blocks.":
+        "Das Park-Manifest ist veraltet. Die Wiederherstellung verwendet die aktuellen Rex-Blöcke.",
+    "Cannot identify the Rex server instance for a safe restart.":
+        "Die Rex-Serverinstanz für die Wiederaufnahme lässt sich nicht ermitteln.",
+    "Could not read the recent block starts.": "Die kürzlich gestarteten Blöcke ließen sich nicht ermitteln.",
+    "Could not record the block start ({error}).": "Der Blockstart ließ sich nicht vermerken ({error}).",
     "The park manifest {path} cannot be read ({error}).": "Das Park-Manifest {path} ist nicht lesbar ({error}).",
     "{path} is not a park manifest of version {version}.":
         "{path} ist kein Park-Manifest der Version {version}.",

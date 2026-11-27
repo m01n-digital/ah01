@@ -464,9 +464,15 @@ class WorkerVerbTest(FlowCase):
         self.assertFalse(os.path.exists(os.path.join(self.state, "park")))
         if park.returncode == 0:
             self.assertTrue(json.loads(park.stdout)["dry_run"])
-        resume = self.cli("--resume-all", "--dry-run", env=self.rex_env())
-        self.assertEqual(resume.returncode, 1)  # nothing was parked
-        self.assertFalse(any(call.startswith("send") for call in self.calls()))
+        self.set_blocks([{"block_id": CONDUCTOR, "flavor": "com.superlogical.terminal"}],
+                        layout(CONDUCTOR, [0, 0, 1, 1]))
+        resume = self.cli("--resume-all", "--dry-run", "--json", env=self.rex_env())
+        self.assertEqual(resume.returncode, 0, resume.stderr)
+        report = json.loads(resume.stdout)
+        self.assertEqual((report["source"], report["blocks"][0]["status"]), ("live", "already_running"))
+        self.assertTrue(all("--autostart=false" in call for call in self.calls()))
+        self.assertFalse(any(" send" in call for call in self.calls()))
+        self.assertFalse(os.path.exists(os.path.join(self.state, "park")))
 
 
 if __name__ == "__main__":

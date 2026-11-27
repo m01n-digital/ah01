@@ -3,7 +3,8 @@
 Setup commands are handled here: --version, --doctor, --init, --config, --install-skill,
 --uninstall-skill, --install-hooks, --uninstall-hooks, the two commands the agent CLIs call themselves
 (--hook, --statusline) and the live board (--board, see board.main). Everything else (starting a
-conductor, the worker verbs, --park, --resume-all, --help) goes to core.main.
+conductor, worker verbs, --park, --resume-all and --help) goes to core.main. After a Rex restart,
+--resume-all can also recover agents from the restored blocks without a prior --park.
 
 --lang en|de may stand anywhere before a `--` and sets the language of this call.
 """

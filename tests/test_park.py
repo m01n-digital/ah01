@@ -1,4 +1,5 @@
 """--park and --resume-all. Every Rex call is answered by FakeRex, ps and lsof by its `other` hook."""
+from concurrent.futures import ThreadPoolExecutor
 import contextlib
 import io
 import json
@@ -986,8 +987,9 @@ class ResumeTests(ParkCase):
             {"block_id": "block:3", "label": "", "kind": "shell", "cwd": self.tmp,
              "foreground_cmd": "rm -rf build", "rect": {"x": 0.65, "y": 0.5, "w": 0.35, "h": 0.5}},
         ]
-        manifest = {"schema_version": park.SCHEMA_VERSION, "host": "rex", "parked_ts": NOW - 60,
-                    "parked_at": runs.iso(NOW - 60), "server_instance": instance, "own_block": "",
+        parked_ts = time.time()
+        manifest = {"schema_version": park.SCHEMA_VERSION, "host": "rex", "parked_ts": parked_ts,
+                    "parked_at": runs.iso(parked_ts), "server_instance": instance, "own_block": "",
                     "launcher": "/venv/bin/ah01", "process_table": True,
                     "sessions": [{"session_id": "session:1", "label": "work", "active_window_id": "window:1",
                                   "cwd": self.tmp,
@@ -1356,10 +1358,230 @@ class ResumeTests(ParkCase):
 
     def test_missing_or_foreign_manifest(self):
         with self.assertRaises(core.HostError):
-            park.cmd_resume_all("ah01", [], self.situation(Rex()), io.StringIO())
+            park.cmd_resume_all("ah01", ["--file", park.park_file(self.state)], self.situation(Rex()), io.StringIO())
         self.write(park.park_file(self.state), json.dumps({"schema_version": 99, "sessions": []}))
         with self.assertRaises(core.HostError):
             park.cmd_resume_all("ah01", [], self.situation(Rex()), io.StringIO())
+
+    def pane(self, bid, agent="codex", conversation=UUID, seen=NOW, cwd=None):
+        path = os.path.join(self.state, "hook-state", "pane-" + park.safe(bid) + ".json")
+        return self.write(path, json.dumps(dict(agent=agent, session_id=conversation, seen=seen,
+                                               cwd=cwd or self.tmp)))
+
+    def test_live_without_manifest_empty_and_offline(self):
+        empty = Rex({("session", "ls"): {"sessions": []}, ("api", "call", "server.status"): {"instance_id": "B"}})
+        code, out = self.run_resume(empty, "--dry-run", "--json")
+        self.assertEqual((code, json.loads(out)["source"], json.loads(out)["blocks"]), (0, "live", []))
+        offline = Rex({("session", "ls"): Completed("", 1, "offline")})
+        with self.assertRaisesRegex(core.HostError, "dry run never starts Rex"):
+            self.run_resume(offline, "--dry-run")
+        self.assertEqual(len(offline.calls), 1)
+        self.assertIn("--autostart=false", offline.calls[0])
+        self.assertFalse(os.path.exists(park.park_dir(self.state)))
+
+    def test_live_recovers_roles_before_solos_and_validates_hook_evidence(self):
+        _, bus = self.make_run()
+        runs.update_manifest(bus, model="opus", effort="high")
+        core.registry_update(bus, lambda reg: reg.update({
+            "w": dict(name="builder", agent="claude", model="sonnet", effort="medium")}))
+        nested = os.path.join(self.tmp, "child")
+        os.mkdir(nested)
+        runs.write_ctx(bus, "builder", runs.ctx_entry("claude", "worker", "builder", "wrong", "old"))
+        self.pane("w", "claude", "worker-id", cwd=nested)
+        self.pane("dup", "claude", "worker-id")
+        self.pane("solo")
+        self.pane("expired", seen=NOW - park.LAUNCHER_MAX_AGE_S - 1)
+        self.pane("invalid", conversation="--wrong")
+        self.pane("unknown", agent="other")
+        self.pane("busy")
+        self.pane("dead")
+        bids = ["dup", "solo", "expired", "invalid", "unknown", "busy", "dead", "plain", "block:1", "w"]
+        procs = dict.fromkeys(bids, self.SHELL)
+        procs.update(busy={"foreground": {"pid": 9, "name": "vim"}}, dead={})
+        fake = self.rex(bids, procs, extra={("block", "call", "w", "pwd"): {"pwd": self.home}})
+        code, out = self.run_resume(fake, "--json")
+        data = json.loads(out)
+        self.assertEqual((code, data["source"], data["file"]), (0, "live", None))
+        entries = {b["block_id"]: b for b in data["blocks"]}
+        self.assertEqual([e["block_id"] for e in entries.values() if e["status"] == "resumed"],
+                         ["block:1", "w", "solo"])
+        self.assertIn("--agent claude --model opus --effort high", entries["block:1"]["text"])
+        self.assertEqual(entries["block:1"]["conversation_id"], "conv-123")
+        self.assertIn("--worker builder --kind claude --model sonnet --effort medium", entries["w"]["text"])
+        self.assertEqual(entries["w"]["conversation_id"], "worker-id")
+        self.assertTrue(entries["w"]["text"].startswith(f"cd {self.tmp} && "))
+        self.assertIn("codex resume ", entries["solo"]["text"])
+        self.assertTrue(entries["solo"]["text"].endswith(UUID))
+        self.assertEqual(entries["busy"]["status"], "busy")
+        for bid in ("dup", "expired", "invalid", "unknown", "dead", "plain"):
+            self.assertEqual(entries[bid]["status"], "untouched")
+        self.assertEqual(len(fake.sent("send")), 3)
+        self.assertFalse(fake.sent("split"))
+
+    def test_live_viewers_process_safety_and_nonterminal(self):
+        _, bus = self.make_run()
+        bids = ["b", "g", "labeled", "running", "other", "busy", "a"]
+        win = window("window:1", [(b, "board" if b == "labeled" else "", [0, 0, 1, 1]) for b in bids])
+        win["layers"][0]["blocks"][4]["flavor"] = "com.example.preview"
+        self.pane("other")
+        shown = os.path.join(self.tmp, "my board.md")
+        self.write(board.state_file("b"), json.dumps({"file": shown}))
+        self.write(park.gallery.state_file("g"), json.dumps({"file": "relative"}))
+        procs = dict.fromkeys(bids, self.SHELL)
+        procs.update(running=self.BOARD_PROCESS, busy={"foreground": {"pid": 10, "name": "vim"}},
+                     a={"foreground": {"pid": 11, "name": "claude"}})
+        fake = self.rex(bids, procs, extra={("session", "inspect", "session:1"): {"windows": [win]}})
+        code, out = self.run_resume(fake, "--json")
+        self.assertEqual(code, 0)
+        entries = {b["block_id"]: b for b in json.loads(out)["blocks"]}
+        self.assertIn(shown, entries["b"]["text"])
+        self.assertIn(os.path.join(bus, "board.md"), entries["labeled"]["text"])
+        self.assertIn(os.path.join(bus, park.protocol.GALLERY_FILE), entries["g"]["text"])
+        self.assertEqual(entries["running"]["status"], "already_running")
+        self.assertEqual(entries["a"]["status"], "already_running")
+        self.assertEqual(entries["busy"]["status"], "busy")
+        self.assertEqual((entries["other"]["kind"], entries["other"]["status"]), ("other", "untouched"))
+        self.assertFalse(fake.sent("block", "call", "other"))
+        self.assertEqual(len(fake.sent("send")), 3)
+
+    def test_live_scope_duplicate_protection_and_instance_change(self):
+        self.make_run()
+        fake = self.rex(["block:1"], {"block:1": self.SHELL})
+        for selector in ("work", "session:1"):
+            code, out = self.run_resume(fake, "--session", selector, "--json")
+            self.assertEqual(code, 0)
+        self.assertEqual(json.loads(out)["blocks"][0]["status"], "already_running")
+        self.assertEqual(len(fake.sent("send")), 1)
+        fake.answers[("api", "call", "server.status")] = {"instance_id": "instance-C"}
+        self.run_resume(fake)
+        self.assertEqual(len(fake.sent("send")), 2)
+        with self.assertRaisesRegex(core.HostError, "Rex has no session"):
+            self.run_resume(fake, "--session", "absent")
+
+    def test_stale_manifest_live_or_explicit_and_empty_server_uses_park(self):
+        _, bus = self.make_run()
+        manifest = self.parked(bus)
+        manifest["sessions"][0]["session_id"] = "session:closed"
+        manifest["sessions"][0]["label"] = "closed"
+        self.write(park.park_file(self.state), json.dumps(manifest))
+        fake = self.rex(["block:1"], {"block:1": self.SHELL})
+        path = self.pane("block:1")
+        cutoff = manifest["parked_ts"] + park.FRESH_TOLERANCE_S
+        os.utime(path, (cutoff + 1, cutoff + 1))
+        code, out = self.run_resume(fake, "--dry-run", "--json")
+        data = json.loads(out)
+        self.assertEqual((code, data["source"]), (0, "live"))
+        self.assertIn("out of date", data["source_note"])
+        self.assertEqual(list(data["block_map"]), ["block:1"])
+        self.assertFalse(fake.sent("session", "new"))
+        for args in (["--file", park.park_file(self.state)], []):
+            if not args:
+                fake.answers[("session", "ls")] = {"sessions": []}
+            code, out = self.run_resume(fake, "--dry-run", "--json", *args)
+            self.assertEqual((code, json.loads(out)["source"]), (0, "park"))
+            self.assertEqual(len(json.loads(out)["blocks"]), 3)
+
+    def test_new_unknown_live_run_block_beats_park_inside_mtime_tolerance(self):
+        _, bus = self.make_run()
+        manifest = self.parked(bus)
+        core.registry_update(bus, lambda reg: reg.update({
+            "added": dict(name="new", agent="agy", created_at=manifest["parked_ts"] + 1)}))
+        fake = self.rex(["added"], {"added": self.SHELL})
+        code, out = self.run_resume(fake, "--dry-run", "--json")
+        data = json.loads(out)
+        self.assertEqual((code, data["source"], data["blocks"][0]["kind"]), (0, "live", "worker"))
+        self.assertIn("--fresh", data["blocks"][0]["text"])
+        self.assertFalse(os.path.exists(os.path.join(park.park_dir(self.state), "recent-sends.json")))
+
+    def test_live_validates_client_and_uses_conductor_and_worker_contexts(self):
+        _, bus = self.make_run(agent="agy")
+        project = os.path.join(self.tmp, "project")
+        nested = os.path.join(project, "child")
+        os.makedirs(nested)
+        core.registry_update(bus, lambda reg: reg.update({
+            "a": dict(name="scout", agent="claude"), "b": dict(name="build", agent="codex")}))
+        transcript = os.path.join(self.home, "projects", re.sub(r"[^A-Za-z0-9]", "-", project), "session.jsonl")
+        runs.write_ctx(bus, "scout", runs.ctx_entry("claude", "worker", "scout", "", "ctx-id",
+                                                    transcript_path=transcript))
+        runs.write_ctx(bus, "build", runs.ctx_entry("agy", "worker", "build", "b", "wrong-client"))
+        runs.write_ctx(bus, runs.ctx_key("conductor", "", "block:1"),
+                       runs.ctx_entry("claude", "conductor", "", "block:1", ""))
+        self.pane("a", "claude", "older-hook", cwd=nested)
+        self.pane("b", "agy", "wrong-hook", cwd=nested)
+        self.pane("block:1", "claude", "conductor-hook", cwd=nested)
+        bids = ["a", "b", "block:1"]
+        fake = self.rex(bids, dict.fromkeys(bids, self.SHELL),
+                        extra={("block", "call", bid, "pwd"): {"pwd": self.home} for bid in bids})
+        code, out = self.run_resume(fake, "--dry-run", "--json")
+        entries = {b["block_id"]: b for b in json.loads(out)["blocks"]}
+        self.assertEqual(code, 0)
+        self.assertEqual(entries["a"]["conversation_id"], "ctx-id")
+        self.assertTrue(entries["a"]["text"].startswith(f"cd {project} && "))
+        self.assertEqual((entries["b"]["conversation_id"], entries["b"]["status"]), ("", "started_fresh"))
+        c = entries["block:1"]
+        self.assertEqual((c["agent"], c["conversation_id"]), ("claude", "conductor-hook"))
+        self.assertTrue(c["text"].startswith(f"cd {self.tmp} && "))
+
+    def test_only_the_calling_process_may_queue_in_its_own_busy_shell(self):
+        self.make_run()
+        os.environ["REX_BLOCK"] = "block:1"
+        proc = {"child": {"name": "zsh", "pid": os.getppid()}, "foreground": {"name": "python", "pid": os.getpid()}}
+        fake = self.rex(["block:1"], {"block:1": proc})
+        self.assertEqual(self.run_resume(fake)[0], 0)
+        self.assertEqual(len(fake.sent("send")), 1)
+        proc["foreground"] = {"name": "vim", "pid": 17}
+        _, out = self.run_resume(fake, "--json")
+        self.assertEqual(json.loads(out)["blocks"][0]["status"], "busy")
+        self.assertEqual(len(fake.sent("send")), 1)
+
+    def test_resume_source_uses_active_run_and_binding_changes_only(self):
+        _, bus = self.make_run()
+        _, archived = self.make_run(block_id="old", window_id="old-window")
+        runs.update_manifest(archived, status="archived")
+        manifest = self.parked(bus)
+        late = manifest["parked_ts"] + park.FRESH_TOLERANCE_S + 3
+        fake = self.rex(["block:1"], {"block:1": self.SHELL})
+        for path, expected in [(os.path.join(archived, runs.MANIFEST), "park"),
+                               (runs.binding_path(self.state, "old-window"), "park"),
+                               (runs.binding_path(self.state, "window:1"), "live"),
+                               (runs.ctx_path(bus, runs.ctx_key("conductor", "", "block:1")), "live")]:
+            before = os.stat(path).st_mtime
+            os.utime(path, (late, late))
+            _, out = self.run_resume(fake, "--dry-run", "--json")
+            self.assertEqual(json.loads(out)["source"], expected)
+            os.utime(path, (before, before))
+
+    def test_successor_block_with_a_new_rex_id_in_an_existing_run(self):
+        _, bus = self.make_run()
+        manifest = self.parked(bus)
+        stamp = format(int((manifest["parked_ts"] + 1) * 1000), "012x")
+        bid = f"block:{stamp[:8]}-{stamp[8:]}-7000-8000-000000000001"
+        runs.update_manifest(bus, conductor_block_id=bid)
+        _, out = self.run_resume(self.rex([bid], {bid: self.SHELL}), "--dry-run", "--json")
+        self.assertEqual(json.loads(out)["source"], "live")
+
+    def test_parallel_live_resumes_claim_the_same_shell_once(self):
+        self.make_run()
+        fake = self.rex(["block:1"], {"block:1": self.SHELL})
+
+        def resume(_):
+            out = io.StringIO()
+            code = park.cmd_resume_all("ah01", ["--json"], self.situation(fake), out)
+            self.assertEqual(code, 0)
+            return json.loads(out.getvalue())["blocks"][0]["status"]
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            self.assertCountEqual(pool.map(resume, range(2)), ["resumed", "already_running"])
+        self.assertEqual(len(fake.sent("send")), 1)
+        self.assertEqual(len(fake.sent("send-key")), 1)
+
+    def test_live_rechecks_before_sending_to_a_shell_that_became_busy(self):
+        self.make_run()
+        states = iter((self.SHELL, {"foreground": {"pid": 9, "name": "vim"}}))
+        fake = self.rex(["block:1"], {"block:1": lambda _: next(states)})
+        _, out = self.run_resume(fake, "--json")
+        self.assertEqual(json.loads(out)["blocks"][0]["status"], "busy")
+        self.assertFalse(fake.sent("send"))
 
     def test_unknown_session_filter(self):
         self.parked("", [])

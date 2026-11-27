@@ -46,6 +46,8 @@ What it does with Rex:
   gallery and launch new conductors from your phone
 - reads worker status from program status records and the event stream, and wakes the conductor
   on a question, a result, a low context level or a worker that ran into its rate limit
+- after an unexpected Rex restart or update, `ah01 --resume-all` recovers agents and viewers in the
+  restored blocks from run and hook records, even without a prior `--park`
 - `ah01 --park` records every session, window and block, plus the conversation id of each agent
   it can attribute unambiguously, and stops the server; `ah01 --resume-all` rebuilds missing
   blocks and resumes every identified conversation in its own block. Where the id is ambiguous

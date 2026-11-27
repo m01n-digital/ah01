@@ -3,14 +3,9 @@
 --park        reads all Rex sessions, windows and blocks, classifies every block (conductor, worker,
               solo agent, board, shell), resolves the conversation id of every agent, writes the manifest
               <state>/park/rex-park.json plus a timestamped copy and then stops the Rex server.
---resume-all  reads the manifest, recreates missing sessions, windows and blocks and resumes exactly
-              the parked conversation in every agent block. If an agent is already running there,
-              nothing happens. An old command is never run in a shell block.
-
-Rex restores sessions, windows, blocks, labels and scrollback itself when the server starts, and it
-restarts blocks that were created with a command with that command. For ah01 blocks
-parked_conversation() intercepts this: the launcher then resumes the parked conversation instead of
-sending the old start prompt a second time.
+--resume-all  restores a current park manifest, including missing layout, or recovers agents and
+              viewers in the blocks Rex restored after an unplanned restart. Live recovery reads
+              public Rex CLI responses and ah01 state, and sends only to identified waiting shells.
 
 The manifest in park/ is stored with mode 0600 (directory 0700). It holds ids, labels, folders, the
 layout and the conversation ids, and never a command line: what runs in a block is only classified
@@ -27,6 +22,7 @@ import subprocess
 import sys
 import time
 import urllib.parse
+import uuid
 
 from . import board as board_pane
 from . import gallery
@@ -339,10 +335,11 @@ def run_index(state):
         raise HostError(t("The storage {state} is locked for this process ({error}).", state=state, error=exc))
     except OSError:
         pass
-    index = {"conductor": {}, "worker": {}, "window": {}}
+    index = {"conductor": {}, "worker": {}, "window": {}, "runs": set()}
     active = [(run_dir, m) for run_dir, m in runs.all_runs(state)
               if m.get("status") != "archived" and (m.get("host") or "rex") == "rex"]
     for run_dir, manifest in sorted(active, key=lambda pair: pair[1].get("created_ts") or 0):
+        index["runs"].add(run_dir)
         run = {"run_id": manifest.get("run_id") or os.path.basename(run_dir), "bus_dir": run_dir,
                "manifest": manifest}
         if manifest.get("conductor_block_id"):
@@ -805,6 +802,143 @@ def block_entry(situation, session_id, window_id, block, rect, table, index, own
     return entry
 
 
+def park_is_stale(situation, manifest, index, sessions):
+    """Check ah01 activity and creation times of live run blocks missing from the snapshot."""
+    parked = core._number(manifest.get("parked_ts"))
+    if parked is None:
+        return True
+    cutoff = parked + FRESH_TOLERANCE_S
+    known = {b["block_id"] for s in manifest["sessions"] for w in s["windows"] for b in w["blocks"]}
+    for session in sessions:
+        for window in session["windows"]:
+            for block in situation.host.blocks_of(window):
+                bid = block.get("block_id")
+                if bid in known:
+                    continue
+                worker = index["worker"].get(bid)
+                run = worker[0] if worker else index["conductor"].get(bid)
+                if run:
+                    stamps = [block.get("created_at"), run["manifest"].get("created_ts")]
+                    # A Rex UUIDv7 carries its creation time even when inspect omits created_at.
+                    try:
+                        identifier = uuid.UUID(bid.removeprefix("block:"))
+                    except ValueError:
+                        identifier = None
+                    if identifier and identifier.version == 7:
+                        stamps.append((identifier.int >> 80) / 1000)
+                    if worker:
+                        stamps.append(worker[1].get("created_at"))
+                    if any((core._number(x) or core.timestamp(x) or 0) > parked for x in stamps):
+                        return True
+
+    def changed(path):
+        try:
+            return os.lstat(path).st_mtime > cutoff
+        except FileNotFoundError:
+            return False  # a hook or registry writer atomically renamed this file
+
+    for directory in index["runs"]:
+        for parent, _, files in os.walk(directory):
+            if changed(parent) or any(changed(os.path.join(parent, name)) for name in files):
+                return True
+    for folder in ("bindings", "hook-state"):
+        directory = os.path.join(situation.state, folder)
+        try:
+            entries = os.scandir(directory)
+        except FileNotFoundError:
+            continue
+        with entries:
+            for entry in entries:
+                if not entry.name.endswith(".json") or not changed(entry.path):
+                    continue
+                if folder == "bindings":
+                    binding = read_json(entry.path) or {}
+                    bound = runs.read_manifest(binding.get("bus_dir")) or {}
+                    if bound.get("status") == "archived":
+                        continue
+                return True
+    return False
+
+
+def live_run_roles(situation, index):
+    """Resolve all registered conversations before considering solo agents, even across --session."""
+    roles = {}
+    for bid in index["conductor"].keys() | index["worker"].keys():
+        worker = index["worker"].get(bid)
+        run = worker[0] if worker else index["conductor"][bid]
+        manifest = run["manifest"]
+        kind = "worker" if worker else "conductor"
+        record = worker[1] if worker else manifest
+        name = record.get("name", "") if worker else ""
+        ctx = runs.read_ctx(run["bus_dir"], runs.ctx_key(kind, name, bid)) or {}
+        if ctx.get("block_id") and ctx["block_id"] != bid:
+            ctx = {}
+        pane = hook_pane(situation, bid)
+        agents = [record.get("agent")] if worker else [ctx.get("agent"), pane.get("agent"), record.get("agent")]
+        agent = next((a for a in agents if a in core.VALID_AGENTS), None)
+        role = dict(kind=kind, run_id=run["run_id"], bus_dir=run["bus_dir"], agent=agent,
+                    model=record.get("model"), effort=record.get("effort"), worker_name=name)
+        role["conversation_id"] = next((cid for evidence in (ctx, pane)
+                                        if agent and evidence.get("agent") == agent
+                                        and (cid := core.valid_conversation_id(evidence.get("session_id")))), "")
+        if pane.get("agent") != agent:
+            pane = {}
+        if ctx.get("agent") != agent:
+            ctx = {}
+        roles[bid] = role, manifest, pane, ctx
+    return roles
+
+
+def live_cwd(home, pwd, agent, manifest, pane, ctx):
+    def usable(path):
+        return isinstance(path, str) and os.path.isabs(path) and os.path.isdir(path)
+
+    if usable(pwd) and not _same_path(pwd, home):
+        return pwd
+    project, hooked = manifest.get("cwd"), pane.get("cwd")
+    if agent == "claude":
+        # The transcript's project key can identify an ancestor of the hook's subdirectory.
+        transcript = ctx.get("transcript_path") or pane.get("transcript_path")
+        if isinstance(transcript, str) and transcript:
+            key = os.path.basename(os.path.dirname(transcript))
+            for candidate in (hooked, project):
+                while usable(candidate):
+                    if re.sub(r"[^A-Za-z0-9]", "-", candidate) == key:
+                        return candidate
+                    parent = os.path.dirname(candidate)
+                    if parent == candidate:
+                        break
+                    candidate = parent
+        choices = (project, hooked)
+    else:
+        choices = (hooked, project)
+    return next((p for p in choices if usable(p) and not _same_path(home, p)), home)
+
+
+def live_viewer(situation, block, run):
+    bid, label = block["block_id"], (block.get("label") or "").strip().lower()
+    for kind, labels, path in (
+        ("board", core.BOARD_LABELS, board_pane.state_file(bid, "json", situation.env)),
+        ("gallery", core.GALLERY_LABELS, gallery.state_file(bid, situation.env)),
+    ):
+        state = read_json(path) or {}
+        if state.get("block") not in (None, bid):
+            state = {}
+        if label not in labels and not state:
+            continue
+        shown = state.get("file")
+        if not isinstance(shown, str) or not os.path.isabs(shown):
+            shown = ""
+            if run and kind == "board":
+                shown = protocol.bus_file(run["bus_dir"], protocol.BOARD_FILE)
+            elif run:
+                path = os.path.join(run["bus_dir"], protocol.GALLERY_FILE)
+                if run["manifest"].get("status") == "active" or os.path.isfile(path):
+                    shown = path
+        return {"kind": kind, kind + "_path": shown}
+    return {}
+
+
 def server_instance(situation):
     """Random id of this server run (server.status) or ''. A new id means: the server was restarted."""
     try:
@@ -939,7 +1073,7 @@ def write_manifest(state, manifest, target=None):
 
 
 def location(session, window, block):
-    return (f"{session['label'] or session['session_id']} / {window['label'] or window['window_id']} / "
+    return (f"{session.get('label') or session['session_id']} / {window.get('label') or window['window_id']} / "
             f"{block['label'] or block['block_id']}")
 
 
@@ -1312,7 +1446,11 @@ def start_command(situation, block, launcher):
     argv = [launcher] + (["--worker", block["worker_name"], "--kind", block["agent"]] if kind == "worker"
                          else ["--agent", block["agent"]])
     argv += (["--model", block["model"]] if block.get("model") else []) + (["--effort", effort] if effort else [])
-    argv += ["--bus", block["bus_dir"]] + (["--resume-session", conversation] if conversation else [])
+    argv += ["--bus", block["bus_dir"]]
+    if conversation:
+        argv += ["--resume-session", conversation]
+    elif block.get("live"):
+        argv.append("--fresh")  # keep an older park manifest from supplying a different conversation
     return prefix + shlex.join(argv)
 
 
@@ -1410,6 +1548,8 @@ class Resume:
         self.launcher = core.launcher_path()
         self.table = {}
         self.instance = ""
+        self.source = "park"
+        self.source_note = ""
         self.server_new = False
         self.new_count = 0
         self._own_session = None  # session of the calling block, asked once (own_session)
@@ -1493,18 +1633,72 @@ class Resume:
 
     # -- Flow ----------------------------------------------------------------
 
-    def run(self, only_session=None):
+    def claim_start(self, target):
+        """Reserve the actual target before sending. Concurrent calls and either source share this lock."""
+        if not self.instance:
+            if self.dry:
+                return True
+            raise HostError(t("Cannot identify the Rex server instance for a safe restart."))
+        folder = park_dir(self.situation.state)
+        path = os.path.join(folder, "recent-sends.json")
+        now = self.situation.now()
+
+        def recent():
+            state = read_json(path) or {}
+            if state.get("server_instance") != self.instance:
+                return {}
+            blocks = state.get("blocks")
+            if not isinstance(blocks, dict):
+                raise HostError(t("Could not read the recent block starts."))
+            return {bid: ts for bid, ts in blocks.items()
+                    if isinstance(ts, (int, float)) and now - ts < JUST_SENT_S}
+
         if self.dry:
-            try:
-                present = rex_sessions(self.situation, autostart=False)
-            except HostError as exc:
-                present = []
-                self.warnings.append(t("Rex is not running and a dry run never starts it ({error}). The preview "
-                                       "lists every parked session as to be created; what Rex restores by "
-                                       "itself at its start is not known yet.", error=exc))
-        else:
-            present = rex_sessions(self.situation, autostart=True, timeout=45.0)  # starts Rex, Rex restores itself
+            return target not in recent()
+        try:
+            os.makedirs(folder, mode=0o700, exist_ok=True)
+            with runs.locked_run(folder) as locked:
+                if not locked:
+                    raise OSError(folder)
+                blocks = recent()
+                if target in blocks:
+                    return False
+                blocks[target] = now
+                runs.write_atomic(path, json.dumps({"server_instance": self.instance, "blocks": blocks}))
+                return True
+        except OSError as exc:
+            raise HostError(t("Could not record the block start ({error}).", error=exc)) from exc
+
+    def run(self, only_session=None, automatic=False):
+        index = run_index(self.situation.state)
+        try:
+            present = rex_sessions(self.situation, autostart=not self.dry, timeout=45.0)
+        except HostError as exc:
+            if not self.dry:
+                raise
+            if self.manifest is None:
+                raise HostError(t("No park manifest and Rex is unavailable. A dry run never starts Rex ({error}).",
+                                  error=exc)) from exc
+            present = []
+            self.warnings.append(t("Rex is not running and a dry run never starts it ({error}). The preview "
+                                   "lists every parked session as to be created; what Rex restores by "
+                                   "itself at its start is not known yet.", error=exc))
         self.instance = server_instance(self.situation)
+        inspected = {}
+        if automatic:
+            for session in present:
+                sid = session["session_id"]
+                info = rex_inspect(self.situation, sid)
+                inspected[sid] = dict(info, session_id=sid, label=session.get("label") or info.get("label") or "")
+            stale = bool(self.manifest and present and
+                         park_is_stale(self.situation, self.manifest, index, inspected.values()))
+            if self.manifest is None or stale:
+                self.source = "live"
+                self.host.autostart = False
+                if stale:
+                    self.source_note = t("The park manifest is out of date. Using the current Rex blocks.")
+                self.live_sessions(inspected.values(), index, only_session)
+                return self
         parked_instance = self.manifest.get("server_instance") or ""
         self.server_new = bool(parked_instance and self.instance and self.instance != parked_instance)
         self.table = process_table(self.situation.run, self.situation.now())
@@ -1514,20 +1708,112 @@ class Resume:
             raise HostError(t("The park manifest knows no session {session!r}.", session=only_session))
         for session in chosen:
             try:
-                self.session(session, present)
+                self.session(session, present, inspected)
             except HostError as exc:
                 self.warnings.append(t("Session {session}: {error}",
                                        session=session.get("label") or session.get("session_id"), error=exc))
         return self
 
-    def session(self, session, present):
+    def live_sessions(self, sessions, index, only_session):
+        roles = live_run_roles(self.situation, index)
+        taken = {role["conversation_id"] for role, *_ in roles.values() if role["conversation_id"]}
+        chosen = [s for s in sessions if not only_session or only_session in (s.get("label"), s["session_id"])]
+        if only_session and not chosen:
+            raise HostError(t("Rex has no session {session!r}.", session=only_session))
+        for session in chosen:
+            for window in session["windows"]:
+                run = run_of_window(self.situation.state, index, window["window_id"])
+                blocks = []
+                for raw in self.host.blocks_of(window):
+                    bid = raw["block_id"]
+                    block = dict(block_id=bid, label=raw.get("label") or "", kind="other", live=True)
+                    if (raw.get("flavor") or "").startswith(TERMINAL):
+                        block.update(kind="shell")
+                        role = roles.get(bid)
+                        block.update(live_viewer(self.situation, raw, run) or (role[0] if role else {}))
+                    blocks.append(block)
+                for block in sorted(blocks, key=lambda b: ORDER.get(b["kind"], 9)):
+                    bid = block["block_id"]
+                    self.block_map[bid] = bid
+                    try:
+                        self.live_block(session, window, block, roles.get(bid), taken)
+                    except HostError as exc:
+                        self.report(session, window, block, "error", str(exc))
+
+    def live_block_state(self, sid, bid):
+        proc, state = self.block_state(sid, bid)
+        if state == "busy" and bid == self.situation.own_block():
+            # This CLI or its Rex query can be in the foreground of its own shell.
+            chain = [p for p in (proc.get("child"), *(proc.get("ancestors") or []), proc.get("foreground"))
+                     if isinstance(p, dict)]
+            from_shell = any(p.get("pid") == os.getppid() and is_shell(p) for p in chain)
+            if from_shell and any(p.get("pid") == os.getpid() for p in chain):
+                state = "shell"
+        return proc, state
+
+    def skip_occupied(self, session, window, block, state):
+        if state in ("agent", "board", "gallery"):
+            if block["kind"] == "shell":
+                block["kind"] = state
+            self.report(session, window, block, "already_running")
+        elif state == "busy":
+            self.report(session, window, block, "busy", t("Another program is running in the block. Nothing was sent."))
+        else:
+            self.report(session, window, block, "untouched")
+
+    def live_block(self, session, window, block, role, taken):
+        sid, bid = session["session_id"], block["block_id"]
+        if block["kind"] == "other":
+            return self.report(session, window, block, "untouched")
+        proc, state = self.live_block_state(sid, bid)
+        if state != "shell":
+            return self.skip_occupied(session, window, block, state)
+        if role:
+            _, manifest, pane, ctx = role
+        else:
+            manifest, pane, ctx = {}, hook_pane(self.situation, bid), {}
+        if block["kind"] == "shell":
+            seen = core._number(pane.get("seen"))
+            conversation = core.valid_conversation_id(pane.get("session_id"))
+            cwd = pane.get("cwd")
+            if (pane.get("agent") not in core.VALID_AGENTS or not conversation or conversation in taken
+                    or seen is None or not 0 <= self.situation.now() - seen <= LAUNCHER_MAX_AGE_S
+                    or not isinstance(cwd, str) or not os.path.isabs(cwd) or not os.path.isdir(cwd)):
+                return self.report(session, window, block, "untouched")
+            block.update(kind="solo_agent", agent=pane["agent"], conversation_id=conversation)
+            taken.add(conversation)
+        if block["kind"] in AGENT_KINDS:
+            if not block.get("agent"):
+                return self.report(session, window, block, "refused", t("No known agent for this run block."))
+            try:
+                pwd = self.situation.block_call(sid, bid, "pwd")
+            except HostError:
+                pwd = {}
+            if block["kind"] == "conductor":
+                pane, ctx = {}, {}  # the conductor's fallback is the run's project directory
+            block["cwd"] = live_cwd(self.situation.home, folder_of(pwd, proc, ""), block["agent"], manifest, pane, ctx)
+        command = start_command(self.situation, block, self.launcher)
+        if not command:
+            return self.report(session, window, block, "untouched", t("no command known"))
+        if not self.dry:
+            _, state = self.live_block_state(sid, bid)
+            if state != "shell":
+                return self.skip_occupied(session, window, block, state)
+        if not self.claim_start(bid):
+            return self.report(session, window, block, "already_running", t("Just started, the agent is still coming up."))
+        if not self.dry:
+            self.send(sid, bid, command)
+        status = "started_fresh" if block["kind"] in AGENT_KINDS and not block.get("conversation_id") else "resumed"
+        self.report(session, window, block, status, command)
+
+    def session(self, session, present, inspected):
         ids = {s["session_id"] for s in present}
         same_label = [s["session_id"] for s in present
                       if session.get("label") and s.get("label") == session["label"]]
         new = False
         if session["session_id"] in ids:
             sid = session["session_id"]
-            info = rex_inspect(self.situation, sid)
+            info = inspected.get(sid) or rex_inspect(self.situation, sid)
         elif len(same_label) == 1:
             sid = same_label[0]
             info = rex_inspect(self.situation, sid)
@@ -1734,6 +2020,8 @@ class Resume:
                 command = start_command(self.situation, block, self.launcher)
                 autostart = self.solo_autostart_status(target, block, proc)
                 if autostart == "replace" and command:
+                    if not self.claim_start(target):
+                        return self.report(session, window, block, "already_running", "", target)
                     if block.get("cwd") and not os.path.isdir(block["cwd"]):
                         self.warnings.append(t("{location}: the folder {cwd} is missing, the agent starts in the "
                                                "shell's current folder.", location=where, cwd=block["cwd"]))
@@ -1741,6 +2029,8 @@ class Resume:
                     if not self.dry:
                         if not replacement:
                             raise HostError(t("No replacement block received for the solo autostart."))
+                        if not self.claim_start(replacement):
+                            return self.report(session, window, block, "already_running", "", replacement)
                         self.send(sid, replacement, command)
                         self.block_map[block["block_id"]] = replacement
                         now = self.situation.now()
@@ -1768,9 +2058,13 @@ class Resume:
         command = start_command(self.situation, block, self.launcher)
         if not command:
             return self.report(session, window, block, "untouched", t("no command known"), target)
-        sent = read_state(self.situation.state, self.manifest).get(block["block_id"]) or {}
-        if sent.get("status") == "resumed" and self.situation.now() - (sent.get("ts") or 0) < JUST_SENT_S:
-            # Two calls shortly after each other: the agent is still coming up, the line is never typed twice.
+        # Honor successful starts recorded by earlier versions during this same server instance.
+        previous = read_raw_state(self.situation.state, self.manifest)
+        sent = previous["blocks"].get(target) or {}
+        previous_instance = previous.get("restore_instance") or self.manifest.get("server_instance")
+        recently_resumed = (previous_instance == self.instance and sent.get("status") == "resumed"
+                            and self.situation.now() - (sent.get("ts") or 0) < JUST_SENT_S)
+        if recently_resumed or not self.claim_start(target):
             return self.report(session, window, block, "already_running",
                                t("Just started, the agent is still coming up."), target)
         if kind not in ("board", "gallery") and block.get("cwd") and not os.path.isdir(block["cwd"]):
@@ -1780,6 +2074,8 @@ class Resume:
             # The block has no shell any more (its command has ended): a replacement block next to it resumes.
             old, target = target, self.new_block(sid, target, block, "below", ratio=50)
             self.block_map[block["block_id"]] = target
+            if not self.claim_start(target):
+                return self.report(session, window, block, "already_running", "", target)
             self.warnings.append(t("{location}: block {old} has no shell any more, the conversation continues "
                                    "in the new block {new}. The old block stays.",
                                    location=where, old=old, new=target))
@@ -1903,39 +2199,46 @@ def resume_report(resume, prog="ah01"):
              workers=n("resumed", "started_fresh", kinds=("worker",)),
              solo=n("resumed", "started_fresh", kinds=("solo_agent",)),
              boards=n("resumed", kinds=("board",)),
-             running=n("already_running"), skipped=n("refused", "busy", "error"))
+             running=sum(v for (_, st), v in counts.items() if st == "already_running"),
+             skipped=sum(v for (_, st), v in counts.items() if st in ("refused", "busy", "error")))
     if n("resumed", kinds=("gallery",)):
         lines.append(t("Gallery panes restored: {count}", count=n("resumed", kinds=("gallery",))))
-    return [head] + lines + ["  " + t("Note: {note}", note=w) for w in resume.warnings]
+    source = t("Source: live Rex blocks") if resume.source == "live" else t("Source: park manifest")
+    if resume.source_note:
+        source += ". " + resume.source_note
+    return [head, source] + lines + ["  " + t("Note: {note}", note=w) for w in resume.warnings]
 
 
 def cmd_resume_all(prog, argv, situation=None, out=None):
-    """`--resume-all [--file <PATH>] [--session <LABEL|ID>] [--dry-run] [--json]`. Exit 1 without a
-    manifest or if a block failed or was refused."""
+    """Restore from the selected park manifest or from the current Rex blocks and ah01 state."""
     opts = options(argv, ("--dry-run", "--json"), ("--file", "--session"), f"{prog} {RESUME_USAGE}")
     situation = situation or Situation()
     out = out or sys.stdout
     dry = bool(opts.get("--dry-run")) or runs.dry_run(situation.env)
-    path = os.path.abspath(os.path.expanduser(opts["--file"])) if opts.get("--file") else park_file(situation.state)
+    explicit = "--file" in opts
+    path = os.path.abspath(os.path.expanduser(opts["--file"])) if explicit else park_file(situation.state)
     try:
         with open(path, encoding="utf-8") as handle:
             manifest = json.load(handle)
     except PermissionError as exc:
         raise HostError(t("The park manifest {path} is locked for this process ({error}).", path=path, error=exc))
     except FileNotFoundError:
-        raise HostError(t("No park manifest at {path}. Run `{prog} --park` first.", path=path, prog=prog))
+        if explicit:
+            raise HostError(t("No park manifest at {path}.", path=path))
+        manifest = None
     except (OSError, ValueError) as exc:
         raise HostError(t("The park manifest {path} cannot be read ({error}).", path=path, error=exc))
-    if not isinstance(manifest, dict) or not isinstance(manifest.get("sessions"), list) \
-            or manifest.get("schema_version") != SCHEMA_VERSION:
-        raise HostError(t("{path} is not a park manifest of version {version}.", path=path, version=SCHEMA_VERSION))
-    run_index(situation.state)  # fail early and clearly if the storage is locked
-    resume = Resume(situation, manifest, dry).run(opts.get("--session"))
+    else:
+        if (not isinstance(manifest, dict) or not isinstance(manifest.get("sessions"), list)
+                or manifest.get("schema_version") != SCHEMA_VERSION):
+            raise HostError(t("{path} is not a park manifest of version {version}.", path=path, version=SCHEMA_VERSION))
+    resume = Resume(situation, manifest, dry).run(opts.get("--session"), automatic=not explicit)
     failed = [e for e in resume.entries if e["status"] in ("error", "refused")]
     if opts.get("--json"):
-        print(json.dumps({"ok": not failed and not resume.warnings, "dry_run": dry, "file": path,
-                          "blocks": resume.entries, "block_map": resume.block_map,
-                          "warnings": resume.warnings}, ensure_ascii=False, indent=2), file=out)
+        result = {"ok": not failed and not resume.warnings, "dry_run": dry, "source": resume.source,
+                  "source_note": resume.source_note, "file": path if resume.source == "park" else None,
+                  "blocks": resume.entries, "block_map": resume.block_map, "warnings": resume.warnings}
+        print(json.dumps(result, ensure_ascii=False, indent=2), file=out)
     else:
         print("\n".join(resume_report(resume, prog)), file=out)
     out.flush()
