@@ -35,10 +35,13 @@
           <div class="list-toolbar">
             <div class="brand">
               <img class="brand-icon" src="/assets/icon.svg?v=2" alt="" width="26" height="26">
-              <span class="brand-name">ah01</span>
+              <span class="brand-copy">
+                <span class="brand-name">ah01</span>
+                <span id="toolbar-title" class="toolbar-title" aria-hidden="true"></span>
+              </span>
             </div>
-            <span id="toolbar-title" class="toolbar-title" aria-hidden="true"></span>
             <div class="header-actions">
+              <button id="font-btn" type="button" class="glass-btn font-btn font-trigger" aria-label="Text size" aria-haspopup="dialog" aria-expanded="false" aria-controls="font-popover">Aa</button>
               <button id="lang-toggle" type="button" class="glass-btn lang-btn" aria-label="Switch language">EN</button>
               <button id="refresh-btn" type="button" class="glass-btn" aria-label="Refresh">
                 <svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -113,14 +116,17 @@
                 </div>
               </div>
 
-              <button id="chat-refresh-btn" type="button" class="nav-btn" aria-label="Refresh">
-                <svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/>
-                  <path d="M3 3v5h5"/>
-                  <path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/>
-                  <path d="M16 16h5v5"/>
-                </svg>
-              </button>
+              <div class="chat-actions">
+                <button id="chat-font-btn" type="button" class="nav-btn font-trigger" aria-label="Text size" aria-haspopup="dialog" aria-expanded="false" aria-controls="font-popover">Aa</button>
+                <button id="chat-refresh-btn" type="button" class="nav-btn" aria-label="Refresh">
+                  <svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/>
+                    <path d="M3 3v5h5"/>
+                    <path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/>
+                    <path d="M16 16h5v5"/>
+                  </svg>
+                </button>
+              </div>
             </header>
 
             <div id="capture-banner" class="notice-strip notice-subtle" role="note" hidden></div>
@@ -175,6 +181,33 @@
           </div>
         </div>
       </main>
+    </div>
+
+    <div id="font-popover" class="font-popover" role="dialog" aria-label="Text size" data-step="1" hidden>
+      <div class="font-popover-head">
+        <span id="font-popover-title" class="font-popover-title"></span>
+        <button id="font-reset" type="button" class="font-reset"></button>
+      </div>
+      <div class="font-stepper">
+        <button id="font-smaller" type="button" class="font-step-btn" aria-label="Smaller">
+          <svg class="font-step-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true">
+            <path d="M6 12h12"/>
+          </svg>
+        </button>
+        <div class="font-readout" aria-live="polite">
+          <span id="font-value" class="font-value"></span>
+          <span id="font-level" class="font-level"></span>
+        </div>
+        <button id="font-larger" type="button" class="font-step-btn" aria-label="Larger">
+          <svg class="font-step-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true">
+            <path d="M6 12h12"/>
+            <path d="M12 6v12"/>
+          </svg>
+        </button>
+      </div>
+      <div class="font-dots" aria-hidden="true">
+        <span></span><span></span><span></span><span></span>
+      </div>
     </div>
   </div>
 </body>

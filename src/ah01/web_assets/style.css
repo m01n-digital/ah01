@@ -104,7 +104,7 @@ body {
   background: var(--bg-canvas);
   color: var(--ink-primary);
   font-family: var(--font-sans);
-  font-size: 16px;
+  font-size: 1rem;
   line-height: 1.45;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
@@ -112,6 +112,11 @@ body {
   -webkit-text-size-adjust: 100%;
   text-size-adjust: 100%;
   overscroll-behavior: none;
+}
+
+/* Reader-chosen text size: every rem-based size in list, thread and code follows this scale. */
+html {
+  font-size: calc(16px * var(--font-scale, 1));
 }
 
 ::selection {
@@ -285,9 +290,26 @@ a:focus-visible {
 
 .lang-btn {
   min-width: 44px;
-  font-size: 0.78rem;
+  font-size: 12.5px;
   font-weight: 650;
   letter-spacing: 0.03em;
+}
+
+.font-btn {
+  min-width: 42px;
+  font-size: 14px;
+  font-weight: 650;
+  letter-spacing: -0.02em;
+}
+
+.nav-btn.font-trigger {
+  font-size: 17px;
+  font-weight: 600;
+  letter-spacing: -0.03em;
+}
+
+.font-trigger[aria-expanded="true"] {
+  background: var(--bg-control-hover);
 }
 
 .icon-svg {
@@ -366,11 +388,11 @@ a:focus-visible {
 }
 
 .brand {
+  flex: 1 1 auto;
   display: flex;
   align-items: center;
   gap: 9px;
   min-width: 0;
-  transition: opacity 200ms ease;
 }
 
 .brand-icon {
@@ -382,6 +404,22 @@ a:focus-visible {
   flex: 0 0 auto;
 }
 
+.brand-copy {
+  display: grid;
+  align-items: center;
+  min-width: 0;
+}
+
+.brand-name,
+.toolbar-title {
+  grid-area: 1 / 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  transition: opacity 200ms ease, transform 240ms var(--ease-out);
+}
+
 .brand-name {
   font-size: 0.9375rem;
   font-weight: 600;
@@ -390,25 +428,22 @@ a:focus-visible {
 }
 
 .toolbar-title {
-  position: absolute;
-  left: 50%;
-  bottom: 16px;
-  transform: translate(-50%, 6px);
-  max-width: 44%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
   font-size: 1.0625rem;
   font-weight: 600;
   letter-spacing: -0.02em;
   opacity: 0;
+  transform: translateY(6px);
   pointer-events: none;
-  transition: opacity 200ms ease, transform 240ms var(--ease-out);
+}
+
+.sidebar.is-scrolled .brand-name {
+  opacity: 0;
+  transform: translateY(-6px);
 }
 
 .sidebar.is-scrolled .toolbar-title {
   opacity: 1;
-  transform: translate(-50%, 0);
+  transform: none;
 }
 
 .list-heading {
@@ -751,7 +786,7 @@ a:focus-visible {
 
 .chat-header {
   display: grid;
-  grid-template-columns: 44px minmax(0, 1fr) 44px;
+  grid-template-columns: 44px minmax(0, 1fr) auto;
   align-items: center;
   gap: 4px;
   min-height: calc(56px + var(--safe-top));
@@ -762,8 +797,14 @@ a:focus-visible {
   min-width: 0;
   display: flex;
   flex-direction: column;
-  align-items: center;
+  align-items: flex-start;
   gap: 2px;
+  padding-left: 2px;
+}
+
+.chat-actions {
+  display: flex;
+  align-items: center;
 }
 
 .chat-title-row {
@@ -789,7 +830,7 @@ a:focus-visible {
 .chat-subrow {
   display: flex;
   align-items: center;
-  justify-content: center;
+  justify-content: flex-start;
   gap: 6px;
   min-width: 0;
   max-width: 100%;
@@ -1371,8 +1412,9 @@ a:focus-visible {
   background: transparent;
   color: var(--ink-primary);
   caret-color: var(--caret);
-  font-size: 16px;
-  line-height: 22px;
+  /* Never below 16 px, otherwise iOS zooms the page on focus. */
+  font-size: max(16px, 1rem);
+  line-height: 1.375;
   resize: none;
   overflow-y: hidden;
   outline: none;
@@ -1387,9 +1429,13 @@ a:focus-visible {
   mask-image: linear-gradient(to bottom, transparent 0, #000 12px, #000 calc(100% - 10px), transparent 100%);
 }
 
+/* The hint stays on one line at every text size, so the empty capsule keeps its compact height. */
 .composer-input::placeholder {
   color: var(--ink-muted);
   opacity: 1;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .send-btn {
@@ -1464,6 +1510,146 @@ a:focus-visible {
   text-align: center;
 }
 
+/* Text size popover: fixed px sizes on purpose, so the control itself never jumps while scaling */
+.font-popover {
+  position: absolute;
+  top: var(--pop-top, 60px);
+  left: var(--pop-left, 12px);
+  z-index: 20;
+  width: 248px;
+  padding: 12px 12px 13px;
+  border-radius: 20px;
+  background: var(--bg-glass-strong);
+  -webkit-backdrop-filter: var(--glass-blur);
+  backdrop-filter: var(--glass-blur);
+  border: 1px solid var(--border-medium);
+  box-shadow: inset 0 0.5px 0 var(--edge-light), 0 2px 8px var(--shadow-soft), 0 22px 54px -14px var(--shadow-strong);
+  color: var(--ink-primary);
+  font-size: 14px;
+  line-height: 1.3;
+  transform-origin: var(--pop-origin, 100%) 0;
+  animation: pop-in 220ms var(--ease-out) both;
+}
+
+.font-popover-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-height: 30px;
+  padding: 0 4px 0 6px;
+}
+
+.font-popover-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink-secondary);
+}
+
+.font-reset {
+  min-height: 30px;
+  padding: 0 8px;
+  border-radius: var(--radius-pill);
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--accent-ink);
+  transition: background-color 160ms ease, opacity 160ms ease;
+}
+
+.font-reset:active {
+  background: var(--bg-control);
+}
+
+.font-reset:disabled {
+  color: var(--ink-muted);
+  opacity: 0.6;
+  cursor: default;
+}
+
+.font-stepper {
+  display: grid;
+  grid-template-columns: 58px minmax(0, 1fr) 58px;
+  align-items: stretch;
+  min-height: 52px;
+  margin-top: 6px;
+  border-radius: 15px;
+  background: var(--bg-control);
+  box-shadow: inset 0 0 0 1px var(--border-subtle);
+  overflow: hidden;
+}
+
+.font-step-btn {
+  display: grid;
+  place-items: center;
+  color: var(--ink-primary);
+  transition: background-color 160ms ease, opacity 160ms ease;
+}
+
+.font-step-btn:focus-visible {
+  outline-offset: -3px;
+}
+
+.font-step-btn:active:not(:disabled) {
+  background: var(--bg-control-hover);
+}
+
+.font-step-btn:disabled {
+  opacity: 0.3;
+  cursor: default;
+}
+
+.font-step-icon {
+  width: 22px;
+  height: 22px;
+  display: block;
+}
+
+.font-readout {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1px;
+  min-width: 0;
+  border-left: 1px solid var(--border-subtle);
+  border-right: 1px solid var(--border-subtle);
+}
+
+.font-value {
+  font-size: 17px;
+  font-weight: 650;
+  letter-spacing: -0.02em;
+  font-variant-numeric: tabular-nums;
+}
+
+.font-level {
+  font-size: 12px;
+  color: var(--ink-secondary);
+}
+
+.font-dots {
+  display: flex;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 11px;
+}
+
+.font-dots span {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--border-strong);
+  transition: background-color 200ms ease, transform 280ms var(--ease-spring);
+}
+
+.font-popover[data-step="0"] .font-dots span:nth-child(1),
+.font-popover[data-step="1"] .font-dots span:nth-child(2),
+.font-popover[data-step="2"] .font-dots span:nth-child(3),
+.font-popover[data-step="3"] .font-dots span:nth-child(4) {
+  background: var(--accent);
+  transform: scale(1.35);
+}
+
 /* Mobile 2-Screen Navigation (< 840px) */
 @media (max-width: 839px) {
   .app-shell[data-view="list"] .chat-pane {
@@ -1498,17 +1684,13 @@ a:focus-visible {
   }
 
   .chat-header {
-    grid-template-columns: minmax(0, 1fr) 44px;
+    grid-template-columns: minmax(0, 1fr) auto;
     padding-left: 26px;
     padding-right: 14px;
   }
 
   .chat-heading {
-    align-items: flex-start;
-  }
-
-  .chat-subrow {
-    justify-content: flex-start;
+    padding-left: 0;
   }
 
   .messages {
@@ -1558,6 +1740,14 @@ a:focus-visible {
   .code-copy-btn:hover {
     background: var(--bg-control-hover);
     color: var(--ink-primary);
+  }
+
+  .font-step-btn:hover:not(:disabled) {
+    background: var(--bg-control-hover);
+  }
+
+  .font-reset:hover:not(:disabled) {
+    background: var(--bg-control);
   }
 
   .banner-action-btn:hover,
@@ -1612,6 +1802,17 @@ a:focus-visible {
   from {
     opacity: 0;
     transform: translateY(8px) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes pop-in {
+  from {
+    opacity: 0;
+    transform: translateY(-6px) scale(0.94);
   }
   to {
     opacity: 1;

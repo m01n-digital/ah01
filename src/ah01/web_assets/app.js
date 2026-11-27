@@ -7,6 +7,10 @@
   const THEME_STORAGE_KEY = "ah01-web-theme-v1";
   const THEME_POLL_MS = 15000;
   const HEX_COLOR_RE = /^#[0-9a-f]{6}$/i;
+  const FONT_SCALE_STORAGE_KEY = "ah01-web-font-scale-v1";
+  const FONT_STEPS = [0.9, 1, 1.15, 1.3];
+  const FONT_STEP_LABELS = ["fontCompact", "fontStandard", "fontLarge", "fontXLarge"];
+  const FONT_DEFAULT_STEP = 1;
 
   const I18N = {
     de: {
@@ -49,7 +53,15 @@
       hoursAgo: "{n} Std.",
       daysAgo: "{n} T.",
       dismiss: "Schließen",
-      themeTitle: "Farben aus dem Rex-Thema"
+      themeTitle: "Farben aus dem Rex-Thema",
+      fontSize: "Schriftgröße",
+      fontSmaller: "Kleiner",
+      fontLarger: "Größer",
+      fontReset: "Zurücksetzen",
+      fontCompact: "Kompakt",
+      fontStandard: "Standard",
+      fontLarge: "Groß",
+      fontXLarge: "Sehr groß"
     },
     en: {
       appTitle: "ah01",
@@ -91,7 +103,15 @@
       hoursAgo: "{n}h",
       daysAgo: "{n}d",
       dismiss: "Dismiss",
-      themeTitle: "Colors from the Rex theme"
+      themeTitle: "Colors from the Rex theme",
+      fontSize: "Text size",
+      fontSmaller: "Smaller",
+      fontLarger: "Larger",
+      fontReset: "Reset",
+      fontCompact: "Compact",
+      fontStandard: "Default",
+      fontLarge: "Large",
+      fontXLarge: "Extra large"
     }
   };
 
@@ -959,7 +979,28 @@
     }
   }
 
-  // Runs while the document head is still parsing, so the first paint already has the Rex colors.
+  /* ------------------------------------------------------------------
+   * Reader text size: four fixed steps, restored before first paint
+   * ------------------------------------------------------------------ */
+
+  function readStoredFontStep() {
+    try {
+      const idx = FONT_STEPS.indexOf(Number(window.localStorage.getItem(FONT_SCALE_STORAGE_KEY)));
+      return idx >= 0 ? idx : FONT_DEFAULT_STEP;
+    } catch (_) {
+      return FONT_DEFAULT_STEP;
+    }
+  }
+
+  function applyFontStep(step) {
+    document.documentElement.style.setProperty("--font-scale", String(FONT_STEPS[step]));
+  }
+
+  let fontStep = readStoredFontStep();
+
+  // Runs while the document head is still parsing, so the first paint already has the Rex colors
+  // and the chosen text size (no jump).
+  applyFontStep(fontStep);
   applyTheme(readStoredTheme() || normalizeTheme(DEFAULT_THEME));
   fetchTheme();
 
@@ -1013,7 +1054,8 @@
       visibleHeight: 0,
       keyboardOpen: false,
       viewportWidth: 0,
-      viewportMaxHeight: 0
+      viewportMaxHeight: 0,
+      fontTrigger: null
     };
 
     const els = {
@@ -1060,7 +1102,16 @@
       composerForm: document.getElementById("composer-form"),
       composerInput: document.getElementById("composer-input"),
       sendBtn: document.getElementById("send-btn"),
-      composerHint: document.getElementById("composer-hint")
+      composerHint: document.getElementById("composer-hint"),
+      fontBtn: document.getElementById("font-btn"),
+      chatFontBtn: document.getElementById("chat-font-btn"),
+      fontPopover: document.getElementById("font-popover"),
+      fontPopoverTitle: document.getElementById("font-popover-title"),
+      fontReset: document.getElementById("font-reset"),
+      fontSmaller: document.getElementById("font-smaller"),
+      fontLarger: document.getElementById("font-larger"),
+      fontValue: document.getElementById("font-value"),
+      fontLevel: document.getElementById("font-level")
     };
 
     const coarsePointer = window.matchMedia ? window.matchMedia("(pointer: coarse)") : null;
@@ -1109,6 +1160,19 @@
       els.sendBtn.setAttribute("aria-label", tr("send"));
       els.sendBtn.title = tr("send");
       els.composerErrorClose.setAttribute("aria-label", tr("dismiss"));
+
+      [els.fontBtn, els.chatFontBtn].forEach((btn) => {
+        btn.setAttribute("aria-label", tr("fontSize"));
+        btn.title = tr("fontSize");
+      });
+      els.fontPopover.setAttribute("aria-label", tr("fontSize"));
+      els.fontPopoverTitle.textContent = tr("fontSize");
+      els.fontReset.textContent = tr("fontReset");
+      els.fontSmaller.setAttribute("aria-label", tr("fontSmaller"));
+      els.fontSmaller.title = tr("fontSmaller");
+      els.fontLarger.setAttribute("aria-label", tr("fontLarger"));
+      els.fontLarger.title = tr("fontLarger");
+      renderFontControls();
     }
 
     function formatRelativeTime(isoString) {
@@ -1372,6 +1436,80 @@
     function scheduleViewportSync() {
       syncViewport();
       [90, 260, 520].forEach((delay) => window.setTimeout(syncViewport, delay));
+    }
+
+    /* ----------------------------------------------------------------
+     * Text size popover
+     * ---------------------------------------------------------------- */
+
+    function renderFontControls() {
+      const percent = Math.round(FONT_STEPS[fontStep] * 100);
+      els.fontValue.textContent = percent + (state.lang === "de" ? "\u00a0%" : "%");
+      els.fontLevel.textContent = tr(FONT_STEP_LABELS[fontStep]);
+      els.fontPopover.dataset.step = String(fontStep);
+      els.fontSmaller.disabled = fontStep === 0;
+      els.fontLarger.disabled = fontStep === FONT_STEPS.length - 1;
+      els.fontReset.disabled = fontStep === FONT_DEFAULT_STEP;
+    }
+
+    function setFontStep(step) {
+      const next = Math.max(0, Math.min(FONT_STEPS.length - 1, step));
+      if (next === fontStep) {
+        return;
+      }
+      fontStep = next;
+      applyFontStep(fontStep);
+      try {
+        window.localStorage.setItem(FONT_SCALE_STORAGE_KEY, String(FONT_STEPS[fontStep]));
+      } catch (_) {
+        // Ignore storage restrictions.
+      }
+      renderFontControls();
+      // Text reflows everywhere: refit the composer and keep the thread where it was pinned.
+      resizeComposer();
+      state.chromeFrame = "";
+      measureChrome();
+      if (state.fontTrigger) {
+        positionFontPopover(state.fontTrigger);
+      }
+    }
+
+    // Anchored under the button that opened it and kept inside the shell.
+    function positionFontPopover(trigger) {
+      const shell = els.app.getBoundingClientRect();
+      const anchor = trigger.getBoundingClientRect();
+      const width = els.fontPopover.offsetWidth;
+      const left = Math.max(8, Math.min(anchor.right - shell.left - width, shell.width - width - 8));
+      const origin = anchor.left + anchor.width / 2 - shell.left - left;
+      els.fontPopover.style.setProperty("--pop-top", Math.round(anchor.bottom - shell.top + 8) + "px");
+      els.fontPopover.style.setProperty("--pop-left", Math.round(left) + "px");
+      els.fontPopover.style.setProperty("--pop-origin", Math.round(origin) + "px");
+    }
+
+    function closeFontPopover(restoreFocus) {
+      const trigger = state.fontTrigger;
+      if (!trigger) {
+        return;
+      }
+      state.fontTrigger = null;
+      els.fontPopover.hidden = true;
+      trigger.setAttribute("aria-expanded", "false");
+      if (restoreFocus) {
+        trigger.focus();
+      }
+    }
+
+    function toggleFontPopover(trigger) {
+      const wasOpenHere = state.fontTrigger === trigger;
+      closeFontPopover(false);
+      if (wasOpenHere) {
+        return;
+      }
+      state.fontTrigger = trigger;
+      trigger.setAttribute("aria-expanded", "true");
+      renderFontControls();
+      els.fontPopover.hidden = false;
+      positionFontPopover(trigger);
     }
 
     /* ----------------------------------------------------------------
@@ -1951,6 +2089,9 @@
 
     function applyViewState() {
       const hasSelection = Boolean(state.selectedId);
+      if (els.app.dataset.view !== (hasSelection ? "chat" : "list")) {
+        closeFontPopover(false);
+      }
       els.app.dataset.view = hasSelection ? "chat" : "list";
       els.chatPlaceholder.hidden = hasSelection;
       els.chatView.hidden = !hasSelection;
@@ -2398,6 +2539,31 @@
 
     els.composerErrorClose.addEventListener("click", clearComposerError);
 
+    [els.fontBtn, els.chatFontBtn].forEach((btn) => {
+      btn.addEventListener("click", () => toggleFontPopover(btn));
+    });
+    els.fontSmaller.addEventListener("click", () => setFontStep(fontStep - 1));
+    els.fontLarger.addEventListener("click", () => setFontStep(fontStep + 1));
+    els.fontReset.addEventListener("click", () => setFontStep(FONT_DEFAULT_STEP));
+
+    // A tap anywhere else or Escape dismisses the popover.
+    document.addEventListener("pointerdown", (event) => {
+      if (!state.fontTrigger) {
+        return;
+      }
+      const target = event.target;
+      if (els.fontPopover.contains(target) || els.fontBtn.contains(target) || els.chatFontBtn.contains(target)) {
+        return;
+      }
+      closeFontPopover(false);
+    }, true);
+
+    document.addEventListener("keydown", (event) => {
+      if (event.key === "Escape" && state.fontTrigger) {
+        closeFontPopover(true);
+      }
+    });
+
     window.addEventListener("popstate", () => {
       const hashId = parseHashConductorId();
       if (hashId) {
@@ -2420,6 +2586,17 @@
     window.addEventListener("online", () => refreshAll(false));
 
     window.addEventListener("resize", syncViewport);
+    window.addEventListener("resize", () => {
+      if (!state.fontTrigger) {
+        return;
+      }
+      // The anchoring button can disappear when the layout switches between phone and split view.
+      if (state.fontTrigger.offsetParent === null) {
+        closeFontPopover(false);
+      } else {
+        positionFontPopover(state.fontTrigger);
+      }
+    });
     window.addEventListener("orientationchange", scheduleViewportSync);
     if (window.visualViewport) {
       window.visualViewport.addEventListener("resize", syncViewport);
