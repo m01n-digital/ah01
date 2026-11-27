@@ -14,7 +14,20 @@ Hidden subagents run inside a black box. Manual copy-paste between terminal tabs
      Demo clip: docs/media/ah01-demo-20s.mp4 (or .gif)
 -->
 
-![ah01 workspace in Rex: conductor left, live board top right, visible worker panes and gallery below, connected through a plain file bus and optional mobile PWA](docs/media/ah01-workspace.svg)
+Rex window
++-------------------------------+-----------------------+
+| conductor (agy or claude)     | board (board.md)      |
+| 65% width                     | [ ] open   [?] ask    |
+|                               +-----------------------+
+| brief.md, decisions.md,       | worker: builder       |
+| task-*.md, --watch,           | (claude)              |
+| cross-model review, handover  +-----------------------+
+|                               | worker: reviewer      |
+|                               | (codex)               |
++-------------------------------+-----------------------+
+       |              file bus: $BUS_DIR               |
+       +-- brief.md  decisions.md  board.md  task-*.md
+           result-*.md  handover.md  gallery.json
 
 ## Built for real work, not black-box prompting
 
