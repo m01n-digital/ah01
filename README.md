@@ -14,6 +14,7 @@ Hidden subagents run inside a black box. Manual copy-paste between terminal tabs
      Demo clip: docs/media/ah01-demo-20s.mp4 (or .gif)
 -->
 
+```text
 Rex window
 +-------------------------------+-----------------------+
 | conductor (agy or claude)     | board (board.md)      |
@@ -28,6 +29,7 @@ Rex window
        |              file bus: $BUS_DIR               |
        +-- brief.md  decisions.md  board.md  task-*.md
            result-*.md  handover.md  gallery.json
+```
 
 ## Built for real work, not black-box prompting
 
