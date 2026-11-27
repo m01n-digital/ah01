@@ -4,19 +4,22 @@ import json
 import os
 import plistlib
 import re
+import shutil
 import signal
 import socket
 import stat
 import sys
 import time
+import threading
+import unicodedata
 from dataclasses import dataclass
 from functools import lru_cache
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, unquote, urlsplit
+from urllib.parse import parse_qs, quote, unquote, urlsplit
 from xml.parsers.expat import ExpatError
 
-from . import __version__, core, protocol, runs
+from . import __version__, agents, config, core, gallery, protocol, runs
 from .host_rex import RexHost
 from .i18n import t
 
@@ -36,7 +39,10 @@ LOOPBACK = ("127.0.0.1", "::1", "localhost")
 MIME = {".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8",
         ".js": "application/javascript; charset=utf-8", ".svg": "image/svg+xml", ".png": "image/png",
         ".webmanifest": "application/manifest+json; charset=utf-8", ".json": "application/json; charset=utf-8"}
-CSP = ("default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; "
+MEDIA_MIME = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp",
+              ".gif": "image/gif", ".mp4": "video/mp4", ".m4v": "video/mp4", ".mov": "video/quicktime",
+              ".webm": "video/webm", ".mkv": "video/x-matroska"}
+CSP = ("default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; media-src 'self'; "
        "connect-src 'self'; manifest-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
 INTERNAL = re.compile(r"<(ADDITIONAL_METADATA|SYSTEM_MESSAGE|USER_SETTINGS_CHANGE|system-reminder|"
                       r"environment_context|permissions instructions|subagent_notification)\b[^>]*>.*?(?:</\1>|$)",
@@ -446,36 +452,53 @@ def chat_history(target, agent, limit):
     return messages if readable else None, current_model
 
 
-def targets(host, roots, only=None):
-    known = bindings(roots)
+def rex_sessions(host):
     listing = host.rex_json(["ls"])
     if not isinstance(listing, dict) or not isinstance(listing.get("sessions"), list):
         raise core.HostError(t("Invalid Rex session list."))
-    for session in listing["sessions"]:
+    return listing["sessions"]
+
+
+def session_windows(host, sid):
+    layout = host.rex_json(["session", "inspect", sid])
+    if not isinstance(layout, dict) or not isinstance(layout.get("windows"), list):
+        raise core.HostError(t("Invalid Rex session list."))
+    return layout["windows"]
+
+
+def window_targets(known, session, windows, only=None):
+    live_ids = {b.get("block_id") for w in windows for b in RexHost.blocks_of(w)}
+    for w in windows:
+        wid = w["window_id"]
+        if only is not None and only != wid:
+            continue
+        found = {}
+        for bus, binding in known.get(wid, []):
+            target = candidate(bus, binding, session, w, live_ids)
+            if target:
+                found[bus] = target
+        if len(found) == 1:
+            yield next(iter(found.values()))
+
+
+def targets(host, roots, only=None):
+    known = bindings(roots)
+    if only is not None and only not in known:
+        return
+    for session in rex_sessions(host):
         sid = session.get("session_id") if isinstance(session, dict) else None
         if not sid:
             continue
+        if only is not None and all(binding.get("session_id") not in (None, "", sid)
+                                    for _, binding in known[only]):
+            continue
         try:
-            layout = host.rex_json(["session", "inspect", sid])
-            if not isinstance(layout, dict) or not isinstance(layout.get("windows"), list):
-                raise core.HostError(t("Invalid Rex session list."))
-            windows = layout["windows"]
+            windows = session_windows(host, sid)
         except core.HostError:
             if only and any(b.get("session_id") == sid for _, b in known.get(only, [])):
                 raise
             continue
-        live_ids = {b.get("block_id") for w in windows for b in host.blocks_of(w)}
-        for w in windows:
-            wid = w["window_id"]
-            if only is not None and only != wid:
-                continue
-            found = {}
-            for bus, binding in known.get(wid, []):
-                target = candidate(bus, binding, session, w, live_ids)
-                if target:
-                    found[bus] = target
-            if len(found) == 1:
-                yield next(iter(found.values()))
+        yield from window_targets(known, session, windows, only)
 
 
 def live_state(host, target):
@@ -514,10 +537,16 @@ def describe(host, target, limit):
     if not latest:
         latest = runs.iso((target.bus / runs.MANIFEST).stat().st_mtime)
     wid = target.ctx["window_id"]
+    try:
+        data = read_gallery(target.bus / protocol.GALLERY_FILE)
+    except Failure:
+        data = {"items": []}
     info = dict(id=wid, block_id=target.block_id, window_id=wid, session_id=target.ctx["session_id"],
                 session_label=target.session_label, title=target.title, agent=agent, model=model,
                 status=status, context_percent=float(percent) if percent is not None else None,
-                worker_count=target.worker_count, last_message=preview, updated_at=latest)
+                worker_count=target.worker_count, last_message=preview, updated_at=latest,
+                gallery_count=len(data["items"]), gallery_review_done=bool(data.get("review")),
+                cwd=manifest["cwd"] if isinstance(manifest.get("cwd"), str) else "")
     return info, messages, bool(foreground)
 
 
@@ -550,6 +579,310 @@ def missing():
     return Failure(404, t("Resource not found."))
 
 
+def read_gallery(path):
+    raw = regular_bytes(path, protocol.BOARD_SCAN_BYTES)
+    if raw is None:
+        if not os.path.lexists(path):
+            return dict(version=1, revision=0, current=0, review=None, items=[])
+    else:
+        try:
+            return protocol.validate_gallery(json.loads(raw[1]))
+        except (ValueError, RecursionError):
+            pass
+    raise Failure(400, t("Invalid gallery manifest."))
+
+
+def gallery_payload(wid, data):
+    items = []
+    base = "/api/conductors/" + quote(wid, safe="") + "/gallery/"
+    for index, item in enumerate(data["items"]):
+        path = Path(item["path"])
+        digest = hashlib.sha256(item["path"].encode("utf-8", "surrogatepass")).hexdigest()
+        try:
+            info = path.lstat()
+            present = stat.S_ISREG(info.st_mode) and os.path.realpath(path) == str(path)
+            modified = info.st_mtime_ns
+        except (OSError, ValueError):
+            present, modified = False, 0
+        version = hashlib.sha256(f"{digest}:{modified}".encode()).hexdigest()[:8]
+        items.append(dict(index=index, id=digest[:16], kind=item["kind"], name=path.name,
+                          caption=item["caption"], vote=item.get("vote"), note=item.get("note") or "",
+                          missing=not present, media_url=f"{base}{index}/media?rev={data['revision']}&v={version}"))
+    counts = protocol.gallery_counts(data["items"])
+    review = data.get("review")
+    if review:
+        review = dict(revision=review["revision"], completed_at=review["completed_at"], summary=counts)
+    return dict(window_id=wid, revision=data["revision"], current=data["current"],
+                review=review, summary=counts, items=items)
+
+
+def open_media(path):
+    # Gallery registration stores canonical absolute paths. Pin every parent while
+    # descending so neither a directory swap nor a leaf symlink can redirect the read.
+    parts = path.parts
+    if not path.is_absolute() or ".." in parts or path.suffix.lower() not in protocol.IMAGES | protocol.VIDEOS:
+        raise missing()
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+    try:
+        parent = os.open(parts[0], flags | os.O_DIRECTORY)
+        try:
+            for part in parts[1:-1]:
+                child = os.open(part, flags | os.O_DIRECTORY, dir_fd=parent)
+                os.close(parent)
+                parent = child
+            fd = os.open(parts[-1], flags, dir_fd=parent)
+        finally:
+            os.close(parent)
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            os.close(fd)
+            raise missing()
+        return os.fdopen(fd, "rb")
+    except (OSError, ValueError):
+        raise missing() from None
+
+
+def bounded_decimal(digits, ceiling):
+    digits = digits.lstrip("0") or "0"
+    if len(digits) > len(str(ceiling)):
+        return ceiling
+    return min(int(digits), ceiling)
+
+
+def byte_range(headers, size):
+    if not headers:
+        return 0, size
+    match = re.fullmatch(r"bytes=([0-9]*)-([0-9]*)", headers[0]) if len(headers) == 1 else None
+    if match and size:
+        start, end = match.groups()
+        if start:
+            first = bounded_decimal(start, size)
+            last = bounded_decimal(end, size - 1) if end else size - 1
+            if first <= last:
+                return first, last - first + 1
+        elif end:
+            count = bounded_decimal(end, size)
+            if count:
+                return size - count, count
+    raise Failure(416, t("Invalid media range."))
+
+
+def notify_review(host, roots, target, path, summary):
+    try:
+        with runs.locked_run(target.bus) as locked:
+            current = next(targets(host, roots, target.ctx["window_id"]), None) if locked else None
+            if current and current.bus == target.bus:
+                agent, inspected, _, _ = live_state(host, current)
+                if agent and inspected:
+                    state = host.handover_state(current.ctx, current.block_id)
+                    if (state.get("idle") is True and state.get("working_visible") is False
+                            and state.get("pending_input") == [] and "error" in state and not state["error"]):
+                        host.prompt(current.ctx, current.block_id, gallery.review_trigger(path, summary))
+                        return "sent", t("✓ Review sent to conductor ({up} ▲, {down} ▼)", **summary)
+    except Exception:
+        pass  # The review was committed before delivery.
+    return "saved", t("✓ Review saved ({up} ▲, {down} ▼) · conductor can read it next", **summary)
+
+
+def review_gallery(host, roots, target, body):
+    path = target.bus / protocol.GALLERY_FILE
+    action, index = body.get("action"), body.get("index")
+    revision = body.get("revision")
+    if (("revision" in body and type(revision) is not int)
+            or (action in ("note", "vote") and type(index) is not int)):
+        raise Failure(400, t("Invalid gallery review request."))
+    # Keep the locked snapshot for the response even if another edit commits next.
+    def read_for_edit(path):
+        nonlocal data
+        data = read_gallery(path)
+        return data
+
+    data, extra = None, {}
+    edit = dict(expected_revision=revision, reader=read_for_edit, limit=protocol.BOARD_SCAN_BYTES)
+    try:
+        if action == "vote" and "vote" in body and body["vote"] in ("up", "down", "clear", None):
+            vote = None if body["vote"] == "clear" else body["vote"]
+            gallery.set_vote(path, index, vote, toggle=False, **edit)
+        elif action == "note" and isinstance(body.get("note"), str):
+            gallery.set_note(path, index, body["note"], **edit)
+        elif action == "complete":
+            data, summary = gallery.complete_review(path, **edit)
+            extra["delivery"], extra["message"] = notify_review(host, roots, target, path, summary)
+        else:
+            raise Failure(400, t("Invalid gallery review request."))
+    except gallery.RevisionConflict as exc:
+        raise Failure(409, str(exc)) from None
+    except ValueError as exc:
+        raise Failure(400, str(exc)) from None
+    except TimeoutError:
+        raise Failure(503, t("Gallery is busy. Try again.")) from None
+    return dict(gallery_payload(target.ctx["window_id"], data), ok=True, **extra)
+
+
+def input_string(value):
+    return isinstance(value, str) and all(unicodedata.category(c) not in ("Cc", "Cs") for c in value)
+
+
+def recent_cwds(roots):
+    recent = {}
+    for root in roots:
+        # Include both exported manifests and the native run store.
+        manifests = (path for filename in ("manifest.json", runs.MANIFEST)
+                     for path in (root / "runs").glob("*/" + filename))
+        for path in manifests:
+            manifest = read_object(path) or {}
+            cwd = manifest.get("cwd")
+            if not input_string(cwd) or not os.path.isabs(cwd):
+                continue
+            try:
+                cwd = os.path.realpath(cwd)
+                if not os.path.isdir(cwd):
+                    continue
+                moment = runs.epoch(manifest.get("updated_at")) or runs.epoch(manifest.get("created_at"))
+                if moment is None:
+                    moment = path.stat().st_mtime
+                elif moment > 10**11:
+                    moment /= 1000
+                if cwd not in recent or recent[cwd][0] < moment:
+                    recent[cwd] = (moment, runs.iso(moment))
+            except (OSError, ValueError, OverflowError):
+                continue
+    paths = sorted(recent, key=lambda cwd: (-recent[cwd][0], cwd))[:12]
+    return [dict(path=cwd, name=Path(cwd).name or cwd, last_used=recent[cwd][1]) for cwd in paths] or [
+        dict(path=str(Path.home()), name=Path.home().name, last_used="")]
+
+
+def start_sessions(host, roots):
+    known = bindings(roots)
+    sessions, active = [], ""
+    for session in rex_sessions(host):
+        sid = session.get("session_id") if isinstance(session, dict) else None
+        if not isinstance(sid, str) or not sid:
+            continue
+        count = session.get("window_count")
+        if type(count) is not int or not active:
+            try:
+                windows = session_windows(host, sid)
+                if type(count) is not int:
+                    count = len(windows)
+                if not active and any(live_state(host, target)[0] for target in window_targets(known, session, windows)):
+                    active = sid
+            except core.HostError:
+                pass  # A session can close between listing and inspection.
+        sessions.append(dict(id=sid, label=session.get("label") or sid,
+                             window_count=count if type(count) is int else 0))
+    return sessions, active or (sessions[0]["id"] if sessions else "")
+
+
+def start_options(server, with_models=True):
+    cfg = config.load()
+    available = [kind for kind in ("agy", "claude") if cfg.is_enabled(kind) and shutil.which(kind)]
+    preferred = config.default_conductor(cfg)
+    default = preferred if preferred in available else next(iter(available), "")
+    catalog = {}
+    if available and with_models:
+        with server.models_lock:
+            if time.monotonic() >= server.models_expire:
+                server.models = server.model_loader()
+                server.models_expire = time.monotonic() + 60
+            catalog = server.models
+    choices = []
+    for kind in available:
+        spec = catalog.get(kind, {})
+        choices.append(dict(id=kind, label=f"{agents.AGENT_TITLES[kind]} ({kind})",
+                            default_model=spec.get("default_model") or "", default_effort=spec.get("default_effort") or "",
+                            efforts=spec.get("efforts", []),
+                            models=[dict(slug=m["slug"], label=m.get("display_name") or m["slug"],
+                                         efforts=m.get("efforts", [])) for m in spec.get("models", [])]))
+    sessions, default_sid = start_sessions(server.rex, server.roots)
+    recent = recent_cwds(server.roots)
+    return dict(default_cwd=recent[0]["path"], default_session_id=default_sid,
+                home_dir=str(Path.home()), default_agent=default, agents=choices, sessions=sessions, recent_cwds=recent)
+
+
+def start_field(body, key, default=""):
+    value = body.get(key, default)
+    if not input_string(value):
+        raise Failure(400, t("Invalid start option: {field}.", field=key))
+    return value
+
+
+def start_name(body, key):
+    name = start_field(body, key).strip()
+    if len(name) > 64 or name.startswith("-"):
+        raise Failure(400, t("Invalid start option: {field}.", field=key))
+    return name
+
+
+def start_conductor(server, body):
+    options = start_options(server, with_models=False)
+    agent = start_field(body, "agent", options["default_agent"])
+    if agent not in [item["id"] for item in options["agents"]]:
+        raise Failure(400, t("Select an available conductor."))
+    directory = start_field(body, "cwd", options["default_cwd"])
+    try:
+        cwd = Path(directory).expanduser().resolve(strict=True)
+        if not directory or not cwd.is_dir():
+            raise ValueError
+    except (OSError, ValueError, RuntimeError):
+        raise Failure(400, t("Select an existing directory.")) from None
+    model = start_field(body, "model")
+    if model and (model.startswith("-") or not re.fullmatch(r"[A-Za-z0-9._:/-]+", model)):
+        raise Failure(400, t("Invalid start option: {field}.", field="model"))
+    try:
+        effort = core.normalize_effort(start_field(body, "effort"))
+    except core.UsageError:
+        raise Failure(400, t("Invalid start option: {field}.", field="effort")) from None
+    command = [server.launcher or core.launcher_path(), "--agent", agent]
+    if model:
+        command.extend(["--model", model])
+    if effort:
+        command.extend(["--effort", effort])
+    sid = start_field(body, "session_id", options["default_session_id"])
+    mode = start_field(body, "session_mode", "existing" if sid or options["sessions"] else "new")
+    window_name = start_name(body, "window_name")
+    session_name = start_name(body, "session_name")
+    if mode == "existing":
+        if sid not in [s["id"] for s in options["sessions"]]:
+            raise Failure(400, t("Select an existing Rex session."))
+        args = ["window", "new", "-s", sid, "-c", str(cwd), "--focus=false"]
+        if window_name:
+            args.append(window_name)
+    elif mode == "new":
+        args = ["new", "-c", str(cwd)]
+        if window_name:
+            args.extend(["--window", window_name])
+        if session_name:
+            args.append(session_name)
+    else:
+        raise Failure(400, t("Invalid start option: {field}.", field="session_mode"))
+    result = server.rex.rex_json(args, command)
+    try:
+        if mode == "new":
+            sid = result["session_id"]
+            result = result["initial_windows"][0]
+        wid, bid = result["window_id"], result["block_ids"][0]
+        if not all(isinstance(v, str) and v for v in (sid, wid, bid)):
+            raise ValueError
+    except (ValueError, KeyError, IndexError, TypeError):
+        raise Failure(502, t("Rex returned incomplete start information.")) from None
+    deadline = time.monotonic() + server.ready_timeout
+    conductor = None
+    while True:
+        try:
+            target = next(targets(server.rex, server.roots, wid), None)
+            if target and target.ctx["session_id"] == sid and target.block_id == bid:
+                described = describe(server.rex, target, 1)
+                if described and described[2]:
+                    conductor = described[0]
+        except (core.HostError, OSError):
+            pass  # Creation succeeded. Discovery can temporarily fail during startup.
+        remaining = deadline - time.monotonic()
+        if conductor or remaining <= 0:
+            break
+        time.sleep(min(.25, remaining))
+    return dict(ok=True, session_id=sid, window_id=wid, block_id=bid, ready=bool(conductor), conductor=conductor)
+
+
 class Handler(BaseHTTPRequestHandler):
     def setup(self):
         super().setup()
@@ -563,8 +896,11 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Referrer-Policy", "no-referrer")
         self.send_header("X-Frame-Options", "DENY")
         self.send_header("Content-Security-Policy", CSP)
-        if getattr(self, "path", "").startswith("/api/"):
+        path = getattr(self, "path", "").partition("?")[0]
+        if path.startswith("/api/"):
             self.send_header("Cache-Control", "no-store")
+        elif path in ("/", "/manifest.webmanifest", "/sw.js"):
+            self.send_header("Cache-Control", "no-cache")
         super().end_headers()
 
     def reply(self, status, data, mime="application/json; charset=utf-8", service_worker=False):
@@ -575,7 +911,6 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(data)))
         if service_worker:
             self.send_header("Service-Worker-Allowed", "/")
-            self.send_header("Cache-Control", "no-cache")
         self.end_headers()
         self.wfile.write(data)
 
@@ -587,7 +922,49 @@ class Handler(BaseHTTPRequestHandler):
             raise missing()
         self.reply(200, data[1], MIME[Path(name).suffix], service_worker)
 
-    def body_text(self):
+    def media(self, target, index):
+        items = read_gallery(target.bus / protocol.GALLERY_FILE)["items"]
+        index = bounded_decimal(index, len(items))
+        if index == len(items):
+            raise missing()
+        path = Path(items[index]["path"])
+        with open_media(path) as stream:
+            info = os.fstat(stream.fileno())
+            suffix = path.suffix.lower()
+            if info.st_size > (512 if suffix in protocol.VIDEOS else 64) * 1024 * 1024:
+                raise Failure(413, t("Media file too large."))
+            ranges = self.headers.get_all("Range")
+            try:
+                start, count = byte_range(ranges, info.st_size)
+            except Failure as exc:
+                self.send_response(exc.status)
+                self.send_header("Accept-Ranges", "bytes")
+                self.send_header("Content-Range", f"bytes */{info.st_size}")
+                self.send_header("Content-Disposition", "inline")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            stream.seek(start)
+            self.send_response(206 if ranges else 200)
+            self.send_header("Accept-Ranges", "bytes")
+            if ranges:
+                self.send_header("Content-Range", f"bytes {start}-{start + count - 1}/{info.st_size}")
+            self.send_header("Content-Type", MEDIA_MIME[suffix])
+            self.send_header("Content-Length", str(count))
+            self.send_header("Content-Disposition", "inline")
+            self.end_headers()
+            try:
+                while count:
+                    chunk = stream.read(min(count, 65536))
+                    if not chunk:
+                        self.close_connection = True
+                        break
+                    self.wfile.write(chunk)
+                    count -= len(chunk)
+            except OSError:
+                self.close_connection = True  # Headers already went out; abort this transfer.
+
+    def json_body(self):
         if self.headers.get_all("X-Requested-With") != ["ah01-web"]:
             raise Failure(403, t("Request header rejected."))
         origins = self.headers.get_all("Origin") or []
@@ -601,7 +978,7 @@ class Handler(BaseHTTPRequestHandler):
         if origins and (len(origins) != 1 or not same_origin(origins[0], hosts)):
             raise Failure(403, t("Request origin rejected."))
         if self.headers.get_content_type() != "application/json":
-            raise Failure(400, t("Expected a JSON object with non-empty text."))
+            raise Failure(400, t("Expected a JSON object."))
         sizes = self.headers.get_all("Content-Length") or []
         if self.headers.get("Transfer-Encoding") or len(sizes) != 1 or not re.fullmatch(r"[0-9]+", sizes[0]):
             raise Failure(400, t("Invalid body length."))
@@ -611,13 +988,12 @@ class Handler(BaseHTTPRequestHandler):
         try:
             raw = self.rfile.read(int(length))
             body = json.loads(raw.decode("utf-8")) if len(raw) == int(length) else None
-            value = body.get("text") if isinstance(body, dict) else None
-            if isinstance(value, str) and value.strip() and not re.search(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]", value):
-                value.encode("utf-8")
-                return value
+            if isinstance(body, dict):
+                json.dumps(body, ensure_ascii=False, allow_nan=False).encode("utf-8")
+                return body
         except (ValueError, RecursionError):
             pass
-        raise Failure(400, t("Expected a JSON object with non-empty text."))
+        raise Failure(400, t("Expected a JSON object."))
 
     def route(self, post):
         path, _, query = self.path.partition("?")
@@ -642,6 +1018,10 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/theme":
                 return self.reply(200, self.server.theme_loader())
         host, roots = self.server.rex, self.server.roots
+        if not post and path == "/api/new-conductor-options":
+            return self.reply(200, start_options(self.server))
+        if post and path == "/api/conductors":
+            return self.reply(201, start_conductor(self.server, self.json_body()))
         if not post and path == "/api/conductors":
             items = []
             for target in targets(host, roots):
@@ -652,15 +1032,24 @@ class Handler(BaseHTTPRequestHandler):
                                       -(runs.epoch(c["updated_at"]) or 0),
                                       c["session_label"], c["title"], c["id"]))
             return self.reply(200, {"conductors": items, "server_time": runs.iso(time.time())})
-        match = re.fullmatch(r"/api/conductors/([^/]+)/(messages|send)", path)
-        if not match or match[2] != ("send" if post else "messages"):
+        match = re.fullmatch(r"/api/conductors/([^/]+)/(messages|send|gallery|gallery/review|gallery/([0-9]+)/media)", path)
+        if not match or post != (match[2] in ("send", "gallery/review")):
             raise missing()
         wid = unquote(match[1])
-        value = self.body_text() if post else None
+        body = self.json_body() if post else None
         target = next(targets(host, roots, wid), None)
         if not target:
             raise missing()
-        if post:
+        if match[2] == "gallery":
+            return self.reply(200, gallery_payload(wid, read_gallery(target.bus / protocol.GALLERY_FILE)))
+        if match[3] is not None:
+            return self.media(target, match[3])
+        if match[2] == "gallery/review":
+            return self.reply(200, review_gallery(host, roots, target, body))
+        if match[2] == "send":
+            value = body.get("text")
+            if not isinstance(value, str) or not value.strip() or re.search(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]", value):
+                raise Failure(400, t("Expected a JSON object with non-empty text."))
             # Serialize against handover and concurrent pastes, through the separate Enter event.
             with runs.locked_run(target.bus) as locked:
                 current = next(targets(host, roots, wid), None) if locked else None
@@ -710,7 +1099,8 @@ class Handler(BaseHTTPRequestHandler):
         self.dispatch(True)
 
 
-def create_server(address, port, roots, host=None, assets=ASSETS, theme_loader=rex_theme):
+def create_server(address, port, roots, host=None, assets=ASSETS, theme_loader=rex_theme, *,
+                  model_loader=core.models_report, launcher=None, ready_timeout=5):
     class Server(ThreadingHTTPServer):
         address_family = socket.AF_INET6 if ":" in address else socket.AF_INET
 
@@ -720,6 +1110,8 @@ def create_server(address, port, roots, host=None, assets=ASSETS, theme_loader=r
     server.loopback = address.lower() in LOOPBACK
     server.roots, server.assets = roots, Path(assets)
     server.theme_loader = theme_loader
+    server.model_loader, server.models_lock, server.models_expire = model_loader, threading.Lock(), 0
+    server.launcher, server.ready_timeout = launcher, ready_timeout
     return server
 
 

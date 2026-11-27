@@ -1,4 +1,5 @@
 """Exercise the HTTP contract over loopback with isolated run storage and a recorded Rex adapter."""
+import hashlib
 import io
 import json
 import os
@@ -12,10 +13,10 @@ from functools import partial
 from pathlib import Path
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from tests.helpers import Completed, FakeRex, IsolatedCase
-from ah01 import __version__, runs, web
+from ah01 import __version__, gallery, protocol, runs, web
 
 NODE = shutil.which("node")
 
@@ -113,15 +114,318 @@ class WebTest(IsolatedCase):
             self.assertEqual(body, name.encode())
             self.assertEqual(headers.get_content_type(), mime)
             self.assertEqual(headers["Content-Security-Policy"], web.CSP)
+            self.assertIn("media-src 'self';", headers["Content-Security-Policy"])
+            if name != "main.css":
+                self.assertEqual(headers["Cache-Control"], "no-cache")
             if name == "sw.js":
                 self.assertEqual(headers["Service-Worker-Allowed"], "/")
-                self.assertEqual(headers["Cache-Control"], "no-cache")
         (self.assets / "secret.css").symlink_to(self.assets / "index.html")
         (self.assets / "invalid.txt").write_text("private")
         for name in ("../index.html", "%2e%2e%2findex.html", "%5cindex.html", "secret.css", "invalid.txt",
                      "missing.svg", "%2Findex.html"):
             self.request("/assets/" + name, status=404)
         self.request("/api/conductors", headers={"Host": "foreign.example"}, status=403)
+
+    def json_post(self, url, body, status=200):
+        return self.request(url, json.dumps(body).encode(), self.headers, status)[0]
+
+    def add_media(self):
+        image = Path(self.tmp, "sample.png").resolve()
+        video = image.with_suffix(".mp4")
+        image.write_bytes(gallery.PNG_HEADER)
+        video.write_bytes(bytes(range(256)) * 516)
+        path = self.bus / protocol.GALLERY_FILE
+        gallery.update_manifest(path, gallery.media_paths([image, video]), caption="Sample")
+        return path, image, video
+
+    def test_gallery_snapshot_and_conductor_fields(self):
+        self.manifest["cwd"] = self.home
+        self.save_manifest()
+        empty = self.request(self.chat + "gallery")[0]
+        self.assertEqual(empty, dict(window_id=self.wid, revision=0, current=0, review=None, items=[],
+                                     summary=dict(total=0, up=0, down=0, neutral=0, notes=0)))
+        self.request("/api/conductors/window:gone/gallery", status=404)
+        path, image, video = self.add_media()
+        video.unlink()
+        gallery.set_vote(path, image, "up")
+        gallery.set_note(path, image, "Yes")
+        gallery.complete_review(path)
+        data = self.request(self.chat + "gallery")[0]
+        self.assertNotIn(str(image.parent), json.dumps(data))
+        self.assertEqual(data["summary"], dict(total=2, up=1, down=0, neutral=1, notes=1))
+        self.assertEqual(data["summary"], data["review"]["summary"])
+        first = data["items"][0]
+        self.assertEqual(first, dict(index=0, id=hashlib.sha256(str(image).encode()).hexdigest()[:16],
+                                     kind="image", name=image.name, caption="Sample", vote="up", note="Yes",
+                                     missing=False, media_url=first["media_url"]))
+        self.assertRegex(first["media_url"], r"^/api/conductors/window%3Amain/gallery/0/media\?rev=4&v=[a-f0-9]{8}$")
+        self.assertTrue(data["items"][1]["missing"])
+        for info in (self.request("/api/conductors")[0]["conductors"][0],
+                     self.request(self.chat + "messages")[0]["conductor"]):
+            self.assertEqual((info["gallery_count"], info["gallery_review_done"], info["cwd"]), (2, True, self.home))
+        self.request(data["items"][1]["media_url"], status=404)
+
+    def test_gallery_rejects_bad_manifests_on_read_and_edit(self):
+        path, image, _ = self.add_media()
+        valid = path.read_bytes()
+        path.unlink()
+        outside = Path(self.tmp, "outside.json")
+        outside.write_bytes(valid)
+        path.symlink_to(outside)
+        for content in (None, b"", b"{}", valid + b" " * protocol.BOARD_SCAN_BYTES):
+            if content is not None:
+                path.unlink()
+                path.write_bytes(content)
+            self.request(self.chat + "gallery", status=400)
+            self.request(self.chat + "gallery/0/media", status=400)
+            self.json_post(self.chat + "gallery/review", dict(action="complete"), 400)
+            info = self.request("/api/conductors")[0]["conductors"][0]
+            self.assertEqual((info["gallery_count"], info["gallery_review_done"]), (0, False))
+        self.assertEqual(outside.read_bytes(), valid)
+        data = json.loads(valid)
+        data["items"][0]["path"] = str(image.with_suffix(".svg"))
+        path.write_text(json.dumps(data))
+        self.request(self.chat + "gallery/0/media", status=400)
+
+    def test_media_streams_and_ranges(self):
+        _, image, video = self.add_media()
+        img, movie = [item["media_url"] for item in self.request(self.chat + "gallery")[0]["items"]]
+        for url, path, mime in ((img, image, "image/png"), (movie, video, "video/mp4")):
+            body, headers = self.request(url)
+            self.assertEqual((body, headers.get_content_type()), (path.read_bytes(), mime))
+            self.assertEqual((headers["Accept-Ranges"], headers["Content-Disposition"]), ("bytes", "inline"))
+        raw = video.read_bytes()
+        for value, start, end in [("1-70000", 1, 70000), ("65535-", 65535, len(raw)-1),
+                                  ("-3", len(raw)-3, len(raw)-1), ("-999999", 0, len(raw)-1),
+                                  ("131070-999999", 131070, len(raw)-1)]:
+            body, headers = self.request(movie, headers={"Range": "bytes=" + value}, status=206)
+            self.assertEqual(body, raw[start:end+1])
+            self.assertEqual(headers["Content-Range"], f"bytes {start}-{end}/{len(raw)}")
+            self.assertEqual(int(headers["Content-Length"]), end-start+1)
+        for value in ("bytes=7-1", "bytes=999999-", "bytes=-0", "bytes=-", "bytes=a-1", "items=1-3", "bytes=0-1,3-4"):
+            _, headers = self.request(movie, headers={"Range": value}, status=416)
+            self.assertEqual(headers["Content-Range"], f"bytes */{len(raw)}")
+        video.write_bytes(b"")
+        self.assertEqual(self.request(movie)[0], b"")
+        self.request(movie, headers={"Range": "bytes=0-"}, status=416)
+
+    def test_media_only_serves_registered_regular_files_within_limits(self):
+        path, image, video = self.add_media()
+        secret = image.with_name("other.png")
+        secret.write_bytes(b"other")
+        for idx in ("2", "-1", "+0", "%2e%2e", "%2Fetc", "1.0", "other.png", "9" * 5000):
+            self.request(self.chat + "gallery/" + idx + "/media", status=404)
+        media = self.chat + "gallery/0/media"
+        self.assertEqual(self.request(media + "?path=other.png")[0], gallery.PNG_HEADER)
+        for file, url, limit in ((image, media, 64), (video, self.chat + "gallery/1/media", 512)):
+            with file.open("wb") as handle:
+                handle.truncate(limit * 1024 * 1024 + 1)
+            self.request(url, headers={"Range": "bytes=0-0"}, status=413)
+        image.unlink()
+        image.symlink_to(secret)
+        self.request(media, status=404)
+        image.unlink()
+        os.mkfifo(image)
+        self.request(media, status=404)
+        alias = image.parent / "alias"
+        alias.symlink_to(image.parent, target_is_directory=True)
+        data = json.loads(path.read_bytes())
+        for reference in (str(alias / secret.name), str(image.parent) + "/alias/../other.png"):
+            data["items"][0]["path"] = reference
+            path.write_text(json.dumps(data))
+            self.request(media, status=404)
+
+    def test_review_is_deterministic_and_revision_checked(self):
+        url = self.chat + "gallery/review"
+        self.json_post(url, dict(action="complete"), 400)
+        path, _, _ = self.add_media()
+        for revision, vote in enumerate(("up", "up", "down", "clear", "up", None), start=1):
+            data = self.json_post(url, dict(action="vote", index=1, vote=vote, revision=revision))
+            self.assertEqual((data["revision"], data["current"], data["items"][1]["vote"]),
+                             (revision + 1, 1, None if vote == "clear" else vote))
+            self.assertEqual("voted_at" in json.loads(path.read_bytes())["items"][1], vote in ("up", "down"))
+        for body in (dict(action="vote", index=1, vote="up"), dict(action="note", index=0, note="later"),
+                     dict(action="complete")):
+            self.json_post(url, dict(body, revision=1), 409)
+        for body in (dict(action="vote", index=True, vote="up"), dict(action="vote", index=2, vote="up"),
+                     dict(action="vote", index=0, vote="bad"), dict(action="vote", index=0),
+                     dict(action="note", index=0, note=None), dict(action="note", index=-1, note="n"),
+                     dict(action="complete", revision=True), dict(action="complete", revision=None), dict(action=[])):
+            self.json_post(url, body, 400)
+        data = self.json_post(url, dict(action="note", index=0, note="A\nB " + "z" * 400))
+        self.assertEqual(data["items"][0]["note"], "A B " + "z" * 296)
+        self.assertEqual(data.pop("ok"), True)
+        self.assertEqual(data, self.request(self.chat + "gallery")[0])
+        self.json_post(url, dict(action="note", index=0, note=""))
+        self.assertNotIn("note", json.loads(path.read_bytes())["items"][0])
+
+    def test_concurrent_reviews_preserve_one_revision(self):
+        self.add_media()
+        replies = []
+        barrier = threading.Barrier(2)
+        def vote(value):
+            req = Request(self.base + self.chat + "gallery/review", data=json.dumps(
+                dict(action="vote", index=1, vote=value, revision=1)).encode(), headers=self.headers)
+            barrier.wait(timeout=5)
+            try:
+                with urlopen(req, timeout=5) as response:
+                    replies.append(response.status)
+            except HTTPError as error:
+                replies.append(error.code)
+                error.close()
+        threads = [threading.Thread(target=vote, args=(value,)) for value in ("up", "down")]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(10)
+        self.assertCountEqual(replies, [200, 409])
+        self.assertEqual(self.request(self.chat + "gallery")[0]["revision"], 2)
+
+    def test_review_wakes_only_idle_foreground_and_survives_delivery_failure(self):
+        path, _, _ = self.add_media()
+        idle = dict(idle=True, working_visible=False, pending_input=[], error=None)
+        url = self.chat + "gallery/review"
+        for state in (dict(idle=False), dict(working_visible=True), dict(pending_input=["draft"]), dict(error="busy"), {}):
+            with patch.object(self.adapter, "handover_state", return_value=idle | state if state else {}):
+                result = self.json_post(url, dict(action="complete"))
+            self.assertEqual(result["delivery"], "saved")
+            self.assertTrue(result["review"]["completed_at"])
+            self.assertEqual(result["review"], json.loads(path.read_bytes())["review"])
+        self.rex.answers[("block", "call", "process")] = {"foreground": {"name": "zsh"}}
+        with patch.object(self.adapter, "handover_state", return_value=idle) as handover:
+            self.assertEqual(self.json_post(url, dict(action="complete"))["delivery"], "saved")
+            handover.assert_not_called()
+        self.assertFalse(self.rex.sent("api", "call", "block.event"))
+        self.rex.answers[("block", "call", "process")] = {"foreground": {"name": "agy"}}
+        with patch.object(self.adapter, "handover_state", return_value=idle):
+            sent = self.json_post(url, dict(action="complete"))
+            self.assertEqual(sent["delivery"], "sent")
+            event = json.loads(self.rex.sent("api", "call", "block.event")[0][-1])
+            self.assertEqual(event["event"]["payload"]["text"], gallery.review_trigger(path, sent["summary"]))
+            self.rex.answers[("api", "call", "block.event")] = Completed(returncode=1)
+            self.assertEqual(self.json_post(url, dict(action="complete"))["delivery"], "saved")
+        changed = self.json_post(url, dict(action="vote", vote="up", index=0))
+        self.assertIsNone(changed["review"])
+
+    def test_new_post_routes_share_request_guards(self):
+        for url in (self.chat + "gallery/review", "/api/conductors"):
+            for headers, body, status in [
+                ({}, b"{}", 403), ({"Origin": "https://foreign.example"}, b"{}", 403),
+                ({"Host": "foreign.example"}, b"{}", 403), ({"Content-Type": "text/plain"}, b"{}", 400),
+                ({}, b"[]", 400), ({}, b"{", 400), ({}, b"x" * 65537, 413),
+            ]:
+                actual = {} if status == 403 and not headers else self.headers | headers
+                self.request(url, body, actual, status)
+        self.assertFalse(self.rex.calls)
+
+    def start_fixture(self):
+        self.fake_bin("agy")
+        self.fake_bin("claude")
+        self.server.launcher = "/opt/example/ah01"
+        self.server.ready_timeout = 0
+        self.server.model_loader = Mock(return_value=dict(
+            agy=dict(default_model="fast", efforts=["medium"], models=[dict(slug="fast", display_name="Fast",
+                                                                            efforts=["medium"])]),
+            claude=dict(default_effort="high", efforts=["high"], models=[dict(slug="sonnet", efforts=["high"])])))
+        self.rex.answers[("window", "new")] = dict(window_id="window:fresh", block_ids=["block:fresh"])
+        self.rex.answers[("new", "-c")] = dict(session_id="session:new", initial_windows=[
+            dict(window_id="window:fresh", block_ids=["block:fresh"])])
+
+    def test_start_options_live_agents_models_sessions_and_recent_directories(self):
+        self.start_fixture()
+        self.write(self.config_file, 'default_conductor = "codex"\n')
+        self.rex.answers[("ls", "--json")]["sessions"].reverse()
+        self.rex.answers[("ls", "--json")]["sessions"][0]["window_count"] = 3
+        extra = self.root / "more"
+        self.server.roots.append(extra)
+        for i in range(15):
+            folder = Path(self.tmp, f"project-{i}")
+            folder.mkdir()
+            self.write(str(extra / "runs" / str(i) / "manifest.json"), json.dumps(dict(
+                cwd=str(folder), created_at=f"2025-04-{i+1:02d}T00:00:00Z")))
+        alias = Path(self.tmp, "alias")
+        alias.symlink_to(folder)
+        self.manifest.update(cwd=str(alias), updated_at="2025-06-01T00:00:00Z")
+        self.save_manifest()
+        self.write(str(extra / "runs" / "missing" / "manifest.json"), json.dumps(dict(cwd=str(folder / "missing"))))
+        url = "/api/new-conductor-options"
+        opts = self.request(url)[0]
+        self.assertEqual((opts["default_agent"], opts["default_session_id"]), ("agy", "session:a"))
+        self.assertEqual(opts["sessions"][0], dict(id="session:b", label="Second", window_count=3))
+        self.assertEqual(opts["home_dir"], self.home)
+        self.assertEqual(opts["default_cwd"], str(folder.resolve()))
+        self.assertEqual([item["name"] for item in opts["recent_cwds"]], [f"project-{i}" for i in range(14, 2, -1)])
+        self.assertTrue(opts["recent_cwds"][0]["last_used"])
+        self.assertEqual([a["id"] for a in opts["agents"]], ["agy", "claude"])
+        self.assertEqual(opts["agents"][0], dict(id="agy", label="Antigravity (agy)", efforts=["medium"],
+                         default_model="fast", default_effort="", models=[dict(slug="fast", label="Fast", efforts=["medium"])]))
+        self.assertEqual(opts["agents"][1]["models"][0]["label"], "sonnet")
+        self.write(self.config_file, 'default_conductor = "claude"\n')
+        self.assertEqual(self.request(url)[0]["default_agent"], "claude")
+        self.server.model_loader.assert_called_once_with()
+        self.server.models_expire = 0
+        self.assertEqual(len(self.request(url)[0]["agents"]), 2)
+        self.assertEqual(self.server.model_loader.call_count, 2)
+        self.write(self.config_file, 'enabled_agents = ["claude", "codex"]\n')
+        self.assertEqual([a["id"] for a in self.request(url)[0]["agents"]], ["claude"])
+        Path(self.bin, "claude").unlink()
+        self.assertEqual(self.request(url)[0]["default_agent"], "")
+        self.assertEqual(self.request(url)[0]["agents"], [])
+
+    def test_one_tap_start_existing_and_automatic_new_session(self):
+        self.start_fixture()
+        url = "/api/conductors"
+        cwd = str(Path(self.home).resolve())
+        command = ["--json", "--", self.server.launcher, "--agent", "agy"]
+        data = self.json_post(url, {}, 201)
+        self.assertEqual(data, dict(ok=True, window_id="window:fresh", block_id="block:fresh", session_id="session:a",
+                                    ready=False, conductor=None))
+        self.assertEqual(self.rex.sent("window", "new")[0][2:],
+                         ["window", "new", "-s", "session:a", "-c", cwd, "--focus=false", *command])
+        self.rex.answers[("ls", "--json")] = {"sessions": []}
+        result = self.json_post(url, {"prompt": "ignored"}, 201)
+        self.assertEqual(result["session_id"], "session:new")
+        self.assertEqual(self.rex.sent("new", "-c")[-1][2:], ["new", "-c", cwd, *command])
+        self.assertFalse(self.rex.sent("api", "call", "block.event"))
+        self.server.model_loader.assert_not_called()
+
+    def test_explicit_new_session_names_options_and_ready_poll(self):
+        self.start_fixture()
+        self.server.ready_timeout = 1
+        def launch(argv):
+            self.windows.append(dict(window_id="window:fresh", label="Fresh", layers=[dict(blocks=[
+                dict(block_id="block:fresh", label="conductor")])]))
+            self.manifest.update(window_id="window:fresh", conductor_block_id="block:fresh")
+            self.bind(self.root, self.bus, "window:fresh")
+            self.save_manifest()
+            return dict(session_id="session:a", initial_windows=[dict(window_id="window:fresh", block_ids=["block:fresh"])])
+        self.rex.answers[("new", "-c")] = launch
+        payload = dict(agent="claude", cwd="~", window_name=" Task ", session_mode="new", session_name=" Build ",
+                       effort="HIGH", model="model-1.0:v/test", prompt="ignore this")
+        result = self.json_post("/api/conductors", payload, 201)
+        self.assertTrue(result["ready"])
+        self.assertEqual(result["conductor"]["window_id"], "window:fresh")
+        self.assertEqual(self.rex.sent("new", "-c")[-1][2:], ["new", "-c", str(Path(self.home).resolve()),
+                         "--window", "Task", "Build", "--json", "--", self.server.launcher, "--agent", "claude",
+                         "--model", "model-1.0:v/test", "--effort", "high"])
+        self.assertEqual(len(self.rex.sent("new", "-c")), 1)
+
+    def test_start_rejects_invalid_arguments_before_launch(self):
+        self.start_fixture()
+        self.fake_bin("codex")
+        for key, values in dict(agent=("codex", "-x", None), model=("--help", "a b", "a\nb", 3),
+                                cwd=("/no/such/directory", "", "a\x00b", "a\nb", None),
+                                session_id=("session:unknown", "--json"), effort=("wrong", [], "--high"),
+                                session_mode=(None, "replace"), session_name=(" -x ", "a\nb", "a"*65),
+                                window_name=(" -- ", "a\tb", "a"*65)).items():
+            for value in values:
+                with self.subTest(key=key, value=value):
+                    self.json_post("/api/conductors", {key: value}, 400)
+        Path(self.bin, "agy").unlink()
+        self.json_post("/api/conductors", {"agent": "agy"}, 400)
+        self.write(self.config_file, 'enabled_agents = ["codex"]\n')
+        self.json_post("/api/conductors", {}, 400)
+        self.assertFalse(self.rex.sent("new", "-c"))
 
     def theme(self):
         result, headers = self.request("/api/theme")

@@ -118,33 +118,50 @@ def update_manifest(path, media=None, caption=None, replace=False, env=None):
         return data
 
 
-def _save_edit(path, data, current_index):
+def _save_edit(path, data, current_index, limit=None):
     if current_index is not None:
         data["current"] = current_index
     data["current"] = max(0, min(data["current"], len(data["items"]) - 1))
     data["revision"] += 1
-    runs.write_atomic(path, json.dumps(data, indent=2) + "\n")
+    text = json.dumps(data, indent=2) + "\n"
+    if limit is not None and len(text) > limit:  # json.dumps emits ASCII
+        raise ValueError(t("Gallery manifest too large."))
+    runs.write_atomic(path, text)
+
+
+class RevisionConflict(ValueError):
+    pass
+
+
+def check_revision(data, expected_revision):
+    if expected_revision is not None and data["revision"] != expected_revision:
+        raise RevisionConflict(t("Gallery changed. Check the selection before finishing."))
 
 
 @contextlib.contextmanager
-def _edit_item(path, item_path, current_index, env):
-    name = os.path.realpath(os.path.expanduser(item_path))
+def _edit_item(path, item_path, current_index, env, expected_revision, reader, limit):
     with board.locked(path, env):
-        data = read_manifest(path)
-        for index, item in enumerate(data["items"]):
-            if item["path"] == name or os.path.realpath(item["path"]) == name:
-                yield item
-                data["review"] = None
-                _save_edit(path, data, index if current_index is not None else None)
-                return
-        raise ValueError(t("Item is no longer in the gallery."))
+        data = reader(path)
+        check_revision(data, expected_revision)
+        if type(item_path) is int:
+            index = current_index = item_path
+        else:
+            name = os.path.realpath(os.path.expanduser(item_path))
+            index = next((i for i, item in enumerate(data["items"])
+                          if item["path"] == name or os.path.realpath(item["path"]) == name), -1)
+        if not 0 <= index < len(data["items"]):
+            raise ValueError(t("Item is no longer in the gallery."))
+        yield data["items"][index]
+        data["review"] = None
+        _save_edit(path, data, index if current_index is not None else None, limit)
 
 
-def set_vote(path, item_path, vote, current_index=None, env=None):
+def set_vote(path, item_path, vote, current_index=None, env=None, *, toggle=True,
+             expected_revision=None, reader=read_manifest, limit=None):
     if vote not in (None, "up", "down"):
         raise ValueError(t("Invalid gallery vote."))
-    with _edit_item(path, item_path, current_index, env) as item:
-        if vote is None or item.get("vote") == vote:
+    with _edit_item(path, item_path, current_index, env, expected_revision, reader, limit) as item:
+        if vote is None or (toggle and item.get("vote") == vote):
             item.pop("vote", None)
             item.pop("voted_at", None)
         else:
@@ -152,8 +169,9 @@ def set_vote(path, item_path, vote, current_index=None, env=None):
         return item.get("vote")
 
 
-def set_note(path, item_path, note, current_index=None, env=None):
-    with _edit_item(path, item_path, current_index, env) as item:
+def set_note(path, item_path, note, current_index=None, env=None, *, expected_revision=None,
+             reader=read_manifest, limit=None):
+    with _edit_item(path, item_path, current_index, env, expected_revision, reader, limit) as item:
         note = protocol.gallery_note(note)
         if note:
             item["note"] = note
@@ -189,17 +207,16 @@ def prune_items(path, downvoted=False, env=None):
     return _remove_matching(path, matches, None, env)
 
 
-def complete_review(path, current_index=None, env=None, *, expected_revision=None):
+def complete_review(path, current_index=None, env=None, *, expected_revision=None, reader=read_manifest, limit=None):
     with board.locked(path, env):
-        data = read_manifest(path)
+        data = reader(path)
+        check_revision(data, expected_revision)
         if not data["items"]:
             raise ValueError(t("Gallery is empty."))
-        if expected_revision is not None and data["revision"] != expected_revision:
-            raise ValueError(t("Gallery changed. Check the selection before finishing."))
         summary = protocol.gallery_counts(data["items"])
         data["review"] = {"revision": data["revision"] + 1, "completed_at": datetime.now(timezone.utc).isoformat(),
                           "summary": summary}
-        _save_edit(path, data, current_index)
+        _save_edit(path, data, current_index, limit)
         return data, summary
 
 
@@ -422,6 +439,12 @@ def edit_note(fd, keys, out, initial, stopped):
         out.flush()
 
 
+def review_trigger(path, summary):
+    notes = t(", {notes} note(s)", **summary) if summary["notes"] else ""
+    return t("▶ Gallery review complete ({up} ▲, {down} ▼, {neutral} neutral{notes}): inspect {file}",
+             up=summary["up"], down=summary["down"], neutral=summary["neutral"], notes=notes, file=clean(path))
+
+
 def notify_conductor_review(path, summary, env=None, host=None):
     env = os.environ if env is None else env
     saved = ("saved", t("✓ Review saved ({up} ▲, {down} ▼) · conductor can read it next", **summary))
@@ -441,10 +464,7 @@ def notify_conductor_review(path, summary, env=None, host=None):
         if not (state.get("idle") is True and state.get("working_visible") is False
                 and state.get("pending_input") == [] and "error" in state and not state["error"]):
             return saved
-        notes = t(", {notes} note(s)", **summary) if summary["notes"] else ""
-        trigger = t("▶ Gallery review complete ({up} ▲, {down} ▼, {neutral} neutral{notes}): inspect {file}",
-                    up=summary["up"], down=summary["down"], neutral=summary["neutral"], notes=notes, file=clean(path))
-        host.prompt(ctx, conductor, trigger)
+        host.prompt(ctx, conductor, review_trigger(path, summary))
     except Exception:  # Notification is best effort; the completed review is already durable.
         return saved
     return "sent", t("✓ Review sent to conductor ({up} ▲, {down} ▼)", **summary)
