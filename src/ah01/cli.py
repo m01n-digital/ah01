@@ -390,6 +390,9 @@ def main(argv=None):
         if first in ("--show", "--gallery"):
             from . import gallery
             return gallery.main(first, argv[1:])
+        if first == "--web":
+            from . import web
+            return web.main(argv[1:])
         if first == "--board":
             from . import board
             return board.main(argv[1:])

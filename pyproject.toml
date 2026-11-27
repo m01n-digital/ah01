@@ -35,4 +35,4 @@ ah01 = "ah01.cli:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-ah01 = ["skills/*.md"]
+ah01 = ["skills/*.md", "web_assets/*"]

@@ -3546,6 +3546,9 @@ Workers:
   --send-key <TARGET> <KEY...>  Sends keys (for example esc, enter, y, ctrl+c) to a worker.
   --close <TARGET...>        Closes workers of this run. Board and conductor blocks are never closed.
 
+Conductor chat:
+  --web                      Open the conductor chat server. See {prog} --web --help
+
 Gallery:
   --show [--replace] [--caption TEXT] [--no-open] PATH...
                              Append media and jump to the first named item in the gallery.

@@ -253,6 +253,9 @@ Workers:
   --send-key <TARGET> <KEY...>  Sends keys (for example esc, enter, y, ctrl+c) to a worker.
   --close <TARGET...>        Closes workers of this run. Board and conductor blocks are never closed.
 
+Conductor chat:
+  --web                      Open the conductor chat server. See {prog} --web --help
+
 Gallery:
   --show [--replace] [--caption TEXT] [--no-open] PATH...
                              Append media and jump to the first named item in the gallery.
@@ -404,6 +407,9 @@ Worker:
                              Text, der mit -- beginnt, hinter ein eigenes -- setzen.
   --send-key <ZIEL> <TASTE...>  Sendet Tasten (etwa esc, enter, y, ctrl+c) an einen Worker.
   --close <ZIEL...>          Schließt Worker dieses Laufs. Board- und Dirigenten-Blöcke werden nie geschlossen.
+
+Dirigenten-Chat:
+  --web                      Chatserver für aktive Dirigenten starten. Hilfe unter {prog} --web --help
 
 Galerie:
   --show [--replace] [--caption TEXT] [--no-open] PFAD...
