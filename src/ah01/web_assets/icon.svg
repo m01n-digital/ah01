@@ -1,40 +1,55 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
   <defs>
-    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0%" stop-color="#181a1d"/>
-      <stop offset="100%" stop-color="#111214"/>
+    <linearGradient id="bg-base" x1="256" y1="0" x2="256" y2="512" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#17192b"/>
+      <stop offset="48%" stop-color="#111321"/>
+      <stop offset="100%" stop-color="#0c0d15"/>
     </linearGradient>
-    <linearGradient id="gold" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0%" stop-color="#e5b864"/>
-      <stop offset="100%" stop-color="#c9923a"/>
+    <radialGradient id="top-bloom" cx="256" cy="44" r="350" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#4f9cff" stop-opacity="0.17"/>
+      <stop offset="38%" stop-color="#4f9cff" stop-opacity="0.06"/>
+      <stop offset="100%" stop-color="#4f9cff" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="center-glow" cx="256" cy="246" r="220" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#4f9cff" stop-opacity="0.09"/>
+      <stop offset="58%" stop-color="#2e4d8f" stop-opacity="0.03"/>
+      <stop offset="100%" stop-color="#0d0d15" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="edge-depth" cx="256" cy="236" r="360" gradientUnits="userSpaceOnUse">
+      <stop offset="65%" stop-color="#06060b" stop-opacity="0"/>
+      <stop offset="100%" stop-color="#05050a" stop-opacity="0.42"/>
+    </radialGradient>
+    <linearGradient id="inner-rim" x1="256" y1="0" x2="256" y2="512" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#d2e4ff" stop-opacity="0.22"/>
+      <stop offset="28%" stop-color="#7ca9ed" stop-opacity="0.06"/>
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="0.015"/>
     </linearGradient>
+    <linearGradient id="glyph-fill" x1="256" y1="94" x2="256" y2="418" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#fbfcff"/>
+      <stop offset="54%" stop-color="#f3f5fd"/>
+      <stop offset="100%" stop-color="#dfe4f6"/>
+    </linearGradient>
+    <filter id="glyph-shadow" x="-22%" y="-22%" width="144%" height="144%">
+      <feGaussianBlur in="SourceAlpha" stdDeviation="11" result="blur"/>
+      <feOffset in="blur" dx="0" dy="10" result="offsetBlur"/>
+      <feColorMatrix in="offsetBlur" type="matrix"
+        values="0 0 0 0 0
+                0 0 0 0 0
+                0 0 0 0 0
+                0 0 0 0.56 0" result="shadow"/>
+      <feMerge>
+        <feMergeNode in="shadow"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
   </defs>
-  <!-- Full-bleed background for both standard and maskable icons -->
-  <rect width="512" height="512" fill="url(#bg)"/>
-  <!-- Subtle outer architectural frame inside maskable safe zone (80% = 52..460) -->
-  <rect x="76" y="76" width="360" height="360" rx="56" fill="#16181c" stroke="#2d3036" stroke-width="6"/>
-  <!-- Left pane: conductor (65% width aesthetic) -->
-  <rect x="106" y="106" width="182" height="300" rx="28" fill="#1f2227" stroke="#363940" stroke-width="4"/>
-  <!-- Conductor active pulse dot -->
-  <circle cx="144" cy="146" r="13" fill="url(#gold)"/>
-  <!-- Conductor prompt / message lines -->
-  <rect x="132" y="188" width="124" height="18" rx="9" fill="#efede8"/>
-  <rect x="132" y="224" width="96" height="16" rx="8" fill="#a8a399"/>
-  <rect x="132" y="258" width="112" height="16" rx="8" fill="#726e66"/>
-  <!-- Conductor baton / input bar -->
-  <rect x="132" y="344" width="130" height="32" rx="12" fill="#141619" stroke="#d9a441" stroke-width="4"/>
-  <rect x="148" y="356" width="54" height="8" rx="4" fill="#d9a441"/>
-  <!-- Top-right pane: live board -->
-  <rect x="306" y="106" width="100" height="128" rx="24" fill="#1b1e23" stroke="#30343b" stroke-width="4"/>
-  <circle cx="332" cy="140" r="8" fill="#78a885"/>
-  <rect x="350" y="134" width="36" height="12" rx="6" fill="#a8a399"/>
-  <circle cx="332" cy="172" r="8" fill="#78a885"/>
-  <rect x="350" y="166" width="28" height="12" rx="6" fill="#726e66"/>
-  <circle cx="332" cy="204" r="8" fill="#d9a441"/>
-  <rect x="350" y="198" width="34" height="12" rx="6" fill="#efede8"/>
-  <!-- Bottom-right pane: worker -->
-  <rect x="306" y="252" width="100" height="154" rx="24" fill="#1b1e23" stroke="#30343b" stroke-width="4"/>
-  <rect x="326" y="282" width="58" height="14" rx="7" fill="#78a885"/>
-  <rect x="326" y="314" width="44" height="12" rx="6" fill="#726e66"/>
-  <rect x="326" y="344" width="54" height="12" rx="6" fill="#54524d"/>
+  <rect width="512" height="512" fill="url(#bg-base)"/>
+  <rect width="512" height="512" fill="url(#top-bloom)"/>
+  <rect width="512" height="512" fill="url(#center-glow)"/>
+  <rect width="512" height="512" fill="url(#edge-depth)"/>
+  <rect x="1.5" y="1.5" width="509" height="509" fill="none" stroke="url(#inner-rim)" stroke-width="2"/>
+  <g filter="url(#glyph-shadow)">
+    <path d="M 256.0 116.0 C 322.1 116.0 369.0 175.5 369.0 256.0 C 369.0 336.5 322.1 396.0 256.0 396.0 C 189.9 396.0 143.0 336.5 143.0 256.0 C 143.0 175.5 189.9 116.0 256.0 116.0 Z M 256.0 166.0 C 223.2 166.0 198.0 205.6 198.0 256.0 C 198.0 306.4 223.2 346.0 256.0 346.0 C 288.8 346.0 314.0 306.4 314.0 256.0 C 314.0 205.6 288.8 166.0 256.0 166.0 Z" fill="url(#glyph-fill)" fill-rule="evenodd"/>
+    <path d="M 305.7 94.1 L 350.5 115.5 Q 264.3 260.0 206.3 417.9 L 161.5 396.5 Q 247.7 252.0 305.7 94.1 Z" fill="url(#glyph-fill)"/>
+  </g>
 </svg>
