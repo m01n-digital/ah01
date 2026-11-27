@@ -2,11 +2,13 @@
 import io
 import json
 import os
+import plistlib
 import shutil
 import signal
 import subprocess
 import sys
 import threading
+from functools import partial
 from pathlib import Path
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
@@ -51,7 +53,10 @@ class WebTest(IsolatedCase):
         self.assets.mkdir()
         for name in ["index.html", "manifest.webmanifest", "sw.js", "main.css"]:
             (self.assets / name).write_text(name)
-        self.server = web.create_server("127.0.0.1", 0, [self.root], self.adapter, self.assets)
+        self.preferences = Path(self.home, "rex.plist")
+        self.bundles = [Path(self.tmp, f"themes-{i}.json") for i in range(2)]
+        self.server = web.create_server("127.0.0.1", 0, [self.root], self.adapter, self.assets,
+                                        theme_loader=partial(web.rex_theme, self.preferences, self.bundles))
         thread = threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.01})
         thread.start()
         self.addCleanup(self.server.server_close)
@@ -118,6 +123,83 @@ class WebTest(IsolatedCase):
             self.request("/assets/" + name, status=404)
         self.request("/api/conductors", headers={"Host": "foreign.example"}, status=403)
 
+    def theme(self):
+        result, headers = self.request("/api/theme")
+        self.assertEqual(headers.get_content_type(), "application/json")
+        self.assertEqual(headers["Content-Security-Policy"], web.CSP)
+        fields = ("background", "foreground", "cursor", "cursor_text", "selection_bg", "selection_fg", "accent")
+        self.assertEqual(set(result), {"source", "id", "name", "appearance", "interface_style", "ansi", *fields})
+        self.assertEqual(len(result["ansi"]), 16)
+        for color in [*result["ansi"], *(result[k] for k in fields)]:
+            self.assertRegex(color, r"^#[0-9a-f]{6}\Z")
+        return result
+
+    def test_theme_bundled_and_system_appearance(self):
+        dark = dict(id="night", name="Night", source=dict(background="#000000", foreground="#ABCDEF",
+                    cursor="#7890ab", cursorText="#012345", selectionBackground="#234567",
+                    selectionForeground="#456789", ansi=["#00ff00"] * 20))
+        light = dict(id="day", name="Day", source=dict(background="#ffffff"))
+        self.bundles[1].write_text(json.dumps([dark, light]))
+        prefs = {"Workspace.darkThemeID": "night", "Workspace.lightThemeID": "day",
+                 "Workspace.interfaceStyle": "modern"}
+        for mode, system_style, expected in [("light", None, "day"), ("dark", None, "night"),
+                                              ("system", "Dark", "night"), ("system", "", "day"),
+                                              ("system", None, "night")]:
+            with self.subTest(mode=mode, system=system_style):
+                self.preferences.write_bytes(plistlib.dumps({**prefs, "Workspace.appearance": mode}))
+                system = self.preferences.with_name(".GlobalPreferences.plist")
+                if system_style is None:
+                    system.unlink(missing_ok=True)
+                else:
+                    system.write_bytes(plistlib.dumps({"AppleInterfaceStyle": system_style} if system_style else {}))
+                theme = self.theme()
+                self.assertEqual((theme["id"], theme["appearance"], theme["interface_style"]),
+                                 (expected, "light" if expected == "day" else "dark", "modern"))
+                if expected == "night":
+                    self.assertEqual([theme[k] for k in ("source", "name", "foreground", "cursor_text",
+                                     "selection_bg", "selection_fg", "ansi", "accent")],
+                                     ["rex", "Night", "#abcdef", "#012345", "#234567", "#456789",
+                                      ["#00ff00"] * 16, "#00ff00"])
+        self.bundles[0].write_text(json.dumps([{**dark, "name": "First"}]))
+        self.assertEqual(self.theme()["name"], "First")
+        self.bundles[0].write_text(json.dumps([{**dark, "name": "Updated"}]))
+        self.assertEqual(self.theme()["name"], "Updated")
+
+    def test_theme_custom_priority_and_color_fallbacks(self):
+        palette = dict(background="#000000", foreground=dict(red=-1, green=.5, blue=1.5, alpha=1),
+                       cursor="#AAFFEE", selectionBackground="#fff; color:red", selectionForeground={},
+                       ansi=["#112233", None, {}, "#ABCDEF", "#000000"])
+        raw = json.dumps([dict(id="custom", name="Custom", palette=palette)])
+        self.bundles[0].write_text(json.dumps([dict(id="custom", name="Bundled", source={})]))
+        for custom in (raw.encode(), raw):
+            self.preferences.write_bytes(plistlib.dumps({"Workspace.darkThemeID": "custom",
+                    "Workspace.customThemes": custom}, fmt=plistlib.FMT_BINARY))
+            theme = self.theme()
+            self.assertEqual([theme[k] for k in ("name", "interface_style", "foreground", "accent")],
+                             ["Custom", "useTheme", "#0080ff", "#aaffee"])
+            self.assertEqual(theme["selection_bg"], web.DEFAULT_THEME["selection_bg"])
+            self.assertEqual(theme["ansi"][5:], web.DEFAULT_THEME["ansi"][5:])
+            self.assertEqual(theme["ansi"][:5], ["#112233", *web.DEFAULT_THEME["ansi"][1:3], "#abcdef", "#000000"])
+
+    def test_theme_missing_invalid_and_host_check(self):
+        self.request("/api/theme", headers={"Host": "foreign.example"}, status=403)
+        self.assertEqual(self.theme(), web.DEFAULT_THEME)
+        self.preferences.write_bytes(b"<?xml version='1.0'?><plist><dict>")
+        self.assertEqual(self.theme(), web.DEFAULT_THEME)
+        self.preferences.write_bytes(plistlib.dumps({"Workspace.darkThemeID": "unknown",
+                                                    "Workspace.customThemes": "invalid"}))
+        self.bundles[0].write_bytes(b"{")
+        valid = Path(self.tmp, "elsewhere.json")
+        valid.write_text(json.dumps([dict(id="unknown", source={})]))
+        self.bundles[1].symlink_to(valid)
+        self.assertEqual(self.theme(), web.DEFAULT_THEME)
+        self.bundles[0].write_bytes(valid.read_bytes() + b" " * web.THEME_BYTES)
+        self.assertEqual(self.theme(), web.DEFAULT_THEME)
+        with patch.object(sys, "platform", "linux"), patch.object(web, "regular_bytes") as read:
+            self.assertEqual(web.rex_theme(), web.DEFAULT_THEME)
+            read.assert_not_called()
+        self.assertFalse(self.rex.calls)
+
     def test_discovery_handover_and_rejected_targets(self):
         (self.runtime / "workers.json").write_text(json.dumps({"block:w": {}, "block:gone": {}}))
         first = self.request("/api/conductors")[0]["conductors"]
@@ -167,6 +249,81 @@ class WebTest(IsolatedCase):
         items = self.request("/api/conductors")[0]["conductors"]
         second = next(item for item in items if item["id"] == wid)
         self.assertEqual((len(items), second["session_label"], second["context_percent"]), (2, "Second", 20.0))
+
+    def test_stitched_handover_history_and_active_destination(self):
+        folder = self.runtime / ".ctx"
+        old = self.rows("agy", [dict(type="USER_INPUT", content="Question"),
+                                dict(type="PLANNER_RESPONSE", content="Previous answer", model="old-model")])
+        old_ctx = folder / "_conductor-block_main.json"
+        entry = json.loads(old_ctx.read_bytes())
+        entry["measured_at"] = "2025-01-03T12:00:00Z"
+        old_ctx.write_text(json.dumps(entry))
+        # The same transcript in an earlier legacy context must appear only once.
+        (folder / "_dirigent-block_alias.json").write_text(json.dumps(
+            dict(pane_id="block:alias", role="dirigent", agent="agy", transcript_path=str(old),
+                 measured_at="2025-01-02T11:00:00Z")))
+        hidden = Path(self.tmp, "worker.jsonl")
+        hidden.write_text(json.dumps(dict(type="USER_INPUT", content="Worker message")))
+        for filename, role in [("_conductor-block_worker", "worker"), ("worker", "")]:
+            (folder / (filename + ".json")).write_text(json.dumps(
+                dict(block_id="block:worker", role=role, agent="agy", transcript_path=str(hidden))))
+        (folder / "_dirigent-block_link.json").symlink_to(folder / "worker.json")
+
+        old_bid = self.bid
+        self.bid = "block:next"
+        self.blocks.append(dict(block_id=self.bid, label="successor"))
+        self.manifest.update(conductor_block_id=self.bid, agent="codex")
+        self.save_manifest()
+
+        def chat(limit=80):
+            data = self.request(self.chat + f"messages?limit={limit}")[0]
+            self.assertEqual(data["source"], "transcript")
+            return data["messages"]
+
+        def preview():
+            return self.request("/api/conductors")[0]["conductors"][0]["last_message"]
+
+        start = dict(type="event_msg", payload=dict(type="user_message", message="▶ Take over the handover"))
+        for rows in (None, [], [start]):
+            if rows is not None:
+                self.rows("codex", rows, "new.jsonl")
+            previous = chat()
+            self.assertEqual([(m["text"], m["block_id"]) for m in previous],
+                             [("Question", old_bid), ("Previous answer", old_bid)])
+            last = preview()
+            self.assertEqual((last["role"], last["text"]), ("assistant", "Previous answer"))
+        self.assertEqual(self.post("Continue")["block_id"], self.bid)
+        question = "What does ▶ Take over handover do?"
+        self.rows("codex", [start, dict(type="event_msg", timestamp="2025-01-01T11:00:00Z",
+                                        payload=dict(type="user_message", message=question))], "new.jsonl")
+        messages = chat()
+        self.assertEqual(messages[:2], previous)
+        self.assertEqual(messages[2], dict(id="handover-main-next", role="system", kind="handover", text="",
+                                           block_id=self.bid, timestamp=messages[3]["timestamp"]))
+        self.assertTrue(messages[2]["timestamp"])
+        self.assertEqual([(m["text"], m["block_id"]) for m in messages[3:]], [(question, self.bid)])
+        self.assertEqual(chat(2), messages[1:])
+        self.assertEqual(chat(1), messages[-1:])
+        self.assertEqual(preview()["role"], "user")
+
+    def test_predecessor_order_and_empty_sessions(self):
+        folder = self.runtime / ".ctx"
+        for bid, day in [("z", 1), ("a", 3), ("silent", 2)]:
+            path = Path(self.tmp, bid + ".jsonl")
+            body = "▶ Dirigent bereitmachen" if bid == "silent" else bid
+            path.write_text(json.dumps(dict(type="user", message=dict(role="user", content=body))))
+            (folder / f"_dirigent-block_{bid}.json").write_text(json.dumps(
+                dict(role="dirigent", agent="claude", transcript_path=str(path),
+                     measured_at=f"2025-01-0{day}T10:00:00Z")))
+        # Active block shares a predecessor's transcript and owns its messages.
+        self.rows("agy", [dict(type="USER_INPUT", content="▶ Handover übernehmen"),
+                          dict(type="PLANNER_RESPONSE", content="Current")])
+        active = json.loads((folder / "_conductor-block_main.json").read_bytes())
+        (folder / "_conductor-block_duplicate.json").write_text(json.dumps({**active, "block_id": "block:duplicate"}))
+        messages = self.request(self.chat + "messages")[0]["messages"]
+        self.assertEqual([(m["role"], m["text"], m["block_id"]) for m in messages], [
+            ("user", "z", "block:z"), ("system", "", "block:a"), ("user", "a", "block:a"),
+            ("system", "", self.bid), ("assistant", "Current", self.bid)])
 
     def test_handover_during_post_and_conflicting_bindings(self):
         def switch(argv):

@@ -2,6 +2,7 @@
 import hashlib
 import json
 import os
+import plistlib
 import re
 import signal
 import socket
@@ -9,16 +10,27 @@ import stat
 import sys
 import time
 from dataclasses import dataclass
+from functools import lru_cache
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
+from xml.parsers.expat import ExpatError
 
-from . import __version__, core, runs
+from . import __version__, core, protocol, runs
 from .host_rex import RexHost
 from .i18n import t
 
 TRANSCRIPT_BYTES = 8 * 1024 * 1024
 BODY_BYTES = 65536
+THEME_BYTES = 4 * 1024 * 1024
+THEME_BUNDLE = Path("Rex.app/Contents/Resources/SuperUI_SuperDesignTokens.bundle/Contents/Resources/themes.json")
+DEFAULT_THEME = dict(source="default", id="default-dark", name="Default Dark", appearance="dark",
+                     interface_style="default", background="#0b0b0f", foreground="#f2f2f7",
+                     cursor="#0a84ff", cursor_text="#0b0b0f", selection_bg="#284971", selection_fg="#ffffff",
+                     accent="#0a84ff", ansi=["#242429", "#ff6961", "#30d158", "#ffd60a", "#0a84ff",
+                                             "#bf5af2", "#64d2ff", "#d1d1d6", "#636366", "#ff918a",
+                                             "#77e994", "#ffe66e", "#70b7ff", "#d897ff", "#9ae6ff", "#f2f2f7"])
+START_COMMANDS = {*protocol.START_PROMPTS.values(), *protocol.HANDOVER_PROMPTS.values(), "▶ Take over handover"}
 ASSETS = Path(__file__).with_name("web_assets")
 LOOPBACK = ("127.0.0.1", "::1", "localhost")
 MIME = {".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8",
@@ -61,6 +73,112 @@ def read_object(path):
         except (ValueError, RecursionError):
             pass
     return None
+
+
+def read_preferences(path):
+    data = regular_bytes(path, THEME_BYTES)
+    if data:
+        try:
+            prefs = plistlib.loads(data[1])
+            if isinstance(prefs, dict):
+                return prefs
+        except (plistlib.InvalidFileException, ExpatError, ValueError, TypeError, IndexError,
+                KeyError, OverflowError, RecursionError, AttributeError):
+            pass
+    return None
+
+
+def find_theme(raw, theme_id, palette_key):
+    if isinstance(raw, (str, bytes)):
+        try:
+            themes = json.loads(raw)
+        except (ValueError, RecursionError):
+            return None
+        if isinstance(themes, list):
+            return next((item for item in themes if isinstance(item, dict) and item.get("id") == theme_id
+                         and isinstance(item.get(palette_key), dict)), None)
+    return None
+
+
+@lru_cache(maxsize=4)
+def bundled_theme(path, theme_id, file_version):
+    # Cache the matching entry only. An updated or replaced bundle gets a new key.
+    data = regular_bytes(path, THEME_BYTES)
+    return find_theme(data[1], theme_id, "source") if data else None
+
+
+def hex_color(value, fallback):
+    if isinstance(value, str) and re.fullmatch(r"#[0-9A-Fa-f]{6}", value):
+        return value.lower()
+    if isinstance(value, dict):
+        channels = [value.get(key) for key in ("red", "green", "blue")]
+        if all(type(n) in (int, float) and -float("inf") < n < float("inf") for n in channels):
+            return "#" + "".join(f"{round(255 * max(0, min(1, n))):02x}" for n in channels)
+    return fallback
+
+
+def luminance(color):
+    channels = [int(color[i:i + 2], 16) / 255 for i in (1, 3, 5)]
+    return sum(weight * (n / 12.92 if n <= .04045 else ((n + .055) / 1.055) ** 2.4)
+               for weight, n in zip((.2126, .7152, .0722), channels))
+
+
+def rex_theme(preferences=None, bundles=None):
+    """Read the current local appearance. Explicit paths also support isolated fixtures."""
+    if sys.platform != "darwin" and preferences is None:
+        return DEFAULT_THEME.copy()
+    if preferences is None:
+        preferences = Path.home() / "Library/Preferences/com.superlogical.rex.plist"
+    prefs = read_preferences(preferences)
+    if not prefs:
+        return DEFAULT_THEME.copy()
+    appearance = prefs.get("Workspace.appearance")
+    if appearance not in ("dark", "light"):
+        system = read_preferences(preferences.with_name(".GlobalPreferences.plist"))
+        appearance = "dark" if system is None or system.get("AppleInterfaceStyle") == "Dark" else "light"
+    theme_id = prefs.get("Workspace." + appearance + "ThemeID")
+    if not isinstance(theme_id, str) or not theme_id:
+        return DEFAULT_THEME.copy()
+    key = "palette"
+    theme = find_theme(prefs.get("Workspace.customThemes"), theme_id, key)
+    if theme is None:
+        key = "source"
+        if bundles is None:
+            bundles = (Path("/Applications") / THEME_BUNDLE, Path.home() / "Applications" / THEME_BUNDLE)
+        for path in bundles:
+            try:
+                info = path.lstat()
+            except OSError:
+                continue
+            if stat.S_ISREG(info.st_mode):
+                theme = bundled_theme(path, theme_id, (info.st_ino, info.st_mtime_ns, info.st_size))
+                if theme:
+                    break
+    if theme is None:
+        return DEFAULT_THEME.copy()
+    return normalized_theme(theme_id, theme, theme[key], appearance, prefs.get("Workspace.interfaceStyle"))
+
+
+def normalized_theme(theme_id, theme, palette, appearance, style):
+    name = theme.get("name")
+    result = dict(source="rex", id=theme_id, name=name if isinstance(name, str) and name else theme_id,
+                  appearance=appearance, interface_style=style if isinstance(style, str) and style else "useTheme")
+    for field, rex_key in (("background", "background"), ("foreground", "foreground"), ("cursor", "cursor"),
+                           ("cursor_text", "cursorText"), ("selection_bg", "selectionBackground"),
+                           ("selection_fg", "selectionForeground")):
+        result[field] = hex_color(palette.get(rex_key), DEFAULT_THEME[field])
+    ansi = palette.get("ansi")
+    ansi = ansi if isinstance(ansi, list) else []
+    result["ansi"] = [hex_color(ansi[i], default) if i < len(ansi) else default
+                      for i, default in enumerate(DEFAULT_THEME["ansi"])]
+    background = luminance(result["background"]) + .05
+    result["accent"] = DEFAULT_THEME["accent"]
+    for accent in (result["ansi"][4], result["cursor"]):
+        light = luminance(accent) + .05
+        if max(background, light) / min(background, light) >= 3:
+            result["accent"] = accent
+            break
+    return result
 
 
 def timestamp(value):
@@ -116,6 +234,8 @@ def visible_message(row, agent):
         return None, model
     if role == "user":
         body = INTERNAL.sub("", body).strip()
+        if body in START_COMMANDS:
+            return None, model
         if body.startswith(("# AGENTS.md instructions", "<INSTRUCTIONS>", "<turn_aborted>",
                             "<collaboration_mode>", "<user_shell_command>", "[AH01 |",
                             "[SYSTEM WARNING:", "[SYSTEM-WARNUNG:", "[SYSTEM INSTRUCTION",
@@ -128,7 +248,7 @@ def visible_message(row, agent):
     return dict(role=role, text=body, model=model, timestamp=timestamp(stamp)), model
 
 
-def transcript(entry, agent, limit):
+def transcript(entry, agent, limit, block_id, seen):
     """Return visible messages (None for an unreadable transcript) and the last reported model."""
     for key in ("transcript_path", "rollout_path"):
         name = entry.get(key)
@@ -139,9 +259,16 @@ def transcript(entry, agent, limit):
         if agent == "agy" and path.name == "transcript.jsonl":
             files.insert(0, path.with_name("transcript_full.jsonl"))
         for file in files:
+            try:
+                resolved = file.resolve(strict=True)
+            except (OSError, RuntimeError, ValueError):
+                continue
+            if resolved in seen:
+                return None, ""
             data = regular_bytes(file, TRANSCRIPT_BYTES, tail=True)
             if data is None:
                 continue
+            seen.add(resolved)
             start, raw = data
             end = start + len(raw)
             messages, model = [], ""
@@ -156,7 +283,9 @@ def transcript(entry, agent, limit):
                 msg, reported = visible_message(row, agent)
                 model = model or reported
                 if msg and len(messages) < limit:
-                    msg["id"] = hashlib.sha256(f"{end}:".encode() + line.rstrip(b"\r\n")).hexdigest()[:24]
+                    msg["block_id"] = block_id
+                    prefix = f"{block_id}:{end}:".encode("utf-8", "surrogatepass")
+                    msg["id"] = hashlib.sha256(prefix + line.rstrip(b"\r\n")).hexdigest()[:24]
                     messages.append(msg)
                 if len(messages) == limit and (model or agent != "codex"):
                     break
@@ -202,6 +331,9 @@ class Target:
     block_id: str
     worker_count: int
     entry: dict
+    entry_path: Path | None
+    ctx_dir: Path
+    worker_ids: set
     ctx: dict
     title: str
     session_label: str
@@ -236,16 +368,82 @@ def candidate(bus, binding, session, window, live_ids):
     if bid in workers:
         return None
     key = runs.ctx_key("conductor", "", bid)
-    for filename in (key, key.replace("_conductor-", "_dirigent-", 1)):
-        entry = read_object(runtime / runs.CTX_DIR / (filename + ".json")) or {}
-        if entry:
-            break
-    if (entry.get("block_id") or entry.get("pane_id") or bid) != bid:
-        entry = {}
+    ctx_dir = runtime / runs.CTX_DIR
+    entry, entry_path = {}, None
+    if not (runtime.is_symlink() or ctx_dir.is_symlink()):
+        for filename in (key, key.replace("_conductor-", "_dirigent-", 1)):
+            path = ctx_dir / (filename + ".json")
+            record = read_object(path)
+            if (record and record.get("role", "") in ("", "conductor", "dirigent")
+                    and (record.get("block_id") or record.get("pane_id") or bid) == bid):
+                entry, entry_path = record, path
+                break
     ctx = dict(session_id=sid, window_id=wid, block_id=bid, bus_dir=str(bus))
     title = window.get("label") or runs.topic_of(bus) or manifest.get("project") or wid
-    return Target(bus, binding, manifest, bid, len(live_ids.intersection(workers)), entry, ctx,
+    return Target(bus, binding, manifest, bid, len(live_ids.intersection(workers)), entry, entry_path,
+                  ctx_dir, set(workers), ctx,
                   title, session.get("label") or sid)
+
+
+def conductor_sessions(target, active_agent):
+    """Newest first. A full active transcript needs no scan of earlier context files."""
+    yield target.block_id, target.entry, active_agent
+    folder = target.ctx_dir
+    if folder.is_symlink() or folder.parent.is_symlink():
+        return
+    previous = []
+    for path in folder.glob("_*.json"):
+        if path == target.entry_path or not path.name.startswith(("_conductor-", "_dirigent-")):
+            continue
+        entry = read_object(path)
+        if not entry or entry.get("role", "") not in ("", "conductor", "dirigent"):
+            continue
+        suffix = path.stem.partition("-")[2]
+        filename_id = "block:" + suffix[6:] if suffix.startswith("block_") else ""
+        bid = entry.get("block_id") or entry.get("pane_id") or filename_id
+        if not isinstance(bid, str) or not bid.startswith("block:") or bid in target.worker_ids:
+            continue
+        if filename_id and runs.ctx_key("conductor", "", bid) != "_conductor-" + suffix:
+            continue
+        try:
+            measured = runs.epoch(entry.get("measured_at"))
+            if measured is None:
+                measured = path.lstat().st_mtime
+            elif measured > 10**11:
+                measured /= 1000
+        except (OSError, OverflowError):
+            continue
+        previous.append((bid == target.block_id, measured, path.name, bid, entry))
+    for active, _, _, bid, entry in sorted(previous, reverse=True):
+        yield bid, entry, active_agent if active else entry.get("agent") or active_agent
+
+
+def chat_history(target, agent, limit):
+    batches, seen = [], set()
+    readable, current_model = False, ""
+    for bid, entry, session_agent in conductor_sessions(target, agent):
+        batch, model = transcript(entry, session_agent, limit, bid, seen)
+        if bid == target.block_id:
+            current_model = current_model or model
+        if batch is None:
+            continue
+        readable = True
+        if batch:
+            batches.append((batch, entry))
+            limit -= len(batch)
+            if limit == 0:
+                break
+    messages = []
+    for batch, entry in reversed(batches):
+        first = batch[0]
+        if messages and messages[-1]["block_id"] != first["block_id"]:
+            old = messages[-1]["block_id"].removeprefix("block:")[-12:]
+            new = first["block_id"].removeprefix("block:")[-12:]
+            messages.append(dict(id=f"handover-{old}-{new}", role="system", kind="handover", text="",
+                                 timestamp=first["timestamp"] or timestamp(entry.get("measured_at")),
+                                 block_id=first["block_id"]))
+        messages.extend(batch)
+    return messages if readable else None, current_model
 
 
 def targets(host, roots, only=None):
@@ -302,7 +500,7 @@ def describe(host, target, limit):
     agent = foreground or entry.get("agent") or manifest.get("agent")
     if agent not in core.VALID_AGENTS:
         agent = "unknown"
-    messages, reported = transcript(entry, agent, limit)
+    messages, reported = chat_history(target, agent, limit)
     model = entry.get("model") or manifest.get("model") or reported or ""
     last = messages[-1] if messages else {}
     preview = dict(role=last["role"], text=last["text"][:240], timestamp=last["timestamp"]) if last else None
@@ -441,6 +639,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.asset(unquote(path[len("/assets/"):]))
             if path == "/api/health":
                 return self.reply(200, {"ok": True, "version": __version__})
+            if path == "/api/theme":
+                return self.reply(200, self.server.theme_loader())
         host, roots = self.server.rex, self.server.roots
         if not post and path == "/api/conductors":
             items = []
@@ -490,7 +690,7 @@ class Handler(BaseHTTPRequestHandler):
             messages = []
             if body:
                 messages.append(dict(id=hashlib.sha256(body.encode()).hexdigest()[:24], role="assistant",
-                                     text=body, timestamp="", model=info["model"]))
+                                     text=body, timestamp="", model=info["model"], block_id=target.block_id))
         self.reply(200, dict(conductor=info, messages=messages, source=source))
 
     def dispatch(self, post):
@@ -510,7 +710,7 @@ class Handler(BaseHTTPRequestHandler):
         self.dispatch(True)
 
 
-def create_server(address, port, roots, host=None, assets=ASSETS):
+def create_server(address, port, roots, host=None, assets=ASSETS, theme_loader=rex_theme):
     class Server(ThreadingHTTPServer):
         address_family = socket.AF_INET6 if ":" in address else socket.AF_INET
 
@@ -519,6 +719,7 @@ def create_server(address, port, roots, host=None, assets=ASSETS):
     server.rex.autostart = False
     server.loopback = address.lower() in LOOPBACK
     server.roots, server.assets = roots, Path(assets)
+    server.theme_loader = theme_loader
     return server
 
 
