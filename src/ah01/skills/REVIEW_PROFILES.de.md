@@ -64,6 +64,7 @@ Im Review stehen immer zwei echte Fragen im Zentrum: (1) Erfüllt das fertige Er
 ## Profil: server-live
 - Lege vor jeder Änderung an produktiven Servern, Konfigurationen oder Datenbanken ein überprüfbares Backup der betroffenen Dateien oder Zustände an.
 - Halte den Eingriff minimal und genau im freigegebenen Umfang; führe irreversible Aktionen nur nach ausdrücklicher Freigabe des Nutzers aus.
+- Lege vor jeder Freigabe-Frage zu einer Server-Konfigurationsänderung (zum Beispiel Nginx, DNS, TLS, Firewall oder systemd) immer zuerst den echten Messbeleg vom Zielhost, den genauen Konfigurations-Diff und eine Vorab-Prüfung der vorgeschlagenen Regel oder Konfiguration (zum Beispiel lokaler Test oder Syntaxprüfung an einer Kopie) vor. Vermische niemals gemessene Server-Fakten mit ungetesteten Vermutungen und bitte niemals auf Verdacht um Freigabe.
 - Leere nach der Änderung gezielt die relevanten Caches und prüfe den echten Live-Abruf von außen.
 - Kontrolliere Server-Logs, HTTP-Statuscodes, TLS- und DNS-Verhalten und die sichtbare Seitenausgabe unmittelbar nach dem Eingriff.
 - Dokumentiere den genauen Änderungsbefehl, den Speicherort des Backups und den konkreten Rollback-Weg im Bericht.

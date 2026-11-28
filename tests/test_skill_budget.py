@@ -197,6 +197,40 @@ class SkillBudgetTest(unittest.TestCase):
                     self.assertIn(phrase, text)
             self.assertLess(text.index(needs[0]), text.index("\n## Profil"))
 
+    def test_server_live_profile_requires_evidence_diff_and_precheck(self):
+        checks = (
+            (
+                "REVIEW_PROFILES.md",
+                "## Profile: server-live\n",
+                (
+                    "Before asking the user to approve a server configuration change",
+                    "measured evidence from the real host",
+                    "exact configuration diff",
+                    "pre-check of the proposed rule or config",
+                    "Never mix measured host facts with untested assumptions",
+                    "never ask for approval on a guess",
+                ),
+            ),
+            (
+                "REVIEW_PROFILES.de.md",
+                "## Profil: server-live\n",
+                (
+                    "Lege vor jeder Freigabe-Frage zu einer Server-Konfigurationsänderung",
+                    "echten Messbeleg vom Zielhost",
+                    "genauen Konfigurations-Diff",
+                    "Vorab-Prüfung der vorgeschlagenen Regel oder Konfiguration",
+                    "Vermische niemals gemessene Server-Fakten mit ungetesteten Vermutungen",
+                    "bitte niemals auf Verdacht um Freigabe",
+                ),
+            ),
+        )
+        for name, heading, phrases in checks:
+            text = read_skill(name)
+            section = text[text.index(heading):].split("\n## ")[0]
+            for phrase in phrases:
+                with self.subTest(file=name, phrase=phrase):
+                    self.assertIn(phrase, section)
+
     def test_no_typographic_dashes_in_german_skill_files(self):
         for name in ("SKILL.de.md", "DESIGN_AND_CONTENT.de.md", "REVIEW_PROFILES.de.md"):
             text = read_skill(name)

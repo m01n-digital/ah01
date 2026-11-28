@@ -903,6 +903,20 @@ class SkillTest(IsolatedCase):
                 continue            # no history available (for example an unpacked sdist)
             self.assertIn(hashlib.sha256(proc.stdout).hexdigest(), known)
 
+    def test_750e5c3_review_profiles_are_known_packaged_versions(self):
+        """The profiles shipped before the server-live evidence/diff/pre-check rule stay recognised."""
+        repo = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        known = installer._PREVIOUS_PACKAGED_SHA256["REVIEW_PROFILES.md"]
+        for digest in ("7d588b93a72e243ac761c0987464178729617c046dbc8310e963d6b620b81c7d",
+                       "76c5a2634ceab712cc955d7d17c63f8c024a1bfb8eb51eab7fad0e3c89a605ec"):
+            self.assertIn(digest, known)
+        for suffix in (".md", ".de.md"):
+            proc = subprocess.run(["git", "-C", repo, "show", f"750e5c3:src/ah01/skills/REVIEW_PROFILES{suffix}"],
+                                  capture_output=True, check=False)
+            if proc.returncode != 0 or not proc.stdout:
+                continue            # no history available (for example an unpacked sdist)
+            self.assertIn(hashlib.sha256(proc.stdout).hexdigest(), known)
+
     def test_upgrade_from_previous_release_preserves_existing_user_backups(self):
         user_skill = b"my original personal skill notes\n"
         user_profiles = b"my original personal review profiles\n"

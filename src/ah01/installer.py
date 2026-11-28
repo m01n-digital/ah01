@@ -37,7 +37,7 @@ from .i18n import t
 
 SKILL_NAME = "ah01"
 INSTALLED_FILES = ("SKILL.md", "DESIGN_AND_CONTENT.md", "REVIEW_PROFILES.md")
-# SHA-256 digests of unmodified previous packaged skill files (cf11691, 1113b14; EN & DE),
+# SHA-256 digests of unmodified previous packaged skill files (cf11691, 1113b14, 33a950c, 750e5c3; EN & DE),
 # so upgrades preserve existing user backups and --uninstall-skill removes clean legacy installs.
 _PREVIOUS_PACKAGED_SHA256 = {
     "SKILL.md": frozenset({
@@ -53,6 +53,8 @@ _PREVIOUS_PACKAGED_SHA256 = {
         "f6d91843226f9b26aab387b3510608b4c909fb4a8b95959cd256db2026249329",  # 1113b14 DE
         "bc861182317c83c6b5bc0c37b5de7ce2864fee98e170ada138cc1fa379604da0",  # 33a950c EN
         "98ccc21ef758e6682259434509ca4d88732a585fab5cca1344a4a63afc07af13",  # 33a950c DE
+        "7d588b93a72e243ac761c0987464178729617c046dbc8310e963d6b620b81c7d",  # 750e5c3 EN
+        "76c5a2634ceab712cc955d7d17c63f8c024a1bfb8eb51eab7fad0e3c89a605ec",  # 750e5c3 DE
     }),
 }
 RECEIPT_NAME = "installed-skills.json"   # in the state directory: the skill folders --install-skill wrote to

@@ -64,6 +64,7 @@ A review always has two real questions at its centre: (1) Does the finished resu
 ## Profile: server-live
 - Before every change to production servers, configurations or databases, make a verifiable backup of the affected files or states.
 - Keep the intervention minimal and exactly within the approved scope; carry out irreversible actions only after the user's explicit approval.
+- Before asking the user to approve a server configuration change (such as Nginx, DNS, TLS, firewall or systemd), always present the measured evidence from the real host, the exact configuration diff, and a pre-check of the proposed rule or config (such as a local test or syntax check on a copy) first. Never mix measured host facts with untested assumptions, and never ask for approval on a guess.
 - After the change, clear the relevant caches deliberately and check the real live response from outside.
 - Check server logs, HTTP status codes, TLS and DNS behaviour and the visible page output right after the intervention.
 - Document the exact change command, the location of the backup and the concrete rollback path in the report.
