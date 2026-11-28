@@ -70,7 +70,7 @@ Keys in the gallery:
   c                 add or edit a note
   x                 remove item from gallery (original file stays on disk)
   Enter or s        finish review and notify the conductor
-  o                 open externally     r   reload     q, Esc or Ctrl+C   close""":
+  o                 open externally     r   reload     q or Ctrl+C   close""":
         """Aufruf: ah01 --show [--replace] [--caption TEXT] [--no-open] PFAD...
         ah01 --gallery [DATEI]
         ah01 --gallery --open-pane | --toggle-pane | --path | clear [DATEI]
@@ -90,5 +90,5 @@ Tasten in der Galerie:
   c                    Notiz eintragen oder ändern
   x                    aus der Galerie entfernen (Originaldatei bleibt auf der Platte)
   Enter oder s         Bewertung abschließen und dem Dirigenten melden
-  o                    extern öffnen   r   neu laden   q, Esc oder Strg+C   schließen""",
+  o                    extern öffnen   r   neu laden   q oder Strg+C   schließen""",
 }

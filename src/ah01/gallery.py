@@ -470,7 +470,28 @@ def notify_conductor_review(path, summary, env=None, host=None):
     return "sent", t("✓ Review sent to conductor ({up} ▲, {down} ▼)", **summary)
 
 
-def view(path):
+def close_own_gallery_pane(block, env=None, host=None):
+    """Closes the Rex block this gallery runs in, but only when Rex itself reports that block's label
+    as a gallery label. A hand-started `ah01 --gallery` in a shell or conductor pane is never closed.
+    Best effort: every failure is swallowed, ending the viewer must never crash. True if closed."""
+    env = os.environ if env is None else env
+    if not block or (env.get("REX_BLOCK") or "").strip() != block:
+        return False
+    try:
+        host = host or host_rex.RexHost(env=env)
+        ctx = host.context()
+        if ctx.get("block_id") != block or not ctx.get("session_id") or not ctx.get("window_id"):
+            return False
+        own = next((b for b in host.blocks_of(host.window(ctx)) if b.get("block_id") == block), None)
+        if own is None or (own.get("label") or "").strip().lower() not in core.GALLERY_LABELS:
+            return False
+        host.close(ctx, block)
+    except Exception:  # Closing is a courtesy after the terminal is already restored.
+        return False
+    return True
+
+
+def view(path, host=None, env=None):
     if not (sys.stdin.isatty() and sys.stdout.isatty()):
         raise ValueError(t("Open the gallery in a terminal."))
     fd, out = sys.stdin.fileno(), sys.stdout.buffer
@@ -480,7 +501,7 @@ def view(path):
     target = state_file(block, suffix="target") if block else None
     selection, keys = Selection(), board.InputBuffer()
     manifest, file_stamp, size = None, None, None
-    dirty, message, stopped = True, "", False
+    dirty, message, stopped, quit_by_user = True, "", False, False
     opening = []
 
     def sync():
@@ -536,8 +557,13 @@ def view(path):
                 if not keys.pending() and not select.select([fd], [], [], 0.25)[0]:
                     continue
                 event, key = board.read_key_or_mouse(fd, keys)
-                if event == "eof" or key in ("q", "ESC", "\x03"):
+                if event == "eof" or key in ("q", "\x03"):
+                    quit_by_user = event != "eof"
                     break
+                if key == "ESC":  # Never closes the gallery; only dismisses a status message.
+                    if message:
+                        message, dirty = "", True
+                    continue
                 if not selection.item and key in ("s", "\r", "\n"):
                     message, dirty = t("Gallery is empty."), True
                 if not selection.item or event != "key":
@@ -600,6 +626,8 @@ def view(path):
                 if state and board.read_state(state).get("pid") == os.getpid():
                     Path(state).unlink(missing_ok=True)
                     Path(target).unlink(missing_ok=True)
+    if quit_by_user:
+        close_own_gallery_pane(block, env, host)
     return 0
 
 
@@ -726,7 +754,7 @@ Keys in the gallery:
   c                 add or edit a note
   x                 remove item from gallery (original file stays on disk)
   Enter or s        finish review and notify the conductor
-  o                 open externally     r   reload     q, Esc or Ctrl+C   close""")
+  o                 open externally     r   reload     q or Ctrl+C   close""")
 
 
 def show(args):

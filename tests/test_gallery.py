@@ -383,6 +383,133 @@ class ViewerTests(IsolatedCase):
         self.assertFalse(Path(gallery.state_file("block:test")).exists())
 
 
+class QuitTests(IsolatedCase):
+    """In-process view() on a pty with scripted keys: Esc handling and closing the own gallery pane."""
+
+    def open_pty(self):
+        """A pty whose master is drained in the background, else tcsetattr(TCSADRAIN) blocks."""
+        import threading
+        master, slave = pty.openpty()
+        fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("4H", 24, 80, 640, 384))
+        done = threading.Event()
+
+        def drain():
+            while not done.is_set():
+                if select.select([master], [], [], 0.05)[0]:
+                    try:
+                        os.read(master, 65536)
+                    except OSError:
+                        return
+        thread = threading.Thread(target=drain, daemon=True)
+        thread.start()
+
+        def close():
+            done.set()
+            thread.join(2)
+            os.close(master)
+            os.close(slave)
+        self.addCleanup(close)
+        return slave
+
+    def run_view(self, keys, label="gallery", env_block="g", host_error=None):
+        manifest = gallery.resolve_path()
+        item = Path(self.tmp).resolve() / "one.png"
+        item.write_bytes(png())
+        gallery.update_manifest(manifest, gallery.media_paths([item]))
+        slave = self.open_pty()
+        host = mock.Mock()
+        host.context.return_value = {"session_id": "s", "window_id": "w", "block_id": "g"}
+        host.blocks_of.return_value = [{"block_id": "g", "label": label}, {"block_id": "c", "label": "ah01"}]
+        if host_error:
+            host.close.side_effect = host_error
+        script = iter(keys)
+        env = {"REX_BLOCK": env_block} if env_block else {}
+        with open(slave, "r", closefd=False) as stdin, open(slave, "w", closefd=False) as stdout, \
+                mock.patch.object(sys, "stdin", stdin), mock.patch.object(sys, "stdout", stdout), \
+                mock.patch.object(gallery.board, "read_key_or_mouse", side_effect=lambda fd, buf: next(script)), \
+                mock.patch.object(gallery.board, "InputBuffer") as buffer, \
+                mock.patch.object(gallery.board, "own_block", return_value=env_block), \
+                mock.patch.object(gallery, "draw") as draw:
+            buffer.return_value.pending.return_value = True
+            code = gallery.view(manifest, host=host, env=env)
+        return code, host, draw, script
+
+    def test_esc_keeps_gallery_open_and_clears_message_then_q_closes_pane(self):
+        keys = [("key", "ESC"), ("key", "x"), ("key", "ESC"), ("key", "ESC"), ("key", "q")]
+        code, host, draw, script = self.run_view(keys)
+        self.assertEqual(code, 0)
+        self.assertEqual(list(script), [])
+        messages = [call.args[3] for call in draw.call_args_list]
+        self.assertIn("Removed from gallery (file kept).", messages)
+        self.assertEqual(messages[-1], "")
+        host.close.assert_called_once_with(host.context.return_value, "g")
+
+    def test_ctrl_c_closes_own_gallery_pane_once(self):
+        _, host, _, _ = self.run_view([("key", "\x03")])
+        host.close.assert_called_once_with(host.context.return_value, "g")
+
+    def test_foreign_label_or_no_rex_never_closes(self):
+        for label in ("shell", "", "ah01 · topic", "ah01"):
+            with self.subTest(label=label):
+                _, host, _, _ = self.run_view([("key", "q")], label=label)
+                host.close.assert_not_called()
+        _, host, _, _ = self.run_view([("key", "q")], env_block="")
+        host.close.assert_not_called()
+        host.context.assert_not_called()
+
+    def test_eof_never_closes(self):
+        code, host, _, _ = self.run_view([("eof", None)])
+        self.assertEqual(code, 0)
+        host.close.assert_not_called()
+
+    def test_sigterm_never_closes(self):
+        import signal
+
+        def killed(fd, buffer):
+            signal.raise_signal(signal.SIGTERM)
+            return ("key", "ESC")
+        manifest = gallery.resolve_path()
+        host = mock.Mock()
+        slave = self.open_pty()
+        with open(slave, "r", closefd=False) as stdin, open(slave, "w", closefd=False) as stdout, \
+                mock.patch.object(sys, "stdin", stdin), mock.patch.object(sys, "stdout", stdout), \
+                mock.patch.object(gallery.board, "read_key_or_mouse", side_effect=killed), \
+                mock.patch.object(gallery.board, "InputBuffer") as buffer, \
+                mock.patch.object(gallery.board, "own_block", return_value="g"), mock.patch.object(gallery, "draw"):
+            buffer.return_value.pending.return_value = True
+            self.assertEqual(gallery.view(manifest, host=host, env={"REX_BLOCK": "g"}), 0)
+        host.close.assert_not_called()
+
+    def test_close_failure_is_silent(self):
+        for error in (gallery.core.HostError("busy"), OSError("gone")):
+            with self.subTest(error=error):
+                code, host, _, _ = self.run_view([("key", "q")], host_error=error)
+                self.assertEqual(code, 0)
+                host.close.assert_called_once()
+
+    def test_close_own_gallery_pane_guards(self):
+        host = mock.Mock()
+        host.context.return_value = {"session_id": "s", "window_id": "w", "block_id": "other"}
+        host.blocks_of.return_value = [{"block_id": "g", "label": "gallery"}]
+        self.assertFalse(gallery.close_own_gallery_pane("g", {"REX_BLOCK": "g"}, host))
+        self.assertFalse(gallery.close_own_gallery_pane("", {"REX_BLOCK": "g"}, host))
+        self.assertFalse(gallery.close_own_gallery_pane("g", {"REX_BLOCK": "x"}, host))
+        host.close.assert_not_called()
+        host.context.return_value["block_id"] = "g"
+        self.assertTrue(gallery.close_own_gallery_pane("g", {"REX_BLOCK": "g"}, host))
+        host.close.assert_called_once()
+
+    def test_usage_names_q_and_ctrl_c_but_not_esc_in_en_and_de(self):
+        self.assertIn("q or Ctrl+C   close", gallery.usage())
+        self.assertNotIn("Esc", gallery.usage())
+        from ah01 import i18n
+        with mock.patch.object(i18n, "language", return_value="de"), \
+                mock.patch.object(gallery, "language", return_value="de", create=True):
+            de = gallery.usage()
+        self.assertIn("q oder Strg+C   schließen", de)
+        self.assertNotIn("Esc", de)
+
+
 class PaneTests(IsolatedCase):
     def test_env_launcher_with_language_option_uses_untruncated_arguments(self):
         host = mock.Mock()
