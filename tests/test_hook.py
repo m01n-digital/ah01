@@ -268,11 +268,13 @@ class ClientRoleTests(HookCase):
     def test_worker_material_gate_and_critical_reviewer_addendum(self):
         from ah01 import cards
         for lang, worker_phrases, reviewer_phrases in (
-                ("en", ("real material is missing", "unrelated industries", "QUESTION"),
-                 ("no blind task box-ticking", "real user and designer perspective",
+                ("en", ("real material is missing", "unrelated industries", "no-tools shortcuts", "QUESTION"),
+                 ("stay faithful to the approved template", "no silently mixing back earlier brainstorming",
+                  "no blind task box-ticking", "real user and designer perspective",
                   "even if the task asked for them")),
-                ("de", ("echtes Material fehlt", "fremden Branchen", "RÜCKFRAGE"),
-                 ("kein blindes Auftrags-Abhaken", "Sicht von Nutzer und Gestalter",
+                ("de", ("echtes Material fehlt", "fremden Branchen", "No-Tools-Abkürzungen", "RÜCKFRAGE"),
+                 ("freigegebenen Vorlage treu", "kein stilles Hineinmischen älteren Brainstormings",
+                  "kein blindes Auftrags-Abhaken", "Sicht von Nutzer und Gestalter",
                   "auch wenn er im Auftrag stand"))):
             os.environ["AH01_LANG"] = lang
             self.worker("check", "# Review\nROLE: reviewer\nAgainst task-builder.md\n")

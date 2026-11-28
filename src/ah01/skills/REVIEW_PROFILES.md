@@ -10,6 +10,10 @@ A review always has two real questions at its centre: (1) Does the finished resu
 
 **Real material and topical fit (hard gate):** every image, quote and reference project must genuinely fit the topic of the page or text. When real material is missing (for example real project photos, references or sources for a new service or topic page), write `QUESTION` to the user immediately: never silently pad from a thin prototype pool, unrelated industries or mismatched examples.
 
+**Template fidelity (approved draft beats earlier brainstorming):** once the user approves a concrete draft, concept image or reference page, that exact template is binding (including style, illustrations/graphics and structure). Earlier ideas or examples from previous brainstorming that do not appear in the approved draft must never be silently mixed back in; deviations or additions require `QUESTION` first.
+
+**Authenticity gate (no staged demo or evidence shortcuts):** where real recordings, demo videos, screenshots or verification evidence are required, staged dummy runs, externally scripted fake interactions or "no-tools" shortcuts are strictly forbidden. If the real run is blocked, stop and write `QUESTION` immediately instead of faking around it.
+
 **Critical review, not blind box-ticking:** do not merely tick off mechanically whether `task-<builder>.md` was carried out; judge critically from the perspective of a real user and designer. Obvious UX, navigation, design or content flaws (such as duplicate menus, lifeless walls of text, or topically wrong example projects or images) always lead to `STATUS: REVISION NEEDED`, even when they were written into the builder task.
 
 **Scope (checks follow the change):** what is checked is what the change really touches (`git diff` and the task), plus the quick base check from `brief.md`. Area checks for untouched parts that were already approved are left out in day-to-day work. The full run belongs only to cross-cutting changes to the core, to the time before a release, or to an explicit request by the user.
@@ -45,6 +49,8 @@ A review always has two real questions at its centre: (1) Does the finished resu
 - Tolerate no mock-up or template leftovers, no foreign designer or template names, no placeholder text and no watermarks.
 - Make sure no image appears twice by accident, and that image sizes and proportions fit their content: detailed images get enough room instead of being crammed into a crowded grid of thumbnails.
 - Check that every image, quote and reference project truly matches the topic of the page; if real project images or references are missing, stop and write `QUESTION` immediately instead of silently filling gaps from a thin prototype pool or unrelated industries.
+- Stay strictly faithful to the approved draft, concept image or reference page (style, illustrations/graphics and structure): never silently mix back earlier brainstorming ideas or examples; any deviation or addition requires `QUESTION` first.
+- Accept only genuine recordings, demo videos, screenshots and interactive proof: never staged dummy runs, externally scripted fake interactions or "no-tools" shortcuts; if a real capture or run is blocked, write `QUESTION` immediately.
 - A pure technical check (HTTP 200, links, build, `scrollWidth`, JSON-LD, security) is never enough: judge critically as a real user and designer, not by ticking off `task-<builder>.md`. Obvious UX, navigation, design or content flaws (such as duplicate menus, lifeless walls of text, or mismatched example projects) always lead to `STATUS: REVISION NEEDED`, even if the builder task asked for them.
 - Check every link, form and interactive element by really using it.
 
@@ -53,6 +59,7 @@ A review always has two real questions at its centre: (1) Does the finished resu
 - Do the real build, the quick base check and only the app test runs that belong to the changed areas, as the brief defines them, and check compilation, logs and runtime behaviour for errors. Do not walk through untouched views or wizards by reflex. If a recurring local UI check script always renders every window or page, filter it to the changed view, or add an area filter when the need recurs, instead of running the complete pass every time.
 - Accept visual or interactive changes on the basis of real screenshots, recordings or test runs of the running original application.
 - Never build or accept a separate HTML, web or canvas replica as a substitute for the preview of a native app or game.
+- Never deliver or accept staged dummy runs, externally scripted fake interactions or "no-tools" shortcuts where real recordings, demo videos, screenshots or verification runs are required; if the real run is blocked, stop and write `QUESTION` immediately.
 - Respect the project's protection rules from the brief (for example test runs without sound, no bot runs against live leaderboards).
 - If the native build or preview path is blocked or unclear, stop and write `QUESTION` instead of falling back on a dummy.
 

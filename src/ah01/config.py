@@ -42,6 +42,28 @@ DEFAULT_ROLES_DE = {
     "images": "agy, codex (claude erzeugt keine Bilder)",
     "research": "jeder aktivierte Agent mit freier Quota",
 }
+_PREVIOUS_DEFAULT_ROLES = {
+    "en": (
+        {
+            "code": "claude (large structured code, components, refactoring, build pipelines)",
+            "backend_and_infra": "codex (backend, shell, servers, DNS, infrastructure)",
+            "review_and_security": "codex (cross-model code & security review; claude or agy when codex built)",
+            "design_and_copy": "agy (visual review, art direction, layout, natural writing, editing)",
+            "images": "agy, codex (claude does not generate images)",
+            "research": "any enabled agent with free quota",
+        },
+    ),
+    "de": (
+        {
+            "code": "claude (größere Programmieraufgaben, Komponenten, Refactoring und Build-Pipelines)",
+            "backend_and_infra": "codex (Backend, Shell, Server, DNS und Infrastruktur)",
+            "review_and_security": "codex (unabhängige Code- und Sicherheitsprüfung, bei Code von codex prüfen claude oder agy)",
+            "design_and_copy": "agy (visuelle Prüfung, Art Direction, Layout, Schreiben und Lektorat)",
+            "images": "agy, codex (claude erzeugt keine Bilder)",
+            "research": "jeder aktivierte Agent mit freier Quota",
+        },
+    ),
+}
 DEFAULT_HANDOVER_PERCENT = 80
 DEFAULT_WORKER_ROTATION_PERCENT = 75
 DEFAULT_AGY_WINDOW_TOKENS = 512000
@@ -52,6 +74,10 @@ _NO_LIMIT = ("", "none", "off", "no", "null", "unlimited")
 
 def default_roles(lang=DEFAULT_LANGUAGE):
     return dict(DEFAULT_ROLES_DE if lang == "de" else DEFAULT_ROLES)
+
+
+def _is_default_roles(roles, lang):
+    return roles == default_roles(lang) or any(roles == old for old in _PREVIOUS_DEFAULT_ROLES.get(lang, ()))
 
 
 @dataclass(frozen=True)
@@ -683,7 +709,7 @@ def init(env=None, language=None, enabled=None, conductor=None, quota_limits=Non
         raise ValueError(t("--max-workers-in-window expects a whole number from 1 to 12, got {value!r}.",
                            value=max_workers_in_window))
     roles = current.roles
-    if not current.exists or (language != current.language and roles == default_roles(current.language)):
+    if not current.exists or (language != current.language and _is_default_roles(roles, current.language)):
         roles = default_roles(language)
     prefix = current.conductor_prefix if conductor_prefix is None else _prefix(conductor_prefix)
     if prefix is None:

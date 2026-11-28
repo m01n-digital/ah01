@@ -208,7 +208,9 @@ def conductor_card(bus_dir, board_file, quota, first, get_ready=False, launcher=
             f"4. {enabled}: Wahl nach Stärken und Quota. Keine Bilder mit claude.",
             "5. Nutzerarbeit nie ungefragt überschreiben. Vor neuer Navigation/IA, neuem Layout/Stil oder Seiten-/Asset-Serien "
             f"erst ein knappes Konzept oder 1 echte Referenzseite samt Screenshots via `{launcher} --show` vom Nutzer "
-            f"freigeben lassen ({protocol.DECISIONS_FILE}), nie blind durchbauen. Spur 1: umkehrbare Routine selbst erledigen "
+            f"freigeben lassen ({protocol.DECISIONS_FILE}), nie blind durchbauen. Ein freigegebener Entwurf, ein Konzeptbild "
+            "oder eine Referenzseite gilt verbindlich (Stil, Grafiken, Aufbau): älteres Brainstorming nie still hineinmischen, "
+            "Abweichungen nur nach RÜCKFRAGE. Spur 1: umkehrbare Routine selbst erledigen "
             "oder delegieren. Sichere Mini-Änderung (Textvorgabe, Tippfehler, Einzelwert, auch auf Staging): 1 schneller Worker "
             "allein für Änderung, Build, vereinbartes Deploy und SELBST-CHECK: am Ziel. Spur 2: Features, Logik, Design, "
             "Infrastruktur, Sicherheit und Risiken am fertigen Ergebnis unabhängig per Cross-Model prüfen (STATUS: ABGENOMMEN); "
@@ -235,7 +237,9 @@ def conductor_card(bus_dir, board_file, quota, first, get_ready=False, launcher=
             f"4. Pick from {enabled} by strengths and quota. No images with claude.",
             "5. Never overwrite user work unasked. Before new navigation/IA, a new layout/style or a series of pages/assets, "
             f"get user sign-off via `{launcher} --show` on a brief concept or 1 real reference page with screenshots first "
-            f"({protocol.DECISIONS_FILE}), never mass-build blindly. Track 1: handle or delegate reversible routine. "
+            f"({protocol.DECISIONS_FILE}), never mass-build blindly. Once approved, a draft, concept image or reference page "
+            "is binding (style, graphics, structure): never silently mix back earlier brainstorming, ask before deviating "
+            "(QUESTION). Track 1: handle or delegate reversible routine. "
             "Risk-free edits (exact wording, typo, single value, even on staging): 1 fast worker edits, builds, deploys as agreed "
             "and runs SELF-CHECK: on target. Track 2: independent cross-model review of finished features, logic, "
             "design, infrastructure, security and risky changes (STATUS: APPROVED); for web-ui, design, layouts, images and copy "
@@ -288,8 +292,9 @@ def worker_card(name, task_file, result_file, lang=None):
             f"[WORKER {name} | Auftrag: {task_file} | Bericht: {result_file}]",
             f"Du startest ohne den Chat des Dirigenten: Es zählen der Auftrag, {brief} daneben, die Belege "
             "und der echte Code oder Zustand. Eigene CLI-Sessions startest du mit AH01_ISOLATED=1.",
-            "1. Unklar, widersprüchlich oder echtes Material fehlt (z. B. Projektbilder, Referenzen, Belege): "
-            "sofort FRAGEN, nie raten und niemals still aus fremden Branchen oder unpassenden Beispielen auffüllen. "
+            "1. Unklar, widersprüchlich, echtes Material fehlt (z. B. Projektbilder, Referenzen, Belege) oder ein echter "
+            "Lauf ist blockiert: sofort FRAGEN, nie raten, niemals still aus fremden Branchen oder unpassenden Beispielen "
+            "auffüllen und keine gestellten Scheinläufe, Fake-Interaktionen oder No-Tools-Abkürzungen als Beleg liefern. "
             "RÜCKFRAGE oben in den Bericht und ins Pane.",
             "2. Zu groß oder ein anderer Agent nötig: Kernschritt erledigen, oben STATUS: AUFTEILUNG "
             "EMPFOHLEN mit den Teilpaketen.",
@@ -300,8 +305,9 @@ def worker_card(name, task_file, result_file, lang=None):
         f"[WORKER {name} | Task: {task_file} | Report: {result_file}]",
         f"You start without the conductor's chat: what counts is the task, {brief} next to it, the evidence "
         "and the real code or state. Start CLI sessions of your own with AH01_ISOLATED=1.",
-        "1. Unclear, contradictory or real material is missing (e.g. project images, references, sources): "
-        "ASK immediately, never guess and never silently pad from unrelated industries or mismatched examples. "
+        "1. Unclear, contradictory, real material is missing (e.g. project images, references, sources) or a real run "
+        "is blocked: ASK immediately, never guess, never silently pad from unrelated industries or mismatched examples "
+        "and never fake demos, scripted interactions or no-tools shortcuts as evidence. "
         "Put QUESTION at the top of the report and in the pane.",
         "2. Too large, or another agent is needed: finish the core step, then put STATUS: SPLIT RECOMMENDED "
         "with the parts at the top.",
@@ -319,7 +325,8 @@ def reviewer_addendum(builder_task_hint, result_file, lang=None):
         return "\n".join([
             "[REVIEW-MODUS]",
             f"1. Prüfe das gelieferte Ergebnis am echten Zielsystem gegen {hint} und {brief}:",
-            "   a) Erfüllt es wirklich die Anforderungen ohne bestehende Arbeit zu beschädigen, und überzeugt es "
+            "   a) Erfüllt es wirklich die Anforderungen ohne bestehende Arbeit zu beschädigen, bleibt es der "
+            "freigegebenen Vorlage treu (kein stilles Hineinmischen älteren Brainstormings) und überzeugt es "
             "kritisch aus Sicht von Nutzer und Gestalter (kein blindes Auftrags-Abhaken; offenkundiger UX-, "
             "Navigations-, Design-, Bild- oder Inhalts-Unsinn ist immer STATUS: NACHBESSERUNG NÖTIG, auch wenn er im Auftrag stand)?",
             "   b) Sind alle Sicherheitsfragen (Server, Datenverlust, Zugriffe, Geheimnisse) geklärt?",
@@ -330,7 +337,8 @@ def reviewer_addendum(builder_task_hint, result_file, lang=None):
     return "\n".join([
         "[REVIEW MODE]",
         f"1. Check the delivered result on the real target against {hint} and {brief}:",
-        "   a) Does it really meet the requirements without damaging existing work, and hold up critically "
+        "   a) Does it really meet the requirements without damaging existing work, stay faithful to the "
+        "approved template (no silently mixing back earlier brainstorming) and hold up critically "
         "from a real user and designer perspective (no blind task box-ticking; obvious UX, navigation, design, "
         "image or content flaws always mean STATUS: REVISION NEEDED, even if the task asked for them)?",
         "   b) Are all safety questions (servers, data loss, access, secrets) settled?",

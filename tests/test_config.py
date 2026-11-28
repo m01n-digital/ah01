@@ -693,6 +693,27 @@ class InitTest(IsolatedCase):
             self.assertEqual(config.load().roles, config.default_roles(lang))
             self.assertFalse(config.init(language=lang)["changed"])
 
+    def test_init_localizes_previous_default_roles_on_language_switch_and_keeps_custom(self):
+        for source_lang, target_lang in (("en", "de"), ("de", "en")):
+            with self.subTest(source=source_lang, target=target_lang):
+                old_roles = dict(config._PREVIOUS_DEFAULT_ROLES[source_lang][0])
+                cfg = config.Config(path=self.config_file, exists=True, language=source_lang, roles=old_roles)
+                self.write(self.config_file, config.render(cfg))
+                config._cache.clear()
+                switched = config.init(language=target_lang)["config"]
+                self.assertEqual(switched.language, target_lang)
+                self.assertEqual(switched.roles, config.default_roles(target_lang))
+
+                # Even a single customised entry based on the old defaults must stay untouched.
+                custom = dict(old_roles)
+                custom["design_and_copy"] = "agy (my custom design note)"
+                cfg_custom = config.Config(path=self.config_file, exists=True, language=source_lang, roles=custom)
+                self.write(self.config_file, config.render(cfg_custom))
+                config._cache.clear()
+                kept = config.init(language=target_lang)["config"]
+                self.assertEqual(kept.language, target_lang)
+                self.assertEqual(kept.roles, custom)
+
     def test_invalid_or_missing_german_roles_use_german_defaults(self):
         for roles in (None, False, {}, {"code": False}):
             data = {"language": "de"}

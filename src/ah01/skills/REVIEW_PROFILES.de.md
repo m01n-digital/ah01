@@ -10,6 +10,10 @@ Im Review stehen immer zwei echte Fragen im Zentrum: (1) Erfüllt das fertige Er
 
 **Echtes Material und thematische Passung (harte Sperre):** Jedes Bild, jedes Zitat und jedes Referenzprojekt muss inhaltlich wirklich zum Thema der Seite oder des Textes passen. Fehlt echtes Material (zum Beispiel echte Projektbilder, Referenzen oder Belege für eine neue Leistungs- oder Themenseite), schreibe sofort eine `RÜCKFRAGE` an den Nutzer: fülle niemals still aus einem dünnen Prototyp-Bestand, fremden Branchen oder unpassenden Beispielen auf.
 
+**Vorlagen-Treue (freigegebener Entwurf schlägt älteres Brainstorming):** Sobald der Nutzer einen konkreten Entwurf, ein Konzeptbild oder eine Referenzseite freigibt, gilt genau diese Vorlage verbindlich (einschließlich Stil, Illustrationen/Grafiken und Aufbau). Ältere Ideen oder Beispiele aus vorherigem Brainstorming, die im freigegebenen Entwurf nicht vorkommen, dürfen nicht still wieder hineingemischt werden; Abweichungen oder Zusätze nur nach vorheriger `RÜCKFRAGE`.
+
+**Echtheits-Sperre (keine gestellten Demo- oder Beleg-Abkürzungen):** Wo echte Aufnahmen, Demo-Videos, Screenshots oder Prüfnachweise verlangt sind, sind gestellte Scheinläufe, von außen geskriptete Fake-Interaktionen oder „No-Tools“-Abkürzungen strikt verboten. Ist der echte Lauf blockiert, stoppe und schreibe sofort `RÜCKFRAGE` statt künstlicher Trickserei.
+
 **Kritisches Review statt blindem Auftrags-Abhaken:** Hake nicht bloß mechanisch ab, ob `task-<builder>.md` umgesetzt wurde, sondern urteile kritisch aus Sicht eines echten Nutzers und Gestalters. Offenkundiger UX-, Navigations-, Design- oder Inhalts-Unsinn (wie doppelte Menüs, leblose Textwände oder inhaltlich falsche Beispielprojekte oder Bilder) führt immer zu `STATUS: NACHBESSERUNG NÖTIG`, auch wenn er so im Builder-Auftrag stand.
 
 **Umfang (änderungsbezogen prüfen):** Geprüft wird, was die Änderung tatsächlich berührt (`git diff` und Auftrag), plus der schnelle Basis-Check aus `brief.md`. Bereichs-Checks für unberührte, bereits abgenommene Teile bleiben im normalen Tagesgeschäft aus. Der volle Gesamtlauf läuft nur bei übergreifenden Umbauten am Kern, vor einem Release oder auf ausdrücklichen Wunsch des Nutzers.
@@ -45,6 +49,8 @@ Im Review stehen immer zwei echte Fragen im Zentrum: (1) Erfüllt das fertige Er
 - Dulde keine Mockup- oder Vorlagen-Reste, keine fremden Designer- oder Vorlagennamen, keine Platzhaltertexte und keine Wasserzeichen.
 - Achte darauf, dass kein Bild versehentlich doppelt vorkommt und dass Bildgrößen und Proportionen zum Inhalt passen: Detailreiche Bilder bekommen genug Platz, statt in ein überladenes Raster aus Miniaturen gezwängt zu werden.
 - Prüfe, dass jedes Bild, Zitat und Referenzprojekt wirklich zum Thema der Seite passt; fehlen echte Projektbilder oder Referenzen, stoppe und schreibe sofort eine `RÜCKFRAGE`, statt Lücken still aus einem dünnen Prototyp-Bestand oder fremden Branchen aufzufüllen.
+- Bleibe dem freigegebenen Entwurf, Konzeptbild oder der Referenzseite strikt treu (Stil, Illustrationen/Grafiken und Aufbau): mische niemals ältere Ideen oder Beispiele aus vorherigem Brainstorming still wieder hinein; Abweichungen oder Zusätze nur nach vorheriger `RÜCKFRAGE`.
+- Nimm nur echte Aufnahmen, Demo-Videos, Screenshots und Prüfnachweise ab: niemals gestellte Scheinläufe, von außen geskriptete Fake-Interaktionen oder „No-Tools“-Abkürzungen; ist der echte Lauf blockiert, schreibe sofort `RÜCKFRAGE`.
 - Ein reiner Technik-Check (HTTP 200, Links, Build, `scrollWidth`, JSON-LD, Sicherheit) genügt nicht: urteile kritisch als echter Nutzer und Gestalter, statt nur `task-<builder>.md` abzuhaken. Offenkundiger UX-, Navigations-, Design- oder Inhalts-Unsinn (wie doppelte Menüs, leblose Textwände oder unpassende Beispielprojekte) führt immer zu `STATUS: NACHBESSERUNG NÖTIG`, auch wenn es so im Builder-Auftrag stand.
 - Prüfe jeden Link, jedes Formular und jedes interaktive Element, indem du es wirklich benutzt.
 
@@ -53,6 +59,7 @@ Im Review stehen immer zwei echte Fragen im Zentrum: (1) Erfüllt das fertige Er
 - Führe den echten Build, den schnellen Basis-Check und nur die zu den geänderten Bereichen passenden App-Prüfläufe laut Steckbrief durch und prüfe Kompilation, Logs und Laufzeitverhalten auf Fehler. Unberührte Ansichten oder Assistenten laufen nicht aus Reflex mit. Rendert ein wiederkehrendes lokales UI-Prüfskript immer alle Fenster oder Seiten, filtere es auf die geänderte Ansicht oder ergänze bei wiederkehrendem Bedarf einen Bereichsfilter, statt ständig den Komplettlauf zu fahren.
 - Nimm visuelle oder interaktive Änderungen anhand echter Screenshots, Mitschnitte oder Prüfläufe der laufenden Original-Anwendung ab.
 - Baue oder akzeptiere nie einen separaten HTML-, Web- oder Canvas-Nachbau als Ersatz für die Vorschau einer nativen App oder eines Spiels.
+- Liefere oder akzeptiere niemals gestellte Scheinläufe, von außen geskriptete Fake-Interaktionen oder „No-Tools“-Abkürzungen, wo echte Aufnahmen, Demo-Videos, Screenshots oder Prüfläufe verlangt sind; ist der echte Lauf blockiert, stoppe und schreibe sofort `RÜCKFRAGE`.
 - Beachte die Schutzregeln des Projekts aus dem Steckbrief (zum Beispiel Prüfläufe ohne Ton, keine Bot-Läufe gegen Live-Bestenlisten).
 - Ist der native Build- oder Vorschauweg blockiert oder unklar, stoppe und schreibe `RÜCKFRAGE`, statt auf eine Attrappe auszuweichen.
 

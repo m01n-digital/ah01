@@ -205,6 +205,28 @@ class SkillBudgetTest(unittest.TestCase):
                     r"never ship an unseen design, UI or content package",
                     r"tech-only `APPROVED`",
                 ),
+                "template_fidelity": (
+                    r"Template fidelity",
+                    r"never silently mix back earlier brainstorming",
+                    r"ask before deviating \(`QUESTION`\)",
+                ),
+                "authenticity_gate": (
+                    r"Authenticity gate",
+                    r"staged dummy runs",
+                    r'"no-tools" shortcuts',
+                ),
+                "restored_rules": (
+                    r"fixed tool",
+                    r"without logic, architecture or security risk",
+                    r"deploys as agreed",
+                    r"Escalate to Track 2 on failure or logic/layout/safety scope",
+                    r"disabled, missing, over quota or lacking a tool",
+                    r"drop when done/waiting",
+                    r"end turn without timer",
+                    r"last Q&A",
+                    r"Pi harness only",
+                    r"0 ▲` = new direction",
+                ),
             },
             "SKILL.de.md": {
                 "reference_gate": (
@@ -223,6 +245,28 @@ class SkillBudgetTest(unittest.TestCase):
                     r"niemals ein ungesehenes Design-, UI- oder Inhalts-Paket",
                     r"Technik-`ABGENOMMEN`",
                 ),
+                "template_fidelity": (
+                    r"Vorlagen-Treue",
+                    r"älteres Brainstorming nie still hineinmischen",
+                    r"Abweichungen nur nach `RÜCKFRAGE`",
+                ),
+                "authenticity_gate": (
+                    r"Echtheits-Sperre",
+                    r"gestellte Scheinläufe",
+                    r"„No-Tools“-Abkürzungen",
+                ),
+                "restored_rules": (
+                    r"festem Werkzeug",
+                    r"ohne Logik-, Architektur- oder Sicherheitsrisiko",
+                    r"vereinbartes Deploy",
+                    r"Bei Fehlschlag oder Ausweitung auf Logik, Layout oder Sicherheit -> Spur 2",
+                    r"deaktiviert, fehlt, Quota oder Werkzeug",
+                    r"bei Abschluss/Warten weg",
+                    r"Turn ohne Timer beenden",
+                    r"letzte Frage \+ Antwortstatus",
+                    r"nur Pi-Harness",
+                    r"0 ▲` = neue Richtung",
+                ),
             },
         }
         for name, groups in handbook_checks.items():
@@ -240,6 +284,11 @@ class SkillBudgetTest(unittest.TestCase):
                 "Real material and topical fit (hard gate):",
                 "thin prototype pool",
                 "unrelated industries",
+                "Template fidelity (approved draft beats earlier brainstorming):",
+                "never be silently mixed back in",
+                "Authenticity gate (no staged demo or evidence shortcuts):",
+                "staged dummy runs",
+                '"no-tools" shortcuts',
                 "Critical review, not blind box-ticking:",
                 "duplicate menus",
                 "lifeless walls of text",
@@ -252,6 +301,11 @@ class SkillBudgetTest(unittest.TestCase):
                 "Echtes Material und thematische Passung (harte Sperre):",
                 "dünnen Prototyp-Bestand",
                 "fremden Branchen",
+                "Vorlagen-Treue (freigegebener Entwurf schlägt älteres Brainstorming):",
+                "nicht still wieder hineingemischt werden",
+                "Echtheits-Sperre (keine gestellten Demo- oder Beleg-Abkürzungen):",
+                "gestellte Scheinläufe",
+                "„No-Tools“-Abkürzungen",
                 "Kritisches Review statt blindem Auftrags-Abhaken:",
                 "doppelte Menüs",
                 "leblose Textwände",
@@ -269,6 +323,11 @@ class SkillBudgetTest(unittest.TestCase):
                     self.assertIn("QUESTION" if name == "REVIEW_PROFILES.md" else "RÜCKFRAGE", body)
                     self.assertIn("STATUS: REVISION NEEDED" if name == "REVIEW_PROFILES.md"
                                   else "STATUS: NACHBESSERUNG NÖTIG", body)
+            for section in ("web-ui", "app-build"):
+                body = text[text.index(f": {section}\n"):].split("\n## ")[0]
+                with self.subTest(file=name, section=section, gate="authenticity"):
+                    self.assertIn("staged dummy runs" if name == "REVIEW_PROFILES.md" else "gestellte Scheinläufe", body)
+                    self.assertIn('"no-tools" shortcuts' if name == "REVIEW_PROFILES.md" else "„No-Tools“-Abkürzungen", body)
 
 
 if __name__ == "__main__":

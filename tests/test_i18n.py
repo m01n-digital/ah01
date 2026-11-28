@@ -155,17 +155,19 @@ class LanguageTest(IsolatedCase):
         result = os.path.join(bus, "result-builder.md")
         cases = (
             ("en",
-             ("1 real reference page", "never mass-build blindly", "pure tech check is never enough",
-              "design_and_copy", "inspect real rendered samples yourself"),
+             ("1 real reference page", "never mass-build blindly", "never silently mix back earlier brainstorming",
+              "pure tech check is never enough", "design_and_copy", "inspect real rendered samples yourself"),
              ("Never ship an unseen design, UI or content package live", "tech-only APPROVED", "decisions.md"),
-             ("real material is missing", "unrelated industries", "QUESTION"),
-             ("no blind task box-ticking", "even if the task asked for them", "STATUS: REVISION NEEDED")),
+             ("real material is missing", "unrelated industries", "no-tools shortcuts", "QUESTION"),
+             ("stay faithful to the approved template", "no blind task box-ticking",
+              "even if the task asked for them", "STATUS: REVISION NEEDED")),
             ("de",
-             ("1 echte Referenzseite", "nie blind durchbauen", "reicht ein Technik-Check nicht",
-              "design_and_copy", "echter gerenderter Stichproben"),
+             ("1 echte Referenzseite", "nie blind durchbauen", "älteres Brainstorming nie still hineinmischen",
+              "reicht ein Technik-Check nicht", "design_and_copy", "echter gerenderter Stichproben"),
              ("niemals ein ungesehenes Design-, UI- oder Inhalts-Paket", "Technik-ABGENOMMEN", "decisions.md"),
-             ("echtes Material fehlt", "fremden Branchen", "RÜCKFRAGE"),
-             ("kein blindes Auftrags-Abhaken", "auch wenn er im Auftrag stand", "STATUS: NACHBESSERUNG NÖTIG")),
+             ("echtes Material fehlt", "fremden Branchen", "No-Tools-Abkürzungen", "RÜCKFRAGE"),
+             ("freigegebenen Vorlage treu", "kein blindes Auftrags-Abhaken",
+              "auch wenn er im Auftrag stand", "STATUS: NACHBESSERUNG NÖTIG")),
         )
         for lang, conductor_need, handover_need, worker_need, reviewer_need in cases:
             with self.subTest(lang=lang):

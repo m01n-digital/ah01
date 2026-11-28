@@ -460,16 +460,18 @@ class SkillTest(IsolatedCase):
     def test_web_ui_profile_names_general_image_checks(self):
         for lang, gone, kept in (
                 ("en", ("double boards", "collage", "stamp-sized"),
-                 ("cleanly cropped", "unrelated industries", "duplicate menus")),
+                 ("cleanly cropped", "unrelated industries", "duplicate menus",
+                  "earlier brainstorming", "staged dummy runs")),
                 ("de", ("Doppel-Boards", "Kollagekanten", "Briefmarken"),
-                 ("sauber zugeschnittene", "fremden Branchen", "doppelte Menüs"))):
+                 ("sauber zugeschnittene", "fremden Branchen", "doppelte Menüs",
+                  "vorherigem Brainstorming", "gestellte Scheinläufe"))):
             target = os.path.join(self.tmp, f"profiles-{lang}")
             self.cli("--lang", lang, "--install-skill", "--dir", target)
             with open(os.path.join(target, "REVIEW_PROFILES.md"), encoding="utf-8") as handle:
                 text = handle.read()
             profile = text[text.index(": web-ui\n"):]
             profile = profile[:profile.index("\n## ")]
-            self.assertEqual(len(re.findall(r"^- ", profile, re.M)), 9, lang)
+            self.assertEqual(len(re.findall(r"^- ", profile, re.M)), 11, lang)
             for phrase in kept:
                 self.assertIn(phrase, profile, (lang, phrase))
             for phrase in gone:
