@@ -287,9 +287,10 @@ class ClientRoleTests(HookCase):
 
     def test_hook_card_and_inlined_card_of_a_worker_are_the_same_text(self):
         from ah01 import cards
-        cases = (("check", "# Review\nROLE: reviewer\nAgainst task-builder.md\n"),
-                 ("pruefer", "# Review\n**ROLLE:** reviewer\n"), ("api-reviewer", "# Review without a role line\n"),
-                 ("api-auditor", "ROLE: builder\n"), ("builder", "# Build it\nROLE: builder\n"))
+        cases = (("check", "# Review\nROLE: reviewer\nREVIEW PROFILE: code\nAgainst task-builder.md\n"),
+                 ("pruefer", "# Review\n**ROLLE:** reviewer\n**PRÜFPROFIL:** web-ui\n"),
+                 ("api-reviewer", "# Review without a role line\n"),
+                 ("api-auditor", "ROLE: builder\n"), ("builder", "# Build it\nROLE: builder\nREVIEW PROFILE: text\n"))
         for lang in ("en", "de"):
             os.environ["AH01_LANG"] = lang
             for number, (name, task) in enumerate(cases):
@@ -300,6 +301,43 @@ class ClientRoleTests(HookCase):
                 for key in ("approved", "revision"):
                     self.assertEqual(protocol.marker(key, lang) in inlined,
                                      name in ("check", "pruefer", "api-reviewer"), (lang, name, key))
+
+    def test_worker_card_names_specific_review_profile_from_task_header(self):
+        from ah01 import cards
+        cases = (
+            ("ui", "# Page\nROLLE: builder\nPRÜFPROFIL: web-ui\n", "web-ui"),
+            ("core", "# Fix\nROLE: builder\nREVIEW PROFILE: code\n", "code"),
+            ("copy", "# Article\n**REVIEW PROFILE:** text\n", "text"),
+            ("app", "# Native\n- **PRÜFPROFIL:** app-build\n", "app-build"),
+            ("ops", "# Live\nREVIEW PROFILE: server-live\n", "server-live"),
+            ("plain", "# No profile\nROLE: builder\n", ""),
+        )
+        for idx, (name, task, expected) in enumerate(cases):
+            self.worker(name, task)
+            task_path = os.path.join(self.bus, f"task-{name}.md")
+            self.assertEqual(cards.task_review_profile(task_path), expected, name)
+            for lang in ("en", "de"):
+                os.environ["AH01_LANG"] = lang
+                from_hook = context(hook.run_client(self.prompt(session=f"prof-{lang}-{idx}"), "codex"))
+                inlined = cards.initial_card("worker", name, self.bus, lang=lang)
+                self.assertEqual(from_hook, inlined, (lang, name))
+                profiles_path = cards.review_profiles_file(lang)
+                if expected:
+                    if lang == "de":
+                        self.assertIn(
+                            f"3. PRÜFPROFIL ({expected}): Vorspann und Abschnitt „Profil: {expected}“ in {profiles_path}.",
+                            from_hook,
+                        )
+                    else:
+                        self.assertIn(
+                            f'3. REVIEW PROFILE ({expected}): preamble and section "Profile: {expected}" in {profiles_path}.',
+                            from_hook,
+                        )
+                else:
+                    if lang == "de":
+                        self.assertIn(f"3. PRÜFPROFIL: Vorspann und passender Abschnitt in {profiles_path}.", from_hook)
+                    else:
+                        self.assertIn(f"3. REVIEW PROFILE: preamble and matching section in {profiles_path}.", from_hook)
 
     def german_bus(self):
         """An existing German-language run: only steckbrief.md and offen.md are there."""

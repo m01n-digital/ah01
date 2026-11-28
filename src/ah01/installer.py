@@ -35,7 +35,7 @@ from . import agents, cards, runs
 from .i18n import t
 
 SKILL_NAME = "ah01"
-INSTALLED_FILES = ("SKILL.md", "REVIEW_PROFILES.md")
+INSTALLED_FILES = ("SKILL.md", "DESIGN_AND_CONTENT.md", "REVIEW_PROFILES.md")
 RECEIPT_NAME = "installed-skills.json"   # in the state directory: the skill folders --install-skill wrote to
 RECEIPT_VERSION = 1
 HOOK_TIMEOUT_S = 5
@@ -133,7 +133,11 @@ def skill_dir(kind, env=None):
 
 def packaged_skill(lang=None):
     """{installed file name: packaged source path} in the given language."""
-    return {"SKILL.md": cards.skill_file(lang), "REVIEW_PROFILES.md": cards.review_profiles_file(lang)}
+    return {
+        "SKILL.md": cards.skill_file(lang),
+        "DESIGN_AND_CONTENT.md": cards.design_guide_file(lang),
+        "REVIEW_PROFILES.md": cards.review_profiles_file(lang),
+    }
 
 
 def _read(path):
@@ -207,7 +211,7 @@ def _packaged_bytes(lang=None):
 
 
 def install_skill_to(target_dir, lang=None, force=False):
-    """Copies SKILL.md and REVIEW_PROFILES.md into target_dir.
+    """Copies SKILL.md, DESIGN_AND_CONTENT.md and REVIEW_PROFILES.md into target_dir.
 
     A target that is a symlink is not written through unless `force` is set: it usually points to a
     skill that someone maintains elsewhere. An existing file with different content is kept as
@@ -241,6 +245,7 @@ def install_skill_to(target_dir, lang=None, force=False):
                 raise OSError(t("{path} exists and cannot be read ({error}). Left untouched.", path=target,
                                 error=exc.strerror or exc))
             if old == data:
+                existed = True
                 continue
             existed = True
             # A packaged text can be had again at any time. The copy that is already there may be the

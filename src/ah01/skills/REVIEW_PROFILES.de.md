@@ -37,29 +37,25 @@ Im Review stehen immer zwei echte Fragen im Zentrum: (1) Erfüllt das fertige Er
 - Achte auf natürliche, souveräne Sprache ohne Floskeln und ohne hölzernes Behörden- oder Werbedeutsch.
 - Prüfe, ob Tonalität, Anrede, Aufbau und Länge genau zum Verwendungszweck passen (Dokumentation, Kreativtext, Redaktionsartikel, Recherchebericht, Konzept, Alltagsdokument oder Mail).
 - Gehören erzeugte Bilder, Grafiken oder andere visuelle Assets zum Ergebnis, prüfe sie direkt visuell (zum Beispiel über `ah01 --show`), statt sie nur nach Dateinamen oder Prompts zu beurteilen.
-- Prüfe, dass jedes Zitat, Beispiel, Referenzprojekt und Bild inhaltlich wirklich zum Thema passt; fehlt echtes Material oder fehlen Belege, stoppe und schreibe sofort eine `RÜCKFRAGE`, statt Lücken still mit generischen oder fremden Beispielen aufzufüllen.
-- Urteile kritisch als echter Leser und Redakteur, statt den Builder-Auftrag mechanisch abzuhaken: leblose Textwände, inhaltliche Brüche oder offenkundiger Struktur- und Inhalts-Unsinn führen immer zu `STATUS: NACHBESSERUNG NÖTIG`, auch wenn es so im Auftrag stand.
+- Material- und Kritik-Sperre aus dem Vorspann anwenden: fehlende Zitate, Referenzen oder Belege lösen `RÜCKFRAGE` aus (kein generisches Auffüllen); leblose Textwände oder inhaltliche Brüche führen zu `STATUS: NACHBESSERUNG NÖTIG`.
 - Verlasse dich nie allein auf Regex-, Hash- oder String-Suchen: Technische Skript-Checks ersetzen kein vollständiges Lektorat.
 
 ## Profil: web-ui
 - Öffne und prüfe die echte Browser-Ansicht in mehreren Viewport-Breiten (Desktop und Mobil), statt nur den Quelltext zu lesen. Nach einer gezielten Änderung an einzelnen Seiten oder Komponenten prüfst du genau diese Ansichten und unmittelbar betroffene Nachbarn, statt jedes Mal alle unveränderten Seiten durchzuklicken; wiederkehrende Prüfskripte filterst du darauf.
-- Triff den gestalterischen Charakter der vereinbarten Referenz (Layout-Rhythmus, Typografie, Flächenwirkung, Header und Footer, interaktive Elemente).
-- Sieh dir jedes eingebundene Bild bei 100 % Zoom mit eigenen Augen an: sauberer Zuschnitt, sichtbare Details.
-- Nimm nur sauber zugeschnittene Bilder ab: keine angeschnittenen Teile eines Nachbarbilds oder fremden Elements am Rand und keine Rahmen oder Ränder, die aus der Quelle übrig geblieben sind.
+- Triff den gestalterischen Charakter der vereinbarten Referenz (Layout-Rhythmus, Typografie, Flächenwirkung, Header und Footer, interaktive Elemente) und bleibe der freigegebenen Vorlage treu (keine Ideen aus vorherigem Brainstorming still hineinmischen; Abweichungen nur nach `RÜCKFRAGE`).
+- Sieh dir jedes eingebundene Bild bei 100 % Zoom mit eigenen Augen an: nimm nur sauber zugeschnittene Bilder ohne angeschnittene Nachbarelemente oder übrig gebliebene Quellränder ab.
 - Dulde keine Mockup- oder Vorlagen-Reste, keine fremden Designer- oder Vorlagennamen, keine Platzhaltertexte und keine Wasserzeichen.
 - Achte darauf, dass kein Bild versehentlich doppelt vorkommt und dass Bildgrößen und Proportionen zum Inhalt passen: Detailreiche Bilder bekommen genug Platz, statt in ein überladenes Raster aus Miniaturen gezwängt zu werden.
-- Prüfe, dass jedes Bild, Zitat und Referenzprojekt wirklich zum Thema der Seite passt; fehlen echte Projektbilder oder Referenzen, stoppe und schreibe sofort eine `RÜCKFRAGE`, statt Lücken still aus einem dünnen Prototyp-Bestand oder fremden Branchen aufzufüllen.
-- Bleibe dem freigegebenen Entwurf, Konzeptbild oder der Referenzseite strikt treu (Stil, Illustrationen/Grafiken und Aufbau): mische niemals ältere Ideen oder Beispiele aus vorherigem Brainstorming still wieder hinein; Abweichungen oder Zusätze nur nach vorheriger `RÜCKFRAGE`.
-- Nimm nur echte Aufnahmen, Demo-Videos, Screenshots und Prüfnachweise ab: niemals gestellte Scheinläufe, von außen geskriptete Fake-Interaktionen oder „No-Tools“-Abkürzungen; ist der echte Lauf blockiert, schreibe sofort `RÜCKFRAGE`.
-- Ein reiner Technik-Check (HTTP 200, Links, Build, `scrollWidth`, JSON-LD, Sicherheit) genügt nicht: urteile kritisch als echter Nutzer und Gestalter, statt nur `task-<builder>.md` abzuhaken. Offenkundiger UX-, Navigations-, Design- oder Inhalts-Unsinn (wie doppelte Menüs, leblose Textwände oder unpassende Beispielprojekte) führt immer zu `STATUS: NACHBESSERUNG NÖTIG`, auch wenn es so im Builder-Auftrag stand.
+- Prüfe die thematische Passung jedes Bilds, Zitats und Referenzprojekts: fehlende echte Projektbilder oder Referenzen lösen sofort `RÜCKFRAGE` aus (nie aus fremden Branchen oder dünnem Prototyp-Bestand auffüllen).
+- Nimm nur echte Aufnahmen ab: gestellte Scheinläufe oder „No-Tools“-Abkürzungen sind verboten; bei Blockade sofort `RÜCKFRAGE`.
+- Prüfe UX und Gestaltung kritisch über reine Technik-Checks hinaus: doppelte Menüs, leblose Textwände oder falsche Beispielprojekte sind immer `STATUS: NACHBESSERUNG NÖTIG`, auch gegen den Builder-Auftrag.
 - Prüfe jeden Link, jedes Formular und jedes interaktive Element, indem du es wirklich benutzt.
 
 ## Profil: app-build
 - Maßgeblich ist ausschließlich die native Ziel-Laufzeit aus `$BUS_DIR/brief.md` (zum Beispiel Editor und Play-Modus der Engine, ein App-Bundle oder ein Store-Build).
 - Führe den echten Build, den schnellen Basis-Check und nur die zu den geänderten Bereichen passenden App-Prüfläufe laut Steckbrief durch und prüfe Kompilation, Logs und Laufzeitverhalten auf Fehler. Unberührte Ansichten oder Assistenten laufen nicht aus Reflex mit. Rendert ein wiederkehrendes lokales UI-Prüfskript immer alle Fenster oder Seiten, filtere es auf die geänderte Ansicht oder ergänze bei wiederkehrendem Bedarf einen Bereichsfilter, statt ständig den Komplettlauf zu fahren.
-- Nimm visuelle oder interaktive Änderungen anhand echter Screenshots, Mitschnitte oder Prüfläufe der laufenden Original-Anwendung ab.
+- Nimm visuelle oder interaktive Änderungen anhand echter Screenshots, Mitschnitte oder Prüfläufe der laufenden Original-Anwendung ab (gestellte Scheinläufe und „No-Tools“-Abkürzungen sind verboten; bei Blockade sofort `RÜCKFRAGE`).
 - Baue oder akzeptiere nie einen separaten HTML-, Web- oder Canvas-Nachbau als Ersatz für die Vorschau einer nativen App oder eines Spiels.
-- Liefere oder akzeptiere niemals gestellte Scheinläufe, von außen geskriptete Fake-Interaktionen oder „No-Tools“-Abkürzungen, wo echte Aufnahmen, Demo-Videos, Screenshots oder Prüfläufe verlangt sind; ist der echte Lauf blockiert, stoppe und schreibe sofort `RÜCKFRAGE`.
 - Beachte die Schutzregeln des Projekts aus dem Steckbrief (zum Beispiel Prüfläufe ohne Ton, keine Bot-Läufe gegen Live-Bestenlisten).
 - Ist der native Build- oder Vorschauweg blockiert oder unklar, stoppe und schreibe `RÜCKFRAGE`, statt auf eine Attrappe auszuweichen.
 

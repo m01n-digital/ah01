@@ -22,7 +22,10 @@ REVIEWER_SUFFIXES = ("-reviewer", "-auditor", "-check")
 TASK_REF_RE = re.compile(r"task-[A-Za-z0-9._-]+?\.md")
 
 PACKAGE_DIR = os.path.dirname(os.path.abspath(__file__))
-SKILL_FILES = {"en": ("SKILL.md", "REVIEW_PROFILES.md"), "de": ("SKILL.de.md", "REVIEW_PROFILES.de.md")}
+SKILL_FILES = {
+    "en": ("SKILL.md", "DESIGN_AND_CONTENT.md", "REVIEW_PROFILES.md"),
+    "de": ("SKILL.de.md", "DESIGN_AND_CONTENT.de.md", "REVIEW_PROFILES.de.md"),
+}
 
 
 def _lang(lang=None):
@@ -34,8 +37,13 @@ def skill_file(lang=None):
     return os.path.join(PACKAGE_DIR, "skills", SKILL_FILES[_lang(lang)][0])
 
 
-def review_profiles_file(lang=None):
+def design_guide_file(lang=None):
+    """The on-demand design, UI, media and content guide, in the active language."""
     return os.path.join(PACKAGE_DIR, "skills", SKILL_FILES[_lang(lang)][1])
+
+
+def review_profiles_file(lang=None):
+    return os.path.join(PACKAGE_DIR, "skills", SKILL_FILES[_lang(lang)][2])
 
 
 def in_bus(path, bus_dir):
@@ -206,16 +214,13 @@ def conductor_card(bus_dir, board_file, quota, first, get_ready=False, launcher=
             "auch neue dateifremde Mini-Aufträge. Nie hinter laufende Worker hängen. Im selben Repo git worktrees "
             "unter $WORK_DIR oder getrennte Dateien nutzen.",
             f"4. {enabled}: Wahl nach Stärken und Quota. Keine Bilder mit claude.",
-            "5. Nutzerarbeit nie ungefragt überschreiben. Vor neuer Navigation/IA, neuem Layout/Stil oder Seiten-/Asset-Serien "
-            f"erst ein knappes Konzept oder 1 echte Referenzseite samt Screenshots via `{launcher} --show` vom Nutzer "
-            f"freigeben lassen ({protocol.DECISIONS_FILE}), nie blind durchbauen. Ein freigegebener Entwurf, ein Konzeptbild "
-            "oder eine Referenzseite gilt verbindlich (Stil, Grafiken, Aufbau): älteres Brainstorming nie still hineinmischen, "
-            "Abweichungen nur nach RÜCKFRAGE. Spur 1: umkehrbare Routine selbst erledigen "
-            "oder delegieren. Sichere Mini-Änderung (Textvorgabe, Tippfehler, Einzelwert, auch auf Staging): 1 schneller Worker "
-            "allein für Änderung, Build, vereinbartes Deploy und SELBST-CHECK: am Ziel. Spur 2: Features, Logik, Design, "
-            "Infrastruktur, Sicherheit und Risiken am fertigen Ergebnis unabhängig per Cross-Model prüfen (STATUS: ABGENOMMEN); "
-            "bei web-ui, Design, Layouts, Bildern und Texten reicht ein Technik-Check nicht (zusätzlich Gestaltungs-/Inhalts-Review "
-            f"laut [roles] design_and_copy sowie eigene Sichtung echter gerenderter Stichproben und `{launcher} --show` vor Deploy). "
+            f"5. Folge dem Entscheidungsbaum im Handbuch; für UI, Design, Medien und Texte lies zuerst {design_guide_file(lang)}. "
+            "Nutzerarbeit nie ungefragt überschreiben. Spur 1: Routine sowie sichere Mini-Änderungen (Textvorgabe, Tippfehler, "
+            "Einzelwert, auch Staging): 1 schneller Worker für Änderung, Build, vereinbartes Deploy + SELBST-CHECK: am Ziel. "
+            "Spur 2: Cross-Model-Review (STATUS: ABGENOMMEN). Bei UI/Design/Medien/Texten: erst 1 echte Referenzseite oder Konzept "
+            f"via `{launcher} --show` freigeben lassen ({protocol.DECISIONS_FILE}, nie blind durchbauen), Vorlagen-Treue "
+            "(älteres Brainstorming nie still hineinmischen), Technik-Check reicht nicht (auch [roles] design_and_copy) "
+            f"und vor Deploy echte gerenderte Stichproben selbst sichten + `{launcher} --show`. "
             "Nach dem Umschalten am vereinbarten Ziel prüfen, erst dann live melden und URL nennen. Kein localhost für Serverziele.",
             f"Galerie klein halten: `{launcher} --show --replace <pfad...>` (neu), `--show` (anhängen). "
             f"Bewertungen: `{launcher} --gallery list --json` oder gallery.json.",
@@ -235,17 +240,14 @@ def conductor_card(bus_dir, board_file, quota, first, get_ready=False, launcher=
             "even small new requests touching other files. Never queue them behind a running worker. "
             "Use git worktrees under $WORK_DIR or disjoint file scopes.",
             f"4. Pick from {enabled} by strengths and quota. No images with claude.",
-            "5. Never overwrite user work unasked. Before new navigation/IA, a new layout/style or a series of pages/assets, "
-            f"get user sign-off via `{launcher} --show` on a brief concept or 1 real reference page with screenshots first "
-            f"({protocol.DECISIONS_FILE}), never mass-build blindly. Once approved, a draft, concept image or reference page "
-            "is binding (style, graphics, structure): never silently mix back earlier brainstorming, ask before deviating "
-            "(QUESTION). Track 1: handle or delegate reversible routine. "
-            "Risk-free edits (exact wording, typo, single value, even on staging): 1 fast worker edits, builds, deploys as agreed "
-            "and runs SELF-CHECK: on target. Track 2: independent cross-model review of finished features, logic, "
-            "design, infrastructure, security and risky changes (STATUS: APPROVED); for web-ui, design, layouts, images and copy "
-            "a pure tech check is never enough (also run a design/content review via [roles] design_and_copy, inspect real "
-            f"rendered samples yourself and show new views via `{launcher} --show` before deploy). After cutover verify the agreed "
-            "target before reporting live status or URL. No localhost for server targets.",
+            f"5. Follow the handbook decision tree; for UI, design, media and copy read {design_guide_file(lang)} first. "
+            "Never overwrite user work unasked. Track 1: routine and risk-free mini edits (exact wording, typo, single value, "
+            "even staging): 1 fast worker edits, builds, deploys as agreed + SELF-CHECK: on target. "
+            "Track 2: cross-model review (STATUS: APPROVED). For UI/design/media/copy: get sign-off on a concept or 1 real "
+            f"reference page via `{launcher} --show` first ({protocol.DECISIONS_FILE}, never mass-build blindly), template "
+            "fidelity (never silently mix back earlier brainstorming), pure tech check is never enough (also [roles] "
+            f"design_and_copy) and inspect real rendered samples yourself + `{launcher} --show` before deploy. "
+            "After cutover verify the agreed target before reporting live status or URL. No localhost for server targets.",
             f"Keep galleries small: `{launcher} --show --replace <path...>` (new round), `--show` (append). "
             f"Votes: `{launcher} --gallery list --json` or gallery.json.",
             f"6. Run `{launcher} --watch` after the batch. Check parked items and slots even on timeout. "
@@ -284,10 +286,16 @@ def handover_addendum(handover_file, bus_dir, board_file, launcher="ah01", lang=
             "old block at ready_to_close: true, after its turn ends (idle/done) and the user has a visible answer.")
 
 
-def worker_card(name, task_file, result_file, lang=None):
+def worker_card(name, task_file, result_file, lang=None, profile=""):
     lang = _lang(lang)
     brief = brief_name(os.path.dirname(task_file))
+    profile = (profile or "").strip().lower()
     if lang == "de":
+        profile_line = (
+            f"3. PRÜFPROFIL ({profile}): Vorspann und Abschnitt „Profil: {profile}“ in {review_profiles_file(lang)}."
+            if profile
+            else f"3. PRÜFPROFIL: Vorspann und passender Abschnitt in {review_profiles_file(lang)}."
+        )
         return "\n".join([
             f"[WORKER {name} | Auftrag: {task_file} | Bericht: {result_file}]",
             f"Du startest ohne den Chat des Dirigenten: Es zählen der Auftrag, {brief} daneben, die Belege "
@@ -298,9 +306,14 @@ def worker_card(name, task_file, result_file, lang=None):
             "RÜCKFRAGE oben in den Bericht und ins Pane.",
             "2. Zu groß oder ein anderer Agent nötig: Kernschritt erledigen, oben STATUS: AUFTEILUNG "
             "EMPFOHLEN mit den Teilpaketen.",
-            f"3. PRÜFPROFIL: Vorspann und passender Abschnitt in {review_profiles_file(lang)}.",
+            profile_line,
             "4. Bericht: Zeile 1 laut Auftrag (Standard STATUS: FERTIG); schreibe Bericht und Antworten im Pane auf Deutsch.",
         ])
+    profile_line = (
+        f'3. REVIEW PROFILE ({profile}): preamble and section "Profile: {profile}" in {review_profiles_file(lang)}.'
+        if profile
+        else f"3. REVIEW PROFILE: preamble and matching section in {review_profiles_file(lang)}."
+    )
     return "\n".join([
         f"[WORKER {name} | Task: {task_file} | Report: {result_file}]",
         f"You start without the conductor's chat: what counts is the task, {brief} next to it, the evidence "
@@ -311,7 +324,7 @@ def worker_card(name, task_file, result_file, lang=None):
         "Put QUESTION at the top of the report and in the pane.",
         "2. Too large, or another agent is needed: finish the core step, then put STATUS: SPLIT RECOMMENDED "
         "with the parts at the top.",
-        f"3. REVIEW PROFILE: preamble and matching section in {review_profiles_file(lang)}.",
+        profile_line,
         "4. Report: line 1 as the task says (default STATUS: DONE); write the report and pane replies in English.",
     ])
 
@@ -400,6 +413,15 @@ def task_role(task_file):
     return ""
 
 
+def task_review_profile(task_file):
+    """The review profile the head of a task file states (REVIEW PROFILE: / PRÜFPROFIL:), lower case, or ""."""
+    for line in read_head(task_file, 15):
+        m = protocol.PROFILE_LINE.match(line)
+        if m:
+            return m.group(1).lower()
+    return ""
+
+
 def is_reviewer(name, role_from_task):
     """The role line of the task decides. Only without one does the worker's name count."""
     if role_from_task:
@@ -436,7 +458,7 @@ def task_worker_card(name, bus_dir, task_file, lang=None):
     addendum with both acceptance markers. The one place where a worker's card is put together, used
     by the hook and by the card the launcher delivers itself (initial_card)."""
     result_file = os.path.join(bus_dir, f"result-{name}.md")
-    card = worker_card(name, task_file, result_file, lang)
+    card = worker_card(name, task_file, result_file, lang, profile=task_review_profile(task_file))
     if is_reviewer(name, task_role(task_file)):
         card += "\n" + reviewer_addendum(builder_task_hint(task_file, bus_dir, name, lang), result_file, lang)
     return card

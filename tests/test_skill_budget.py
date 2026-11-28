@@ -7,7 +7,7 @@ from ah01 import board, core, gallery, i18n
 from tests.helpers import SRC
 
 SKILLS_DIR = os.path.join(SRC, "ah01", "skills")
-MAX_HANDBOOK_BYTES = 10000
+MAX_HANDBOOK_BYTES = 8000
 
 CORE_TOKENS = (
     "--quota",
@@ -33,6 +33,7 @@ CORE_TOKENS = (
     "git worktree",
     "$WORK_DIR",
     "decisions.md",
+    "DESIGN_AND_CONTENT.md",
     "REVIEW_PROFILES.md",
 )
 
@@ -181,10 +182,71 @@ class SkillBudgetTest(unittest.TestCase):
         self.assertIn("SELBST-CHECK:", de_line)
 
     def test_no_typographic_dashes_in_german_skill_files(self):
-        for name in ("SKILL.de.md", "REVIEW_PROFILES.de.md"):
+        for name in ("SKILL.de.md", "DESIGN_AND_CONTENT.de.md", "REVIEW_PROFILES.de.md"):
             text = read_skill(name)
             self.assertNotIn("\u2013", text, f"en-dash found in {name}")
             self.assertNotIn("\u2014", text, f"em-dash found in {name}")
+
+    def test_decision_tree_and_design_guide_exist_in_both_languages(self):
+        tree_checks = {
+            "SKILL.md": (
+                "## Task arrives -> Which branch?",
+                "1. **Start",
+                "2. **Question",
+                "3. **Routine",
+                "4. **Code",
+                "5. **Website, UI, design",
+                "Read `DESIGN_AND_CONTENT.md` first",
+                "6. **Context near limit or handover active**",
+            ),
+            "SKILL.de.md": (
+                "## Aufgabe kommt rein -> Welcher Fall?",
+                "1. **Start",
+                "2. **Rückfrage",
+                "3. **Routine",
+                "4. **Code",
+                "5. **Website, UI, Design",
+                "ZUERST `DESIGN_AND_CONTENT.md` lesen",
+                "6. **Kontext nahe Limit oder Handover aktiv**",
+            ),
+        }
+        for name, markers in tree_checks.items():
+            text = read_skill(name)
+            head = text[:text.index("## 1.")]
+            for marker in markers:
+                with self.subTest(file=name, marker=marker):
+                    self.assertIn(marker, head)
+
+        guide_checks = {
+            "DESIGN_AND_CONTENT.md": (
+                "## 1.", "1 real reference page", "ah01 --show", "decisions.md",
+                "## 2.", "Template fidelity", "earlier brainstorming", "QUESTION",
+                "## 3.", "topical-fit", "thin prototype pool", "unrelated industries",
+                "## 4.", "Authenticity gate", "Staged dummy runs", '"no-tools" shortcuts',
+                "## 5.", "scrollWidth", "design_and_copy", "duplicate menus", "STATUS: REVISION NEEDED",
+                "## 6.", "Post-handover visual gate", "STATUS: APPROVED",
+                "## 7.", "--show --replace", "--gallery list --json", "0 ▲",
+            ),
+            "DESIGN_AND_CONTENT.de.md": (
+                "## 1.", "1 echte Referenzseite", "ah01 --show", "decisions.md",
+                "## 2.", "Vorlagen-Treue", "vorherigem Brainstorming", "RÜCKFRAGE",
+                "## 3.", "Passungs-Sperre", "dünnen Prototyp-Bestand", "fremden Branchen",
+                "## 4.", "Echtheits-Sperre", "Gestellte Scheinläufe", "„No-Tools“-Abkürzungen",
+                "## 5.", "scrollWidth", "design_and_copy", "doppelte Menüs", "STATUS: NACHBESSERUNG NÖTIG",
+                "## 6.", "Sichtprüfungs-Sperre nach Handover", "STATUS: ABGENOMMEN",
+                "## 7.", "--show --replace", "--gallery list --json", "0 ▲",
+            ),
+        }
+        for name, phrases in guide_checks.items():
+            path = os.path.join(SKILLS_DIR, name)
+            self.assertTrue(os.path.isfile(path), name)
+            size = os.path.getsize(path)
+            self.assertGreaterEqual(size, 2500, name)
+            self.assertLessEqual(size, 5000, name)
+            text = read_skill(name)
+            for phrase in phrases:
+                with self.subTest(file=name, phrase=phrase):
+                    self.assertIn(phrase, text)
 
     def test_handbooks_and_profiles_encode_four_quality_gates(self):
         handbook_checks = {

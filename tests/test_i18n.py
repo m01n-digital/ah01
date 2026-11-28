@@ -71,7 +71,8 @@ class CatalogTest(IsolatedCase):
     def test_no_typographic_dashes_in_german_handbook_profiles_and_cards(self):
         from ah01 import cards
         files = [os.path.join(PACKAGE, "skills", name) for name in cards.SKILL_FILES["de"]]
-        self.assertEqual([os.path.basename(path) for path in files], ["SKILL.de.md", "REVIEW_PROFILES.de.md"])
+        self.assertEqual([os.path.basename(path) for path in files],
+                         ["SKILL.de.md", "DESIGN_AND_CONTENT.de.md", "REVIEW_PROFILES.de.md"])
         for path in files + [os.path.join(PACKAGE, "cards.py")]:     # the German cards are literals in cards.py
             with open(path, encoding="utf-8") as handle:
                 dashed = [f"{os.path.basename(path)}:{number}" for number, line in enumerate(handle, 1)
@@ -155,15 +156,17 @@ class LanguageTest(IsolatedCase):
         result = os.path.join(bus, "result-builder.md")
         cases = (
             ("en",
-             ("1 real reference page", "never mass-build blindly", "never silently mix back earlier brainstorming",
-              "pure tech check is never enough", "design_and_copy", "inspect real rendered samples yourself"),
+             ("decision tree", "DESIGN_AND_CONTENT.md", "1 real reference page", "never mass-build blindly",
+              "never silently mix back earlier brainstorming", "pure tech check is never enough", "design_and_copy",
+              "inspect real rendered samples yourself"),
              ("Never ship an unseen design, UI or content package live", "tech-only APPROVED", "decisions.md"),
              ("real material is missing", "unrelated industries", "no-tools shortcuts", "QUESTION"),
              ("stay faithful to the approved template", "no blind task box-ticking",
               "even if the task asked for them", "STATUS: REVISION NEEDED")),
             ("de",
-             ("1 echte Referenzseite", "nie blind durchbauen", "älteres Brainstorming nie still hineinmischen",
-              "reicht ein Technik-Check nicht", "design_and_copy", "echter gerenderter Stichproben"),
+             ("Entscheidungsbaum", "DESIGN_AND_CONTENT.de.md", "1 echte Referenzseite", "nie blind durchbauen",
+              "älteres Brainstorming nie still hineinmischen", "Technik-Check reicht nicht", "design_and_copy",
+              "echte gerenderte Stichproben"),
              ("niemals ein ungesehenes Design-, UI- oder Inhalts-Paket", "Technik-ABGENOMMEN", "decisions.md"),
              ("echtes Material fehlt", "fremden Branchen", "No-Tools-Abkürzungen", "RÜCKFRAGE"),
              ("freigegebenen Vorlage treu", "kein blindes Auftrags-Abhaken",

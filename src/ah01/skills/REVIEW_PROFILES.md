@@ -37,29 +37,25 @@ A review always has two real questions at its centre: (1) Does the finished resu
 - Aim for natural, confident language without filler phrases and without stiff official or advertising tone.
 - Check that tone, form of address, structure and length fit the purpose exactly (documentation, creative writing, editorial article, research report, concept, everyday document or mail).
 - If the deliverable includes generated images, diagrams or other visual assets, inspect them directly (for example via `ah01 --show`) instead of judging them from file names or prompts.
-- Verify that every quote, example, reference project and image genuinely fits the topic; if real material or sources are missing, stop and write `QUESTION` immediately instead of silently padding with generic or unrelated examples.
-- Judge critically as a real reader and editor rather than ticking off the builder task mechanically: lifeless walls of text, topical mismatches or obvious structure and content flaws always lead to `STATUS: REVISION NEEDED`, even if the task asked for them.
+- Enforce the material and critical-review gates from the preamble: missing quotes, references or sources trigger `QUESTION` (never generic padding); lifeless walls of text or topical mismatches trigger `STATUS: REVISION NEEDED`.
 - Never rely on regex, hash or string searches alone: technical script checks do not replace a complete editorial read.
 
 ## Profile: web-ui
 - Open and check the real browser view in several viewport widths (desktop and mobile) instead of only reading the source. After a targeted change to single pages or components, check exactly those views and any directly affected neighbours instead of clicking through every unchanged page again, and filter recurring check scripts to them.
-- Match the visual character of the agreed reference (layout rhythm, typography, use of space, header and footer, interactive elements).
-- Look at every embedded image at 100 % zoom with your own eyes for a clean crop and visible detail.
-- Accept only cleanly cropped images: no cut-off parts of a neighbouring image or element at the edge, and no stray borders or frames left over from the source.
+- Match the visual character of the agreed reference (layout rhythm, typography, use of space, header and footer, interactive elements) and stay faithful to the approved template (no earlier brainstorming mixed back in; ask `QUESTION` before deviating).
+- Look at every embedded image at 100 % zoom with your own eyes for a clean crop and visible detail: accept only cleanly cropped images with no cut-off neighbour elements or leftover source borders.
 - Tolerate no mock-up or template leftovers, no foreign designer or template names, no placeholder text and no watermarks.
 - Make sure no image appears twice by accident, and that image sizes and proportions fit their content: detailed images get enough room instead of being crammed into a crowded grid of thumbnails.
-- Check that every image, quote and reference project truly matches the topic of the page; if real project images or references are missing, stop and write `QUESTION` immediately instead of silently filling gaps from a thin prototype pool or unrelated industries.
-- Stay strictly faithful to the approved draft, concept image or reference page (style, illustrations/graphics and structure): never silently mix back earlier brainstorming ideas or examples; any deviation or addition requires `QUESTION` first.
-- Accept only genuine recordings, demo videos, screenshots and interactive proof: never staged dummy runs, externally scripted fake interactions or "no-tools" shortcuts; if a real capture or run is blocked, write `QUESTION` immediately.
-- A pure technical check (HTTP 200, links, build, `scrollWidth`, JSON-LD, security) is never enough: judge critically as a real user and designer, not by ticking off `task-<builder>.md`. Obvious UX, navigation, design or content flaws (such as duplicate menus, lifeless walls of text, or mismatched example projects) always lead to `STATUS: REVISION NEEDED`, even if the builder task asked for them.
+- Check topical fit for every image, quote and reference project: missing real project images or references trigger `QUESTION` immediately (never pad from unrelated industries or a thin prototype pool).
+- Verify authentic captures only: no staged dummy runs or "no-tools" shortcuts; blocked captures trigger `QUESTION`.
+- Apply critical UX and design review beyond pure tech checks: duplicate menus, lifeless walls of text or mismatched examples always mean `STATUS: REVISION NEEDED`, even against the builder task.
 - Check every link, form and interactive element by really using it.
 
 ## Profile: app-build
 - Only the native target runtime from `$BUS_DIR/brief.md` counts (for example the engine's editor and play mode, an app bundle or a store build).
 - Do the real build, the quick base check and only the app test runs that belong to the changed areas, as the brief defines them, and check compilation, logs and runtime behaviour for errors. Do not walk through untouched views or wizards by reflex. If a recurring local UI check script always renders every window or page, filter it to the changed view, or add an area filter when the need recurs, instead of running the complete pass every time.
-- Accept visual or interactive changes on the basis of real screenshots, recordings or test runs of the running original application.
+- Accept visual or interactive changes on the basis of real screenshots, recordings or test runs of the running original application (no staged dummy runs or "no-tools" shortcuts; blocked runs trigger `QUESTION`).
 - Never build or accept a separate HTML, web or canvas replica as a substitute for the preview of a native app or game.
-- Never deliver or accept staged dummy runs, externally scripted fake interactions or "no-tools" shortcuts where real recordings, demo videos, screenshots or verification runs are required; if the real run is blocked, stop and write `QUESTION` immediately.
 - Respect the project's protection rules from the brief (for example test runs without sound, no bot runs against live leaderboards).
 - If the native build or preview path is blocked or unclear, stop and write `QUESTION` instead of falling back on a dummy.
 

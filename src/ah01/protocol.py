@@ -39,8 +39,12 @@ PANE_QUESTION = re.compile(rf"(?<![A-Za-zÄÖÜäöü]){_QUESTION}:|^[\s#*>]*{_Q
 RESULT_QUESTION = re.compile(rf"^[\s#>*_]*{_QUESTION}\b", re.IGNORECASE)
 _STATUS_LINE = re.compile(r"^[\s#>*_`]*(STATUS\s*:\s*[^*_`]+?)[\s*_`.]*$", re.IGNORECASE)
 
-# Header line of a task file: ROLE (German: ROLLE).
+# Header line of a task file: ROLE (German: ROLLE) and REVIEW PROFILE (German: PRÜFPROFIL).
 ROLE_LINE = re.compile(r"^[\s>*_-]*(?:ROLE|ROLLE)\s*:[\s*_]*(builder|reviewer|scout)\b", re.IGNORECASE)
+PROFILE_LINE = re.compile(
+    r"^[\s>*_-]*(?:REVIEW\s+PROFILE|PRÜFPROFIL)\s*:[\s*_]*(code|text|web-ui|app-build|server-live)\b",
+    re.IGNORECASE,
+)
 
 # The prompt the launcher sends to a fresh conductor and to a successor. The hook recognises both
 # languages, whatever language is configured when the session started.

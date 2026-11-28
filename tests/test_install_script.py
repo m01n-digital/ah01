@@ -545,7 +545,7 @@ class RemovalInstructionsTest(IsolatedCase):
         self.write(os.path.join(self.folder("codex"), "SKILL.md"), "an older handbook\n")
         self.assertEqual(self.cli("--install-skill", "--target", "codex").returncode, 0)
         self.remove()
-        self.assertEqual(sorted(os.listdir(elsewhere)), ["REVIEW_PROFILES.md", "SKILL.md"])
+        self.assertEqual(sorted(os.listdir(elsewhere)), ["DESIGN_AND_CONTENT.md", "REVIEW_PROFILES.md", "SKILL.md"])
         self.assertTrue(os.path.islink(self.folder("claude")))
         self.assertEqual(os.listdir(self.folder("codex")), ["SKILL.md.bak"])
         self.assertEqual(self.read(os.path.join(self.folder("codex"), "SKILL.md.bak")), "an older handbook\n")

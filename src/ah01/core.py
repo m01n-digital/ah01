@@ -3612,7 +3612,7 @@ Setup:
   --config [--json]          Shows the active configuration, including the editable [roles] list
                              (which agent is preferred for which kind of task).
   --install-skill [--target claude|codex|agy|all] [--dir PATH] [--lang en|de]
-                             Installs the handbook (SKILL.md, REVIEW_PROFILES.md) as a skill.
+                             Installs the handbook (SKILL.md, DESIGN_AND_CONTENT.md, REVIEW_PROFILES.md) as a skill.
   --uninstall-skill [--target claude|codex|agy|all]
                              Removes the installed handbook again: only where --install-skill put it,
                              and only files that still are the packaged handbook. Files of your own

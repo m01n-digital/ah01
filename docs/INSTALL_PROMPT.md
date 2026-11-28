@@ -88,7 +88,7 @@ Recommended conductors are **agy** and **claude**. **codex** is an excellent wor
 |---|---|
 | `./install.sh` | the `ah01` command (uv tool, pipx, or `~/.local/share/ah01-venv` plus a link in `~/.local/bin`) |
 | `ah01 --init` | `~/.config/ah01/config.toml` (or `$XDG_CONFIG_HOME/ah01/config.toml`, or `$AH01_CONFIG`) |
-| `--install-skill` | `SKILL.md` and `REVIEW_PROFILES.md` in `~/.claude/skills/ah01/`, `~/.codex/skills/ah01/`, `~/.gemini/config/skills/ah01/`, for the enabled agents. A file that is already there is kept as `<name>.bak` first, byte for byte and with permission bits no wider than its own. The folders written to are recorded in `~/.local/state/ah01/installed-skills.json` (mode 0600), which is what `ah01 --uninstall-skill` goes by. |
+| `--install-skill` | `SKILL.md`, `DESIGN_AND_CONTENT.md`, and `REVIEW_PROFILES.md` in `~/.claude/skills/ah01/`, `~/.codex/skills/ah01/`, `~/.gemini/config/skills/ah01/`, for the enabled agents. A file that is already there is kept as `<name>.bak` first, byte for byte and with permission bits no wider than its own. The folders written to are recorded in `~/.local/state/ah01/installed-skills.json` (mode 0600), which is what `ah01 --uninstall-skill` goes by. |
 | `--install-hooks` | one entry each in `~/.claude/settings.json`, `~/.codex/hooks.json`, `~/.gemini/config/hooks.json`, for the enabled agents. The first change keeps `<file>.bak-ah01` (mode 0600); the config file keeps its own permission bits. A `.bak-ah01` that an older version left readable by others is set to 0600 on the next run, its content stays. |
 
 Three things the agent should tell you after `--install-hooks`:
@@ -96,7 +96,7 @@ Three things the agent should tell you after `--install-hooks`:
 - Codex runs hooks only with `hooks = true` under `[features]` in `~/.codex/config.toml` (`$CODEX_HOME/config.toml`), and asks once to trust a new hook. `--install-hooks` registers the hook but never edits that file. `ah01 --doctor` shows a registered hook without the switch as the warning `codex_hooks_feature`: Codex sessions then get no context warnings and no handover instruction, and the role card only arrives with the first prompt. The prompt makes the agent explain that and ask you before it sets `hooks = true` (step 6).
 - If Claude Code already has a status line, ah01 leaves it alone and the context level of Claude sessions stays unknown: no context warnings for Claude, and no handover at the threshold. The prompt therefore makes the agent ask you (step 5). With your consent it runs `ah01 --install-hooks --target claude --wrap-statusline`, which keeps your status line and adds the measurement. `ah01 --doctor` shows the open case as the warning `statusline_claude`.
 - A skill directory that is a symlink is skipped (exit code 1 of `--install-skill`), because it points to a skill someone maintains elsewhere. `--force` writes through it.
-- A `SKILL.md` or `REVIEW_PROFILES.md` that cannot be read, is no regular file, or cannot be copied to `<name>.bak` is never replaced: that target fails (exit code 1) and the file stays exactly as it was.
+- A `SKILL.md`, `DESIGN_AND_CONTENT.md`, or `REVIEW_PROFILES.md` that cannot be read, is no regular file, or cannot be copied to `<name>.bak` is never replaced: that target fails (exit code 1) and the file stays exactly as it was.
 
 ## Verifying
 
@@ -143,7 +143,7 @@ uv tool uninstall ah01         # or: pipx uninstall ah01, or remove the venv and
 
 Run the first two while `ah01` is still installed.
 
-`ah01 --uninstall-skill` goes by the record `--install-skill` keeps in `~/.local/state/ah01/installed-skills.json`: it only looks at the skill folders ah01 itself wrote to. There it skips a folder that is a symlink (a skill somebody maintains elsewhere), compares `SKILL.md` and `REVIEW_PROFILES.md` byte for byte with the packaged handbook in English and German, and deletes only an exact match. A file of your own, an edited one, one of another version and the `.bak` copies stay. The folder goes only if it is empty afterwards, and its entry leaves the record.
+`ah01 --uninstall-skill` goes by the record `--install-skill` keeps in `~/.local/state/ah01/installed-skills.json`: it only looks at the skill folders ah01 itself wrote to. There it skips a folder that is a symlink (a skill somebody maintains elsewhere), compares `SKILL.md`, `DESIGN_AND_CONTENT.md`, and `REVIEW_PROFILES.md` byte for byte with the packaged handbook in English and German, and deletes only an exact match. A file of your own, an edited one, one of another version and the `.bak` copies stay. The folder goes only if it is empty afterwards, and its entry leaves the record.
 
 A handbook in the folder of an agent ah01 never installed for is not touched, even if it is byte for byte the packaged file: the same content proves the version, not who put it there. Without a record nothing is deleted, and the command tells you to name the agent yourself:
 

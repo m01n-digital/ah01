@@ -386,12 +386,12 @@ class SkillTest(IsolatedCase):
         target = os.path.join(self.tmp, "skill-out")
         result = self.cli("--install-skill", "--dir", target)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(sorted(os.listdir(target)), ["REVIEW_PROFILES.md", "SKILL.md"])
+        self.assertEqual(sorted(os.listdir(target)), ["DESIGN_AND_CONTENT.md", "REVIEW_PROFILES.md", "SKILL.md"])
         self.assertEqual(os.listdir(self.home), [])
         with open(os.path.join(target, "SKILL.md"), encoding="utf-8") as handle:
             text = handle.read()
         self.assertTrue(text.startswith("---\nname: ah01\n"))
-        self.assertIn("You are the conductor", text)
+        self.assertIn("You conduct visible Rex agent panes", text)
 
     def test_handbook_starts_with_the_get_ready_rule(self):
         for lang, markers in (
@@ -400,7 +400,7 @@ class SkillTest(IsolatedCase):
                 ("de", ("▶ Dirigent bereitmachen", "höchstens zwei Zeilen", "Steckbrief und kein Board",
                         "Repository", "anderen Läufe oder Panes"))):
             with open(cards.skill_file(lang), encoding="utf-8") as handle:
-                start = handle.read().split("## 2.", 1)[1].split("\n1.", 1)[0]
+                start = handle.read().split("## 1.", 1)[0]
             for marker in markers:
                 self.assertIn(marker, start, lang)
 
@@ -471,7 +471,7 @@ class SkillTest(IsolatedCase):
                 text = handle.read()
             profile = text[text.index(": web-ui\n"):]
             profile = profile[:profile.index("\n## ")]
-            self.assertEqual(len(re.findall(r"^- ", profile, re.M)), 11, lang)
+            self.assertEqual(len(re.findall(r"^- ", profile, re.M)), 9, lang)
             for phrase in kept:
                 self.assertIn(phrase, profile, (lang, phrase))
             for phrase in gone:
@@ -547,7 +547,9 @@ class SkillTest(IsolatedCase):
         target = os.path.join(self.tmp, "skill-de")
         self.cli("--lang", "de", "--install-skill", "--dir", target)
         with open(os.path.join(target, "SKILL.md"), encoding="utf-8") as handle:
-            self.assertIn("Du bist der Dirigent", handle.read())
+            self.assertIn("Rex-Agenten-Panes", handle.read())
+        with open(os.path.join(target, "DESIGN_AND_CONTENT.md"), encoding="utf-8") as handle:
+            self.assertIn("Leitfaden für Design", handle.read())
         with open(os.path.join(target, "REVIEW_PROFILES.md"), encoding="utf-8") as handle:
             self.assertIn("Prüfprofile", handle.read())
 
@@ -604,12 +606,14 @@ class SkillTest(IsolatedCase):
         result = self.cli("--install-skill", "--target", "claude", "--json")
         self.assertEqual(result.returncode, 0, result.stderr)
         data = json.loads(result.stdout)["claude"]
-        self.assertEqual((data["status"], data["files"]), ("updated", ["SKILL.md", "REVIEW_PROFILES.md"]))
+        self.assertEqual((data["status"], data["files"]),
+                         ("updated", ["SKILL.md", "DESIGN_AND_CONTENT.md", "REVIEW_PROFILES.md"]))
         self.assertEqual(self.raw(target + ".bak"), self.WINDOWS_1252)            # not one byte is lost
         self.assertEqual(self.mode(target + ".bak"), 0o600)
         self.assertEqual(self.mode(target), 0o600)
         self.assertEqual(self.raw(target), self.packaged())
-        self.assertEqual(sorted(os.listdir(folder)), ["REVIEW_PROFILES.md", "SKILL.md", "SKILL.md.bak"])
+        self.assertEqual(sorted(os.listdir(folder)),
+                         ["DESIGN_AND_CONTENT.md", "REVIEW_PROFILES.md", "SKILL.md", "SKILL.md.bak"])
         self.assertEqual(installer.skill_status("claude")["status"], "current")
 
     def test_second_install_in_another_language_keeps_the_copy_of_my_own_file(self):
@@ -628,9 +632,10 @@ class SkillTest(IsolatedCase):
         self.assertEqual(self.cli("--install-skill", "--target", "claude").returncode, 0)   # and back again
         self.assertEqual(self.raw(target + ".bak"), self.WINDOWS_1252)
         self.assertEqual(self.mode(target + ".bak"), 0o600)
-        # The profiles had no copy yet: there the English text ah01 replaced is kept, as before.
+        # The other files had no copy yet: there the English text ah01 replaced is kept, as before.
         self.assertEqual(sorted(os.listdir(folder)),
-                         ["REVIEW_PROFILES.md", "REVIEW_PROFILES.md.bak", "SKILL.md", "SKILL.md.bak"])
+                         ["DESIGN_AND_CONTENT.md", "DESIGN_AND_CONTENT.md.bak",
+                          "REVIEW_PROFILES.md", "REVIEW_PROFILES.md.bak", "SKILL.md", "SKILL.md.bak"])
 
     def test_packaged_file_without_a_copy_and_my_own_file_are_still_kept(self):
         folder = os.path.join(self.tmp, "skill-switch")
@@ -746,7 +751,7 @@ class SkillTest(IsolatedCase):
         data = json.loads(result.stdout)
         self.assertEqual(list(data["skills"]), ["codex"])
         self.assertEqual((data["skills"]["codex"]["status"], data["skills"]["codex"]["files"]),
-                         ("removed", ["SKILL.md", "REVIEW_PROFILES.md"]))
+                         ("removed", ["SKILL.md", "DESIGN_AND_CONTENT.md", "REVIEW_PROFILES.md"]))
         self.assertFalse(os.path.exists(installer.skill_dir("codex")), "the emptied folder is gone")
         self.assertTrue(os.path.isdir(os.path.dirname(installer.skill_dir("codex"))), "only the ah01 folder goes")
         self.assertEqual(self.raw(by_hand), self.packaged())
@@ -793,7 +798,8 @@ class SkillTest(IsolatedCase):
         self.assertEqual(os.listdir(installer.skill_dir("codex")), ["NOTES.md"])             # German copy recognised
         self.assertTrue(os.path.isfile(note))
         self.assertEqual(os.listdir(installer.skill_dir("agy")), ["SKILL.md"])
-        self.assertEqual((data["agy"]["files"], data["agy"]["kept"]), (["REVIEW_PROFILES.md"], ["SKILL.md"]))
+        self.assertEqual((data["agy"]["files"], data["agy"]["kept"]),
+                         (["DESIGN_AND_CONTENT.md", "REVIEW_PROFILES.md"], ["SKILL.md"]))
         self.assertIn("SKILL.md", data["agy"]["note"])
         self.assertTrue(self.raw(edited).endswith(b"\nA local addition.\n"))
         self.assertEqual(installer.read_receipt(), {}, "what stays is the user's from now on")
@@ -810,8 +816,9 @@ class SkillTest(IsolatedCase):
         os.symlink(os.path.join(elsewhere, "SKILL.md"), linked)    # the same bytes, but through a link
         data = json.loads(self.cli("--uninstall-skill", "--json").stdout)["skills"]
         self.assertEqual((data["claude"]["status"], data["claude"]["files"]), ("skipped", []))
-        self.assertEqual(sorted(os.listdir(elsewhere)), ["REVIEW_PROFILES.md", "SKILL.md"])
-        self.assertEqual((data["codex"]["files"], data["codex"]["kept"]), (["REVIEW_PROFILES.md"], ["SKILL.md"]))
+        self.assertEqual(sorted(os.listdir(elsewhere)), ["DESIGN_AND_CONTENT.md", "REVIEW_PROFILES.md", "SKILL.md"])
+        self.assertEqual((data["codex"]["files"], data["codex"]["kept"]),
+                         (["DESIGN_AND_CONTENT.md", "REVIEW_PROFILES.md"], ["SKILL.md"]))
         self.assertTrue(os.path.islink(linked))
         self.assertEqual(installer.read_receipt(), {installer.skill_dir("claude"): "claude"},
                          "the skipped folder stays noted, the handled one is settled")
@@ -840,7 +847,27 @@ class SkillTest(IsolatedCase):
     def test_cards_point_to_packaged_files_that_exist(self):
         for lang in ("en", "de"):
             self.assertTrue(os.path.isfile(cards.skill_file(lang)), lang)
+            self.assertTrue(os.path.isfile(cards.design_guide_file(lang)), lang)
             self.assertTrue(os.path.isfile(cards.review_profiles_file(lang)), lang)
+
+    def test_legacy_two_file_install_updates_and_uninstalls_cleanly(self):
+        folder = installer.skill_dir("claude")
+        self.raw(os.path.join(folder, "SKILL.md"), self.packaged("SKILL.md"))
+        self.raw(os.path.join(folder, "REVIEW_PROFILES.md"), self.packaged("REVIEW_PROFILES.md"))
+        self.assertEqual(installer.skill_status("claude")["status"], "differs")
+        update = json.loads(self.cli("--install-skill", "--target", "claude", "--json").stdout)["claude"]
+        self.assertEqual((update["status"], update["files"]), ("updated", ["DESIGN_AND_CONTENT.md"]))
+        self.assertEqual(installer.skill_status("claude")["status"], "current")
+        removed = json.loads(self.cli("--uninstall-skill", "--json").stdout)["skills"]["claude"]
+        self.assertEqual((removed["status"], removed["files"]),
+                         ("removed", ["SKILL.md", "DESIGN_AND_CONTENT.md", "REVIEW_PROFILES.md"]))
+        self.assertFalse(os.path.exists(folder))
+        # Direct uninstall of a legacy 2-file folder also removes both files cleanly.
+        self.raw(os.path.join(folder, "SKILL.md"), self.packaged("SKILL.md"))
+        self.raw(os.path.join(folder, "REVIEW_PROFILES.md"), self.packaged("REVIEW_PROFILES.md"))
+        legacy_rm = json.loads(self.cli("--uninstall-skill", "--target", "claude", "--json").stdout)["skills"]["claude"]
+        self.assertEqual((legacy_rm["status"], legacy_rm["files"]), ("removed", ["SKILL.md", "REVIEW_PROFILES.md"]))
+        self.assertFalse(os.path.exists(folder))
 
 
 class HookInstallTest(IsolatedCase):
