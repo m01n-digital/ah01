@@ -186,6 +186,90 @@ class SkillBudgetTest(unittest.TestCase):
             self.assertNotIn("\u2013", text, f"en-dash found in {name}")
             self.assertNotIn("\u2014", text, f"em-dash found in {name}")
 
+    def test_handbooks_and_profiles_encode_four_quality_gates(self):
+        handbook_checks = {
+            "SKILL.md": {
+                "reference_gate": (
+                    r"forbids .*only reviewer checks on paper plans",
+                    r"1 real reference page",
+                    r"ah01 --show",
+                    r"decisions\.md",
+                ),
+                "tech_vs_design_review": (
+                    r"scrollWidth",
+                    r"design_and_copy",
+                    r"inspect real rendered samples",
+                ),
+                "post_handover_visual_gate": (
+                    r"Post-handover visual gate",
+                    r"never ship an unseen design, UI or content package",
+                    r"tech-only `APPROVED`",
+                ),
+            },
+            "SKILL.de.md": {
+                "reference_gate": (
+                    r"verbietet .*nur Reviewer-Prüfungen auf Papierplänen",
+                    r"1 echte Referenzseite",
+                    r"ah01 --show",
+                    r"decisions\.md",
+                ),
+                "tech_vs_design_review": (
+                    r"scrollWidth",
+                    r"design_and_copy",
+                    r"echte gerenderte Stichproben",
+                ),
+                "post_handover_visual_gate": (
+                    r"Sichtprüfungs-Sperre nach Handover",
+                    r"niemals ein ungesehenes Design-, UI- oder Inhalts-Paket",
+                    r"Technik-`ABGENOMMEN`",
+                ),
+            },
+        }
+        for name, groups in handbook_checks.items():
+            text = read_skill(name)
+            for gate, patterns in groups.items():
+                for pattern in patterns:
+                    with self.subTest(file=name, gate=gate, pattern=pattern):
+                        self.assertRegex(text, re.compile(pattern, re.IGNORECASE | re.DOTALL))
+
+        profile_checks = {
+            "REVIEW_PROFILES.md": (
+                "Tech review vs. design and content review:",
+                "scrollWidth",
+                "design_and_copy",
+                "Real material and topical fit (hard gate):",
+                "thin prototype pool",
+                "unrelated industries",
+                "Critical review, not blind box-ticking:",
+                "duplicate menus",
+                "lifeless walls of text",
+                "even when they were written into the builder task",
+            ),
+            "REVIEW_PROFILES.de.md": (
+                "Technik-Review vs. Gestaltungs- und Inhalts-Review:",
+                "scrollWidth",
+                "design_and_copy",
+                "Echtes Material und thematische Passung (harte Sperre):",
+                "dünnen Prototyp-Bestand",
+                "fremden Branchen",
+                "Kritisches Review statt blindem Auftrags-Abhaken:",
+                "doppelte Menüs",
+                "leblose Textwände",
+                "auch wenn er so im Builder-Auftrag stand",
+            ),
+        }
+        for name, phrases in profile_checks.items():
+            text = read_skill(name)
+            for phrase in phrases:
+                with self.subTest(file=name, phrase=phrase):
+                    self.assertIn(phrase, text)
+            for section in ("text", "web-ui"):
+                body = text[text.index(f": {section}\n"):].split("\n## ")[0]
+                with self.subTest(file=name, section=section):
+                    self.assertIn("QUESTION" if name == "REVIEW_PROFILES.md" else "RÜCKFRAGE", body)
+                    self.assertIn("STATUS: REVISION NEEDED" if name == "REVIEW_PROFILES.md"
+                                  else "STATUS: NACHBESSERUNG NÖTIG", body)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -6,6 +6,12 @@ Im Review stehen immer zwei echte Fragen im Zentrum: (1) Erfüllt das fertige Er
 
 **Prüfgegenstand (alle Spuren):** das Zielsystem und alles, was ein Mensch nutzt oder bekommt (Seite, App, Daten, Artikel, Konzept, Recherchebericht, Anleitung, Mail, erzeugte Bilder oder Layouts). Erzeugte Bilder und andere visuelle Assets werden direkt mit eigenen Augen geprüft (zum Beispiel über `ah01 --show`). Einweg- und Prüfskripte eines Laufs sind Mittel, keine Lieferung: Für sie werden keine Mock-Server, Attrappen oder künstlichen Fixtures gebaut. Ein Mangel an ihnen zählt nur, wenn er einen falschen Zielzustand erzeugt oder verdeckt; dann wird der Zielzustand direkt gemessen. Sonst steht er als `HINWEIS` unter dem Urteil und blockiert `STATUS: ABGENOMMEN` nicht.
 
+**Technik-Review vs. Gestaltungs- und Inhalts-Review:** Bei `web-ui`, Design, Layouts, Bildern und redaktionellen Inhalten genügt ein reiner Technik-Check (HTTP 200, Links, Build, `scrollWidth`, JSON-LD, Sicherheit) nicht. Neben Technik und Sicherheit (zum Beispiel `codex`) prüft ein gestaltungs- und sprachstarker Reviewer (laut `[roles]` `design_and_copy`, in der Regel `agy`) explizit Gestaltung, UX-Sinn, Navigation, Bilder und Textqualität.
+
+**Echtes Material und thematische Passung (harte Sperre):** Jedes Bild, jedes Zitat und jedes Referenzprojekt muss inhaltlich wirklich zum Thema der Seite oder des Textes passen. Fehlt echtes Material (zum Beispiel echte Projektbilder, Referenzen oder Belege für eine neue Leistungs- oder Themenseite), schreibe sofort eine `RÜCKFRAGE` an den Nutzer: fülle niemals still aus einem dünnen Prototyp-Bestand, fremden Branchen oder unpassenden Beispielen auf.
+
+**Kritisches Review statt blindem Auftrags-Abhaken:** Hake nicht bloß mechanisch ab, ob `task-<builder>.md` umgesetzt wurde, sondern urteile kritisch aus Sicht eines echten Nutzers und Gestalters. Offenkundiger UX-, Navigations-, Design- oder Inhalts-Unsinn (wie doppelte Menüs, leblose Textwände oder inhaltlich falsche Beispielprojekte oder Bilder) führt immer zu `STATUS: NACHBESSERUNG NÖTIG`, auch wenn er so im Builder-Auftrag stand.
+
 **Umfang (änderungsbezogen prüfen):** Geprüft wird, was die Änderung tatsächlich berührt (`git diff` und Auftrag), plus der schnelle Basis-Check aus `brief.md`. Bereichs-Checks für unberührte, bereits abgenommene Teile bleiben im normalen Tagesgeschäft aus. Der volle Gesamtlauf läuft nur bei übergreifenden Umbauten am Kern, vor einem Release oder auf ausdrücklichen Wunsch des Nutzers.
 
 **Nachprüfung:** Geprüft werden nur die offenen Mängel, ohne neuen Suchlauf. Ist derselbe Punkt nach zwei Runden noch offen, legt der Dirigent ihn dem Nutzer mit Aufwand und Risiko vor, statt eine dritte Runde zu starten.
@@ -27,6 +33,8 @@ Im Review stehen immer zwei echte Fragen im Zentrum: (1) Erfüllt das fertige Er
 - Achte auf natürliche, souveräne Sprache ohne Floskeln und ohne hölzernes Behörden- oder Werbedeutsch.
 - Prüfe, ob Tonalität, Anrede, Aufbau und Länge genau zum Verwendungszweck passen (Dokumentation, Kreativtext, Redaktionsartikel, Recherchebericht, Konzept, Alltagsdokument oder Mail).
 - Gehören erzeugte Bilder, Grafiken oder andere visuelle Assets zum Ergebnis, prüfe sie direkt visuell (zum Beispiel über `ah01 --show`), statt sie nur nach Dateinamen oder Prompts zu beurteilen.
+- Prüfe, dass jedes Zitat, Beispiel, Referenzprojekt und Bild inhaltlich wirklich zum Thema passt; fehlt echtes Material oder fehlen Belege, stoppe und schreibe sofort eine `RÜCKFRAGE`, statt Lücken still mit generischen oder fremden Beispielen aufzufüllen.
+- Urteile kritisch als echter Leser und Redakteur, statt den Builder-Auftrag mechanisch abzuhaken: leblose Textwände, inhaltliche Brüche oder offenkundiger Struktur- und Inhalts-Unsinn führen immer zu `STATUS: NACHBESSERUNG NÖTIG`, auch wenn es so im Auftrag stand.
 - Verlasse dich nie allein auf Regex-, Hash- oder String-Suchen: Technische Skript-Checks ersetzen kein vollständiges Lektorat.
 
 ## Profil: web-ui
@@ -36,6 +44,8 @@ Im Review stehen immer zwei echte Fragen im Zentrum: (1) Erfüllt das fertige Er
 - Nimm nur sauber zugeschnittene Bilder ab: keine angeschnittenen Teile eines Nachbarbilds oder fremden Elements am Rand und keine Rahmen oder Ränder, die aus der Quelle übrig geblieben sind.
 - Dulde keine Mockup- oder Vorlagen-Reste, keine fremden Designer- oder Vorlagennamen, keine Platzhaltertexte und keine Wasserzeichen.
 - Achte darauf, dass kein Bild versehentlich doppelt vorkommt und dass Bildgrößen und Proportionen zum Inhalt passen: Detailreiche Bilder bekommen genug Platz, statt in ein überladenes Raster aus Miniaturen gezwängt zu werden.
+- Prüfe, dass jedes Bild, Zitat und Referenzprojekt wirklich zum Thema der Seite passt; fehlen echte Projektbilder oder Referenzen, stoppe und schreibe sofort eine `RÜCKFRAGE`, statt Lücken still aus einem dünnen Prototyp-Bestand oder fremden Branchen aufzufüllen.
+- Ein reiner Technik-Check (HTTP 200, Links, Build, `scrollWidth`, JSON-LD, Sicherheit) genügt nicht: urteile kritisch als echter Nutzer und Gestalter, statt nur `task-<builder>.md` abzuhaken. Offenkundiger UX-, Navigations-, Design- oder Inhalts-Unsinn (wie doppelte Menüs, leblose Textwände oder unpassende Beispielprojekte) führt immer zu `STATUS: NACHBESSERUNG NÖTIG`, auch wenn es so im Builder-Auftrag stand.
 - Prüfe jeden Link, jedes Formular und jedes interaktive Element, indem du es wirklich benutzt.
 
 ## Profil: app-build

@@ -341,13 +341,18 @@ class InitTest(NoSystemAgents):
         self.assertEqual(english[start + 1:], [
             "    code:                claude (large structured code, components, refactoring, build pipelines)",
             "    backend_and_infra:   codex (backend, shell, servers, DNS, infrastructure)",
-            "    review_and_security: codex (cross-model code & security review; claude or agy when codex built)",
-            "    design_and_copy:     agy (visual review, art direction, layout, natural writing, editing)",
+            "    review_and_security: codex (cross-model code, tech & security review only; not design/copy; claude or agy when codex built)",
+            "    design_and_copy:     agy (design, UX, image & content review, art direction, layout, natural writing, editing)",
             "    images:              agy, codex (claude does not generate images)",
             "    research:            any enabled agent with free quota"])
         german = self.cli("--lang", "de", "--config").stdout.splitlines()
         start = german.index("  Rollen (bevorzugter Agent je Aufgabenart, [roles] in config.toml bearbeiten):")
         self.assertEqual(german[start + 1:], english[-6:])   # the entries are the user's text, never translated
+        readme_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "README.md")
+        with open(readme_path, encoding="utf-8") as handle:
+            readme = handle.read()
+        for key, value in config.DEFAULT_ROLES.items():
+            self.assertIn(f'{key} = "{value}"', readme)
 
     def test_roles_of_the_user_survive_init_and_show_up_in_config(self):
         self.assertEqual(self.cli("--init", "--agents", "claude,codex").returncode, 0)
@@ -453,16 +458,20 @@ class SkillTest(IsolatedCase):
                 self.assertIn(word, text, (lang, word))
 
     def test_web_ui_profile_names_general_image_checks(self):
-        for lang, gone, kept in (("en", ("double boards", "collage", "stamp-sized"), "cleanly cropped"),
-                                 ("de", ("Doppel-Boards", "Kollagekanten", "Briefmarken"), "sauber zugeschnittene")):
+        for lang, gone, kept in (
+                ("en", ("double boards", "collage", "stamp-sized"),
+                 ("cleanly cropped", "unrelated industries", "duplicate menus")),
+                ("de", ("Doppel-Boards", "Kollagekanten", "Briefmarken"),
+                 ("sauber zugeschnittene", "fremden Branchen", "doppelte Menüs"))):
             target = os.path.join(self.tmp, f"profiles-{lang}")
             self.cli("--lang", lang, "--install-skill", "--dir", target)
             with open(os.path.join(target, "REVIEW_PROFILES.md"), encoding="utf-8") as handle:
                 text = handle.read()
-            profile = text[text.index("web-ui"):]
+            profile = text[text.index(": web-ui\n"):]
             profile = profile[:profile.index("\n## ")]
-            self.assertEqual(len(re.findall(r"^- ", profile, re.M)), 7, lang)
-            self.assertIn(kept, profile)
+            self.assertEqual(len(re.findall(r"^- ", profile, re.M)), 9, lang)
+            for phrase in kept:
+                self.assertIn(phrase, profile, (lang, phrase))
             for phrase in gone:
                 self.assertNotIn(phrase, text, (lang, phrase))
 

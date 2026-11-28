@@ -265,6 +265,24 @@ class ClientRoleTests(HookCase):
                 "task-builder.md", os.path.join(self.bus, "result-check.md"), lang), lang)
             self.assertEqual(len(addendum.splitlines()), 6, "the card stays short")
 
+    def test_worker_material_gate_and_critical_reviewer_addendum(self):
+        from ah01 import cards
+        for lang, worker_phrases, reviewer_phrases in (
+                ("en", ("real material is missing", "unrelated industries", "QUESTION"),
+                 ("no blind task box-ticking", "real user and designer perspective",
+                  "even if the task asked for them")),
+                ("de", ("echtes Material fehlt", "fremden Branchen", "RÜCKFRAGE"),
+                 ("kein blindes Auftrags-Abhaken", "Sicht von Nutzer und Gestalter",
+                  "auch wenn er im Auftrag stand"))):
+            os.environ["AH01_LANG"] = lang
+            self.worker("check", "# Review\nROLE: reviewer\nAgainst task-builder.md\n")
+            text = context(hook.run_client(self.prompt(session=f"gates-{lang}"), "claude"))
+            for phrase in (*worker_phrases, *reviewer_phrases):
+                with self.subTest(lang=lang, phrase=phrase):
+                    self.assertIn(phrase, text)
+            self.assertEqual(len(cards.reviewer_addendum(
+                "task-builder.md", os.path.join(self.bus, "result-check.md"), lang).splitlines()), 6)
+
     def test_hook_card_and_inlined_card_of_a_worker_are_the_same_text(self):
         from ah01 import cards
         cases = (("check", "# Review\nROLE: reviewer\nAgainst task-builder.md\n"),

@@ -6,6 +6,12 @@ A review always has two real questions at its centre: (1) Does the finished resu
 
 **What is reviewed (all tracks):** the target system and everything a person uses or receives (page, app, data, article, concept, research report, instructions, mail, generated images or layouts). Generated images and other visual assets are inspected directly with your own eyes (for example via `ah01 --show`). One-off helper and check scripts of a run are means, not deliveries: no mock servers, dummies or artificial fixtures are built for them. A defect in them counts only if it produces or hides a wrong state of the target; then the state of the target is measured directly. Otherwise it goes under the verdict as a `NOTE` and does not block `STATUS: APPROVED`.
 
+**Tech review vs. design and content review:** for `web-ui`, design, layouts, images and editorial copy, a pure technical check (HTTP 200, links, build, `scrollWidth`, JSON-LD, security) is never enough. Alongside tech and security (for example `codex`), a design- and copy-strong reviewer (per `[roles]` `design_and_copy`, typically `agy`) explicitly reviews visual craft, UX sense, navigation, images and text quality.
+
+**Real material and topical fit (hard gate):** every image, quote and reference project must genuinely fit the topic of the page or text. When real material is missing (for example real project photos, references or sources for a new service or topic page), write `QUESTION` to the user immediately: never silently pad from a thin prototype pool, unrelated industries or mismatched examples.
+
+**Critical review, not blind box-ticking:** do not merely tick off mechanically whether `task-<builder>.md` was carried out; judge critically from the perspective of a real user and designer. Obvious UX, navigation, design or content flaws (such as duplicate menus, lifeless walls of text, or topically wrong example projects or images) always lead to `STATUS: REVISION NEEDED`, even when they were written into the builder task.
+
 **Scope (checks follow the change):** what is checked is what the change really touches (`git diff` and the task), plus the quick base check from `brief.md`. Area checks for untouched parts that were already approved are left out in day-to-day work. The full run belongs only to cross-cutting changes to the core, to the time before a release, or to an explicit request by the user.
 
 **Re-review:** only the open defects are checked, without a new search. If the same point is still open after two rounds, the conductor puts it to the user with effort and risk instead of starting a third round.
@@ -27,6 +33,8 @@ A review always has two real questions at its centre: (1) Does the finished resu
 - Aim for natural, confident language without filler phrases and without stiff official or advertising tone.
 - Check that tone, form of address, structure and length fit the purpose exactly (documentation, creative writing, editorial article, research report, concept, everyday document or mail).
 - If the deliverable includes generated images, diagrams or other visual assets, inspect them directly (for example via `ah01 --show`) instead of judging them from file names or prompts.
+- Verify that every quote, example, reference project and image genuinely fits the topic; if real material or sources are missing, stop and write `QUESTION` immediately instead of silently padding with generic or unrelated examples.
+- Judge critically as a real reader and editor rather than ticking off the builder task mechanically: lifeless walls of text, topical mismatches or obvious structure and content flaws always lead to `STATUS: REVISION NEEDED`, even if the task asked for them.
 - Never rely on regex, hash or string searches alone: technical script checks do not replace a complete editorial read.
 
 ## Profile: web-ui
@@ -36,6 +44,8 @@ A review always has two real questions at its centre: (1) Does the finished resu
 - Accept only cleanly cropped images: no cut-off parts of a neighbouring image or element at the edge, and no stray borders or frames left over from the source.
 - Tolerate no mock-up or template leftovers, no foreign designer or template names, no placeholder text and no watermarks.
 - Make sure no image appears twice by accident, and that image sizes and proportions fit their content: detailed images get enough room instead of being crammed into a crowded grid of thumbnails.
+- Check that every image, quote and reference project truly matches the topic of the page; if real project images or references are missing, stop and write `QUESTION` immediately instead of silently filling gaps from a thin prototype pool or unrelated industries.
+- A pure technical check (HTTP 200, links, build, `scrollWidth`, JSON-LD, security) is never enough: judge critically as a real user and designer, not by ticking off `task-<builder>.md`. Obvious UX, navigation, design or content flaws (such as duplicate menus, lifeless walls of text, or mismatched example projects) always lead to `STATUS: REVISION NEEDED`, even if the builder task asked for them.
 - Check every link, form and interactive element by really using it.
 
 ## Profile: app-build

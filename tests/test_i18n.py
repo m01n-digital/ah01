@@ -147,6 +147,41 @@ class LanguageTest(IsolatedCase):
                 for part in (*dispatch, *delivery, "git worktree", "$WORK_DIR", "localhost", "--watch"):
                     self.assertIn(part, card)
 
+    def test_quality_gates_in_cards_in_both_languages(self):
+        from ah01 import cards
+        bus = self.tmp
+        board = os.path.join(bus, "board.md")
+        task = os.path.join(bus, "task-builder.md")
+        result = os.path.join(bus, "result-builder.md")
+        cases = (
+            ("en",
+             ("1 real reference page", "never mass-build blindly", "pure tech check is never enough",
+              "design_and_copy", "inspect real rendered samples yourself"),
+             ("Never ship an unseen design, UI or content package live", "tech-only APPROVED", "decisions.md"),
+             ("real material is missing", "unrelated industries", "QUESTION"),
+             ("no blind task box-ticking", "even if the task asked for them", "STATUS: REVISION NEEDED")),
+            ("de",
+             ("1 echte Referenzseite", "nie blind durchbauen", "reicht ein Technik-Check nicht",
+              "design_and_copy", "echter gerenderter Stichproben"),
+             ("niemals ein ungesehenes Design-, UI- oder Inhalts-Paket", "Technik-ABGENOMMEN", "decisions.md"),
+             ("echtes Material fehlt", "fremden Branchen", "RÜCKFRAGE"),
+             ("kein blindes Auftrags-Abhaken", "auch wenn er im Auftrag stand", "STATUS: NACHBESSERUNG NÖTIG")),
+        )
+        for lang, conductor_need, handover_need, worker_need, reviewer_need in cases:
+            with self.subTest(lang=lang):
+                c_card = cards.conductor_card(bus, board, "ok", True, lang=lang)
+                h_card = cards.handover_addendum("handover.md", bus, board, lang=lang)
+                w_card = cards.worker_card("builder", task, result, lang=lang)
+                r_card = cards.reviewer_addendum("task-builder.md", result, lang=lang)
+                for phrase in conductor_need:
+                    self.assertIn(phrase, c_card)
+                for phrase in handover_need:
+                    self.assertIn(phrase, h_card)
+                for phrase in worker_need:
+                    self.assertIn(phrase, w_card)
+                for phrase in reviewer_need:
+                    self.assertIn(phrase, r_card)
+
     def test_gallery_card_and_watch_hint_in_both_languages(self):
         from ah01 import cards, core, gallery, i18n, protocol
         path = os.path.join(self.tmp, "gallery.json")

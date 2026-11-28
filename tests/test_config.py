@@ -384,6 +384,15 @@ class RolesTest(IsolatedCase):
         cfg.roles["code"] = "changed"   # a copy: the defaults of the module stay what they are
         self.assertTrue(config.DEFAULT_ROLES_DE["code"].startswith("claude"))
 
+    def test_default_roles_separate_tech_and_design_review(self):
+        self.assertEqual(list(config.DEFAULT_ROLES), ["code", "backend_and_infra", "review_and_security",
+                                                      "design_and_copy", "images", "research"])
+        self.assertEqual(list(config.DEFAULT_ROLES_DE), list(config.DEFAULT_ROLES))
+        self.assertIn("not design/copy", config.DEFAULT_ROLES["review_and_security"])
+        self.assertIn("design, UX, image & content review", config.DEFAULT_ROLES["design_and_copy"])
+        self.assertIn("nicht Gestaltung/Text", config.DEFAULT_ROLES_DE["review_and_security"])
+        self.assertIn("Gestaltungs-, UX-, Bild- und Inhaltsprüfung", config.DEFAULT_ROLES_DE["design_and_copy"])
+
     def test_user_roles_replace_the_proposal_with_any_names(self):
         text = ('[roles]\ncode = "codex"\nmobile = "claude (Swift, Kotlin)"\ndocs = ["agy", "claude"]\n'
                 'Data-Science_2 = "any"\n"release notes" = "agy"\n')

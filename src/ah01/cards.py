@@ -206,10 +206,14 @@ def conductor_card(bus_dir, board_file, quota, first, get_ready=False, launcher=
             "auch neue dateifremde Mini-Aufträge. Nie hinter laufende Worker hängen. Im selben Repo git worktrees "
             "unter $WORK_DIR oder getrennte Dateien nutzen.",
             f"4. {enabled}: Wahl nach Stärken und Quota. Keine Bilder mit claude.",
-            "5. Nutzerarbeit nie ungefragt überschreiben. Spur 1: umkehrbare Routine selbst erledigen oder delegieren. "
-            "Sichere Mini-Änderung (Textvorgabe, Tippfehler, Einzelwert, auch auf Staging): 1 schneller Worker allein "
-            "für Änderung, Build, vereinbartes Deploy und SELBST-CHECK: am Ziel. Spur 2: Features, Logik, Design, "
-            "Infrastruktur, Sicherheit und Risiken am fertigen Ergebnis unabhängig per Cross-Model prüfen (STATUS: ABGENOMMEN). "
+            "5. Nutzerarbeit nie ungefragt überschreiben. Vor neuer Navigation/IA, neuem Layout/Stil oder Seiten-/Asset-Serien "
+            f"erst ein knappes Konzept oder 1 echte Referenzseite samt Screenshots via `{launcher} --show` vom Nutzer "
+            f"freigeben lassen ({protocol.DECISIONS_FILE}), nie blind durchbauen. Spur 1: umkehrbare Routine selbst erledigen "
+            "oder delegieren. Sichere Mini-Änderung (Textvorgabe, Tippfehler, Einzelwert, auch auf Staging): 1 schneller Worker "
+            "allein für Änderung, Build, vereinbartes Deploy und SELBST-CHECK: am Ziel. Spur 2: Features, Logik, Design, "
+            "Infrastruktur, Sicherheit und Risiken am fertigen Ergebnis unabhängig per Cross-Model prüfen (STATUS: ABGENOMMEN); "
+            "bei web-ui, Design, Layouts, Bildern und Texten reicht ein Technik-Check nicht (zusätzlich Gestaltungs-/Inhalts-Review "
+            f"laut [roles] design_and_copy sowie eigene Sichtung echter gerenderter Stichproben und `{launcher} --show` vor Deploy). "
             "Nach dem Umschalten am vereinbarten Ziel prüfen, erst dann live melden und URL nennen. Kein localhost für Serverziele.",
             f"Galerie klein halten: `{launcher} --show --replace <pfad...>` (neu), `--show` (anhängen). "
             f"Bewertungen: `{launcher} --gallery list --json` oder gallery.json.",
@@ -229,10 +233,14 @@ def conductor_card(bus_dir, board_file, quota, first, get_ready=False, launcher=
             "even small new requests touching other files. Never queue them behind a running worker. "
             "Use git worktrees under $WORK_DIR or disjoint file scopes.",
             f"4. Pick from {enabled} by strengths and quota. No images with claude.",
-            "5. Never overwrite user work unasked. Track 1: handle or delegate reversible routine. Risk-free edits "
-            "(exact wording, typo, single value, even on staging): 1 fast worker edits, builds, deploys as agreed "
+            "5. Never overwrite user work unasked. Before new navigation/IA, a new layout/style or a series of pages/assets, "
+            f"get user sign-off via `{launcher} --show` on a brief concept or 1 real reference page with screenshots first "
+            f"({protocol.DECISIONS_FILE}), never mass-build blindly. Track 1: handle or delegate reversible routine. "
+            "Risk-free edits (exact wording, typo, single value, even on staging): 1 fast worker edits, builds, deploys as agreed "
             "and runs SELF-CHECK: on target. Track 2: independent cross-model review of finished features, logic, "
-            "design, infrastructure, security and risky changes (STATUS: APPROVED). After cutover verify the agreed "
+            "design, infrastructure, security and risky changes (STATUS: APPROVED); for web-ui, design, layouts, images and copy "
+            "a pure tech check is never enough (also run a design/content review via [roles] design_and_copy, inspect real "
+            f"rendered samples yourself and show new views via `{launcher} --show` before deploy). After cutover verify the agreed "
             "target before reporting live status or URL. No localhost for server targets.",
             f"Keep galleries small: `{launcher} --show --replace <path...>` (new round), `--show` (append). "
             f"Votes: `{launcher} --gallery list --json` or gallery.json.",
@@ -255,6 +263,9 @@ def handover_addendum(handover_file, bus_dir, board_file, launcher="ah01", lang=
                 "bei konkretem Bedarf. Übernimm alle late_messages (auch answered: true) und pending_input "
                 f"inhaltlich. Prüfe Dateikonflikte auf {board} selbst. Das hat Vorrang vor jedem „später mitnehmen“ "
                 "in der Übergabe. Starte unabhängige geparkte Aufgaben bei freien Plätzen sofort parallel. "
+                "Schalte niemals ein ungesehenes Design-, UI- oder Inhalts-Paket allein auf ein bloßes "
+                "Technik-ABGENOMMEN hin live: sichte zuerst echte Screenshots/Seiten selbst oder prüfe eine "
+                f"ausdrückliche Nutzer-Freigabe in {protocol.DECISIONS_FILE}. "
                 f"Halte neue Vorgaben in {protocol.DECISIONS_FILE} fest. Schließe den alten "
                 "Block erst danach bei ready_to_close: true, nach Turn-Ende (idle/done) und sichtbarer Antwort.")
     return (f"[HANDOVER ACTIVE]: Read {handover_file} now, plus {protocol.DECISIONS_FILE} (if present), "
@@ -263,8 +274,10 @@ def handover_addendum(handover_file, bus_dir, board_file, launcher="ah01", lang=
             "Take over the content of every late_messages entry (including answered: true) and pending_input. "
             f"Check {board} for file conflicts yourself. This overrides any handover note to queue work for later. "
             "Start independent parked tasks in parallel as soon as slots are free. "
-            f"Record new instructions in {protocol.DECISIONS_FILE}. Only then close the old block at "
-            "ready_to_close: true, after its turn ends (idle/done) and the user has a visible answer.")
+            "Never ship an unseen design, UI or content package live on a tech-only APPROVED verdict: "
+            "inspect real screenshots/pages yourself first or verify explicit user approval in "
+            f"{protocol.DECISIONS_FILE}. Record new instructions in {protocol.DECISIONS_FILE}. Only then close the "
+            "old block at ready_to_close: true, after its turn ends (idle/done) and the user has a visible answer.")
 
 
 def worker_card(name, task_file, result_file, lang=None):
@@ -275,7 +288,9 @@ def worker_card(name, task_file, result_file, lang=None):
             f"[WORKER {name} | Auftrag: {task_file} | Bericht: {result_file}]",
             f"Du startest ohne den Chat des Dirigenten: Es zählen der Auftrag, {brief} daneben, die Belege "
             "und der echte Code oder Zustand. Eigene CLI-Sessions startest du mit AH01_ISOLATED=1.",
-            "1. Unklar oder widersprüchlich: FRAGEN, nie raten. RÜCKFRAGE oben in den Bericht und ins Pane.",
+            "1. Unklar, widersprüchlich oder echtes Material fehlt (z. B. Projektbilder, Referenzen, Belege): "
+            "sofort FRAGEN, nie raten und niemals still aus fremden Branchen oder unpassenden Beispielen auffüllen. "
+            "RÜCKFRAGE oben in den Bericht und ins Pane.",
             "2. Zu groß oder ein anderer Agent nötig: Kernschritt erledigen, oben STATUS: AUFTEILUNG "
             "EMPFOHLEN mit den Teilpaketen.",
             f"3. PRÜFPROFIL: Vorspann und passender Abschnitt in {review_profiles_file(lang)}.",
@@ -285,7 +300,9 @@ def worker_card(name, task_file, result_file, lang=None):
         f"[WORKER {name} | Task: {task_file} | Report: {result_file}]",
         f"You start without the conductor's chat: what counts is the task, {brief} next to it, the evidence "
         "and the real code or state. Start CLI sessions of your own with AH01_ISOLATED=1.",
-        "1. Unclear or contradictory: ASK, never guess. Put QUESTION at the top of the report and in the pane.",
+        "1. Unclear, contradictory or real material is missing (e.g. project images, references, sources): "
+        "ASK immediately, never guess and never silently pad from unrelated industries or mismatched examples. "
+        "Put QUESTION at the top of the report and in the pane.",
         "2. Too large, or another agent is needed: finish the core step, then put STATUS: SPLIT RECOMMENDED "
         "with the parts at the top.",
         f"3. REVIEW PROFILE: preamble and matching section in {review_profiles_file(lang)}.",
@@ -302,7 +319,9 @@ def reviewer_addendum(builder_task_hint, result_file, lang=None):
         return "\n".join([
             "[REVIEW-MODUS]",
             f"1. Prüfe das gelieferte Ergebnis am echten Zielsystem gegen {hint} und {brief}:",
-            "   a) Erfüllt es wirklich die Anforderungen, ohne bestehende Arbeit zu beschädigen?",
+            "   a) Erfüllt es wirklich die Anforderungen ohne bestehende Arbeit zu beschädigen, und überzeugt es "
+            "kritisch aus Sicht von Nutzer und Gestalter (kein blindes Auftrags-Abhaken; offenkundiger UX-, "
+            "Navigations-, Design-, Bild- oder Inhalts-Unsinn ist immer STATUS: NACHBESSERUNG NÖTIG, auch wenn er im Auftrag stand)?",
             "   b) Sind alle Sicherheitsfragen (Server, Datenverlust, Zugriffe, Geheimnisse) geklärt?",
             "2. Keine theoretischen Scheinbefunde und keine Attrappen für Hilfsskripte; prüfe die tatsächlich "
             "berührten Bereiche, ohne unberührte, bereits abgenommene Alt-Suiten aus Reflex zu wiederholen.",
@@ -311,7 +330,9 @@ def reviewer_addendum(builder_task_hint, result_file, lang=None):
     return "\n".join([
         "[REVIEW MODE]",
         f"1. Check the delivered result on the real target against {hint} and {brief}:",
-        "   a) Does it really meet the requirements without damaging existing work?",
+        "   a) Does it really meet the requirements without damaging existing work, and hold up critically "
+        "from a real user and designer perspective (no blind task box-ticking; obvious UX, navigation, design, "
+        "image or content flaws always mean STATUS: REVISION NEEDED, even if the task asked for them)?",
         "   b) Are all safety questions (servers, data loss, access, secrets) settled?",
         "2. No theoretical findings and no mocks for helper scripts; check the areas the change really touches, "
         "without repeating untouched, already approved suites by reflex.",

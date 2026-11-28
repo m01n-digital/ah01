@@ -29,16 +29,16 @@ DEFAULT_SESSION_LIMITS = {"claude": 90, "codex": 90, "agy": None}
 DEFAULT_ROLES = {
     "code": "claude (large structured code, components, refactoring, build pipelines)",
     "backend_and_infra": "codex (backend, shell, servers, DNS, infrastructure)",
-    "review_and_security": "codex (cross-model code & security review; claude or agy when codex built)",
-    "design_and_copy": "agy (visual review, art direction, layout, natural writing, editing)",
+    "review_and_security": "codex (cross-model code, tech & security review only; not design/copy; claude or agy when codex built)",
+    "design_and_copy": "agy (design, UX, image & content review, art direction, layout, natural writing, editing)",
     "images": "agy, codex (claude does not generate images)",
     "research": "any enabled agent with free quota",
 }
 DEFAULT_ROLES_DE = {
     "code": "claude (größere Programmieraufgaben, Komponenten, Refactoring und Build-Pipelines)",
     "backend_and_infra": "codex (Backend, Shell, Server, DNS und Infrastruktur)",
-    "review_and_security": "codex (unabhängige Code- und Sicherheitsprüfung, bei Code von codex prüfen claude oder agy)",
-    "design_and_copy": "agy (visuelle Prüfung, Art Direction, Layout, Schreiben und Lektorat)",
+    "review_and_security": "codex (unabhängige Code-, Technik- und Sicherheitsprüfung, nicht Gestaltung/Text; bei Code von codex prüfen claude oder agy)",
+    "design_and_copy": "agy (Gestaltungs-, UX-, Bild- und Inhaltsprüfung, Art Direction, Layout, Schreiben und Lektorat)",
     "images": "agy, codex (claude erzeugt keine Bilder)",
     "research": "jeder aktivierte Agent mit freier Quota",
 }
