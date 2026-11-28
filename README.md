@@ -162,7 +162,7 @@ From here the conductor runs the workflow using the commands below. You can invo
 - Rex (the terminal workspace by Superlogical) with `rex` on `PATH`. ah01 runs inside a Rex terminal.
 - Python 3.10 or newer. Zero third-party packages.
 - At least one of the agent CLIs `claude`, `codex`, `agy` (two or more for cross-model review).
-- macOS or Linux.
+- macOS, or Linux as a Rex server host (the native Rex desktop app is currently macOS-only).
 
 ## Who this is for (subscription note)
 
