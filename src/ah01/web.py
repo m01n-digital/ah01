@@ -48,6 +48,13 @@ INTERNAL = re.compile(r"<(ADDITIONAL_METADATA|SYSTEM_MESSAGE|USER_SETTINGS_CHANG
                       r"environment_context|permissions instructions|subagent_notification)\b[^>]*>.*?(?:</\1>|$)",
                       re.I | re.S)
 ANSI = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07]*(?:\x07|\x1b\\))")
+RULE_RUN = re.compile("[\u2500\u2501\u2550\u2504\u2505\u2508\u2509\u254c\u254d]{10,}")
+RULE_LINES = re.compile(r"(?m)^[ \t]*---[ \t]*(?:\n[ \t]*---[ \t]*)+$")
+
+
+def clean_capture(text):
+    """Strip ANSI codes and shrink long horizontal rules that would wrap into walls on a phone."""
+    return RULE_LINES.sub("---", RULE_RUN.sub("---", ANSI.sub("", text)))
 
 
 def regular_bytes(path, limit, tail=False):
@@ -318,7 +325,7 @@ def bindings(roots):
 
 def runtime_dir(bus):
     current = bus / runs.RUNTIME
-    if current.is_dir():
+    if current.is_dir() and not current.is_symlink() and (current / runs.CTX_DIR).is_dir():
         return current
     try:
         matches = [p for p in bus.iterdir() if p.is_dir() and not p.is_symlink() and (p / runs.CTX_DIR).is_dir()]
@@ -1101,7 +1108,7 @@ class Handler(BaseHTTPRequestHandler):
             if not verified:
                 raise core.HostError(t("Could not verify the foreground process."))
             source = "capture"
-            body = ANSI.sub("", "\n".join(host.read(target.ctx, target.block_id, lines=120))).strip()
+            body = clean_capture("\n".join(host.read(target.ctx, target.block_id, lines=120))).strip()
             messages = []
             if body:
                 messages.append(dict(id=hashlib.sha256(body.encode()).hexdigest()[:24], role="assistant",

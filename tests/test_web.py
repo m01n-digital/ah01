@@ -798,6 +798,55 @@ class WebTest(IsolatedCase):
         data = self.request(self.chat + "messages")[0]
         self.assertEqual((data["source"], data["messages"][0]["text"]), ("capture", "Ready"))
 
+    def test_runtime_prefers_dir_with_ctx_over_stray_runtime(self):
+        shutil.rmtree(self.runtime)
+        self.runtime.mkdir()
+        (self.runtime / "quota.json").write_text("{}")
+        real = self.bus / ".laufzeit"
+        (real / ".ctx").mkdir(parents=True)
+        (real / "workers.json").write_text(json.dumps({"block:w": {}}))
+        path = Path(self.tmp, "transcript.jsonl")
+        path.write_text(json.dumps(dict(type="PLANNER_RESPONSE", content="Real answer")) + "\n")
+        entry = dict(agent="agy", block_id=self.bid, transcript_path=str(path))
+        key = runs.ctx_key("conductor", "", self.bid)
+        (real / ".ctx" / (key + ".json")).write_text(json.dumps(entry))
+        self.assertEqual(web.runtime_dir(self.bus), real)
+        items = self.request("/api/conductors")[0]["conductors"]
+        self.assertEqual((len(items), items[0]["worker_count"]), (1, 1))
+        data = self.request(self.chat + "messages")[0]
+        self.assertEqual(data["source"], "transcript")
+        self.assertEqual([m["text"] for m in data["messages"]], ["Real answer"])
+
+    def test_runtime_dir_edge_cases(self):
+        bus = Path(self.tmp, "edge-bus")
+        bus.mkdir()
+        self.assertEqual(web.runtime_dir(bus), bus / ".runtime")
+        (bus / ".runtime" / ".ctx").mkdir(parents=True)
+        (bus / "other" / ".ctx").mkdir(parents=True)
+        self.assertEqual(web.runtime_dir(bus), bus / ".runtime")
+        shutil.rmtree(bus / ".runtime" / ".ctx")
+        self.assertEqual(web.runtime_dir(bus), bus / "other")
+        (bus / "second" / ".ctx").mkdir(parents=True)
+        self.assertIsNone(web.runtime_dir(bus))
+        shutil.rmtree(bus / "other")
+        shutil.rmtree(bus / "second")
+        self.assertEqual(web.runtime_dir(bus), bus / ".runtime")
+        outside = Path(self.tmp, "outside")
+        (outside / ".ctx").mkdir(parents=True)
+        (bus / "link").symlink_to(outside, target_is_directory=True)
+        self.assertEqual(web.runtime_dir(bus), bus / ".runtime")
+
+    def test_capture_fallback_shrinks_long_rules(self):
+        self.rex.answers[("capture",)] = (
+            "\x1b[32mTitle\x1b[0m\n" + "\u2500" * 40 + "\n" + "\u2501" * 12 + "\n  " + "\u2550" * 10
+            + "  \nbody\n\u251c\u2500\u2500 item\n\u2514\u2500\u2500 last\na \u2500\u2500> b\n"
+            + "\u2500" * 9 + "\n")
+        text = self.request(self.chat + "messages")[0]["messages"][0]["text"]
+        self.assertEqual(text, "Title\n---\nbody\n\u251c\u2500\u2500 item\n\u2514\u2500\u2500 last\na \u2500\u2500> b\n"
+                         + "\u2500" * 9)
+        self.assertEqual(web.clean_capture("x\n---\n\n---\ny"), "x\n---\n\n---\ny")
+        self.assertEqual(web.clean_capture("\u2500" * 10 + "\u2500" * 5 + " mid " + "\u2550" * 10), "--- mid ---")
+
     def test_claude_and_codex_filtering(self):
         def claude(role, content, **meta):
             return dict(type=role, message=dict(role=role, content=content), **meta)
