@@ -47,7 +47,7 @@ CSP = ("default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' 
 INTERNAL = re.compile(r"<(ADDITIONAL_METADATA|SYSTEM_MESSAGE|USER_SETTINGS_CHANGE|system-reminder|"
                       r"environment_context|permissions instructions|subagent_notification)\b[^>]*>.*?(?:</\1>|$)",
                       re.I | re.S)
-ANSI = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07]*(?:\x07|\x1b\\))")
+ANSI = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\))")
 RULE_RUN = re.compile("[\u2500\u2501\u2550\u2504\u2505\u2508\u2509\u254c\u254d]{10,}")
 RULE_LINES = re.compile(r"(?m)^[ \t]*---[ \t]*(?:\n[ \t]*---[ \t]*)+$")
 
@@ -323,12 +323,16 @@ def bindings(roots):
     return result
 
 
+def is_real_dir(path):
+    return path.is_dir() and not path.is_symlink()
+
+
 def runtime_dir(bus):
     current = bus / runs.RUNTIME
-    if current.is_dir() and not current.is_symlink() and (current / runs.CTX_DIR).is_dir():
+    if is_real_dir(current) and is_real_dir(current / runs.CTX_DIR):
         return current
     try:
-        matches = [p for p in bus.iterdir() if p.is_dir() and not p.is_symlink() and (p / runs.CTX_DIR).is_dir()]
+        matches = [p for p in bus.iterdir() if is_real_dir(p) and is_real_dir(p / runs.CTX_DIR)]
     except OSError:
         return None
     if len(matches) > 1:
@@ -371,7 +375,7 @@ def candidate(bus, binding, session, window, live_ids):
     if label in core.VIEWER_LABELS or core.is_retired_conductor_label(label):
         return None
     runtime = runtime_dir(bus)
-    if runtime is None:
+    if runtime is None or runtime.is_symlink():
         return None
     registry = runtime / "workers.json"
     workers = read_object(registry)

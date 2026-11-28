@@ -9,6 +9,7 @@ import signal
 import subprocess
 import sys
 import threading
+import time
 from functools import partial
 from pathlib import Path
 from urllib.error import HTTPError
@@ -835,6 +836,45 @@ class WebTest(IsolatedCase):
         (outside / ".ctx").mkdir(parents=True)
         (bus / "link").symlink_to(outside, target_is_directory=True)
         self.assertEqual(web.runtime_dir(bus), bus / ".runtime")
+
+    def test_runtime_dir_ignores_symlinked_ctx(self):
+        outside = Path(self.tmp, "outside-ctx")
+        outside.mkdir()
+        bus = Path(self.tmp, "ctx-link-bus")
+        (bus / ".runtime").mkdir(parents=True)
+        (bus / ".runtime" / ".ctx").symlink_to(outside, target_is_directory=True)
+        (bus / "valid" / ".ctx").mkdir(parents=True)
+        self.assertEqual(web.runtime_dir(bus), bus / "valid")
+        other = Path(self.tmp, "ctx-link-sibling")
+        (other / ".runtime" / ".ctx").mkdir(parents=True)
+        (other / "linked").mkdir()
+        (other / "linked" / ".ctx").symlink_to(outside, target_is_directory=True)
+        self.assertEqual(web.runtime_dir(other), other / ".runtime")
+        shutil.rmtree(other / ".runtime")
+        (other / "valid" / ".ctx").mkdir(parents=True)
+        self.assertEqual(web.runtime_dir(other), other / "valid")
+
+    def test_symlinked_runtime_is_rejected_without_reading_registry(self):
+        outside = Path(self.tmp, "outside-runtime")
+        outside.mkdir()
+        (outside / "workers.json").write_text(json.dumps({"block:w": {}}))
+        shutil.rmtree(self.runtime)
+        self.runtime.symlink_to(outside, target_is_directory=True)
+        read = web.read_object
+        seen = []
+        with patch.object(web, "read_object", side_effect=lambda path, *a, **k: (seen.append(Path(path)), read(path, *a, **k))[1]):
+            self.assertEqual(self.request("/api/conductors")[0]["conductors"], [])
+        self.assertNotIn(outside / "workers.json", seen)
+        self.assertNotIn(self.runtime / "workers.json", seen)
+
+    def test_clean_capture_is_linear_and_strips_escapes(self):
+        for hostile in ("\x1b]" * 20000, "\x1b]" + "a" * 50000, "\x1b[" * 20000, "\x1b[" + "0" * 50000,
+                        "\u2500" * 9 + " " * 20000, "---\n" * 20000 + "x", "--- " + " " * 50000 + "x\n" * 5000,
+                        ("\u2500" * 9 + " ") * 5000):
+            start = time.monotonic()
+            web.clean_capture(hostile)
+            self.assertLess(time.monotonic() - start, 0.5)
+        self.assertEqual(web.clean_capture("\x1b[1;32mA\x1b[0m\x1b]0;t\x07B\x1b]8;;u\x1b\\C"), "ABC")
 
     def test_capture_fallback_shrinks_long_rules(self):
         self.rex.answers[("capture",)] = (
