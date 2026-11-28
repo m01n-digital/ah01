@@ -11,6 +11,12 @@ MESSAGES = {
     "The same conversation id as block {block}: on resume only one of the two opens the conversation.":
         "Dieselbe Gesprächs-ID wie Block {block}: Beim Wiederaufnehmen öffnet nur einer der beiden das Gespräch.",
 
+    # Host guard of --park
+    "Refused: {prog} --park cannot be run from an ah01 worker ({worker}). "
+    "Only the user or conductor may park and stop the Rex server.":
+        "Verweigert: {prog} --park darf nicht aus einem ah01-Worker ({worker}) ausgeführt werden. "
+        "Nur der Nutzer oder Dirigent darf den Rex-Server parken und stoppen.",
+
     # Report of --park
     "conductor": "Dirigent",
     "worker {name}": "Worker {name}",

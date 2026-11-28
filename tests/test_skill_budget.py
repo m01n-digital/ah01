@@ -181,6 +181,22 @@ class SkillBudgetTest(unittest.TestCase):
         self.assertIn("eindeutige Mini-Änderungen", de_line)
         self.assertIn("SELBST-CHECK:", de_line)
 
+    def test_review_profiles_carry_the_host_safety_paragraph(self):
+        for name, needs in (
+                ("REVIEW_PROFILES.md", ("**Host safety (never stop the host Rex server):**",
+                                        "`rex server stop`, `rex server restart`, `ah01 --park`",
+                                        "own verified demo PID with `kill`",
+                                        "which ignores `REX_SERVER` without `-S`")),
+                ("REVIEW_PROFILES.de.md", ("**Host-Schutz (Host-Rex-Server niemals stoppen):**",
+                                           "`rex server stop`, `rex server restart`, `ah01 --park`",
+                                           "eigene geprüfte Demo-PID per `kill`",
+                                           "`REX_SERVER` ohne `-S` ignoriert"))):
+            text = read_skill(name)
+            for phrase in needs:
+                with self.subTest(file=name, phrase=phrase):
+                    self.assertIn(phrase, text)
+            self.assertLess(text.index(needs[0]), text.index("\n## Profil"))
+
     def test_no_typographic_dashes_in_german_skill_files(self):
         for name in ("SKILL.de.md", "DESIGN_AND_CONTENT.de.md", "REVIEW_PROFILES.de.md"):
             text = read_skill(name)

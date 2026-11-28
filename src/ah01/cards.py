@@ -307,7 +307,10 @@ def worker_card(name, task_file, result_file, lang=None, profile=""):
             "2. Zu groß oder ein anderer Agent nötig: Kernschritt erledigen, oben STATUS: AUFTEILUNG "
             "EMPFOHLEN mit den Teilpaketen.",
             profile_line,
-            "4. Bericht: Zeile 1 laut Auftrag (Standard STATUS: FERTIG); schreibe Bericht und Antworten im Pane auf Deutsch.",
+            "4. HOST-SCHUTZ: Niemals `rex server stop`, `rex server restart`, `ah01 --park` oder Kills gegen den "
+            "Host-Rex-Server oder fremde Sessions. Einen isolierten Demo-Rex-Server beendest du nur per `kill` auf "
+            "seine eigene geprüfte Demo-PID, nie über `rex server stop`.",
+            "5. Bericht: Zeile 1 laut Auftrag (Standard STATUS: FERTIG); schreibe Bericht und Antworten im Pane auf Deutsch.",
         ])
     profile_line = (
         f'3. REVIEW PROFILE ({profile}): preamble and section "Profile: {profile}" in {review_profiles_file(lang)}.'
@@ -325,7 +328,10 @@ def worker_card(name, task_file, result_file, lang=None, profile=""):
         "2. Too large, or another agent is needed: finish the core step, then put STATUS: SPLIT RECOMMENDED "
         "with the parts at the top.",
         profile_line,
-        "4. Report: line 1 as the task says (default STATUS: DONE); write the report and pane replies in English.",
+        "4. HOST SAFETY: never run `rex server stop`, `rex server restart`, `ah01 --park` or kill commands against "
+        "the host Rex server or foreign sessions. Stop an isolated demo Rex server only via `kill` on its own "
+        "verified demo PID, never via `rex server stop`.",
+        "5. Report: line 1 as the task says (default STATUS: DONE); write the report and pane replies in English.",
     ])
 
 

@@ -1162,6 +1162,17 @@ def cmd_park(prog, argv, situation=None, out=None):
     opts = options(argv, ("--no-stop", "--force", "--dry-run", "--json"), ("--file",), f"{prog} {PARK_USAGE}")
     situation = situation or Situation()
     out = out or sys.stdout
+    worker = (situation.env.get("AH01_WORKER") or "").strip()
+    if worker:
+        # Hard host guard: a worker never parks or stops the Rex server, whatever the flags say.
+        msg = t("Refused: {prog} --park cannot be run from an ah01 worker ({worker}). "
+                "Only the user or conductor may park and stop the Rex server.", prog=prog, worker=worker)
+        if opts.get("--json"):
+            print(json.dumps({"ok": False, "error": msg, "stops": False, "worker": worker},
+                             ensure_ascii=False, indent=2), file=out)
+        else:
+            print(msg, file=sys.stderr)
+        return 1
     dry = bool(opts.get("--dry-run")) or runs.dry_run(situation.env)
     manifest = inventory(situation)
     everyone = agent_blocks(manifest["sessions"])

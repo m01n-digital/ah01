@@ -232,6 +232,18 @@ class ClientRoleTests(HookCase):
         self.assertNotIn("[REVIEW MODE]", text)
         self.assertEqual(hook.run_client(self.prompt("again"), "codex"), {})
 
+    def test_worker_card_forbids_stopping_the_host_rex_server(self):
+        from ah01 import cards
+        task, result = os.path.join(self.bus, "task-builder.md"), os.path.join(self.bus, "result-builder.md")
+        for lang, needs in (("en", ("HOST SAFETY", "`rex server stop`", "`rex server restart`", "`ah01 --park`",
+                                    "own verified demo PID", "never via `rex server stop`")),
+                            ("de", ("HOST-SCHUTZ", "`rex server stop`", "`rex server restart`", "`ah01 --park`",
+                                    "eigene geprüfte Demo-PID", "nie über `rex server stop`"))):
+            card = cards.worker_card("builder", task, result, lang)
+            for phrase in needs:
+                with self.subTest(lang=lang, phrase=phrase):
+                    self.assertIn(phrase, card)
+
     def test_worker_without_task_file_gets_no_card_until_it_exists(self):
         self.worker(task=None)
         self.assertEqual(hook.run_client(self.prompt(), "claude"), {})

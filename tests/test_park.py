@@ -861,6 +861,46 @@ class ParkCommandTests(ParkCase):
         copies = [n for n in os.listdir(park.park_dir(self.state)) if park.COPY.match(n)]
         self.assertEqual(len(copies), park.COPIES)
 
+    def test_worker_is_refused_whatever_the_flags_say(self):
+        self.make_run()
+        for lang, text in (("en", "Refused: ah01 --park cannot be run from an ah01 worker (video-demo). "
+                                  "Only the user or conductor may park and stop the Rex server."),
+                           ("de", "Verweigert: ah01 --park darf nicht aus einem ah01-Worker (video-demo) "
+                                  "ausgeführt werden. Nur der Nutzer oder Dirigent darf den Rex-Server "
+                                  "parken und stoppen.")):
+            os.environ["AH01_LANG"] = lang
+            os.environ["AH01_WORKER"] = "video-demo"
+            for argv in ((), ("--force",), ("--no-stop",), ("--dry-run",), ("--force", "--no-stop"),
+                         ("--file", os.path.join(self.tmp, "own-park.json"))):
+                with self.subTest(lang=lang, argv=argv):
+                    fake = self.two_block_rex(extra={("server", "stop"): ""})
+                    code, out, err = self.run_park(fake, *argv)
+                    self.assertEqual(code, 1)
+                    self.assertEqual(out, "")
+                    self.assertEqual(err.strip(), text)
+                    self.assertEqual([call for call in fake.calls if call[0] == "rex"], [])
+                    self.assertFalse(fake.sent("server", "stop"))
+                    self.assertFalse(os.path.exists(park.park_dir(self.state)))
+                    self.assertFalse(os.path.exists(os.path.join(self.tmp, "own-park.json")))
+                with self.subTest(lang=lang, argv=argv, json=True):
+                    fake = self.two_block_rex(extra={("server", "stop"): ""})
+                    code, out, err = self.run_park(fake, *argv, "--json")
+                    data = json.loads(out)
+                    self.assertEqual(code, 1)
+                    self.assertEqual(err, "")
+                    self.assertEqual((data["ok"], data["stops"], data["worker"]), (False, False, "video-demo"))
+                    self.assertEqual(data["error"], text)
+                    self.assertEqual([call for call in fake.calls if call[0] == "rex"], [])
+                    self.assertFalse(os.path.exists(park.park_dir(self.state)))
+
+    def test_blank_worker_variable_does_not_block_park(self):
+        self.make_run()
+        for value in ("", "   "):
+            os.environ["AH01_WORKER"] = value
+            code, out, err = self.run_park(self.two_block_rex(), "--dry-run")
+            self.assertEqual((code, err), (0, ""), value)
+            self.assertIn("Dry run", out)
+
     def test_german_report(self):
         self.make_run()
         os.environ["AH01_LANG"] = "de"

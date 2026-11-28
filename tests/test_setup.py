@@ -889,6 +889,20 @@ class SkillTest(IsolatedCase):
             result[installed] = proc.stdout
         return result
 
+    def test_33a950c_review_profiles_are_known_packaged_versions(self):
+        """The profiles shipped before the host-safety paragraph stay recognised for upgrade and uninstall."""
+        repo = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        known = installer._PREVIOUS_PACKAGED_SHA256["REVIEW_PROFILES.md"]
+        for digest in ("bc861182317c83c6b5bc0c37b5de7ce2864fee98e170ada138cc1fa379604da0",
+                       "98ccc21ef758e6682259434509ca4d88732a585fab5cca1344a4a63afc07af13"):
+            self.assertIn(digest, known)
+        for suffix in (".md", ".de.md"):
+            proc = subprocess.run(["git", "-C", repo, "show", f"33a950c:src/ah01/skills/REVIEW_PROFILES{suffix}"],
+                                  capture_output=True, check=False)
+            if proc.returncode != 0 or not proc.stdout:
+                continue            # no history available (for example an unpacked sdist)
+            self.assertIn(hashlib.sha256(proc.stdout).hexdigest(), known)
+
     def test_upgrade_from_previous_release_preserves_existing_user_backups(self):
         user_skill = b"my original personal skill notes\n"
         user_profiles = b"my original personal review profiles\n"
