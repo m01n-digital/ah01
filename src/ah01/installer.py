@@ -23,6 +23,7 @@ it only ah01's own command is ever replaced or removed: a command counts as ah01
 program it runs is ah01 in one of the forms this installer writes, never because the text shows up
 among the arguments of another program.
 """
+import hashlib
 import json
 import os
 import re
@@ -36,6 +37,22 @@ from .i18n import t
 
 SKILL_NAME = "ah01"
 INSTALLED_FILES = ("SKILL.md", "DESIGN_AND_CONTENT.md", "REVIEW_PROFILES.md")
+# SHA-256 digests of unmodified previous packaged skill files (cf11691, 1113b14; EN & DE),
+# so upgrades preserve existing user backups and --uninstall-skill removes clean legacy installs.
+_PREVIOUS_PACKAGED_SHA256 = {
+    "SKILL.md": frozenset({
+        "c67cadf3a1293a6f3b40a58d6c71500f26e087d408574a064a99d11abd273e55",  # cf11691 EN
+        "3f27f7e801ebf21febc13d2891ba4d794da11d63b42e4c5410118d77c7eea92e",  # cf11691 DE
+        "0bd6453e26bf934cc3288dcde1840f96bd660b36f87065ad8b228261363021e2",  # 1113b14 EN
+        "1b44ba5f3acba2474851cee171515413b310bcb52cf10bd123ad614189b6c113",  # 1113b14 DE
+    }),
+    "REVIEW_PROFILES.md": frozenset({
+        "d5f1f6a92b028f1d29b4bdd083d5bb3677e1d422e6436370f52248e4610e47a7",  # cf11691 EN
+        "d877ba0d7e50a4f2a02ae59cc4bb7422f9915350e39ec6f2dcc52e5a9c5e72f7",  # cf11691 DE
+        "ead4ea9cc6f19f894e8df7cb68837206085f2df09ded4aa2edd05dcba18e8caa",  # 1113b14 EN
+        "f6d91843226f9b26aab387b3510608b4c909fb4a8b95959cd256db2026249329",  # 1113b14 DE
+    }),
+}
 RECEIPT_NAME = "installed-skills.json"   # in the state directory: the skill folders --install-skill wrote to
 RECEIPT_VERSION = 1
 HOOK_TIMEOUT_S = 5
@@ -210,17 +227,25 @@ def _packaged_bytes(lang=None):
     return found
 
 
+def _is_shipped_file(name, data, shipped):
+    """True if `data` matches a current packaged skill file (EN/DE) or a known previous release."""
+    return (
+        any(files.get(name) == data for files in shipped)
+        or hashlib.sha256(data).hexdigest() in _PREVIOUS_PACKAGED_SHA256.get(name, ())
+    )
+
+
 def install_skill_to(target_dir, lang=None, force=False):
     """Copies SKILL.md, DESIGN_AND_CONTENT.md and REVIEW_PROFILES.md into target_dir.
 
     A target that is a symlink is not written through unless `force` is set: it usually points to a
     skill that someone maintains elsewhere. An existing file with different content is kept as
     <name>.bak, byte for byte and never with wider permission bits. A <name>.bak that is already
-    there is never replaced by a file that ah01 ships itself: after a change of language the copy
-    still holds the text that was there before ah01 came. Whether a file exists and whether
-    it can be read are two questions: a file that is there but cannot be read, is no regular file, or
-    cannot be copied to <name>.bak is never replaced, the call ends with an OSError instead. Returns
-    dict(dir, status, files, note): status is installed, updated, unchanged or skipped."""
+    there is never replaced by a file that ah01 ships itself: after a change of language or an
+    upgrade the copy still holds the text that was there before ah01 came. Whether a file exists
+    and whether it can be read are two questions: a file that is there but cannot be read, is no
+    regular file, or cannot be copied to <name>.bak is never replaced, the call ends with an OSError
+    instead. Returns dict(dir, status, files, note): status is installed, updated, unchanged or skipped."""
     target_dir = os.path.abspath(os.path.expanduser(target_dir))
     if os.path.islink(target_dir) and not force:
         return {"dir": target_dir, "status": "skipped", "files": [],
@@ -250,7 +275,7 @@ def install_skill_to(target_dir, lang=None, force=False):
             existed = True
             # A packaged text can be had again at any time. The copy that is already there may be the
             # only one of the user's own file: it stays.
-            replaceable = any(files.get(name) == old for files in shipped)
+            replaceable = _is_shipped_file(name, old, shipped)
             if not (replaceable and os.path.lexists(target + ".bak")):
                 # The copy is never more open than the file, also when an older .bak with wider bits
                 # is already there: _write enforces the stricter of the two modes.
@@ -333,10 +358,11 @@ def install_skill_for(kind, lang=None, force=False, env=None):
 
 def uninstall_skill_from(target_dir):
     """Takes ah01's handbook out of one skill folder. Only a file that is byte for byte the packaged
-    handbook (English or German) goes: an edited file, a file of your own, a file of another version
-    and the .bak copies stay. A folder that is a symlink is not entered. The folder itself goes only
-    if it is empty afterwards. Returns dict(dir, status, files, kept, note): status is removed (at
-    least one file went), kept (files are there, none is the packaged one), missing or skipped."""
+    handbook (English or German, current or a known previous release) goes: an edited file, a file
+    of your own, an unknown version and the .bak copies stay. A folder that is a symlink is not
+    entered. The folder itself goes only if it is empty afterwards. Returns dict(dir, status, files,
+    kept, note): status is removed (at least one file went), kept (files are there, none is the
+    packaged one), missing or skipped."""
     target_dir = os.path.abspath(os.path.expanduser(target_dir))
     result = {"dir": target_dir, "status": "missing", "files": [], "kept": [], "note": ""}
     if os.path.islink(target_dir):
@@ -351,7 +377,7 @@ def uninstall_skill_from(target_dir):
         if not os.path.lexists(path):
             continue
         content = None if os.path.islink(path) or not os.path.isfile(path) else _read_bytes(path)
-        if content is not None and any(content == version[name] for version in packaged):
+        if content is not None and _is_shipped_file(name, content, packaged):
             os.unlink(path)
             result["files"].append(name)
         else:

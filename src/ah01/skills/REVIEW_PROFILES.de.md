@@ -43,7 +43,7 @@ Im Review stehen immer zwei echte Fragen im Zentrum: (1) Erfüllt das fertige Er
 ## Profil: web-ui
 - Öffne und prüfe die echte Browser-Ansicht in mehreren Viewport-Breiten (Desktop und Mobil), statt nur den Quelltext zu lesen. Nach einer gezielten Änderung an einzelnen Seiten oder Komponenten prüfst du genau diese Ansichten und unmittelbar betroffene Nachbarn, statt jedes Mal alle unveränderten Seiten durchzuklicken; wiederkehrende Prüfskripte filterst du darauf.
 - Triff den gestalterischen Charakter der vereinbarten Referenz (Layout-Rhythmus, Typografie, Flächenwirkung, Header und Footer, interaktive Elemente) und bleibe der freigegebenen Vorlage treu (keine Ideen aus vorherigem Brainstorming still hineinmischen; Abweichungen nur nach `RÜCKFRAGE`).
-- Sieh dir jedes eingebundene Bild bei 100 % Zoom mit eigenen Augen an: nimm nur sauber zugeschnittene Bilder ohne angeschnittene Nachbarelemente oder übrig gebliebene Quellränder ab.
+- Sieh dir jedes eingebundene Bild bei 100 % Zoom mit eigenen Augen an (sauberer Zuschnitt und sichtbare Details): nimm nur sauber zugeschnittene Bilder ohne angeschnittene Nachbarelemente oder übrig gebliebene Quellränder ab.
 - Dulde keine Mockup- oder Vorlagen-Reste, keine fremden Designer- oder Vorlagennamen, keine Platzhaltertexte und keine Wasserzeichen.
 - Achte darauf, dass kein Bild versehentlich doppelt vorkommt und dass Bildgrößen und Proportionen zum Inhalt passen: Detailreiche Bilder bekommen genug Platz, statt in ein überladenes Raster aus Miniaturen gezwängt zu werden.
 - Prüfe die thematische Passung jedes Bilds, Zitats und Referenzprojekts: fehlende echte Projektbilder oder Referenzen lösen sofort `RÜCKFRAGE` aus (nie aus fremden Branchen oder dünnem Prototyp-Bestand auffüllen).

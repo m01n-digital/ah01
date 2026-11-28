@@ -1,13 +1,17 @@
 """Setup commands end to end: --version, --help, --doctor, --init, --config, --install-skill,
 --install-hooks, --statusline. The CLI runs as a subprocess in a clean environment with its own HOME.
 """
+import contextlib
+import hashlib
 import io
 import json
 import os
 import re
 import shutil
 import stat
+import subprocess
 import unittest
+from unittest import mock
 
 from tests.helpers import IsolatedCase
 
@@ -868,6 +872,99 @@ class SkillTest(IsolatedCase):
         legacy_rm = json.loads(self.cli("--uninstall-skill", "--target", "claude", "--json").stdout)["skills"]["claude"]
         self.assertEqual((legacy_rm["status"], legacy_rm["files"]), ("removed", ["SKILL.md", "REVIEW_PROFILES.md"]))
         self.assertFalse(os.path.exists(folder))
+
+    def _previous_release_files(self, lang="en"):
+        """Load unmodified cf11691 skill files via git when available; else return None."""
+        repo = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        suffix = ".de.md" if lang == "de" else ".md"
+        result = {}
+        for installed, src_name in (("SKILL.md", f"SKILL{suffix}"), ("REVIEW_PROFILES.md", f"REVIEW_PROFILES{suffix}")):
+            proc = subprocess.run(
+                ["git", "-C", repo, "show", f"cf11691:src/ah01/skills/{src_name}"],
+                capture_output=True,
+                check=False,
+            )
+            if proc.returncode != 0 or not proc.stdout:
+                return None
+            result[installed] = proc.stdout
+        return result
+
+    def test_upgrade_from_previous_release_preserves_existing_user_backups(self):
+        user_skill = b"my original personal skill notes\n"
+        user_profiles = b"my original personal review profiles\n"
+        for lang in ("en", "de"):
+            prev = self._previous_release_files(lang)
+            patch_ctx = None
+            if prev is None:
+                prev = {
+                    "SKILL.md": f"previous packaged skill ({lang})\n".encode("utf-8"),
+                    "REVIEW_PROFILES.md": f"previous packaged profiles ({lang})\n".encode("utf-8"),
+                }
+                patched = {
+                    name: installer._PREVIOUS_PACKAGED_SHA256[name] | {hashlib.sha256(data).hexdigest()}
+                    for name, data in prev.items()
+                }
+                patch_ctx = mock.patch.dict(installer._PREVIOUS_PACKAGED_SHA256, patched)
+            with self.subTest(lang=lang):
+                folder = os.path.join(self.tmp, f"upgrade-{lang}")
+                self.raw(os.path.join(folder, "SKILL.md.bak"), user_skill)
+                self.raw(os.path.join(folder, "REVIEW_PROFILES.md.bak"), user_profiles)
+                self.raw(os.path.join(folder, "SKILL.md"), prev["SKILL.md"])
+                self.raw(os.path.join(folder, "REVIEW_PROFILES.md"), prev["REVIEW_PROFILES.md"])
+                if patch_ctx is not None:
+                    with patch_ctx:
+                        updated = installer.install_skill_to(folder, lang=lang)
+                else:
+                    updated = installer.install_skill_to(folder, lang=lang)
+                self.assertEqual(updated["status"], "updated")
+                self.assertEqual(updated["files"], ["SKILL.md", "DESIGN_AND_CONTENT.md", "REVIEW_PROFILES.md"])
+                for name in installer.INSTALLED_FILES:
+                    self.assertEqual(self.raw(os.path.join(folder, name)), self.packaged(name, lang=lang))
+                self.assertEqual(self.raw(os.path.join(folder, "SKILL.md.bak")), user_skill)
+                self.assertEqual(self.raw(os.path.join(folder, "REVIEW_PROFILES.md.bak")), user_profiles)
+
+    def test_legacy_previous_release_uninstall_removes_unmodified_and_keeps_edited(self):
+        prev = self._previous_release_files("en")
+        use_cli = prev is not None
+        if prev is None:
+            prev = {
+                "SKILL.md": b"previous packaged skill (synthetic)\n",
+                "REVIEW_PROFILES.md": b"previous packaged profiles (synthetic)\n",
+            }
+            patched = {
+                name: installer._PREVIOUS_PACKAGED_SHA256[name] | {hashlib.sha256(data).hexdigest()}
+                for name, data in prev.items()
+            }
+            ctx = mock.patch.dict(installer._PREVIOUS_PACKAGED_SHA256, patched)
+        else:
+            ctx = contextlib.nullcontext()
+        with ctx:
+            folder = installer.skill_dir("codex")
+            self.raw(os.path.join(folder, "SKILL.md"), prev["SKILL.md"])
+            self.raw(os.path.join(folder, "REVIEW_PROFILES.md"), prev["REVIEW_PROFILES.md"])
+            self.assertEqual(installer.skill_status("codex")["status"], "differs")
+            installer._write_receipt({folder: "codex"})
+            if use_cli:
+                rm = json.loads(self.cli("--uninstall-skill", "--json").stdout)["skills"]["codex"]
+            else:
+                rm = installer.uninstall_skills()["codex"]
+            self.assertEqual((rm["status"], rm["files"], rm["kept"]),
+                             ("removed", ["SKILL.md", "REVIEW_PROFILES.md"], []))
+            self.assertFalse(os.path.exists(folder))
+            self.assertEqual(installer.read_receipt(), {})
+            # 1-byte edit on a previous packaged file must be preserved.
+            edited_skill = prev["SKILL.md"] + b" "
+            self.raw(os.path.join(folder, "SKILL.md"), edited_skill)
+            self.raw(os.path.join(folder, "REVIEW_PROFILES.md"), prev["REVIEW_PROFILES.md"])
+            installer._write_receipt({folder: "codex"})
+            if use_cli:
+                partial = json.loads(self.cli("--uninstall-skill", "--json").stdout)["skills"]["codex"]
+            else:
+                partial = installer.uninstall_skills()["codex"]
+            self.assertEqual((partial["status"], partial["files"], partial["kept"]),
+                             ("removed", ["REVIEW_PROFILES.md"], ["SKILL.md"]))
+            self.assertEqual(self.raw(os.path.join(folder, "SKILL.md")), edited_skill)
+            self.assertFalse(os.path.exists(os.path.join(folder, "REVIEW_PROFILES.md")))
 
 
 class HookInstallTest(IsolatedCase):

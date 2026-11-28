@@ -308,8 +308,12 @@ class ClientRoleTests(HookCase):
             ("ui", "# Page\nROLLE: builder\nPRÜFPROFIL: web-ui\n", "web-ui"),
             ("core", "# Fix\nROLE: builder\nREVIEW PROFILE: code\n", "code"),
             ("copy", "# Article\n**REVIEW PROFILE:** text\n", "text"),
+            ("bold_en", "# Article\n**REVIEW PROFILE**: text\n", "text"),
+            ("bold_de", "# Seite\n**PRÜFPROFIL**: web-ui\n", "web-ui"),
             ("app", "# Native\n- **PRÜFPROFIL:** app-build\n", "app-build"),
             ("ops", "# Live\nREVIEW PROFILE: server-live\n", "server-live"),
+            ("compound_code", "# Audit\nREVIEW PROFILE: code-audit\n", ""),
+            ("compound_web", "# UI v2\nREVIEW PROFILE: web-ui-v2\n", ""),
             ("plain", "# No profile\nROLE: builder\n", ""),
         )
         for idx, (name, task, expected) in enumerate(cases):

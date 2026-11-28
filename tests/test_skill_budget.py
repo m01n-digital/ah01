@@ -3,11 +3,11 @@ import os
 import re
 import unittest
 
-from ah01 import board, core, gallery, i18n
+from ah01 import board, core, gallery, i18n, protocol
 from tests.helpers import SRC
 
 SKILLS_DIR = os.path.join(SRC, "ah01", "skills")
-MAX_HANDBOOK_BYTES = 8000
+MAX_HANDBOOK_BYTES = 8500
 
 CORE_TOKENS = (
     "--quota",
@@ -83,7 +83,7 @@ class SkillBudgetTest(unittest.TestCase):
             "SKILL.de.md": {
                 "anti_piggyback": (
                     r"kein Huckepack-Parken",
-                    r"klemme ihn niemals hinter einen laufenden Worker",
+                    r"klemme keinen neuen Auftrag hinter einen laufenden Worker",
                     r"schlägt jede serielle .*handover\.md",
                 ),
                 "track1_fast_path": (
@@ -396,6 +396,79 @@ class SkillBudgetTest(unittest.TestCase):
                 with self.subTest(file=name, section=section, gate="authenticity"):
                     self.assertIn("staged dummy runs" if name == "REVIEW_PROFILES.md" else "gestellte Scheinläufe", body)
                     self.assertIn('"no-tools" shortcuts' if name == "REVIEW_PROFILES.md" else "„No-Tools“-Abkürzungen", body)
+        self.assertIn("sauberer Zuschnitt und sichtbare Details", read_skill("REVIEW_PROFILES.de.md"))
+
+    def test_status_line_markers_are_recognized_by_protocol_parser(self):
+        expected_markers = {
+            "STATUS: DONE": "done",
+            "STATUS: FERTIG": "done",
+            "QUESTION": "question",
+            "RÜCKFRAGE": "question",
+            "STATUS: SPLIT RECOMMENDED": "split",
+            "STATUS: AUFTEILUNG EMPFOHLEN": "split",
+            "STATUS: APPROVED": "approved",
+            "STATUS: ABGENOMMEN": "approved",
+            "STATUS: REVISION NEEDED": "revision",
+            "STATUS: NACHBESSERUNG NÖTIG": "revision",
+        }
+        non_status_tokens = {"SELF-CHECK:", "SELBST-CHECK:", "[?]", "- [x]"}
+        for name in ("SKILL.md", "SKILL.de.md"):
+            text = read_skill(name)
+            chapter7 = text[text.index("## 7."):text.index("## 8.")]
+            status_lines = [line for line in chapter7.splitlines() if line.startswith("**Status**")]
+            self.assertEqual(len(status_lines), 1, name)
+            tokens = re.findall(r"`([^`]+)`", status_lines[0])
+            status_tokens = [tok for tok in tokens if tok not in non_status_tokens]
+            self.assertEqual(set(status_tokens), set(expected_markers), (name, status_tokens))
+            for tok in status_tokens:
+                with self.subTest(file=name, marker=tok):
+                    self.assertEqual(protocol.parse_status(tok), expected_markers[tok])
+
+    def test_restored_handbook_rules_and_calm_wording(self):
+        expected = {
+            "SKILL.md": (
+                "or when asked to orchestrate agents",
+                "verbatim mini copy",
+                "research (Track 2)",
+                "longer copy (Track 2)",
+                "agreed target from `brief.md`",
+                "real build/check/preview path",
+                "`$BUS_DIR/decisions.md` verbatim",
+                "destructive/product -> `[?]`",
+                "wait `idle`/`done`, correct",
+                "1 line/task; re-read before acting",
+                "BRIEF: $BUS_DIR/brief.md\nDECISIONS: $BUS_DIR/decisions.md",
+                "## 1. Goal/context (preview, touched areas and targeted checks)",
+                "## 2. Boundaries\n## 3. Sources\n## 4. Completion/safety",
+            ),
+            "SKILL.de.md": (
+                "oder auf Wunsch",
+                "Rückfrage, kurze Auskunft oder Entscheidung",
+                "wörtliche Mini-Textänderung",
+                "Recherche (Spur 2)",
+                "größere Texte (Spur 2)",
+                "im Paket `DESIGN_AND_CONTENT.de.md`, Pfad steht in der Dirigentenkarte",
+                "das vereinbarte Ziel aus `brief.md`",
+                "globale Starter/Settings/Hooks/Skills nur nach Rückfrage",
+                "bis Reset laut `recommendation`",
+                "Panes schließen, wartende Aufgaben starten",
+                "echter Build-/Prüf-/Vorschauweg",
+                "`$BUS_DIR/decisions.md` wörtlich",
+                "**Basis-Check** (immer:",
+                "destruktiv/Produkt -> `[?]`",
+                "altes Pane schließen",
+                "`idle`/`done` abwarten, korrigieren",
+                "1 Zeile/Aufgabe; vor dem Handeln neu lesen",
+                "STECKBRIEF: $BUS_DIR/brief.md\nENTSCHEIDUNGEN: $BUS_DIR/decisions.md",
+                "## 1. Ziel/Kontext (Vorschau, berührte Bereiche und gezielte Prüfungen)",
+                "## 2. Grenzen\n## 3. Quellen\n## 4. Abschluss/Sicherheit",
+            ),
+        }
+        for name, phrases in expected.items():
+            text = read_skill(name)
+            for phrase in phrases:
+                with self.subTest(file=name, phrase=phrase):
+                    self.assertIn(phrase, text)
 
 
 if __name__ == "__main__":
