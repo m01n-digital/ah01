@@ -477,8 +477,13 @@ def close_own_gallery_pane(block, env=None, host=None):
     env = os.environ if env is None else env
     if not block or (env.get("REX_BLOCK") or "").strip() != block:
         return False
+    saved = None
     try:
         host = host or host_rex.RexHost(env=env)
+        # Ending the viewer never starts a Rex server: every call below answers from a running one or fails.
+        saved = getattr(host, "autostart", None)
+        if saved is not None:
+            host.autostart = False
         ctx = host.context()
         if ctx.get("block_id") != block or not ctx.get("session_id") or not ctx.get("window_id"):
             return False
@@ -488,6 +493,9 @@ def close_own_gallery_pane(block, env=None, host=None):
         host.close(ctx, block)
     except Exception:  # Closing is a courtesy after the terminal is already restored.
         return False
+    finally:
+        if saved is not None:
+            host.autostart = saved
     return True
 
 

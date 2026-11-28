@@ -22,7 +22,7 @@ from .i18n import language, t
 
 WORKING_GRACE_S = 3.0   # for this long after spawn or prompt a working record without spinner still counts as working
 CODEX_SPAWN_GRACE_S = 15.0   # a fresh Codex spawn (app-server, hook, banner) shows the composer long before the first spinner
-CODEX_FRAME_ONLY = re.compile(r"^[\s─━│┃┌┐└┘╭╮╰╯┄┈\-=_|]*$")  # blank or border line, no content
+CODEX_FRAME_ONLY = re.compile(r"^[\s\u2500-\u257f\-=_|+]*$")  # blank or border line, no content
 CODEX_COMPOSER = re.compile(r"^\s*›(?!\s*\d+[.)]\s)")  # input line, not the menu option "› 1. Yes"
 AGY_WORKING = re.compile(r"^\s*esc to cancel\b(?!.*\benter\b)", re.I)  # agy's working footer, not a dialog footer
 NO_AUTOSTART = "--autostart=false"  # global rex option: answer from a running server or fail, never start one

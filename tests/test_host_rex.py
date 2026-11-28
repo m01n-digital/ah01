@@ -545,7 +545,8 @@ class EvaluateTest(HostCase):
     def test_bare_composer_is_never_idle(self):
         composer = "› Ask Codex to do anything"
         footer = "  GPT-6.2-Astra medium · ~"
-        for tail in ([composer], ["", composer], ["", composer, "", footer], ["", "╭──╮", composer]):
+        for tail in ([composer], ["", composer], ["", composer, "", footer], ["", "╭──╮", composer],
+                     ["══════", composer], ["└──┴──┘", composer], ["╔══╦══╗", composer]):
             with self.subTest(tail=tail):
                 self.assertFalse(host_rex.codex_idle(tail))
                 self.assertEqual(self.codex_case(20.0, tail), "working")

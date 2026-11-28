@@ -17,7 +17,7 @@ from unittest import mock
 import zlib
 
 from tests.helpers import IsolatedCase
-from ah01 import gallery
+from ah01 import gallery, host_rex
 
 
 def png(red=180):
@@ -498,6 +498,41 @@ class QuitTests(IsolatedCase):
         host.context.return_value["block_id"] = "g"
         self.assertTrue(gallery.close_own_gallery_pane("g", {"REX_BLOCK": "g"}, host))
         host.close.assert_called_once()
+
+    def test_close_own_gallery_pane_never_starts_a_rex_server(self):
+        """A real RexHost: every rex call up to and including the close carries --autostart=false."""
+        calls = []
+        inspect = {"windows": [{"window_id": "w", "layers": [{"blocks": [{"block_id": "g", "label": "gallery"}]}]}]}
+
+        def fake_run(argv, **_):
+            calls.append(list(argv))
+            if "whoami" in argv:
+                out = {"session_id": "s", "window_id": "w", "block_id": "g"}
+            elif "inspect" in argv:
+                out = inspect
+            else:
+                out = {}
+            return subprocess.CompletedProcess(argv, 0, json.dumps(out), "")
+
+        env = {"REX_BLOCK": "g"}
+        host = host_rex.RexHost(env=env, run=fake_run)
+        self.assertTrue(gallery.close_own_gallery_pane("g", env, host))
+        self.assertTrue(host.autostart)  # the caller's host is left as it was
+        words = [c for c in calls if c[0] == "rex"]
+        self.assertTrue(any("whoami" in c for c in words))
+        self.assertTrue(any("inspect" in c for c in words))
+        self.assertTrue(any("close" in c for c in words))
+        for argv in words:
+            with self.subTest(argv=argv):
+                self.assertEqual(argv[1], "--autostart=false")
+        # Without a host of its own the function builds one, and that one is switched off as well.
+        calls.clear()
+        real = host_rex.RexHost
+        with mock.patch.object(host_rex, "RexHost", lambda env=None: real(env=env, run=fake_run)):
+            self.assertTrue(gallery.close_own_gallery_pane("g", env))
+        self.assertTrue(calls)
+        for argv in calls:
+            self.assertEqual(argv[1], "--autostart=false")
 
     def test_usage_names_q_and_ctrl_c_but_not_esc_in_en_and_de(self):
         self.assertIn("q or Ctrl+C   close", gallery.usage())
