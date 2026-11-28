@@ -527,6 +527,35 @@ class EvaluateTest(HostCase):
         self.assertEqual(info["agent_status"], "working")
         self.assertEqual(self.tail_calls, [])
 
+    def codex_case(self, age, tail, prompt_age=None):
+        pstat = {"records": [{"state": "working", "app": "codex", "owner": {"pid": os.getpid()}}]}
+        proc = {"foreground": {"pid": os.getpid(), "name": "codex"}}
+        reg = {"name": "b", "agent": "codex", "created_at": self.clock[0] - age}
+        if prompt_age is not None:
+            reg["last_prompt_at"] = self.clock[0] - prompt_age
+        return self.evaluate(pstat, proc, reg, tail=tail)["agent_status"]
+
+    def test_fresh_codex_spawn_is_not_done_early(self):
+        done_screen = ["Done.", "› Ask Codex to do anything"]
+        self.assertEqual(self.codex_case(8.0, done_screen), "working")
+        self.assertEqual(self.codex_case(8.0, ["", "› Ask Codex to do anything"]), "working")
+        self.assertEqual(self.codex_case(host_rex.CODEX_SPAWN_GRACE_S + 5, done_screen[:1] + [
+            "› Ask Codex to do anything"]), "done")
+
+    def test_bare_composer_is_never_idle(self):
+        composer = "› Ask Codex to do anything"
+        footer = "  GPT-6.2-Astra medium · ~"
+        for tail in ([composer], ["", composer], ["", composer, "", footer], ["", "╭──╮", composer]):
+            with self.subTest(tail=tail):
+                self.assertFalse(host_rex.codex_idle(tail))
+                self.assertEqual(self.codex_case(20.0, tail), "working")
+        self.assertTrue(host_rex.codex_idle(["Result written.", composer, "", footer]))
+
+    def test_follow_up_prompt_still_reports_done_after_its_short_grace(self):
+        screen = ["Result written.", "› Ask Codex to do anything"]
+        self.assertEqual(self.codex_case(600.0, screen, prompt_age=4.0), "done")
+        self.assertEqual(self.codex_case(600.0, screen, prompt_age=1.0), "working")
+
     def test_without_record_and_without_agent(self):
         self.assertEqual(self.evaluate({"records": []}, {"foreground": {"pid": 1, "name": "zsh"}})["agent_status"],
                          "unknown")

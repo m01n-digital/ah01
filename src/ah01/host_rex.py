@@ -21,6 +21,8 @@ from . import config, core, protocol, runs
 from .i18n import language, t
 
 WORKING_GRACE_S = 3.0   # for this long after spawn or prompt a working record without spinner still counts as working
+CODEX_SPAWN_GRACE_S = 15.0   # a fresh Codex spawn (app-server, hook, banner) shows the composer long before the first spinner
+CODEX_FRAME_ONLY = re.compile(r"^[\s─━│┃┌┐└┘╭╮╰╯┄┈\-=_|]*$")  # blank or border line, no content
 CODEX_COMPOSER = re.compile(r"^\s*›(?!\s*\d+[.)]\s)")  # input line, not the menu option "› 1. Yes"
 AGY_WORKING = re.compile(r"^\s*esc to cancel\b(?!.*\benter\b)", re.I)  # agy's working footer, not a dialog footer
 NO_AUTOSTART = "--autostart=false"  # global rex option: answer from a running server or fail, never start one
@@ -112,7 +114,12 @@ def codex_idle(tail):
     """Visible Codex screen without a running turn: input line present, no spinner, no open question."""
     if tail_working(tail):
         return False
-    if not any(CODEX_COMPOSER.match(line) for line in tail[-12:]):
+    start = max(0, len(tail) - 12)
+    composer = [i for i in range(start, len(tail)) if CODEX_COMPOSER.match(tail[i])]
+    if not composer:
+        return False
+    # A bare composer (cold start, flat pane) proves no finished turn: some real output must stand above it.
+    if not any(CODEX_FRAME_ONLY.match(line) is None for line in tail[:composer[-1]]):
         return False
     return core.find_question(tail)[0] is None
 
@@ -565,7 +572,11 @@ class RexHost:
                           if isinstance(ts, (int, float))]
                 if not stamps:
                     stamps = [ts for ts in (core.timestamp(updated_at),) if ts is not None]
-                fresh = bool(stamps) and self._now() - max(stamps) < WORKING_GRACE_S
+                now = self._now()
+                fresh = bool(stamps) and now - max(stamps) < WORKING_GRACE_S
+                spawned = (reg_entry or {}).get("created_at")
+                if isinstance(spawned, (int, float)) and now - spawned < CODEX_SPAWN_GRACE_S:
+                    fresh = True  # fresh spawn: Codex needs longer than a follow-up prompt to show its spinner
                 if not fresh:
                     try:
                         if codex_idle(tail(active=True)):
