@@ -52,7 +52,7 @@ Order: **1. `[roles]` (`ah01 --config`) + strengths, 2. `ah01 --quota` (week/5 h
 
 `REVIEW_PROFILES.md` (follow R1 authenticity + R5 reference/template gate):
 - **Track 1 (no separate review pane):** routine with fixed tool OR **unambiguous mini changes** without logic, architecture or security risk (verbatim copy, typo, single value, incl. staging): 1 fast worker edits, builds, deploys as agreed + `SELF-CHECK:` on target (or conductor) + spot check. Escalate to Track 2 on failure or logic/layout/safety scope.
-- **Track 2:** features, logic, design/layout, images, longer copy, research, infra, production servers, risk -> pre-filter, **cross-model review** (`STATUS: APPROVED`). **For `web-ui`, design, layouts, images and copy, a pure technical check (HTTP 200, links, build, `scrollWidth`, JSON-LD, security) is never enough:** alongside tech/security (`codex`), `[roles]` `design_and_copy` (typically `agy`) checks visual craft, UX, navigation, images and text quality. Before deploying, inspect real rendered samples yourself (not just 1-2 partial crops) and show relevant views via `ah01 --show`.
+- **Track 2:** features, logic, design/layout, images, longer copy, research, infra, production servers, risk -> pre-filter, **cross-model review** (`STATUS: APPROVED`). **For `web-ui`, design, layouts, images and copy, a pure technical check (HTTP 200, links, build, `scrollWidth`, JSON-LD, security) is never enough:** alongside tech/security (`codex`), `[roles]` `design_and_copy` (typically `agy`) checks visual craft, UX, navigation, images and text quality. Before deploying, inspect real rendered views of new/changed pages yourself (not just partial crops) and show relevant views via `ah01 --show`.
 - `STATUS: REVISION NEEDED`: same builder fixes (max. 1 loop). **Test and review what the change touches** (+ base check; skip untouched approved suites). Keep R1.
 - **Gallery:** `ah01 --show --replace` (new), `ah01 --show` (append); `ah01 --gallery list --json` -> `decisions.md` (`0 ▲` = new direction); `ah01 --gallery --help`.
 
@@ -70,7 +70,7 @@ Background `--watch --timeout 300`, end turn; on return/timeout match `parked_bo
 
 **Board (`ah01 --board`):** `- [ ]` open, `- [x]` done, `- [?]` question, `⟳` active (drop when done/waiting). 1 line/task; re-read before acting. `ah01 --board --help`.
 
-**Status** (DE): `STATUS: DONE` (`FERTIG`, Track 1 `SELF-CHECK:`) -> ch. 5; `QUESTION` (`RÜCKFRAGE`) -> `[?]`+ask; `STATUS: SPLIT RECOMMENDED` (`AUFTEILUNG EMPFOHLEN`) -> split; `STATUS: APPROVED` (`ABGENOMMEN`) -> `- [x]`, close, R1; `STATUS: REVISION NEEDED` (`NACHBESSERUNG NÖTIG`) -> builder fixes.
+**Status** (DE): `STATUS: DONE` (`FERTIG`, Track 1 `SELF-CHECK:`) -> ch. 5; `QUESTION` (`RÜCKFRAGE`) -> `[?]`+ask; `STATUS: SPLIT RECOMMENDED` (`AUFTEILUNG EMPFOHLEN`) -> split; `STATUS: APPROVED` (`ABGENOMMEN`) -> `- [x]`, close, R1 & show; `STATUS: REVISION NEEDED` (`NACHBESSERUNG NÖTIG`) -> builder fixes.
 
 ```markdown
 # <title>

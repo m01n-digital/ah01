@@ -198,7 +198,7 @@ class SkillBudgetTest(unittest.TestCase):
                 "tech_vs_design_review": (
                     r"scrollWidth",
                     r"design_and_copy",
-                    r"inspect real rendered samples",
+                    r"inspect real rendered views of new/changed pages",
                 ),
                 "post_handover_visual_gate": (
                     r"Post-handover visual gate",
@@ -216,6 +216,9 @@ class SkillBudgetTest(unittest.TestCase):
                     r'"no-tools" shortcuts',
                 ),
                 "restored_rules": (
+                    r"Reading to decide: yours",
+                    r"check header",
+                    r"R1 & show",
                     r"fixed tool",
                     r"without logic, architecture or security risk",
                     r"deploys as agreed",
@@ -238,7 +241,7 @@ class SkillBudgetTest(unittest.TestCase):
                 "tech_vs_design_review": (
                     r"scrollWidth",
                     r"design_and_copy",
-                    r"echte gerenderte Stichproben",
+                    r"echte gerenderte Ansichten neuer/geänderter Seiten",
                 ),
                 "post_handover_visual_gate": (
                     r"Sichtprüfungs-Sperre nach Handover",
@@ -256,6 +259,9 @@ class SkillBudgetTest(unittest.TestCase):
                     r"„No-Tools“-Abkürzungen",
                 ),
                 "restored_rules": (
+                    r"Lesen zum Entscheiden: deins",
+                    r"Kopf prüfen",
+                    r"R1 & zeigen",
                     r"festem Werkzeug",
                     r"ohne Logik-, Architektur- oder Sicherheitsrisiko",
                     r"vereinbartes Deploy",
