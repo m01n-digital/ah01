@@ -445,11 +445,15 @@ class SkillBudgetTest(unittest.TestCase):
                 "oder auf Wunsch",
                 "Rückfrage, kurze Auskunft oder Entscheidung",
                 "wörtliche Mini-Textänderung",
+                "1 leichter Worker",
                 "Recherche (Spur 2)",
                 "größere Texte (Spur 2)",
                 "im Paket `DESIGN_AND_CONTENT.de.md`, Pfad steht in der Dirigentenkarte",
+                "selbst sichten",
                 "das vereinbarte Ziel aus `brief.md`",
                 "globale Starter/Settings/Hooks/Skills nur nach Rückfrage",
+                "fehlendes Material",
+                "Alle aktiven Agenten",
                 "bis Reset laut `recommendation`",
                 "Panes schließen, wartende Aufgaben starten",
                 "echter Build-/Prüf-/Vorschauweg",
@@ -462,6 +466,7 @@ class SkillBudgetTest(unittest.TestCase):
                 "STECKBRIEF: $BUS_DIR/brief.md\nENTSCHEIDUNGEN: $BUS_DIR/decisions.md",
                 "## 1. Ziel/Kontext (Vorschau, berührte Bereiche und gezielte Prüfungen)",
                 "## 2. Grenzen\n## 3. Quellen\n## 4. Abschluss/Sicherheit",
+                "Fragen klären (`decisions.md`)",
             ),
         }
         for name, phrases in expected.items():

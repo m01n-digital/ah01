@@ -143,7 +143,7 @@ uv tool uninstall ah01         # or: pipx uninstall ah01, or remove the venv and
 
 Run the first two while `ah01` is still installed.
 
-`ah01 --uninstall-skill` goes by the record `--install-skill` keeps in `~/.local/state/ah01/installed-skills.json`: it only looks at the skill folders ah01 itself wrote to. There it skips a folder that is a symlink (a skill somebody maintains elsewhere), compares `SKILL.md`, `DESIGN_AND_CONTENT.md`, and `REVIEW_PROFILES.md` byte for byte with the packaged handbook in English and German, and deletes only an exact match. A file of your own, an edited one, one of another version and the `.bak` copies stay. The folder goes only if it is empty afterwards, and its entry leaves the record.
+`ah01 --uninstall-skill` goes by the record `--install-skill` keeps in `~/.local/state/ah01/installed-skills.json`: it only looks at the skill folders ah01 itself wrote to. There it skips a folder that is a symlink (a skill somebody maintains elsewhere), compares `SKILL.md`, `DESIGN_AND_CONTENT.md`, and `REVIEW_PROFILES.md` byte for byte with the packaged handbook in English and German (current or known previous releases), and deletes only an exact match. A file of your own, an edited one, an unknown version and the `.bak` copies stay. The folder goes only if it is empty afterwards, and its entry leaves the record.
 
 A handbook in the folder of an agent ah01 never installed for is not touched, even if it is byte for byte the packaged file: the same content proves the version, not who put it there. Without a record nothing is deleted, and the command tells you to name the agent yourself:
 

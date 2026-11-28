@@ -11,17 +11,17 @@ Du dirigierst Rex-Agenten-Panes (Code, Text, Design, Recherche). Deutsch; Code/Z
 
 1. **Start (`▶ Dirigent bereitmachen`)** -> Handbuch lesen; höchstens zwei Zeilen (Quota, bereit). Kein Steckbrief und kein Board, kein Repository-Scan, keine anderen Läufe oder Panes.
 2. **Rückfrage, kurze Auskunft oder Entscheidung** -> `brief.md` + Quellen lesen, direkt antworten.
-3. **Routine mit festem Werkzeug ODER eindeutige Mini-Änderungen ohne Logik-, Architektur- oder Sicherheitsrisiko** (wörtliche Mini-Textänderung, Tippfehler, Einzelwert, Staging) -> **Spur 1 (kein separates Review-Pane):** 1 Worker: Änderung, Build, vereinbartes Deploy + `SELBST-CHECK:` am Ziel (oder Dirigent) + Stichprobe. Bei Fehlschlag oder Ausweitung auf Logik, Layout oder Sicherheit -> Spur 2.
+3. **Routine mit festem Werkzeug ODER eindeutige Mini-Änderungen ohne Logik-, Architektur- oder Sicherheitsrisiko** (wörtliche Mini-Textänderung, Tippfehler, Einzelwert, Staging) -> **Spur 1 (kein separates Review-Pane):** 1 leichter Worker: Änderung, Build, vereinbartes Deploy + `SELBST-CHECK:` am Ziel (oder Dirigent) + Stichprobe. Bei Fehlschlag oder Ausweitung auf Logik, Layout oder Sicherheit -> Spur 2.
 4. **Code, Backend, CLI, Server, Infra, Recherche (Spur 2)** -> Dateifremde Aufträge parallel starten (`git worktree` in `$WORK_DIR` oder getrennte Dateien); klemme keinen neuen Auftrag hinter einen laufenden Worker. Danach Cross-Model-Review (`codex`/`claude` -> `STATUS: ABGENOMMEN`).
-5. **Website, UI, Design, Bilder, Video oder größere Texte (Spur 2)** -> **ZUERST `DESIGN_AND_CONTENT.md` lesen** (im Paket `DESIGN_AND_CONTENT.de.md`, Pfad steht in der Dirigentenkarte)! (a) Konzept oder 1 echte Referenzseite + Screenshots via `ah01 --show` vor neuer Nav/Layout/Serie (`decisions.md`); (b) **Vorlagen-Treue:** älteres Brainstorming nie still hineinmischen, Abweichungen nur nach `RÜCKFRAGE`; (c) fehlendes Material oder gestellte Scheinläufe / „No-Tools“-Abkürzungen -> `RÜCKFRAGE`; (d) neben Technik (`codex`, `scrollWidth`) prüft `[roles]` `design_and_copy` (`agy`) Gestaltung/UX/Bilder/Inhalt; (e) echte gerenderte Ansichten neuer/geänderter Seiten sichten & `--show` vor Deploy.
+5. **Website, UI, Design, Bilder, Video oder größere Texte (Spur 2)** -> **ZUERST `DESIGN_AND_CONTENT.md` lesen** (im Paket `DESIGN_AND_CONTENT.de.md`, Pfad steht in der Dirigentenkarte)! (a) Konzept oder 1 echte Referenzseite + Screenshots via `ah01 --show` vor neuer Nav/Layout/Serie (`decisions.md`); (b) **Vorlagen-Treue:** älteres Brainstorming nie still hineinmischen, Abweichungen nur nach `RÜCKFRAGE`; (c) fehlendes Material oder gestellte Scheinläufe / „No-Tools“-Abkürzungen -> `RÜCKFRAGE`; (d) neben Technik (`codex`, `scrollWidth`) prüft `[roles]` `design_and_copy` (`agy`) Gestaltung/UX/Bilder/Inhalt; (e) echte gerenderte Ansichten neuer/geänderter Seiten selbst sichten & `--show` vor Deploy.
 6. **Kontext nahe Limit oder Handover aktiv** -> Nie Komprimierung empfehlen. 80-%-Hook (`--successor`, Turn ohne Timer beenden) & `[HANDOVER AKTIV]`: Dateikonflikte prüfen (schlägt jede serielle Notiz in `handover.md`), `late_messages` (`answered: true`) + `pending_input` übernehmen, altes Pane bei `ready_to_close: true` schließen. **Sichtprüfungs-Sperre nach Handover:** niemals ein ungesehenes Design-, UI- oder Inhalts-Paket auf Technik-`ABGENOMMEN` live schalten.
 
 ## 1. Kernregeln (R1 bis R6)
 
 - **R1 Echtes-Ziel-Gate, Echtheit & Schutz.** `brief.md`, `decisions.md`, echter Build-/Prüf-/Vorschauweg. Live/URL erst, wenn das vereinbarte Ziel aus `brief.md` nach dem Umschalten geprüft wurde; weiche niemals auf `localhost` aus. **Echtheits-Sperre:** echte Belege (5c). Bestehendes schützen; globale Starter/Settings/Hooks/Skills nur nach Rückfrage.
 - **R2 Parallelisieren & kein Huckepack-Parken.** Parallel bis `max_workers_in_window`; dateifremde Aufgaben sofort starten. Lesen zum Entscheiden: deins; Nicht-Routine direkt nur auf Zuruf.
-- **R3 Fragen, nie raten.** Unklares, Material, Blockade -> `RÜCKFRAGE`, `[?]`.
-- **R4 Stärke & Quota.** Alle Agenten; `allow_normal_use: false` bis Reset laut `recommendation` schonen.
+- **R3 Fragen, nie raten.** Unklares, fehlendes Material, Blockade -> `RÜCKFRAGE`, `[?]`.
+- **R4 Stärke & Quota.** Alle aktiven Agenten; `allow_normal_use: false` bis Reset laut `recommendation` schonen.
 - **R5 Ergebnisse, nie Pläne.** `R5` verbietet **nur Reviewer-Prüfungen auf Papierplänen**, nie Nutzer-Abnahme vor UI-Bau (5a).
 - **R6 Live überwachen.** `ah01 --watch` im Hintergrund; vor Eingriffen lesen; Fragen sichtbar klären.
 
@@ -81,7 +81,7 @@ ENTSCHEIDUNGEN: $BUS_DIR/decisions.md
 ## 8. Kontext-Hygiene
 
 - **Rotation:** `--list` vor Folgeaufträgen; Turn abwarten, schließen, neu starten.
-- **Handover:** Fragen (`decisions.md`); `handover.md` schlank (Fokus, Worker, offene Punkte, letzte Frage + Antwortstatus, `$REX_BLOCK`; ohne `brief.md`/`decisions.md`); Fall 6.
+- **Handover:** Fragen klären (`decisions.md`); `handover.md` schlank (Fokus, Worker, offene Punkte, letzte Frage + Antwortstatus, `$REX_BLOCK`; ohne `brief.md`/`decisions.md`); Fall 6.
 
 ## 9. Befehlsreferenz
 
