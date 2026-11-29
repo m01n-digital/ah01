@@ -5,13 +5,13 @@ Ready to copy. The repository is published at https://github.com/m01n-digital/ah
 ## One-line entry
 
 ```markdown
-- [ah01](https://github.com/m01n-digital/ah01) - Multi-agent conductor for Rex: one agent conducts Claude Code, Codex and Antigravity workers in visible panes over a plain file bus for code, writing, design, research and everyday projects, with a built-in live checklist board, Kitty Graphics gallery (`ah01 --show`), optional mobile PWA (`ah01 --web`), cross-model review, context handover and `--park`/`--resume-all` to carry identified agent conversations across a Rex restart.
+- [ah01](https://github.com/m01n-digital/ah01) (pronounced "ahoy") - Multi-agent conductor for Rex: one agent conducts Claude Code, Codex and Antigravity workers in visible panes over a plain file bus for code, writing, design, research and everyday projects, with a built-in live checklist board, Kitty Graphics gallery (`ah01 --show`), optional mobile PWA (`ah01 --web`), cross-model review, context handover and `--park`/`--resume-all` to carry identified agent conversations across a Rex restart.
 ```
 
 A shorter variant, if the list prefers short lines:
 
 ```markdown
-- [ah01](https://github.com/m01n-digital/ah01) - Conduct Claude Code, Codex and Antigravity in visible Rex panes for code, writing, design and research: file bus, live board, terminal gallery, mobile PWA, cross-model review, handover, park and resume.
+- [ah01](https://github.com/m01n-digital/ah01) (pronounced "ahoy") - Conduct Claude Code, Codex and Antigravity in visible Rex panes for code, writing, design and research: file bus, live board, terminal gallery, mobile PWA, cross-model review, handover, park and resume.
 ```
 
 ## Pull request
@@ -27,7 +27,7 @@ Add ah01 (multi-agent conductor for Rex)
 ```markdown
 Adds ah01 to the list.
 
-ah01 turns a Rex window into a visible multi-agent team for software engineering as well as
+ah01 (pronounced "ahoy") turns a Rex window into a visible multi-agent team for software engineering as well as
 writing, editing, visual design, research and multi-step everyday projects: one agent conducts,
 workers run in visible blocks next to it, and everything they exchange is a handful of Markdown
 files in a run directory (brief, board, task, result, handover).

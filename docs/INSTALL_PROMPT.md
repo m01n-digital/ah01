@@ -1,11 +1,11 @@
 # Install ah01 by prompt
 
-ah01 can be installed and configured completely with non-interactive commands, so any of the three agents can do it for you. Paste the prompt below into Claude Code, Codex or Antigravity inside a Rex terminal. Edit the wish list first. Where you leave "default", the agent passes no flag and ah01 uses its default.
+ah01 (pronounced "ahoy") can be installed and configured completely with non-interactive commands, so any of the three agents can do it for you. Paste the prompt below into Claude Code, Codex or Antigravity inside a Rex terminal. Edit the wish list first. Where you leave "default", the agent passes no flag and ah01 uses its default.
 
 ## The prompt
 
 ```text
-Install and configure ah01 (multi-agent conductor for the Rex terminal) on this machine.
+Install and configure ah01 (pronounced "ahoy", multi-agent conductor for the Rex terminal) on this machine.
 
 Source: https://github.com/m01n-digital/ah01   (clone it to ~/src/ah01 unless it is already there)
 
@@ -18,6 +18,7 @@ My wishes (use the default where I wrote "default"):
 - Worker rotation threshold: default   (default: 75 percent context)
 - agy context window: default          (default: 512000 tokens)
 - Language: en                         (en or de)
+- Mobile web app (PWA): optional       (ask me after setup; can set up ah01 --web, Tailscale Serve, and a background service)
 
 Steps:
 1. Check the prerequisites and tell me what is missing: `rex` on PATH, Python 3.10 or newer,
@@ -51,6 +52,28 @@ Steps:
 7. Tell me exactly which files you created or changed (config, skills, hook entries in the agents'
    config files, Codex's config.toml if I agreed to that), and that Codex will ask once to trust
    the new hook.
+8. Mobile web app (PWA). Skip this step if my wish "Mobile web app (PWA)" says "no". If it says
+   "yes" or "optional", ask me after step 7 whether you should now also set up the mobile web app
+   (`ah01 --web`). Do nothing of the following without my clear yes. If I say no, stop here. If I
+   say yes, go through it one part at a time and wait for me whenever I have to do something myself:
+   a) Run `tailscale status`. If `tailscale` is not installed, or I am not signed in, guide me step
+      by step through installing it and signing in, on this computer and on my phone, with the same
+      account on both. Do not go on until `tailscale status` shows this machine online.
+   b) Start `ah01 --web` only on 127.0.0.1:8787 (the default). It has no login of its own: never
+      pass `--host 0.0.0.0` and never open a router port. First ask me whether it should simply
+      run in its own Rex tab or as a background service (a launchd LaunchAgent on macOS, a
+      `systemd --user` unit on Linux). For a service, show me the file and its path first and
+      create it only after I agree.
+   c) Before `tailscale serve --bg 8787`, ask me, and tell me that every device my tailnet ACLs
+      allow can then read the chats, send messages and start conductors. Tell me how to stop
+      sharing again: `tailscale serve --https=443 --set-path=/ off`. If Tailscale asks on the
+      first run to enable MagicDNS or HTTPS certificates, it prints a link to the Tailscale admin
+      console: pass that link on to me, wait until I say it is enabled, then run the command again.
+   d) Finish by telling me the exact address `https://<machine>.<tailnet>.ts.net/` with the
+      `https://` typed out, and the phone steps: on Android in Chrome, menu -> Install app (or Add
+      to Home screen); on iOS in Safari, Share -> Add to Home Screen. Also tell me to switch off
+      battery optimisation for the Tailscale app on my phone, so the connection does not fall
+      asleep overnight.
 
 Do not start a conductor and do not run `ah01 --park`. Ask me before anything that is not on this list.
 ```
@@ -67,6 +90,7 @@ Do not start a conductor and do not run `ah01 --park`. Ask me before anything th
 | Worker rotation threshold | `--worker-rotation 75` | 75 |
 | agy context window | `--agy-window-tokens 512000` (at least 1000) | 512000 tokens |
 | Language | `--lang en\|de` | en |
+| Mobile web app (PWA) | no flag: step 8 of the prompt asks you after setup, then sets up `ah01 --web`, Tailscale Serve and, if you want, a background service | optional (asked, never done without your yes) |
 | Handbook as a skill for the enabled agents | `--install-skill` | not installed |
 | Hook entries for the enabled agents | `--install-hooks` | not installed |
 
@@ -122,6 +146,8 @@ In a second terminal, expose it privately over HTTPS inside your Tailscale tailn
 ```bash
 tailscale serve --bg 8787  # any client allowed by your tailnet ACLs can send messages and start conductors
 ```
+
+On a fresh Tailscale account, the very first `tailscale serve` asks once to enable MagicDNS and HTTPS certificates and prints the matching link to the Tailscale admin console right in the terminal. Open that link, switch the feature on, then run the command again.
 
 Open `https://<machine>.<tailnet>.ts.net/` on your phone and type **`https://`** explicitly, because mobile browsers often try `http://` first for bare hostnames. Install it to your home screen from Chrome (**Install app** / **Add to Home screen**) or Safari (**Share** -> **Add to Home Screen**).
 
