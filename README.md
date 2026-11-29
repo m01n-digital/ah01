@@ -10,9 +10,9 @@ Hidden subagents run inside a black box, and manual copy-paste between terminal 
 
 [At a glance](#at-a-glance) · [What you can run](#what-you-can-run-with-it) · [How a run feels](#how-a-run-feels) · [Install by prompt](#install-by-prompt-recommended) · [The live board](#the-live-board) · [Mobile web interface](#mobile-web-interface) · [Configuration](#configuration) · [Commands](#commands) · [What ah01 reads](#what-ah01-reads)
 
-https://github.com/user-attachments/assets/24526b73-bd9b-4cb6-b22d-c3ea0608b292
+https://github.com/user-attachments/assets/9c23f131-6003-4120-9892-afa129679e79
 
-*22-second walkthrough of ah01 in Rex: live board, parallel Claude and Codex workers, inline Kitty Graphics gallery with voting, cross-model approval, and the mobile PWA.*
+*29-second walkthrough of ah01 in Rex: live board, parallel Claude and Codex workers, inline Kitty Graphics gallery with voting, cross-model approval, and the mobile PWA (live conductor chat plus gallery).*
 
 ## At a glance
 
