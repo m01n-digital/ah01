@@ -273,6 +273,8 @@ tailscale serve --bg 8787
 
 > **Important:** Type **`https://`** explicitly in your phone's browser (`https://<machine>.<tailnet>.ts.net/`). Mobile browsers often try `http://` first for bare hostnames without a scheme, which Tailscale Serve does not serve.
 
+> **Tip:** If the web app suddenly stops connecting on your phone (for example overnight or after switching networks), check the Tailscale app on your phone first: Android and iOS sometimes pause the background VPN to save battery, and re-enabling Tailscale restores the connection immediately. Disabling battery optimisation for Tailscale (or enabling Always-on VPN) helps avoid drops.
+
 **Install as an app (PWA):**
 - **Android (Chrome):** open the page, tap the menu, and choose **Install app** (or **Add to Home screen**).
 - **iOS (Safari):** open the page, tap **Share**, and choose **Add to Home Screen**.
