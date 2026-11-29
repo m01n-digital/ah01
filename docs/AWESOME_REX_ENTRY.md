@@ -1,17 +1,17 @@
 # Entry for beejmaxx/awesome-rex
 
-Ready to copy. The repository is published at https://github.com/timposant/ah01.
+Ready to copy. The repository is published at https://github.com/m01n-digital/ah01.
 
 ## One-line entry
 
 ```markdown
-- [ah01](https://github.com/timposant/ah01) - Multi-agent conductor for Rex: one agent conducts Claude Code, Codex and Antigravity workers in visible panes over a plain file bus for code, writing, design, research and everyday projects, with a built-in live checklist board, Kitty Graphics gallery (`ah01 --show`), optional mobile PWA (`ah01 --web`), cross-model review, context handover and `--park`/`--resume-all` to carry identified agent conversations across a Rex restart.
+- [ah01](https://github.com/m01n-digital/ah01) - Multi-agent conductor for Rex: one agent conducts Claude Code, Codex and Antigravity workers in visible panes over a plain file bus for code, writing, design, research and everyday projects, with a built-in live checklist board, Kitty Graphics gallery (`ah01 --show`), optional mobile PWA (`ah01 --web`), cross-model review, context handover and `--park`/`--resume-all` to carry identified agent conversations across a Rex restart.
 ```
 
 A shorter variant, if the list prefers short lines:
 
 ```markdown
-- [ah01](https://github.com/timposant/ah01) - Conduct Claude Code, Codex and Antigravity in visible Rex panes for code, writing, design and research: file bus, live board, terminal gallery, mobile PWA, cross-model review, handover, park and resume.
+- [ah01](https://github.com/m01n-digital/ah01) - Conduct Claude Code, Codex and Antigravity in visible Rex panes for code, writing, design and research: file bus, live board, terminal gallery, mobile PWA, cross-model review, handover, park and resume.
 ```
 
 ## Pull request

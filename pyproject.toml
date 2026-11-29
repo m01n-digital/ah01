@@ -28,6 +28,11 @@ classifiers = [
 ]
 dependencies = []
 
+[project.urls]
+Homepage = "https://ah01.m01n.com"
+Repository = "https://github.com/m01n-digital/ah01"
+Issues = "https://github.com/m01n-digital/ah01/issues"
+
 [project.scripts]
 ah01 = "ah01.cli:main"
 

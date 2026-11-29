@@ -394,7 +394,15 @@ class ShippedFilesTest(unittest.TestCase):
             with open(os.path.join(REPO, name), encoding="utf-8") as handle:
                 text = handle.read()
             self.assertNotIn("your-username", text, name)
-            self.assertIn("https://github.com/timposant/ah01", text, name)
+            self.assertNotIn("timposant/ah01", text, name)
+            self.assertIn("https://github.com/m01n-digital/ah01", text, name)
+        with open(os.path.join(REPO, "README.md"), encoding="utf-8") as handle:
+            readme = handle.read()
+        self.assertIn("https://ah01.m01n.com", readme)
+        media_refs = re.findall(r"docs/media/[^\s)\"']+\.png", readme)
+        self.assertTrue(media_refs, "README.md should reference docs/media/*.png screenshots")
+        for rel in media_refs:
+            self.assertTrue(os.path.isfile(os.path.join(REPO, rel)), f"Missing media file: {rel}")
 
 
 class PromptPromisesTest(IsolatedCase):

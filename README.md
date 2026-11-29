@@ -2,17 +2,30 @@
 
 **Turn a Rex window into a visible multi-agent team: Claude Code, Codex, and Antigravity working side by side over a plain file bus for software, writing, design, research, and everyday projects.**
 
-Hidden subagents run inside a black box. Manual copy-paste between terminal tabs falls apart the moment a project gets serious, whether you are shipping software, editing a book, reviewing visual designs, digging through primary sources, or organising a complex everyday project. **ah01** gives one agent the conductor's seat inside Rex (the terminal workspace by Superlogical) while specialists work in visible panes beside it, a built-in live checklist board tracks open work and questions at the top right, an inline gallery (`ah01 --show`) displays images and layouts right in the terminal, an optional mobile-first PWA (`ah01 --web`) lets you chat with every running conductor from your phone or browser in your active Rex theme, another model reviews the finished result on the real target, context hands over cleanly before compaction, your `[roles]` live in an editable `config.toml`, and `--park`/`--resume-all` carry sessions across Rex restarts.
+**[Website & live walkthrough: ah01.m01n.com](https://ah01.m01n.com)**
+
+Hidden subagents run inside a black box, and manual copy-paste between terminal tabs breaks down as soon as a project gets real. **ah01** gives one agent the conductor's seat inside Rex (the terminal workspace by Superlogical) while specialists work in visible panes beside it, backed by a plain Markdown file bus, a live checklist board, an inline gallery, an optional mobile PWA, and independent cross-model review.
 
 `Rex-native (public CLI only)` · `Claude Code + Codex + Antigravity` · `Python 3.10+` · `Zero dependencies` · `MIT` · `EN / DE`
 
-[What you can run](#what-you-can-run-with-it) · [How a run feels](#how-a-run-feels) · [Install by prompt](#install-by-prompt-recommended) · [The live board](#the-live-board) · [Mobile web interface](#mobile-web-interface) · [Configuration](#configuration) · [Commands](#commands) · [What ah01 reads](#what-ah01-reads)
+[At a glance](#at-a-glance) · [What you can run](#what-you-can-run-with-it) · [How a run feels](#how-a-run-feels) · [Install by prompt](#install-by-prompt-recommended) · [The live board](#the-live-board) · [Mobile web interface](#mobile-web-interface) · [Configuration](#configuration) · [Commands](#commands) · [What ah01 reads](#what-ah01-reads)
 
-<!-- MEDIA SLOT: Insert 3-pane Rex screenshot and/or 20-second demo clip here once captured.
-     Example:
-     ![ah01 in Rex: conductor left, live board top right, visible worker panes below](docs/media/ah01-rex-overview.png)
-     Demo clip: docs/media/ah01-demo-20s.mp4 (or .gif)
--->
+![ah01 in Rex: conductor pane left, live checklist board top right, inline Kitty Graphics gallery with voting and cross-model review below](docs/media/ah01-rex-hero.png)
+
+*ah01 in Rex: conductor pane on the left, live checklist board at the top right, and the inline Kitty Graphics gallery with voting and cross-model review below.*
+
+## At a glance
+
+| Capability | What you get |
+|---|---|
+| **Visible multi-agent panes** | Claude Code, Codex, and Antigravity run side by side in native Rex panes, never inside a black box. |
+| **Plain Markdown file bus** | Every run is a folder of readable files (`brief.md`, `decisions.md`, `board.md`, `task-*.md`, `result-*.md`, `handover.md`). |
+| **Built-in live checklist board** | Opens at the top right, follows active work (`⟳`), highlights questions (`[?]`), and ticks off by key or mouse. |
+| **Stack tasks & walk away** | Drop new ideas into the conductor chat mid-run; independent tasks run in parallel and dependent ones queue on the board. |
+| **Inline Kitty Graphics gallery** | Browse UI screenshots, layouts, and generated images right in Rex (`ah01 --show`) with arrow keys, voting, and notes. |
+| **Mobile-first PWA** | Chat with running conductors, review galleries, and launch runs from your phone (`ah01 --web`, loopback + Tailscale Serve). |
+| **Cross-model review on real targets** | Another model family checks real code, builds, UI, or copy before sign-off, never paper plans or mock-ups. |
+| **Handover, `--resume-all` & existing plans** | Clean context handover at 80 %, restart recovery (`--park`/`--resume-all`), and zero API keys: runs on your existing agent subscriptions. |
 
 ```text
 Rex window
@@ -75,7 +88,7 @@ Paste this into Claude Code, Codex or Antigravity, inside a Rex terminal. Edit t
 ```text
 Install and configure ah01 (multi-agent conductor for the Rex terminal) on this machine.
 
-Source: https://github.com/timposant/ah01   (clone it to ~/src/ah01 unless it is already there)
+Source: https://github.com/m01n-digital/ah01   (clone it to ~/src/ah01 unless it is already there)
 
 My wishes (use the default where I wrote "default"):
 - Agents to enable: default            (default: every one of claude, codex, agy that is installed)
@@ -141,7 +154,7 @@ To remove everything cleanly later, run the three tested commands in [Removing i
 ## Quickstart (manual)
 
 ```bash
-git clone https://github.com/timposant/ah01 && cd ah01
+git clone https://github.com/m01n-digital/ah01 && cd ah01
 ./install.sh                 # or: uv tool install .   or: pipx install .   or: pip install -e .
                              # stops if another program called ah01 exists, or if the launcher of an
                              # earlier installation was changed (--force installs anyway)
@@ -241,6 +254,19 @@ ah01 --board --help
 ## Mobile web interface
 
 Mobile terminal apps are built for raw shell output: narrow wrapped lines, ANSI redraws, and walls of tool calls. `ah01 --web` gives you a calm, mobile-first messenger PWA for Android, iOS, and desktop browsers that talks directly to every running conductor in your local Rex server:
+
+<table>
+  <tr>
+    <td align="center">
+      <img src="docs/media/ah01-web-mobile-chat.png" width="260" alt="ah01 mobile web interface: conductor chat thread in Rex theme"><br>
+      <sub>Conductor chat in your active Rex theme</sub>
+    </td>
+    <td align="center">
+      <img src="docs/media/ah01-web-mobile-gallery.png" width="260" alt="ah01 mobile web interface: fullscreen gallery with voting and notes"><br>
+      <sub>Fullscreen gallery with voting and notes</sub>
+    </td>
+  </tr>
+</table>
 
 - **Focused chat, not terminal scrollback.** Reads the recent conductor transcript messages (up to 80 by default), strips internal system messages and tool-call noise, and gives you a clean input box for typing or voice dictation, plus four adjustable text sizes (`Aa`) and an EN/DE toggle. If no transcript exists yet, it falls back to the last 120 lines of terminal output with ANSI escape sequences stripped (unfiltered tool output may remain visible in that fallback view).
 - **Continuous recent history across handovers.** When the current transcript does not yet fill that 80-message window, earlier conductor rounds from the same run stitch in seamlessly with a clear handover divider between rounds.

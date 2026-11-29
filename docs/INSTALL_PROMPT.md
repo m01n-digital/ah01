@@ -7,7 +7,7 @@ ah01 can be installed and configured completely with non-interactive commands, s
 ```text
 Install and configure ah01 (multi-agent conductor for the Rex terminal) on this machine.
 
-Source: https://github.com/timposant/ah01   (clone it to ~/src/ah01 unless it is already there)
+Source: https://github.com/m01n-digital/ah01   (clone it to ~/src/ah01 unless it is already there)
 
 My wishes (use the default where I wrote "default"):
 - Agents to enable: default            (default: every one of claude, codex, agy that is installed)
