@@ -210,6 +210,9 @@ def conductor_card(bus_dir, board_file, quota, first, get_ready=False, launcher=
             f"Nutzerentscheidungen, Korrekturen, Ausschlüsse sofort in {protocol.DECISIONS_FILE} sichern.",
             "2. Unklar? RÜCKFRAGE.",
             "3. Code, Builds, Deploys und Bilder delegieren (task-<name>.md), außer auf ausdrücklichen Zuruf. "
+            "Erst Nutzer-Vorlagen vollständig erfassen (nie aus Dateiköpfen raten, sie gelten ab Minute eins) und vor "
+            "Auslegungs- oder Varianten-Fan-out Rahmen und Richtung kurz spiegeln + Go holen, statt blind parallel auf "
+            "halb gelesenen Dateien loszubauen. "
             f"Bei freien Plätzen (max. {cfg.max_workers_in_window}) unabhängige Aufgaben sofort parallel im eigenen Pane starten, "
             "auch neue dateifremde Mini-Aufträge. Nie hinter laufende Worker hängen. Im selben Repo git worktrees "
             "unter $WORK_DIR oder getrennte Dateien nutzen.",
@@ -236,6 +239,9 @@ def conductor_card(bus_dir, board_file, quota, first, get_ready=False, launcher=
             f"Log user decisions, corrections and exclusions in {protocol.DECISIONS_FILE} at once.",
             "2. Unclear? Ask (QUESTION).",
             "3. Delegate code, builds, deploys and images (task-<name>.md) unless asked explicitly to build. "
+            "First capture the user's templates in full (never guess from file heads, they bind from minute one) and, "
+            "before fanning out on your reading or on variants, mirror frame and direction briefly + get a go; never "
+            "build blindly in parallel on half-read files. "
             f"With free slots (max {cfg.max_workers_in_window}), start independent tasks in parallel now, one pane each, "
             "even small new requests touching other files. Never queue them behind a running worker. "
             "Use git worktrees under $WORK_DIR or disjoint file scopes.",

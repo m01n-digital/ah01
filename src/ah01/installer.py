@@ -37,14 +37,20 @@ from .i18n import t
 
 SKILL_NAME = "ah01"
 INSTALLED_FILES = ("SKILL.md", "DESIGN_AND_CONTENT.md", "REVIEW_PROFILES.md")
-# SHA-256 digests of unmodified previous packaged skill files (cf11691, 1113b14, 33a950c, 750e5c3; EN & DE),
-# so upgrades preserve existing user backups and --uninstall-skill removes clean legacy installs.
+# SHA-256 digests of unmodified previous packaged skill files (cf11691, 1113b14, 33a950c, 750e5c3, 1f52652;
+# EN & DE), so upgrades preserve existing user backups and --uninstall-skill removes clean legacy installs.
 _PREVIOUS_PACKAGED_SHA256 = {
     "SKILL.md": frozenset({
         "c67cadf3a1293a6f3b40a58d6c71500f26e087d408574a064a99d11abd273e55",  # cf11691 EN
         "3f27f7e801ebf21febc13d2891ba4d794da11d63b42e4c5410118d77c7eea92e",  # cf11691 DE
         "0bd6453e26bf934cc3288dcde1840f96bd660b36f87065ad8b228261363021e2",  # 1113b14 EN
         "1b44ba5f3acba2474851cee171515413b310bcb52cf10bd123ad614189b6c113",  # 1113b14 DE
+        "026bcb9468e29c577cd29fa58825fea552db4f1f5eee9b4267818feb6f174295",  # 1f52652 EN
+        "c9bb0752121a5e51b4f2f5193de25deb63f4fa007c300ad1cedd5deaa3681a07",  # 1f52652 DE
+    }),
+    "DESIGN_AND_CONTENT.md": frozenset({
+        "ee75ae8fc9dbf7221ef292477c92809beacd714e39f6d8152faa421bd65a95d5",  # 1f52652 EN
+        "c94e0a61edfe5056c086ead7dde8ddceda0ade900071a369a0e36af407dbc69e",  # 1f52652 DE
     }),
     "REVIEW_PROFILES.md": frozenset({
         "d5f1f6a92b028f1d29b4bdd083d5bb3677e1d422e6436370f52248e4610e47a7",  # cf11691 EN

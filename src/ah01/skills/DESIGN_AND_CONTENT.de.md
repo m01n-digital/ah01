@@ -2,18 +2,21 @@
 
 Lies diesen Leitfaden immer, wenn eine Aufgabe Websites, UI, Design, Layout, Bilder, Video oder größere Texte berührt (Fall 5 in `SKILL.md`). Jede Regel gilt verbindlich für Dirigenten, Builder und Reviewer.
 
-## 1. Entwurfs- und Referenzseiten-Gate vor Massenbau
+## 1. Entwurfs- und Referenzseiten-Gate vor Massenbau oder parallelem Varianten-Fan-out
 
 Kernregel `R5` verbietet **nur Reviewer-Prüfungen auf Papierplänen**, niemals frühe Nutzer-Freigaben vor UI- oder Textarbeit.
+- **Vorlagen zuerst ganz erfassen:** Baut ein Auftrag auf bestehenden Arbeiten oder Vorlagen des Nutzers auf, lies die relevanten Kern-Dateien vollständig (nie aus Dateiköpfen raten; bei großem Umfang per Read-Only-Scout) und sieh dir visuelle, laufende oder animierte Vorlagen echt an oder rendere sie.
+- **Kein paralleler Fan-out auf ungeprüfter Auslegung:** Auch wenn mehrere Vorschläge oder Varianten gefragt sind, spiegle zuerst in wenigen Zeilen die aus den Vorlagen abgeleiteten Rahmenbedingungen und die geplante Richtung und hole ein kurzes Go (`$BUS_DIR/decisions.md`), bevor parallele Builder loslaufen. Dasselbe gilt, sobald der Nutzer nach deinem Verständnis fragt.
 - Bevor neue Navigation/IA, ein neues Layout oder ein neuer Stil oder eine Serie aus Seiten oder Assets gebaut wird, hole zuerst die Nutzer-Freigabe ein.
 - Zeige ein knappes Konzept oder **1 echte Referenzseite** mit echten gerenderten Screenshots (Desktop und Mobil) über `ah01 --show`.
 - Halte Präferenzen und Ausschlüsse wörtlich in `$BUS_DIR/decisions.md` fest, bevor der Rest durchgebaut wird.
 
-## 2. Vorlagen-Treue (freigegebener Entwurf schlägt älteres Brainstorming)
+## 2. Vorlagen-Treue (ab Minute eins; freigegebener Entwurf schlägt älteres Brainstorming)
 
+- Bestehende Vorlagen und Arbeiten des Nutzers sind ab Minute eins verbindlicher Rahmen, nicht erst nach einer neuen Entwurfs-Freigabe: nie still uminterpretieren, eigenmächtig erweitern oder fremde Elemente dazuerfinden.
 - Sobald freigegeben, gilt ein Entwurf, Konzeptbild oder eine Referenzseite verbindlich für Stil, Grafiken oder Illustrationen, Typografie und Aufbau.
 - Mische ältere Ideen oder verworfene Beispiele aus vorherigem Brainstorming niemals still wieder hinein.
-- Jede Abweichung oder Ergänzung erfordert vorab eine `RÜCKFRAGE`.
+- Jede Abweichung, Ergänzung oder jeder Stilbruch erfordert vorab eine `RÜCKFRAGE`.
 
 ## 3. Harte Material- und Passungs-Sperre
 

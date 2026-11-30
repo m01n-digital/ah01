@@ -448,6 +448,71 @@ class SkillBudgetTest(unittest.TestCase):
                     self.assertIn('"no-tools" shortcuts' if name == "REVIEW_PROFILES.md" else "„No-Tools“-Abkürzungen", body)
         self.assertIn("sauberer Zuschnitt und sichtbare Details", read_skill("REVIEW_PROFILES.de.md"))
 
+    def test_template_and_fan_out_gate_in_handbooks_and_design_guide(self):
+        handbooks = {
+            "SKILL.md": (
+                "- **R2 ",
+                ("no blind fan-out on half-read templates or an unchecked reading", "(2.1)"),
+                ("capture user templates in full", "never guess from file heads", "view visual/running ones",
+                 "Before a direction/variant fan-out mirror frame + direction, get a go (`decisions.md`)"),
+            ),
+            "SKILL.de.md": (
+                "- **R2 ",
+                ("kein blinder Fan-out auf halb gelesenen Vorlagen oder ungeprüfter Auslegung", "(2.1)"),
+                ("Nutzer-Vorlagen ganz erfassen", "nie aus Dateiköpfen raten", "Visuelles/Laufendes ansehen",
+                 "Vor Richtungs-/Varianten-Fan-out Rahmen + Richtung spiegeln + Go (`decisions.md`)"),
+            ),
+        }
+        for name, (rule_start, rule_phrases, step_phrases) in handbooks.items():
+            text = read_skill(name)
+            rule = [line for line in text[text.index("## 1."):text.index("## 2.")].splitlines()
+                    if line.startswith(rule_start)]
+            step = [line for line in text[text.index("## 2."):text.index("## 3.")].splitlines()
+                    if line.startswith("1. ")]
+            self.assertEqual((len(rule), len(step)), (1, 1), name)
+            for phrase in rule_phrases:
+                with self.subTest(file=name, place="R2", phrase=phrase):
+                    self.assertIn(phrase, rule[0])
+            for phrase in step_phrases:
+                with self.subTest(file=name, place="cycle step 1", phrase=phrase):
+                    self.assertIn(phrase, step[0])
+
+        guides = {
+            "DESIGN_AND_CONTENT.md": (
+                ("or a parallel variant fan-out", "**Capture templates in full first:**",
+                 "read the relevant core files completely", "never guess from file heads", "read-only scout",
+                 "view or render visual, running or animated templates",
+                 "**No parallel fan-out on an unchecked reading:**",
+                 "even when several proposals or variants are requested",
+                 "mirror the constraints derived from the templates and the planned direction in a few lines",
+                 "get a short go (`$BUS_DIR/decisions.md`) before parallel builders start",
+                 "as soon as the user asks what you understood"),
+                ("from minute one", "not only once a new draft is approved", "never silently reinterpret them",
+                 "extend them on your own", "add elements foreign to them",
+                 "Any deviation, addition or break in style requires `QUESTION` first"),
+            ),
+            "DESIGN_AND_CONTENT.de.md": (
+                ("oder parallelem Varianten-Fan-out", "**Vorlagen zuerst ganz erfassen:**",
+                 "lies die relevanten Kern-Dateien vollständig", "nie aus Dateiköpfen raten", "Read-Only-Scout",
+                 "visuelle, laufende oder animierte Vorlagen echt an oder rendere sie",
+                 "**Kein paralleler Fan-out auf ungeprüfter Auslegung:**",
+                 "Auch wenn mehrere Vorschläge oder Varianten gefragt sind",
+                 "die aus den Vorlagen abgeleiteten Rahmenbedingungen und die geplante Richtung",
+                 "hole ein kurzes Go (`$BUS_DIR/decisions.md`), bevor parallele Builder loslaufen",
+                 "sobald der Nutzer nach deinem Verständnis fragt"),
+                ("ab Minute eins", "nicht erst nach einer neuen Entwurfs-Freigabe", "nie still uminterpretieren",
+                 "eigenmächtig erweitern", "fremde Elemente dazuerfinden",
+                 "Jede Abweichung, Ergänzung oder jeder Stilbruch erfordert vorab eine `RÜCKFRAGE`"),
+            ),
+        }
+        for name, sections in guides.items():
+            text = read_skill(name)
+            for number, phrases in zip((1, 2), sections):
+                section = text[text.index(f"## {number}."):text.index(f"## {number + 1}.")]
+                for phrase in phrases:
+                    with self.subTest(file=name, section=number, phrase=phrase):
+                        self.assertIn(phrase, section)
+
     def test_status_line_markers_are_recognized_by_protocol_parser(self):
         expected_markers = {
             "STATUS: DONE": "done",

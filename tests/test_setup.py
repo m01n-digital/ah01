@@ -994,6 +994,71 @@ class SkillTest(IsolatedCase):
             self.assertEqual(self.raw(os.path.join(folder, "SKILL.md")), edited_skill)
             self.assertFalse(os.path.exists(os.path.join(folder, "REVIEW_PROFILES.md")))
 
+    RELEASE_1F52652 = {           # the skill files shipped before the template and fan-out gate
+        ("SKILL.md", "en"): "026bcb9468e29c577cd29fa58825fea552db4f1f5eee9b4267818feb6f174295",
+        ("SKILL.md", "de"): "c9bb0752121a5e51b4f2f5193de25deb63f4fa007c300ad1cedd5deaa3681a07",
+        ("DESIGN_AND_CONTENT.md", "en"): "ee75ae8fc9dbf7221ef292477c92809beacd714e39f6d8152faa421bd65a95d5",
+        ("DESIGN_AND_CONTENT.md", "de"): "c94e0a61edfe5056c086ead7dde8ddceda0ade900071a369a0e36af407dbc69e",
+    }
+
+    def _files_of_1f52652(self, lang):
+        """The three unmodified skill files of 1f52652 from the git history, or None without that history."""
+        repo = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        suffix = ".de.md" if lang == "de" else ".md"
+        files = {}
+        for name in installer.INSTALLED_FILES:
+            proc = subprocess.run(["git", "-C", repo, "show", f"1f52652:src/ah01/skills/{name[:-3]}{suffix}"],
+                                  capture_output=True, check=False)
+            if proc.returncode != 0 or not proc.stdout:
+                return None             # no history available (for example an unpacked sdist)
+            files[name] = proc.stdout
+        return files
+
+    def test_1f52652_handbook_and_design_guide_are_known_packaged_versions(self):
+        """The files shipped before the template and fan-out gate stay recognised for upgrade and uninstall."""
+        for (name, lang), digest in self.RELEASE_1F52652.items():
+            with self.subTest(name=name, lang=lang):
+                self.assertIn(digest, installer._PREVIOUS_PACKAGED_SHA256[name])
+                self.assertNotEqual(hashlib.sha256(self.packaged(name, lang=lang)).hexdigest(), digest,
+                                    "the packaged file changed, so the old one must be a known previous version")
+                files = self._files_of_1f52652(lang)
+                if files is not None:
+                    self.assertEqual(hashlib.sha256(files[name]).hexdigest(), digest)
+
+    def test_upgrade_from_1f52652_keeps_user_backups_and_uninstalls_cleanly(self):
+        mine = {name: f"my own {name}\n".encode("utf-8") for name in installer.INSTALLED_FILES}
+        for lang in ("en", "de"):
+            files = self._files_of_1f52652(lang)
+            if files is None:
+                self.skipTest("no git history with 1f52652")
+            with self.subTest(lang=lang):
+                folder = os.path.join(self.tmp, f"from-1f52652-{lang}")
+                for name, data in files.items():
+                    self.raw(os.path.join(folder, name), data)
+                    self.raw(os.path.join(folder, name + ".bak"), mine[name])
+                updated = installer.install_skill_to(folder, lang=lang)
+                self.assertEqual((updated["status"], updated["files"]),
+                                 ("updated", ["SKILL.md", "DESIGN_AND_CONTENT.md"]))
+                for name in installer.INSTALLED_FILES:
+                    self.assertEqual(self.raw(os.path.join(folder, name)), self.packaged(name, lang=lang))
+                    self.assertEqual(self.raw(os.path.join(folder, name + ".bak")), mine[name],
+                                     "the user's own backup is never replaced by a file ah01 shipped")
+                # A folder still holding the untouched 1f52652 files goes completely on uninstall.
+                old = os.path.join(self.tmp, f"still-1f52652-{lang}")
+                for name, data in files.items():
+                    self.raw(os.path.join(old, name), data)
+                removed = installer.uninstall_skill_from(old)
+                self.assertEqual((removed["status"], removed["files"], removed["kept"]),
+                                 ("removed", list(installer.INSTALLED_FILES), []))
+                self.assertFalse(os.path.exists(old))
+                # One changed byte makes the old handbook the user's own: it stays.
+                for name, data in files.items():
+                    self.raw(os.path.join(old, name), data + (b" " if name == "SKILL.md" else b""))
+                partial = installer.uninstall_skill_from(old)
+                self.assertEqual((partial["files"], partial["kept"]),
+                                 (["DESIGN_AND_CONTENT.md", "REVIEW_PROFILES.md"], ["SKILL.md"]))
+                self.assertEqual(os.listdir(old), ["SKILL.md"])
+
 
 class HookInstallTest(IsolatedCase):
     LAUNCHER = "/opt/tools/bin/ah01"

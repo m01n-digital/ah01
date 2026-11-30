@@ -148,6 +148,29 @@ class LanguageTest(IsolatedCase):
                 for part in (*dispatch, *delivery, "git worktree", "$WORK_DIR", "localhost", "--watch"):
                     self.assertIn(part, card)
 
+    def test_conductor_card_puts_templates_and_direction_before_the_fan_out(self):
+        from ah01 import cards
+        for lang, gate, dispatch in (
+                ("en", ("First capture the user's templates in full", "never guess from file heads",
+                        "they bind from minute one", "before fanning out on your reading or on variants",
+                        "mirror frame and direction briefly + get a go",
+                        "never build blindly in parallel on half-read files"),
+                 "With free slots"),
+                ("de", ("Erst Nutzer-Vorlagen vollständig erfassen", "nie aus Dateiköpfen raten",
+                        "sie gelten ab Minute eins", "vor Auslegungs- oder Varianten-Fan-out",
+                        "Rahmen und Richtung kurz spiegeln + Go holen",
+                        "statt blind parallel auf halb gelesenen Dateien loszubauen"),
+                 "Bei freien Plätzen")):
+            with self.subTest(lang=lang):
+                card = cards.conductor_card(self.tmp, "", "", True, lang=lang)
+                rule = [line for line in card.splitlines() if line.startswith("3. ")]
+                self.assertEqual(len(rule), 1)
+                for phrase in gate:
+                    self.assertIn(phrase, rule[0])
+                    self.assertLess(rule[0].index(phrase), rule[0].index(dispatch),
+                                    "the gate stands before the call to start in parallel")
+                self.assertEqual(len(card.splitlines()), 9, "the card stays as compact as before")
+
     def test_quality_gates_in_cards_in_both_languages(self):
         from ah01 import cards
         bus = self.tmp

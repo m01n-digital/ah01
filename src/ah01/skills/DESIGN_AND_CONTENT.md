@@ -2,18 +2,21 @@
 
 Read this guide whenever a task touches websites, UI, design, layout, images, video or longer copy (branch 5 of `SKILL.md`). Every rule below binds conductors, builders and reviewers.
 
-## 1. Concept and reference-page gate before mass building
+## 1. Concept and reference-page gate before mass building or a parallel variant fan-out
 
 Core rule `R5` forbids **only reviewer checks on paper plans**, never early user sign-off before UI or editorial work.
+- **Capture templates in full first:** when a task builds on the user's existing work or templates, read the relevant core files completely (never guess from file heads; send a read-only scout for a large body) and actually view or render visual, running or animated templates.
+- **No parallel fan-out on an unchecked reading:** even when several proposals or variants are requested, first mirror the constraints derived from the templates and the planned direction in a few lines and get a short go (`$BUS_DIR/decisions.md`) before parallel builders start. Do the same as soon as the user asks what you understood.
 - Before building new navigation/IA, a new layout or style, or a series of pages or assets, stop and get user approval first.
 - Show a brief concept or **1 real reference page** with real rendered screenshots (desktop and mobile) via `ah01 --show`.
 - Record preferences and exclusions verbatim in `$BUS_DIR/decisions.md` before mass-building the rest.
 
-## 2. Template fidelity (approved draft beats earlier brainstorming)
+## 2. Template fidelity (from minute one; approved draft beats earlier brainstorming)
 
+- The user's existing templates and earlier work are a binding frame from minute one, not only once a new draft is approved: never silently reinterpret them, extend them on your own or add elements foreign to them.
 - Once approved, a draft, concept image or reference page is binding for style, illustrations or graphics, typography and page structure.
 - Never silently mix earlier brainstorming ideas or discarded examples back into the build.
-- Any deviation or addition requires `QUESTION` first.
+- Any deviation, addition or break in style requires `QUESTION` first.
 
 ## 3. Hard material and topical-fit gate
 
