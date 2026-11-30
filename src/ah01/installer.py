@@ -23,6 +23,7 @@ it only ah01's own command is ever replaced or removed: a command counts as ah01
 program it runs is ah01 in one of the forms this installer writes, never because the text shows up
 among the arguments of another program.
 """
+import errno
 import hashlib
 import json
 import os
@@ -69,6 +70,7 @@ HOOK_TIMEOUT_S = 5
 PYTHON_NAME = re.compile(r"(?:python|pypy)[0-9.]*\Z")
 AGY_HOOK_KEY = "ah01"
 BACKUP_MODE = 0o600
+SKILL_BACKUP_LIMIT = 99            # <name>.bak, then <name>.bak.1 ... <name>.bak.99
 
 
 def _home(env):
@@ -245,6 +247,46 @@ def _is_shipped_file(name, data, shipped):
     )
 
 
+def _keep_skill_copy(target, name, old, shipped):
+    """Keeps `old`, the content of `target`, next to it and returns the path of the copy. A copy that
+    is already there is never lost: <name>.bak is taken when it is free, or when it is a regular file
+    that only holds a text ah01 shipped itself (that text can always be had again). Otherwise
+    the next free name <name>.bak.1, <name>.bak.2 ... takes the copy. A new copy is created with
+    O_CREAT | O_EXCL: a name that was taken just now, or a symlink at its place, is never
+    written through, the next name is tried instead. The copy is never more open than the file. A
+    folder at the place of <name>.bak, no free name or a copy that cannot be written ends with an
+    OSError before anything was replaced."""
+    first = target + ".bak"
+    mode = _mode(target)
+    if os.path.isdir(first) and not os.path.islink(first):
+        raise IsADirectoryError(errno.EISDIR, os.strerror(errno.EISDIR), first)
+    if os.path.isfile(first) and not os.path.islink(first):
+        kept = _read_bytes(first)
+        if kept is not None and _is_shipped_file(name, kept, shipped):
+            # _write enforces the stricter of the two modes, also over an older copy with wider bits.
+            _write(first, old, mode=mode)
+            return first
+    for backup in [first] + [f"{first}.{number}" for number in range(1, SKILL_BACKUP_LIMIT + 1)]:
+        try:
+            fd = os.open(backup, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        except FileExistsError:
+            continue                    # taken, also by a symlink or a folder: it stays as it is
+        try:
+            with os.fdopen(fd, "wb") as handle:
+                handle.write(old)
+                handle.flush()
+                if mode is not None:
+                    os.fchmod(handle.fileno(), mode)
+        except BaseException:
+            try:
+                os.unlink(backup)       # ours: O_EXCL created it in this call
+            except OSError:
+                pass
+            raise
+        return backup
+    raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), f"{first}.{SKILL_BACKUP_LIMIT}")
+
+
 def install_skill_to(target_dir, lang=None, force=False):
     """Copies SKILL.md, DESIGN_AND_CONTENT.md and REVIEW_PROFILES.md into target_dir.
 
@@ -252,10 +294,13 @@ def install_skill_to(target_dir, lang=None, force=False):
     skill that someone maintains elsewhere. An existing file with different content is kept as
     <name>.bak, byte for byte and never with wider permission bits. A <name>.bak that is already
     there is never replaced by a file that ah01 ships itself: after a change of language or an
-    upgrade the copy still holds the text that was there before ah01 came. Whether a file exists
-    and whether it can be read are two questions: a file that is there but cannot be read, is no
-    regular file, or cannot be copied to <name>.bak is never replaced, the call ends with an OSError
-    instead. Returns dict(dir, status, files, note): status is installed, updated, unchanged or skipped."""
+    upgrade the copy still holds the text that was there before ah01 came. A <name>.bak that holds
+    a text of your own is never replaced at all: the next file of your own goes to <name>.bak.1,
+    <name>.bak.2 ... (_keep_skill_copy). Whether a file exists and whether it can be read are two
+    questions: a file that is there but cannot be read, is no regular file, or cannot be copied is
+    never replaced, the call ends with an OSError instead. Returns dict(dir, status, files, note) and,
+    when files were installed, backups: status is installed, updated, unchanged or skipped; backups
+    maps each file that was kept in this call to the path of its copy, and note names these copies."""
     target_dir = os.path.abspath(os.path.expanduser(target_dir))
     if os.path.islink(target_dir) and not force:
         return {"dir": target_dir, "status": "skipped", "files": [],
@@ -267,7 +312,7 @@ def install_skill_to(target_dir, lang=None, force=False):
     packaged = _packaged_bytes(lang)
     shipped = [_packaged_bytes(code) for code in ("en", "de")]
     os.makedirs(target_dir, exist_ok=True)
-    changed, existed = [], False
+    changed, existed, backups = [], False, {}
     for name, data in packaged.items():
         target = os.path.join(target_dir, name)
         if os.path.lexists(target):
@@ -287,17 +332,16 @@ def install_skill_to(target_dir, lang=None, force=False):
             # only one of the user's own file: it stays.
             replaceable = _is_shipped_file(name, old, shipped)
             if not (replaceable and os.path.lexists(target + ".bak")):
-                # The copy is never more open than the file, also when an older .bak with wider bits
-                # is already there: _write enforces the stricter of the two modes.
                 try:
-                    _write(target + ".bak", old, mode=_mode(target))
+                    backups[name] = _keep_skill_copy(target, name, old, shipped)
                 except OSError as exc:
                     raise OSError(t("{path} cannot be kept as {backup} ({error}). Left untouched.",
                                     path=target, backup=target + ".bak", error=exc.strerror or exc))
         _write(target, data)
         changed.append(name)
     status = "unchanged" if not changed else ("updated" if existed else "installed")
-    return {"dir": target_dir, "status": status, "files": changed, "note": ""}
+    note = "; ".join(f"{name} -> {os.path.basename(path)}" for name, path in backups.items())
+    return {"dir": target_dir, "status": status, "files": changed, "backups": backups, "note": note}
 
 
 def skill_status(kind, env=None, lang=None):

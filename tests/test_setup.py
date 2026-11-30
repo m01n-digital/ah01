@@ -994,6 +994,80 @@ class SkillTest(IsolatedCase):
             self.assertEqual(self.raw(os.path.join(folder, "SKILL.md")), edited_skill)
             self.assertFalse(os.path.exists(os.path.join(folder, "REVIEW_PROFILES.md")))
 
+    def test_edited_file_never_replaces_a_copy_that_is_already_there(self):
+        """A locally edited 1f52652 file next to a <name>.bak with a text of its own: both are kept."""
+        old_umask = os.umask(0o022)
+        self.addCleanup(os.umask, old_umask)
+        files = self._files_of_1f52652("en") or {name: self.packaged(name) for name in installer.INSTALLED_FILES}
+        folder = installer.skill_dir("codex")
+        earlier = {name: f"my earlier copy of {name}\n".encode("utf-8") for name in installer.INSTALLED_FILES}
+        edits = {}
+        for name, data in files.items():
+            edits[name] = data + b"\nA local addition.\n"
+            os.chmod(self.raw(os.path.join(folder, name), edits[name]), 0o600)
+            os.chmod(self.raw(os.path.join(folder, name + ".bak"), earlier[name]), 0o644)
+        result = self.cli("--install-skill", "--target", "codex", "--json")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        data = json.loads(result.stdout)["codex"]
+        self.assertEqual((data["status"], data["files"]), ("updated", list(installer.INSTALLED_FILES)))
+        self.assertEqual(data["backups"],
+                         {name: os.path.join(folder, name + ".bak.1") for name in installer.INSTALLED_FILES})
+        for name in installer.INSTALLED_FILES:
+            path = os.path.join(folder, name)
+            with self.subTest(name=name):
+                self.assertEqual(self.raw(path), self.packaged(name))
+                self.assertEqual(self.raw(path + ".bak"), earlier[name], "the copy that was there is untouched")
+                self.assertEqual(self.mode(path + ".bak"), 0o644)
+                self.assertEqual(self.raw(path + ".bak.1"), edits[name], "the local edit is kept byte for byte")
+                self.assertEqual(self.mode(path + ".bak.1"), 0o600, "never more open than the edited file")
+                self.assertIn(f"{name} -> {name}.bak.1", data["note"])
+        # The plain report names the copies too.
+        target = os.path.join(folder, "DESIGN_AND_CONTENT.md")
+        self.raw(target, edits["DESIGN_AND_CONTENT.md"] + b"Once more.\n")
+        plain = self.cli("--install-skill", "--target", "codex")
+        self.assertEqual(plain.returncode, 0, plain.stderr)
+        self.assertIn("DESIGN_AND_CONTENT.md -> DESIGN_AND_CONTENT.md.bak.2", plain.stdout)
+        self.assertEqual(self.raw(target + ".bak.2"), edits["DESIGN_AND_CONTENT.md"] + b"Once more.\n")
+        self.assertEqual(self.raw(target + ".bak"), earlier["DESIGN_AND_CONTENT.md"])
+        self.assertEqual(self.raw(target + ".bak.1"), edits["DESIGN_AND_CONTENT.md"])
+        self.assertEqual(self.raw(target), self.packaged("DESIGN_AND_CONTENT.md"))
+        self.assertEqual([name for name in os.listdir(folder) if name.endswith(".tmp")], [])
+        # Uninstall takes the packaged files only: every copy stays, and so does the folder.
+        removed = json.loads(self.cli("--uninstall-skill", "--json").stdout)["skills"]["codex"]
+        self.assertEqual((removed["status"], removed["files"], removed["kept"]),
+                         ("removed", list(installer.INSTALLED_FILES), []))
+        self.assertEqual(sorted(os.listdir(folder)),
+                         ["DESIGN_AND_CONTENT.md.bak", "DESIGN_AND_CONTENT.md.bak.1", "DESIGN_AND_CONTENT.md.bak.2",
+                          "REVIEW_PROFILES.md.bak", "REVIEW_PROFILES.md.bak.1", "SKILL.md.bak", "SKILL.md.bak.1"])
+
+    def test_copy_name_taken_by_a_link_or_all_names_taken_is_never_written_through(self):
+        folder = os.path.join(self.tmp, "skill-linked-copy")
+        elsewhere = self.raw(os.path.join(self.tmp, "elsewhere.md"), b"a file somewhere else\n")
+        target = self.raw(os.path.join(folder, "SKILL.md"), b"my own handbook\n")
+        os.symlink(elsewhere, target + ".bak")
+        os.symlink(os.path.join(self.tmp, "gone.md"), target + ".bak.1")           # a dangling link
+        result = installer.install_skill_to(folder)
+        self.assertEqual(result["backups"]["SKILL.md"], target + ".bak.2")
+        self.assertEqual(self.raw(target + ".bak.2"), b"my own handbook\n")
+        self.assertEqual(self.raw(elsewhere), b"a file somewhere else\n", "the link was not followed")
+        self.assertEqual(os.readlink(target + ".bak"), elsewhere)
+        self.assertEqual(os.readlink(target + ".bak.1"), os.path.join(self.tmp, "gone.md"))
+        self.assertFalse(os.path.lexists(os.path.join(self.tmp, "gone.md")))
+        self.assertEqual(self.raw(target), self.packaged())
+        # No free name left: the call ends before the file is replaced.
+        self.raw(target, b"my next handbook\n")
+        before = os.lstat(target)
+        with mock.patch.object(installer, "SKILL_BACKUP_LIMIT", 2):
+            with self.assertRaises(OSError) as caught:
+                installer.install_skill_to(folder)
+        self.assertIn("Left untouched", str(caught.exception))
+        self.assertEqual(self.raw(target), b"my next handbook\n")
+        self.assertEqual(os.lstat(target).st_ino, before.st_ino)
+        self.assertEqual(self.raw(target + ".bak.2"), b"my own handbook\n")
+        self.assertEqual(sorted(os.listdir(folder)),
+                         ["DESIGN_AND_CONTENT.md", "REVIEW_PROFILES.md",
+                          "SKILL.md", "SKILL.md.bak", "SKILL.md.bak.1", "SKILL.md.bak.2"])
+
     RELEASE_1F52652 = {           # the skill files shipped before the template and fan-out gate
         ("SKILL.md", "en"): "026bcb9468e29c577cd29fa58825fea552db4f1f5eee9b4267818feb6f174295",
         ("SKILL.md", "de"): "c9bb0752121a5e51b4f2f5193de25deb63f4fa007c300ad1cedd5deaa3681a07",
@@ -1202,8 +1276,10 @@ class HookInstallTest(IsolatedCase):
         backup = self.write(target + ".bak", "copy of an earlier update\n")
         os.chmod(backup, 0o644)
         self.assertEqual(installer.install_skill_to(folder)["status"], "updated")
-        self.assertEqual(self.read(backup), "private local notes\n")
-        self.assertEqual(self.mode(backup), 0o600, "the 0644 of the old copy must not win over the 0600 file")
+        # The earlier copy is somebody's own text: it stays, the private notes get a name of their own.
+        self.assertEqual(self.read(backup), "copy of an earlier update\n")
+        self.assertEqual(self.read(backup + ".1"), "private local notes\n")
+        self.assertEqual(self.mode(backup + ".1"), 0o600, "the 0644 of the old copy must not win over the 0600 file")
         self.assertEqual(self.mode(target), 0o600)
         self.assertEqual([name for name in os.listdir(folder) if name.endswith(".tmp")], [])
 
