@@ -381,7 +381,7 @@ class SkillBudgetTest(unittest.TestCase):
                     r"deaktiviert, fehlt, Quota oder Werkzeug",
                     r"bei Abschluss/Warten weg",
                     r"Turn ohne Timer beenden",
-                    r"letzte Frage \+ Antwortstatus",
+                    r"letzte Frage \+ Antwort",
                     r"nur Pi-Harness",
                     r"0 ▲` = neue Richtung",
                 ),

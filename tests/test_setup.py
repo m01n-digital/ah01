@@ -1099,6 +1099,21 @@ class SkillTest(IsolatedCase):
                 if files is not None:
                     self.assertEqual(hashlib.sha256(files[name]).hexdigest(), digest)
 
+    def test_04c2689_handbooks_are_known_packaged_versions(self):
+        """The handbooks shipped before the handover-answer rule stay recognised for upgrade and uninstall."""
+        repo = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        known = installer._PREVIOUS_PACKAGED_SHA256["SKILL.md"]
+        for lang, suffix, digest in (
+                ("en", ".md", "59f57428b006415e8ddd38c2b57fb230e493d1d63c31d64d28a931d2d8c143dc"),
+                ("de", ".de.md", "0617c8d8a943ad74ff2c8e204ac0ca07c0659ed4e79383007ff5eeb57d8a98e9")):
+            with self.subTest(lang=lang):
+                self.assertIn(digest, known)
+                self.assertNotEqual(hashlib.sha256(self.packaged("SKILL.md", lang=lang)).hexdigest(), digest)
+                proc = subprocess.run(["git", "-C", repo, "show", f"04c2689:src/ah01/skills/SKILL{suffix}"],
+                                      capture_output=True, check=False)
+                if proc.returncode == 0 and proc.stdout:    # no history in an unpacked sdist
+                    self.assertEqual(hashlib.sha256(proc.stdout).hexdigest(), digest)
+
     def test_upgrade_from_1f52652_keeps_user_backups_and_uninstalls_cleanly(self):
         mine = {name: f"my own {name}\n".encode("utf-8") for name in installer.INSTALLED_FILES}
         for lang in ("en", "de"):

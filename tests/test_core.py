@@ -2191,7 +2191,8 @@ class Handover(CoreCase):
     def test_transcript_formats_of_codex_and_agy(self):
         self.write(self.transcript, "\n".join(json.dumps(obj) for obj in [
             {"type": "event_msg", "timestamp": self.iso(10), "payload": {"type": "user_message", "message": "hi"}},
-            {"type": "response_item", "payload": {"type": "message", "role": "assistant", "phase": "final"}},
+            {"type": "response_item", "payload": {"type": "message", "role": "assistant", "phase": "final",
+                                                  "content": [{"type": "output_text", "text": "hello"}]}},
         ]) + "\n")
         late, errors = core.transcript_messages(self.transcript, "codex", self.handover_time)
         self.assertEqual(([m["answered"] for m in late], errors), ([True], []))
@@ -2235,6 +2236,226 @@ class Handover(CoreCase):
         self.assertEqual(out["errors"], [])
         self.assertEqual([m["answered"] for m in out["late_messages"]], [True])
         self.assertTrue(out["ready_to_close"])
+
+    def exchange_of(self, agent, rows, since=None):
+        self.write(self.transcript, "".join(json.dumps(row) + "\n" for row in rows))
+        late, errors, exchange = core.transcript_scan(self.transcript, agent, since or self.handover_time)
+        self.assertEqual(errors, [])
+        return late, exchange
+
+    def test_last_exchange_of_all_three_clients(self):
+        cases = {
+            "claude": [
+                {"type": "user", "timestamp": self.iso(10), "message": {"role": "user", "content": [
+                    {"type": "text", "text": "What is next?"}]}},
+                {"type": "assistant", "message": {"role": "assistant", "stop_reason": "tool_use", "content": [
+                    {"type": "text", "text": "interim"}, {"type": "tool_use", "name": "Bash"}]}},
+                {"type": "assistant", "message": {"role": "assistant", "stop_reason": "end_turn", "content": [
+                    {"type": "thinking", "thinking": "secret"}, {"type": "text", "text": "Ship it."}]}}],
+            "codex": [
+                {"type": "event_msg", "timestamp": self.iso(10), "payload": {"type": "user_message",
+                                                                              "message": "What is next?"}},
+                {"type": "response_item", "payload": {"type": "message", "role": "assistant", "phase": "commentary",
+                                                      "content": [{"type": "output_text", "text": "interim"}]}},
+                {"type": "response_item", "payload": {"type": "message", "role": "assistant", "phase": "final_answer",
+                                                      "content": [{"type": "output_text", "text": "Ship it."}]}}],
+            "agy": [
+                {"type": "USER_INPUT", "timestamp": self.iso(10), "content": "What is next?"},
+                {"type": "PLANNER_RESPONSE", "content": "interim", "tool_calls": [{"name": "run"}]},
+                {"type": "PLANNER_RESPONSE", "content": "Ship it."}],
+        }
+        for agent, rows in cases.items():
+            with self.subTest(agent=agent):
+                late, exchange = self.exchange_of(agent, rows)
+                self.assertEqual(exchange, {"question": "What is next?", "answer": "Ship it.", "answered": True})
+                self.assertEqual([(m["answered"], m["answer"]) for m in late], [(True, "Ship it.")])
+
+    def test_last_exchange_without_final_answer_is_unanswered(self):
+        late, exchange = self.exchange_of("claude", [self.user("Still there?", self.iso(10))])
+        self.assertEqual(exchange, {"question": "Still there?", "answer": "", "answered": False})
+        self.assertEqual([(m["answered"], m["answer"]) for m in late], [(False, "")])
+        self.lines(self.user("Still there?", self.iso(10)))
+        out = core.handover_check(self.adapter, self.adapter.context())
+        self.assertFalse(out["ready_to_close"])
+        self.assertEqual(out["last_exchange"]["answered"], False)
+
+    def test_last_exchange_ignores_launcher_prompts_but_not_real_questions(self):
+        rows = [self.user("What is the plan?", self.iso(-50)), self.final(),
+                self.user("▶ Handover übernehmen", self.iso(-40)), self.final(),
+                self.user("▶ Dirigent bereitmachen", self.iso(-30)), self.final()]
+        _, exchange = self.exchange_of("claude", rows)
+        self.assertEqual((exchange["question"], exchange["answered"]), ("What is the plan?", True))
+        for real in ("Please explain: Dirigent bereitmachen", "▶ Take over the handover now, then list workers"):
+            _, exchange = self.exchange_of("claude", [self.user(real, self.iso(-30)), self.final()])
+            self.assertEqual(exchange["question"], real)
+        _, exchange = self.exchange_of("claude", [self.user("▶ Conductor: get ready", self.iso(-30)), self.final()])
+        self.assertIsNone(exchange)
+        late, exchange = self.exchange_of("claude", [])
+        self.assertEqual((late, exchange), ([], None))
+
+    def test_last_exchange_is_clipped_and_late_message_fields_stay(self):
+        long_q, long_a = "q" * 900, "a" * 3000
+        late, exchange = self.exchange_of("agy", [
+            {"type": "USER_INPUT", "timestamp": self.iso(10), "content": long_q},
+            {"type": "PLANNER_RESPONSE", "content": long_a}])
+        self.assertEqual((len(exchange["question"]), len(exchange["answer"])), (core.QUESTION_LIMIT, core.ANSWER_LIMIT))
+        self.assertTrue(exchange["question"].endswith("...") and exchange["answer"].endswith("..."))
+        self.assertEqual(sorted(late[0]), ["answer", "answered", "line", "text", "timestamp"])
+        self.assertEqual((late[0]["text"], late[0]["line"]), (long_q, 1))     # the old fields are not clipped
+        self.assertEqual(len(late[0]["answer"]), core.ANSWER_LIMIT)
+
+    def test_handover_check_reports_last_exchange_of_an_old_answer_too(self):
+        self.lines(self.user("Before the handover", self.iso(-50)), self.final())
+        out = core.handover_check(self.adapter, self.adapter.context())
+        self.assertEqual((out["late_messages"], out["ready_to_close"]), ([], True))
+        self.assertEqual(out["last_exchange"], {"question": "Before the handover", "answer": "ok", "answered": True})
+        code, result, _ = self.run_json(core.cmd_handover_check, self.adapter, "ah01", ["--json"])
+        self.assertEqual(result["last_exchange"], out["last_exchange"])
+        text = io.StringIO()
+        with contextlib.redirect_stdout(text):
+            core.cmd_handover_check(self.adapter, "ah01", [])
+        self.assertIn("last_exchange: " + json.dumps(out["last_exchange"], ensure_ascii=False), text.getvalue())
+        os.unlink(core.runtime(self.bus, "previous-conductor.json"))
+        out = core.handover_check(self.adapter, self.adapter.context())
+        self.assertIsNone(out["last_exchange"])
+        code, result, _ = self.run_json(core.cmd_handover_check, self.adapter, "ah01", ["--json"])
+        self.assertIsNone(result["last_exchange"])
+        text = io.StringIO()
+        with contextlib.redirect_stdout(text):
+            core.cmd_handover_check(self.adapter, "ah01", [])
+        self.assertNotIn("last_exchange", text.getvalue())
+
+    @staticmethod
+    def agy_answer(text, **extra):
+        return dict({"type": "PLANNER_RESPONSE", "content": text}, **extra)
+
+    @staticmethod
+    def codex_answer(text, phase="final_answer"):
+        return {"type": "response_item", "payload": {"type": "message", "role": "assistant", "phase": phase,
+                                                     "content": [{"type": "output_text", "text": text}]}}
+
+    @staticmethod
+    def claude_answer(*blocks):
+        return {"type": "assistant", "message": {"role": "assistant", "stop_reason": "end_turn",
+                                                 "content": list(blocks)}}
+
+    def codex_item(self, text, offset, item_id="item-1"):
+        return {"type": "event_msg", "timestamp": self.iso(offset), "payload": {
+            "type": "item_completed", "item": {"type": "UserMessage", "id": item_id,
+                                               "content": [{"type": "text", "text": text}]}}}
+
+    def test_the_latest_visible_final_answer_of_a_turn_wins(self):
+        text = lambda value: {"type": "text", "text": value}      # noqa: E731
+        cases = {
+            "agy": (lambda q, offset: {"type": "USER_INPUT", "timestamp": self.iso(offset), "content": q},
+                    lambda a: self.agy_answer(a)),
+            "claude": (lambda q, offset: self.user(q, self.iso(offset)), lambda a: self.claude_answer(text(a))),
+            "codex": (lambda q, offset: {"type": "event_msg", "timestamp": self.iso(offset),
+                                         "payload": {"type": "user_message", "message": q}},
+                      lambda a: self.codex_answer(a)),
+        }
+        for agent, (ask, answer) in cases.items():
+            with self.subTest(agent=agent):
+                late, exchange = self.exchange_of(agent, [ask("Q1", 10), answer("A1"), answer("A2")])
+                self.assertEqual((late[0]["answer"], exchange["answer"]), ("A2", "A2"))
+                late, exchange = self.exchange_of(agent, [ask("Q1", 10), answer("A1"), ask("Q2", 20), answer("A2")])
+                self.assertEqual([(m["text"], m["answer"]) for m in late], [("Q1", "A1"), ("Q2", "A2")])
+                self.assertEqual(exchange, {"question": "Q2", "answer": "A2", "answered": True})
+                late, exchange = self.exchange_of(agent, [ask("Q1", 10), ask("Q2", 12), answer("A1"), answer("A2")])
+                self.assertEqual([m["answer"] for m in late], ["A2", "A2"])    # both queued inputs, one turn
+
+    def test_a_final_answer_without_visible_text_answers_nothing(self):
+        thinking = {"type": "thinking", "thinking": "hidden"}
+        # Claude writes the blocks of one end_turn message as separate records
+        late, exchange = self.exchange_of("claude", [self.user("Q", self.iso(10)), self.claude_answer(thinking)])
+        self.assertEqual(([m["answered"] for m in late], exchange["answered"]), ([False], False))
+        late, exchange = self.exchange_of("claude", [self.user("Q", self.iso(10)), self.claude_answer(thinking),
+                                                     self.claude_answer({"type": "text", "text": "Visible"})])
+        self.assertEqual(([(m["answered"], m["answer"]) for m in late], exchange),
+                         ([(True, "Visible")], {"question": "Q", "answer": "Visible", "answered": True}))
+        late, exchange = self.exchange_of("agy", [{"type": "USER_INPUT", "timestamp": self.iso(10), "content": "Q"},
+                                                  self.agy_answer("   \n")])
+        self.assertEqual(([m["answered"] for m in late], exchange["answered"]), ([False], False))
+        late, _ = self.exchange_of("codex", [self.codex_item("Q", 10), self.codex_answer(" ")])
+        self.assertEqual([m["answered"] for m in late], [False])
+
+    def codex_conductor(self):
+        entry = runs.ctx_entry("codex", "conductor", "", "block:old", "sess-old", percent=66,
+                               source="codex_rollout", rollout_path=self.transcript)
+        runs.write_ctx(self.bus, runs.ctx_key("conductor", "", "block:old"), entry)
+        self.write(core.runtime(self.bus, "previous-conductor.json"), json.dumps(dict(self.previous, context=entry)))
+
+    def test_codex_item_completed_user_message_is_a_late_message(self):
+        context = {"type": "response_item", "payload": {"type": "message", "role": "user", "content": [
+            {"type": "input_text", "text": "<environment_context>auto</environment_context>"}]}}
+        self.codex_conductor()
+        self.lines(context, self.codex_item("Before", -50), self.codex_answer("Old answer"),
+                   self.codex_item("Open question", 20), self.codex_item("Open question", 20))   # event written twice
+        out = core.handover_check(self.adapter, self.adapter.context())
+        self.assertEqual(out["errors"], [])
+        self.assertEqual([(m["text"], m["answered"]) for m in out["late_messages"]], [("Open question", False)])
+        self.assertFalse(out["ready_to_close"])
+        self.assertEqual(out["last_exchange"], {"question": "Open question", "answer": "", "answered": False})
+        self.lines(context, self.codex_item("Before", -50), self.codex_answer("Old answer"),
+                   self.codex_item("Open question", 20), self.codex_answer("Interim", "commentary"),
+                   self.codex_answer("The answer"))
+        out = core.handover_check(self.adapter, self.adapter.context())
+        self.assertEqual([(m["answered"], m["answer"]) for m in out["late_messages"]], [(True, "The answer")])
+        self.assertTrue(out["ready_to_close"])
+        self.assertEqual(out["last_exchange"], {"question": "Open question", "answer": "The answer",
+                                                "answered": True})
+        # both writing styles in one file are one input
+        self.lines({"type": "event_msg", "timestamp": self.iso(20),
+                    "payload": {"type": "user_message", "message": "Same"}}, self.codex_item("Same", 20))
+        late, _ = core.transcript_messages(self.transcript, "codex", self.handover_time)
+        self.assertEqual(len(late), 1)
+
+    def test_agy_question_is_the_user_request_without_metadata(self):
+        wrap = lambda text: ("<USER_REQUEST>\n%s\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nThe time is now."  # noqa: E731
+                             "\n</ADDITIONAL_METADATA>\n<USER_SETTINGS_CHANGE>x</USER_SETTINGS_CHANGE>" % text)
+        row = lambda text, offset: {"type": "USER_INPUT", "timestamp": self.iso(offset), "content": wrap(text)}  # noqa
+        late, exchange = self.exchange_of("agy", [row("▶ Dirigent bereitmachen", -50), self.agy_answer("Ready")])
+        self.assertIsNone(exchange)
+        late, exchange = self.exchange_of("agy", [row("▶ Dirigent bereitmachen", -50), self.agy_answer("Ready"),
+                                                  row("What is next?", 10), self.agy_answer("Ship it")])
+        self.assertEqual(exchange, {"question": "What is next?", "answer": "Ship it", "answered": True})
+        self.assertIn("<ADDITIONAL_METADATA>", late[0]["text"])          # the raw field is untouched
+        _, exchange = self.exchange_of("agy", [{"type": "USER_INPUT", "timestamp": self.iso(10),
+                                                "content": "plain text without wrapper"}])
+        self.assertEqual(exchange["question"], "plain text without wrapper")
+
+    def test_answer_to_an_automatic_prompt_never_answers_an_open_question(self):
+        for prompt in ("▶ Handover übernehmen", "▶ Take over the handover"):
+            with self.subTest(prompt=prompt):
+                late, exchange = self.exchange_of("claude", [self.user("Open question", self.iso(10)),
+                                                             self.user(prompt, self.iso(12)), self.final()])
+                self.assertEqual(exchange, {"question": "Open question", "answer": "", "answered": False})
+                self.assertEqual([m["answered"] for m in late], [False, True])
+                _, exchange = self.exchange_of("claude", [self.user("Q1", self.iso(10)), self.final(),
+                                                          self.user(prompt, self.iso(12)), self.claude_answer(
+                                                              {"type": "text", "text": "Taken over"})])
+                self.assertEqual(exchange, {"question": "Q1", "answer": "ok", "answered": True})
+                _, exchange = self.exchange_of("claude", [self.user(prompt, self.iso(12)), self.final(),
+                                                          self.user("Real", self.iso(14)), self.final()])
+                self.assertEqual(exchange["question"], "Real")                 # a real question ends it
+
+    def test_open_question_stays_open_after_an_automatic_turn(self):
+        self.lines(self.user("Q1", self.iso(10)), self.user("▶ Handover übernehmen", self.iso(12)), self.final(),
+                   self.user("Q2", self.iso(20)), self.claude_answer({"type": "text", "text": "A2"}))
+        out = core.handover_check(self.adapter, self.adapter.context())
+        self.assertEqual([(m["text"], m["answered"], m["answer"]) for m in out["late_messages"]],
+                         [("Q1", False, ""), ("▶ Handover übernehmen", True, "ok"), ("Q2", True, "A2")])
+        self.assertFalse(out["ready_to_close"])
+        self.assertEqual(out["last_exchange"], {"question": "Q2", "answer": "A2", "answered": True})
+
+    def test_queued_questions_of_one_turn_share_the_answer(self):
+        self.lines(self.user("Q1", self.iso(10)), self.user("Q2", self.iso(12)),
+                   self.claude_answer({"type": "text", "text": "A2"}))
+        out = core.handover_check(self.adapter, self.adapter.context())
+        self.assertEqual([(m["text"], m["answered"], m["answer"]) for m in out["late_messages"]],
+                         [("Q1", True, "A2"), ("Q2", True, "A2")])
+        self.assertTrue(out["ready_to_close"])
+        self.assertEqual(out["last_exchange"], {"question": "Q2", "answer": "A2", "answered": True})
 
     def test_close_of_the_old_conductor_is_locked_until_ready(self):
         self.lines(self.final(), self.user("late and unanswered", self.iso(30)))

@@ -2424,12 +2424,47 @@ def cmd_read(adapter, prog, argv):
 CODEX_FINAL_PHASES = ("final_answer", "final")
 
 
-def transcript_messages(path, agent, since):
-    """Real user inputs since the handover, plus proven final answers. Errors block the closing.
+# Automatic prompts the launcher sends itself; they never count as the user's last question.
+AUTO_PROMPTS = {prompt.lstrip("▶ ") for prompt in (*protocol.START_PROMPTS.values(),
+                                                   *protocol.HANDOVER_PROMPTS.values(), "▶ Take over handover")}
+QUESTION_LIMIT, ANSWER_LIMIT = 500, 1500   # characters kept in last_exchange and late_messages
 
-    Returns (late messages, errors). A late message is "answered" once a final answer of the agent
-    follows it in the session file."""
-    late, errors = [], []
+
+def _text(content):
+    """Plain text of a message: a string, or the text blocks of a block list (no thinking or tool use)."""
+    if isinstance(content, list):
+        content = "\n".join(c.get("text") if isinstance(c, dict) else c for c in content
+                            if isinstance(c, str) or (isinstance(c, dict) and c.get("type") in ("text", "output_text")
+                                                      and isinstance(c.get("text"), str)))
+    return content.strip() if isinstance(content, str) else ""
+
+
+def _clip(text, limit):
+    return text if len(text) <= limit else text[:limit - 3].rstrip() + "..."
+
+
+USER_REQUEST = re.compile(r"<USER_REQUEST>(.*?)</USER_REQUEST>", re.S)
+
+
+def _question(agent, content):
+    """The user's own words. agy wraps them in <USER_REQUEST> next to metadata and settings."""
+    text = _text(content)
+    found = USER_REQUEST.search(text) if agent == "agy" else None
+    return found.group(1).strip() if found else text
+
+
+def transcript_scan(path, agent, since):
+    """One pass over a session file: (late messages, errors, last exchange).
+
+    A late message is a real user input since the handover. It is "answered" once a final answer with
+    visible text follows it, and carries the latest such answer of its turn (clipped). The last exchange
+    is the last real user turn of the whole file, without the launcher's own start and handover prompts
+    (their answers never belong to an earlier question), with the latest final answer of that turn, or
+    None if there is no such turn."""
+    late, errors, exchange = [], [], None
+    # late messages without an answer, and those answered in the current turn
+    waiting, answered_now = [], []
+    automatic, seen = False, set()
     with open(path, encoding="utf-8") as handle:
         for number, line in enumerate(handle, 1):
             if not line.strip():
@@ -2444,25 +2479,37 @@ def transcript_messages(path, agent, since):
             kind = obj.get("type")
             payload = obj.get("payload") or {}
             message = obj.get("message") or {}
-            user, final, content = False, False, None
+            user, final, content, reply = False, False, None, None
             if agent == "agy":
                 user = kind == "USER_INPUT"
-                content = obj.get("content")
+                content = reply = obj.get("content")
                 final = kind == "PLANNER_RESPONSE" and bool(content) and not obj.get("tool_calls")
             elif agent == "codex" and isinstance(payload, dict):
-                # event_msg holds the real input once; response_item duplicates it as model input.
-                user = kind == "event_msg" and payload.get("type") == "user_message"
-                content = payload.get("message")
+                # The input is an event_msg: "user_message" in older Codex versions, an "item_completed"
+                # UserMessage in current ones. response_item duplicates it as model input, with Codex's own
+                # context (environment, instructions) in more user messages; it is never read as input.
+                item = payload.get("item") if isinstance(payload.get("item"), dict) else {}
+                if kind == "event_msg" and payload.get("type") == "user_message":
+                    user, content = True, payload.get("message")
+                elif (kind == "event_msg" and payload.get("type") == "item_completed"
+                      and item.get("type") == "UserMessage"):
+                    user, content = True, _text(item.get("content"))
+                if user:
+                    key = (_text(content), obj.get("timestamp"))
+                    user = key not in seen   # one input, however often the event is written
+                    seen.add(key)
+                reply = payload.get("content")
                 final = (kind == "response_item" and payload.get("type") == "message"
                          and payload.get("role") == "assistant" and payload.get("phase") in CODEX_FINAL_PHASES)
             elif agent == "claude" and isinstance(message, dict):
-                content = message.get("content")
+                content = reply = message.get("content")
                 user = (kind == "user" and message.get("role") == "user"
                         and not obj.get("isMeta") and not obj.get("isCompactSummary")
                         and (isinstance(content, str) or (isinstance(content, list) and content
                              and all(isinstance(c, dict) and c.get("type") != "tool_result" for c in content))))
                 final = (kind == "assistant" and message.get("role") == "assistant"
                          and message.get("stop_reason") == "end_turn")
+            answer = _clip(_text(reply), ANSWER_LIMIT) if final else ""
             if user:
                 stamp = obj.get("timestamp", obj.get("created_at", obj.get("createdAt")))
                 ts = _number(stamp) if isinstance(stamp, (int, float)) else timestamp(stamp)
@@ -2470,12 +2517,30 @@ def transcript_messages(path, agent, since):
                     ts /= 1000  # milliseconds
                 if ts is None:
                     errors.append(t("User input without a timestamp in line {number}", number=number))
+                question = _question(agent, content)
+                automatic = not question or question.lstrip("▶ ") in AUTO_PROMPTS
+                answered_now = []
+                if automatic:
+                    waiting = []     # an open question stays open: no later answer reaches it
                 if ts is None or ts > since:
-                    late.append({"line": number, "timestamp": stamp, "text": content, "answered": False})
-            if final:
-                for item in late:
-                    item["answered"] = True
-    return late, errors
+                    late.append({"line": number, "timestamp": stamp, "text": content, "answered": False,
+                                 "answer": ""})
+                    waiting.append(late[-1])
+                if not automatic:
+                    exchange = {"question": _clip(question, QUESTION_LIMIT), "answer": "", "answered": False}
+            elif answer:     # a final answer without visible text (only thinking, blank) answers nothing
+                for item in waiting + answered_now:
+                    item.update(answer=answer, answered=True)
+                answered_now, waiting = answered_now + waiting, []
+                if exchange and not automatic:
+                    exchange.update(answer=answer, answered=True)
+    return late, errors, exchange
+
+
+def transcript_messages(path, agent, since):
+    """The late messages and errors of transcript_scan: real user inputs since the handover, plus proven
+    final answers. Errors block the closing."""
+    return transcript_scan(path, agent, since)[:2]
 
 
 def handover_check(adapter, ctx, previous=None):
@@ -2485,7 +2550,7 @@ def handover_check(adapter, ctx, previous=None):
     previous = previous or (load_state(runtime(bus, "previous-conductor.json")) if bus else {})
     block = previous.get("conductor_block_id")
     out = {"old_block_id": block, "working": None, "pending_input": [], "late_messages": [],
-           "ready_to_close": False, "errors": [], "needs_takeover": False, "takeover_note": ""}
+           "last_exchange": None, "ready_to_close": False, "errors": [], "needs_takeover": False, "takeover_note": ""}
     if not block:
         out["errors"].append(t("No stored predecessor for this run"))
         return out
@@ -2511,7 +2576,7 @@ def handover_check(adapter, ctx, previous=None):
         out["errors"].append(t("Session file or handover time is missing"))
     else:
         try:
-            out["late_messages"], errors = transcript_messages(path, entry.get("agent"), since)
+            out["late_messages"], errors, out["last_exchange"] = transcript_scan(path, entry.get("agent"), since)
             out["errors"].extend(errors)
             if entry.get("agent") not in VALID_AGENTS:
                 out["errors"].append(t("Unknown transcript format"))
@@ -2538,8 +2603,9 @@ def cmd_handover_check(adapter, prog, argv):
         print("needs_takeover: " + str(out["needs_takeover"]).lower())
         if out["takeover_note"]:
             print("takeover_note: " + out["takeover_note"])
-        for key in ("pending_input", "late_messages", "errors"):
-            print("%s: %s" % (key, json.dumps(out[key], ensure_ascii=False)))
+        for key in ("pending_input", "late_messages", "last_exchange", "errors"):
+            if out[key] is not None:
+                print("%s: %s" % (key, json.dumps(out[key], ensure_ascii=False)))
     return 0 if out["ready_to_close"] else 1
 
 
