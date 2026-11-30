@@ -1599,6 +1599,61 @@ class CommandLineTest(BoardCase):
         self.assertIn("Rückfrage an den Nutzer", german.stdout)
         self.assertEqual(self.run_board("--help", env={"AH01_LANG": "de"}).stdout, german.stdout)
 
+    def test_help_among_the_options_of_a_command_prints_help_and_changes_nothing(self):
+        target = os.path.join(self.work, "named.md")
+        with open(target, "w", encoding="utf-8") as handle:
+            handle.write("## Today\n- [ ] milk\n")
+        commands = [["add"], ["add", "-s", "Today"], ["add", "-f", target], ["check"], ["done"], ["uncheck"],
+                    ["reopen"], ["check", "-f", target], ["list"], ["ls"], ["--print"], ["path"], ["--path"],
+                    ["edit"], ["--edit"], ["--open-pane"], ["--toggle-pane"], []]
+        for command in commands:
+            for flag in ("--help", "-h"):
+                argv = command + [flag]
+                result = self.run_board(*argv)
+                self.assertEqual((result.returncode, result.stderr), (0, ""), argv)
+                self.assertTrue(result.stdout.startswith("Usage: ah01 --board [FILE]"), argv)
+        for argv in (["add", "--help", "milk"], ["add", "-h", "x", "y"], ["check", "--help", "milk"],
+                     ["list", "--help", target], ["list", target, "-h"]):
+            result = self.run_board(*argv)
+            self.assertEqual((result.returncode, result.stderr), (0, ""), argv)
+            self.assertTrue(result.stdout.startswith("Usage: ah01 --board [FILE]"), argv)
+        self.assertEqual(os.listdir(self.work), ["named.md"])
+        with open(target, encoding="utf-8") as handle:
+            self.assertEqual(handle.read(), "## Today\n- [ ] milk\n")
+
+    def test_help_as_the_value_of_an_option_or_after_the_text_is_text(self):
+        result = self.run_board("add", "-f", self.file, "-s", "--help", "milk")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        result = self.run_board("add", "-f", self.file, "buy --help later")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        with open(self.file, encoding="utf-8") as handle:
+            content = handle.read()
+        self.assertIn("## --help", content)
+        self.assertIn("- [ ] buy --help later", content)
+        # `-f --help` takes --help as the file name, and without text that is a usage error
+        self.assertEqual(self.run_board("add", "-f", "--help").returncode, 2)
+
+    def test_help_after_double_dash_is_no_help_for_file_commands(self):
+        result = self.run_board("list", "--", "--help")
+        self.assertEqual(result.returncode, 2)
+        self.assertEqual(result.stdout, "")
+        self.assertNotIn("Usage: ah01 --board [FILE]", result.stdout)
+        self.assertNotEqual(result.stderr, "")
+
+    def test_help_after_double_dash_is_text(self):
+        for flag in ("--help", "-h"):
+            result = self.run_board("add", "-f", self.file, "--", flag)
+            self.assertEqual((result.returncode, result.stderr), (0, ""))
+            self.assertFalse(result.stdout.startswith("Usage: ah01 --board [FILE]"))
+        with open(self.file, encoding="utf-8") as handle:
+            content = handle.read()
+        self.assertIn("- [ ] --help", content)
+        self.assertIn("- [ ] -h", content)
+        self.assertEqual(self.run_board("check", "-f", self.file, "--", "--help").returncode, 0)
+        listing = self.run_board("list", self.file).stdout
+        self.assertNotIn("--help", listing)  # ticked off
+        self.assertIn("- [ ] -h", listing)
+
     def test_main_help_names_the_board(self):
         text = self.cli("--help").stdout
         self.assertIn("ah01 --board [FILE] | --board --open-pane|--toggle-pane|--path [FILE]", text)

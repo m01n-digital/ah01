@@ -64,6 +64,10 @@ class BoardUsage(Exception):
     """A usage problem of `ah01 --board`: message to stderr, exit code 2."""
 
 
+class BoardHelp(Exception):
+    """-h or --help among the options of a command: print the help, exit code 0, change nothing."""
+
+
 # ---------------------------------------------------------------------------
 # Where the board file is
 # ---------------------------------------------------------------------------
@@ -1649,6 +1653,11 @@ def match_and_set(path, query, done=True, out=None, err=None):
 
 def _one_file(args, usage):
     """At most one FILE argument after a command."""
+    for arg in args:
+        if arg == "--":
+            break
+        if arg in ("-h", "--help"):
+            raise BoardHelp
     if len(args) > 1 or (args and args[0].startswith("-")):
         raise BoardUsage(t("Usage: {usage}", usage=usage))
     return args[0] if args else None
@@ -1666,6 +1675,8 @@ def _text_options(args, usage, with_section=False):
         if arg == "--":
             i, literal = i + 1, True
             break
+        if arg in ("-h", "--help"):
+            raise BoardHelp
         if name in ("-f", "--file") or (with_section and name in ("-s", "--section")):
             if not sep:
                 if i + 1 >= len(args):
@@ -1725,6 +1736,9 @@ def main(argv=None):
         if first.startswith("-"):
             raise BoardUsage(t("Unknown option {option}. Help: ah01 --board --help", option=first))
         path = resolve_path(_one_file(args, "ah01 --board [FILE]"), create=True)
+    except BoardHelp:
+        print(help_text(), end="")
+        return 0
     except BoardUsage as exc:
         print(str(exc), file=sys.stderr)
         return 2
