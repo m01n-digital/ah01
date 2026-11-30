@@ -14,4 +14,4 @@ Modules
     i18n       message translation (English source strings, German catalog)
 """
 
-__version__ = "0.1.0"
+__version__ = "0.1.1"
