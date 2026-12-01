@@ -716,6 +716,55 @@
   }
 
   /* ------------------------------------------------------------------
+   * "Details:" split: short summary on top, the rest folds away
+   * ------------------------------------------------------------------ */
+
+  // Accepted: Details, Details:, **Details**, **Details:**, **Details**:, ## Details[:], ### Details[:]
+  const DETAILS_HEAD_RE = /^ {0,3}(?:(?:#{2,3}[ \t]+)?Details[ \t]*:?|\*\*Details(?:[ \t]*:\*\*|\*\*[ \t]*:?))[ \t]*$/i;
+  const DETAILS_RULE_RE = /^[ \t]*(?:---|\*\*\*|___)[ \t]*$/;
+
+  // Returns { summary, label, body } or null. Needs a summary line above and content below,
+  // and ignores header lines inside fenced code blocks (CommonMark: ``` or ~~~, up to 3 spaces indent,
+  // closed by the same character, at least as long, nothing else on the line).
+  function splitDetails(rawText) {
+    const lines = String(rawText == null ? "" : rawText).replace(/\r\n?/g, "\n").split("\n");
+    let fence = null;
+    for (let i = 0; i < lines.length; i += 1) {
+      const line = lines[i];
+      if (fence) {
+        const close = line.match(/^ {0,3}(`+|~+)[ \t]*$/);
+        if (close && close[1][0] === fence.char && close[1].length >= fence.length) {
+          fence = null;
+        }
+        continue;
+      }
+      const open = line.match(/^ {0,3}(`{3,}|~{3,})(.*)$/);
+      if (open && !(open[1][0] === "`" && open[2].indexOf("`") >= 0)) {
+        fence = { char: open[1][0], length: open[1].length };
+        continue;
+      }
+      if (!DETAILS_HEAD_RE.test(line)) {
+        continue;
+      }
+      const above = lines.slice(0, i);
+      while (above.length && !above[above.length - 1].trim()) {
+        above.pop();
+      }
+      // One closing rule above the header would double the divider the block draws itself.
+      if (above.length && DETAILS_RULE_RE.test(above[above.length - 1])) {
+        above.pop();
+      }
+      const summary = above.join("\n").trim();
+      const body = lines.slice(i + 1).join("\n").trim();
+      if (!summary || !body) {
+        return null;
+      }
+      return { summary: summary, label: "Details", body: body };
+    }
+    return null;
+  }
+
+  /* ------------------------------------------------------------------
    * Plain-text list preview (raw Markdown markers removed)
    * ------------------------------------------------------------------ */
 
@@ -728,6 +777,16 @@
     s = s.replace(/\*\*|__|~~|`/g, "");
     s = s.replace(/(^|[\s(])\*+(?=\S)/g, "$1").replace(/(\S)\*+(?=[\s.,;:!?)]|$)/g, "$1");
     return s.replace(/\s+/g, " ").trim();
+  }
+
+  // An assistant answer with a "Details:" part shows only its summary in the list.
+  function listPreviewSource(message) {
+    const text = typeof message.text === "string" ? message.text : "";
+    if (message.role !== "assistant") {
+      return text;
+    }
+    const parts = splitDetails(text);
+    return parts ? parts.summary : text;
   }
 
   /* ------------------------------------------------------------------
@@ -1232,6 +1291,8 @@
       parseMarkdownBlocks: parseMarkdownBlocks,
       renderMarkdownToHtml: renderMarkdownToHtml,
       plainPreview: plainPreview,
+      splitDetails: splitDetails,
+      listPreviewSource: listPreviewSource,
       sanitizeMediaUrl: sanitizeMediaUrl,
       normalizeGallery: normalizeGallery,
       gallerySummary: gallerySummary,
@@ -1405,6 +1466,7 @@
       connectionError: false,
       sending: false,
       pollTimer: null,
+      openDetails: new Set(),
       listRequestSeq: 0,
       msgRequestSeq: 0,
       lastListSignature: "",
@@ -2324,7 +2386,7 @@
           const isSystem = c.last_message.role === "system";
           const flatText = isSystem
             ? tr("handoverNotice")
-            : plainPreview(typeof c.last_message.text === "string" ? c.last_message.text : "");
+            : plainPreview(listPreviewSource(c.last_message));
           if (flatText) {
             const preview = document.createElement("p");
             preview.className = "card-preview";
@@ -2626,6 +2688,67 @@
       return el;
     }
 
+    // Open "Details" blocks are remembered per message, so a poll that rebuilds the row keeps them open.
+    function detailsKey(msg) {
+      const id = msg && msg.id != null ? String(msg.id) : "";
+      return id && state.selectedId ? state.selectedId + "\u0001" + id : null;
+    }
+
+    // Keeps the set small: drops entries of messages that left the loaded window and of vanished conductors.
+    function pruneOpenDetails(conductors) {
+      const prefix = state.selectedId ? state.selectedId + "\u0001" : null;
+      const ids = new Set(state.messages.map((m) => String(m.id)));
+      const known = conductors ? new Set(conductors.map((c) => c.id)) : null;
+      for (const key of Array.from(state.openDetails)) {
+        const cut = key.indexOf("\u0001");
+        const owner = key.slice(0, cut);
+        if (known && !known.has(owner)) {
+          state.openDetails.delete(key);
+        } else if (prefix && key.startsWith(prefix) && !state.messagesLoading && !ids.has(key.slice(cut + 1))) {
+          state.openDetails.delete(key);
+        }
+      }
+    }
+
+    function createDetailsElement(parts, key) {
+      const details = document.createElement("details");
+      details.className = "msg-details";
+      details.open = key !== null && state.openDetails.has(key);
+      const summary = document.createElement("summary");
+      const svgNs = "http://www.w3.org/2000/svg";
+      const chevron = document.createElementNS(svgNs, "svg");
+      chevron.setAttribute("class", "msg-details-chevron");
+      chevron.setAttribute("viewBox", "0 0 24 24");
+      chevron.setAttribute("fill", "none");
+      chevron.setAttribute("stroke", "currentColor");
+      chevron.setAttribute("stroke-width", "2.3");
+      chevron.setAttribute("stroke-linecap", "round");
+      chevron.setAttribute("stroke-linejoin", "round");
+      chevron.setAttribute("aria-hidden", "true");
+      const path = document.createElementNS(svgNs, "path");
+      path.setAttribute("d", "M9 5.5l6.5 6.5L9 18.5");
+      chevron.appendChild(path);
+      const label = document.createElement("span");
+      label.textContent = parts.label;
+      summary.appendChild(chevron);
+      summary.appendChild(label);
+      const body = document.createElement("div");
+      body.className = "msg-details-body msg-content";
+      body.appendChild(renderMarkdownToFragment(parts.body, document, tr("copy"), tr("copied")));
+      details.appendChild(summary);
+      details.appendChild(body);
+      if (key !== null) {
+        details.addEventListener("toggle", () => {
+          if (details.open) {
+            state.openDetails.add(key);
+          } else {
+            state.openDetails.delete(key);
+          }
+        });
+      }
+      return details;
+    }
+
     function createMessageRow(msg, isOptimistic) {
       const role = msg.role === "user" ? "user" : "assistant";
       const row = document.createElement("article");
@@ -2637,10 +2760,14 @@
 
       const content = document.createElement("div");
       content.className = "msg-content";
+      const parts = role === "assistant" ? splitDetails(msg.text || "") : null;
       content.appendChild(
-        renderMarkdownToFragment(msg.text || "", document, tr("copy"), tr("copied"))
+        renderMarkdownToFragment(parts ? parts.summary : msg.text || "", document, tr("copy"), tr("copied"))
       );
       bubble.appendChild(content);
+      if (parts) {
+        bubble.appendChild(createDetailsElement(parts, detailsKey(msg)));
+      }
       row.appendChild(bubble);
 
       const metaParts = [];
@@ -2733,6 +2860,7 @@
         return;
       }
 
+      pruneOpenDetails(null);
       let items = buildTimeline(conductorId);
       const pending = items.length === 0 ? startingInfo(conductorId) : null;
       if (pending) {
@@ -2951,6 +3079,7 @@
 
         const list = Array.isArray(data && data.conductors) ? data.conductors : [];
         state.conductors = list;
+        pruneOpenDetails(list);
         state.conductorsLoaded = true;
         setConnectionError(false);
 

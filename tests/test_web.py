@@ -995,3 +995,92 @@ assert.strictEqual(unsafe.map((tok) => tok.value || "").join(""), "bad");
 """
         proc = subprocess.run([NODE, "-e", script, str(app_js)], capture_output=True, text=True, timeout=5)
         self.assertEqual(proc.returncode, 0, proc.stderr or proc.stdout)
+
+    def test_details_split_edge_cases(self):
+        if not NODE:
+            self.skipTest("node not available")
+        app_js = Path(web.__file__).resolve().parent / "web_assets" / "app.js"
+        script = r"""
+const { splitDetails, listPreviewSource } = require(process.argv[1]);
+const assert = require("assert");
+const ok = (text, summary, body) => {
+  const got = splitDetails(text);
+  assert.ok(got, text);
+  assert.deepStrictEqual([got.summary, got.label, got.body], [summary, "Details", body], text);
+};
+ok("Kurz.\n\nDetails:\n- a\n- b", "Kurz.", "- a\n- b");
+ok("Kurz.\n**Details:**\nText", "Kurz.", "Text");
+ok("Kurz.\n**Details**:\nText", "Kurz.", "Text");
+ok("Kurz.\n## Details\nText", "Kurz.", "Text");
+ok("Kurz.\n### details:\nText", "Kurz.", "Text");
+ok("Kurz.\r\nDetails\r\nText", "Kurz.", "Text");
+ok("Kurz.\n```\nx\n```\nDetails:\nText", "Kurz.\n```\nx\n```", "Text");
+ok("Kurz.\nDetails:\nA\nDetails:\nB", "Kurz.", "A\nDetails:\nB");
+ok("Kurz.\nDetails:\n<img src=x onerror=alert(1)>", "Kurz.", "<img src=x onerror=alert(1)>");
+ok("Kurz.\n---\nDetails:\nText", "Kurz.", "Text");
+ok("Kurz.\n\n***\n\n## Details:\nText", "Kurz.", "Text");
+ok("Kurz.\n### Details\nText", "Kurz.", "Text");
+ok("Kurz.\n````\n```\nDetails:\n```\n````\nDetails:\nText", "Kurz.\n````\n```\nDetails:\n```\n````", "Text");
+ok("Kurz.\n~~~\nx\n~~~\nDetails:\nText", "Kurz.\n~~~\nx\n~~~", "Text");
+for (const text of [
+  "Kurz.\n````\nx\n```\nDetails:\ny\n````\nEnde",
+  "Kurz.\n~~~\nDetails:\nx\n~~~\nEnde",
+  "Kurz.\n  ```\nDetails:\nx\n  ```\nEnde",
+  "Kurz.\n   ~~~ js\nDetails:\nx",
+  "Kurz.\n**Details\nText",
+  "Kurz.\nDetails::\nText",
+  "Kurz.\n**Details:\nText",
+  "Kurz.\n# Details\nText",
+  "---\nDetails:\nText",
+  "Kurz.\n```\nDetails:\nx\n```\nEnde",
+  "Details:\nText ohne Kurzfassung",
+  "\n  \nDetails:\nText",
+  "Kurz.\nDetails:\n   ",
+  "Kurz.\nDetails: mehr",
+  "Kurz. Details: mehr",
+  "Kurz.\nMehr Details:\nText",
+  "",
+]) {
+  assert.strictEqual(splitDetails(text), null, JSON.stringify(text));
+}
+assert.strictEqual(listPreviewSource({ role: "assistant", text: "Kurz.\nDetails:\nlang" }), "Kurz.");
+assert.strictEqual(listPreviewSource({ role: "user", text: "Kurz.\nDetails:\nlang" }), "Kurz.\nDetails:\nlang");
+"""
+        proc = subprocess.run([NODE, "-e", script, str(app_js)], capture_output=True, text=True, timeout=5)
+        self.assertEqual(proc.returncode, 0, proc.stderr or proc.stdout)
+
+    def test_details_shell_cache_matches_html(self):
+        assets = Path(web.__file__).resolve().parent / "web_assets"
+        index, worker = [(assets / name).read_text() for name in ("index.html", "sw.js")]
+        for url in ("/assets/style.css?v=5", "/assets/app.js?v=5"):
+            self.assertIn(url, index)
+            self.assertIn(url, worker)
+        self.assertIn("ah01-web-shell-v5", worker)
+        app = (assets / "app.js").read_text()
+        self.assertIn('details.className = "msg-details"', app)
+        self.assertIn("role === \"assistant\" ? splitDetails", app)
+
+    def test_details_app_state_guards(self):
+        app = (Path(web.__file__).resolve().parent / "web_assets" / "app.js").read_text()
+        self.assertIn('return id && state.selectedId ? state.selectedId + "\\u0001" + id : null;', app)
+        self.assertIn("function pruneOpenDetails(conductors)", app)
+        self.assertIn("pruneOpenDetails(list);", app)
+        self.assertIn("pruneOpenDetails(null);", app)
+        self.assertIn("if (key !== null) {", app)
+
+    def test_details_summary_of_and_preview(self):
+        full = "Kurz."
+        self.assertEqual(web.summary_of("Kurz.\n\nDetails:\nmehr"), full)
+        self.assertEqual(web.summary_of("Kurz.\n---\n**Details:**\nmehr"), full)
+        self.assertEqual(web.summary_of("Kurz.\n## Details\nmehr"), full)
+        for text in ("Kurz.\n**Details\nx", "Kurz.\nDetails::\nx", "Details:\nx", "Kurz.\nDetails:\n ",
+                     "Kurz.\n```\nDetails:\nx\n```", "Kurz.\n~~~\nDetails:\nx\n~~~\nEnde",
+                     "Kurz.\n````\nx\n```\nDetails:\ny\n````"):
+            self.assertEqual(web.summary_of(text), text, text)
+        self.assertEqual(web.summary_of("Kurz.\n````\n```\nDetails:\n```\n````\nDetails:\nx"),
+                         "Kurz.\n````\n```\nDetails:\n```\n````")
+        for size in (230, 234, 240, 250):
+            summary = "k" * size
+            shown = web.summary_of(summary + "\n\nDetails:\nmehr")[:240]
+            self.assertEqual(shown, summary[:240])
+            self.assertNotIn("Det", shown)

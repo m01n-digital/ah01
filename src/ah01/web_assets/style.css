@@ -1200,6 +1200,67 @@ a:focus-visible {
 }
 
 /* Markdown Typography inside Bubbles */
+/* Folded "Details" part of an assistant answer */
+.msg-details {
+  margin-top: 0.55em;
+  border-top: 1px solid var(--border-subtle);
+}
+
+/* Closed: the 44px tap row sits visually centred under the rule, so the bubble's bottom padding is evened out. */
+.msg-details:not([open]) {
+  margin-bottom: -10px;
+}
+
+.msg-details > summary {
+  display: flex;
+  align-items: center;
+  gap: 0.5em;
+  min-height: 44px;
+  margin: 0 -6px;
+  padding: 0 6px;
+  border-radius: 8px;
+  color: var(--ink-secondary);
+  font-size: 0.9375rem;
+  font-weight: 600;
+  cursor: pointer;
+  list-style: none;
+  user-select: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.msg-details > summary::-webkit-details-marker {
+  display: none;
+}
+
+.msg-details-chevron {
+  flex: 0 0 auto;
+  width: 16px;
+  height: 16px;
+  display: block;
+  transition: transform 160ms var(--ease-out);
+}
+
+.msg-details[open] > summary .msg-details-chevron {
+  transform: rotate(90deg);
+}
+
+.msg-details > summary:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.msg-details-body {
+  padding-top: 0.25em;
+  min-width: 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .msg-details-chevron {
+    transition: none;
+  }
+}
+
+/* Markdown Typography inside Bubbles */
 .msg-content > :first-child {
   margin-top: 0;
 }
@@ -3380,6 +3441,10 @@ a:focus-visible {
 }
 
 @media (hover: hover) and (pointer: fine) {
+  .msg-details > summary:hover {
+    color: var(--ink-primary);
+  }
+
   .glass-btn:hover {
     background: var(--bg-control-hover);
   }

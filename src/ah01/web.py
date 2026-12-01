@@ -306,6 +306,35 @@ def transcript(entry, agent, limit, block_id, seen):
     return None, ""
 
 
+DETAILS_HEAD = re.compile(r"^ {0,3}(?:(?:#{2,3}[ \t]+)?Details[ \t]*:?|\*\*Details(?:[ \t]*:\*\*|\*\*[ \t]*:?))[ \t]*$", re.I)
+DETAILS_RULE = re.compile(r"^[ \t]*(?:---|\*\*\*|___)[ \t]*$")
+
+
+def summary_of(text):
+    """The text above a valid "Details" header (same rules as the web UI), else the text itself."""
+    lines, fence = text.replace("\r\n", "\n").replace("\r", "\n").split("\n"), None
+    for number, line in enumerate(lines):
+        if fence:
+            close = re.match(r"^ {0,3}(`+|~+)[ \t]*$", line)
+            if close and close[1][0] == fence[0] and len(close[1]) >= fence[1]:
+                fence = None
+            continue
+        opened = re.match(r"^ {0,3}(`{3,}|~{3,})(.*)$", line)
+        if opened and not (opened[1][0] == "`" and "`" in opened[2]):
+            fence = (opened[1][0], len(opened[1]))
+            continue
+        if not DETAILS_HEAD.match(line):
+            continue
+        above = lines[:number]
+        while above and not above[-1].strip():
+            above.pop()
+        if above and DETAILS_RULE.match(above[-1]):
+            above.pop()
+        summary = "\n".join(above).strip()
+        return summary if summary and "\n".join(lines[number + 1:]).strip() else text
+    return text
+
+
 def state_roots(extra):
     paths = (runs.state_dir(), *extra, *os.getenv("AH01_WEB_EXTRA_STATE_DIRS", "").split(os.pathsep))
     return list(dict.fromkeys(Path(p).expanduser().resolve() for p in paths if p))
@@ -537,7 +566,8 @@ def describe(host, target, limit):
     messages, reported = chat_history(target, agent, limit)
     model = entry.get("model") or manifest.get("model") or reported or ""
     last = messages[-1] if messages else {}
-    preview = dict(role=last["role"], text=last["text"][:240], timestamp=last["timestamp"]) if last else None
+    shown = summary_of(last["text"]) if last and last["role"] == "assistant" else last and last["text"]
+    preview = dict(role=last["role"], text=shown[:240], timestamp=last["timestamp"]) if last else None
     percent = entry.get("percent_used")
     if (type(percent) not in (float, int) or not 0 <= percent <= sys.float_info.max
             or entry.get("status") == "unknown"):
