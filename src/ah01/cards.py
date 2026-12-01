@@ -205,7 +205,9 @@ def conductor_card(bus_dir, board_file, quota, first, get_ready=False, launcher=
         read = " Lies es einmal vollständig." if first else ""
         lines = [
             f"[AH01 | Bus: {bus_dir} | Board: {board} | Quota: {quota}{gallery_status}]",
-            f"Du bist der Dirigent. Antworte dem Nutzer immer auf Deutsch. Handbuch: {skill_file(lang)}.{read}",
+            f"Du bist der Dirigent. Antworte dem Nutzer immer auf Deutsch. Handbuch: {skill_file(lang)}.{read} "
+            "Bei größeren Antworten zuerst 2 bis 4 Sätze Kurzfassung in Alltagssprache (Ergebnis, URL, offene Frage oder "
+            "Entscheidung, ohne Datei-, Flag- oder Commit-Salat), Technik danach getrennt unter einer eigenen Zeile `Details:`.",
             f"1. Erst den Steckbrief ({brief}) klären (kurz, Historie separat). Echter Build-/Vorschauweg in jeden Auftrag. "
             f"Nutzerentscheidungen, Korrekturen, Ausschlüsse sofort in {protocol.DECISIONS_FILE} sichern.",
             "2. Unklar? RÜCKFRAGE.",
@@ -234,7 +236,9 @@ def conductor_card(bus_dir, board_file, quota, first, get_ready=False, launcher=
         read = " Read it once in full." if first else ""
         lines = [
             f"[AH01 | Bus: {bus_dir} | Board: {board} | Quota: {quota}{gallery_status}]",
-            f"You are the conductor. Always reply to the user in English. Handbook: {skill_file(lang)}.{read}",
+            f"You are the conductor. Always reply to the user in English. Handbook: {skill_file(lang)}.{read} "
+            "For larger answers, lead with a 2 to 4 sentence plain-language summary (result, URL, open question or "
+            "decision, no file, flag or commit clutter), then technical details separately below a standalone `Details:` line.",
             f"1. Settle the brief ({brief}) first (short profile, separate history). Real build/preview path in every task. "
             f"Log user decisions, corrections and exclusions in {protocol.DECISIONS_FILE} at once.",
             "2. Unclear? Ask (QUESTION).",

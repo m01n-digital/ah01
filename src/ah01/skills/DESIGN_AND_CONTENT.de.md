@@ -41,6 +41,7 @@ Bei `web-ui`, Design, Layouts, Bildern und Texten genügt ein reiner Technik-Che
 
 - Vor Deploy oder Live-Meldung sichte echte gerenderte Ansichten neuer oder geänderter Seiten selbst (Desktop und Mobil, nicht nur Teil-Screenshots) und zeige relevante Ansichten über `ah01 --show`.
 - **Sichtprüfungs-Sperre nach Handover:** schalte niemals ein ungesehenes UI-, Design- oder Inhalts-Paket allein auf Technik-`STATUS: ABGENOMMEN` hin live ohne eigene Sichtung oder ausdrückliche Nutzer-Freigabe in `$BUS_DIR/decisions.md`.
+- **CMS-Zugang:** Neue Website mit Passwort im CMS: Login-URL, Benutzer, Passwort im Passwortmanager sichern (falls vorhanden); im Bericht oder Bus nur Eintrag und Login-URL.
 
 ## 7. Galerie-Hygiene
 

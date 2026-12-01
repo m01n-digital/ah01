@@ -294,6 +294,39 @@ class Questions(CoreCase):
         self.assertIsNone(core.result_info(bus_dir, ""))
 
 
+class ModelDescriptions(CoreCase):
+    def models(self, entries):
+        folder = os.environ["CODEX_HOME"]
+        os.makedirs(folder, exist_ok=True)
+        with open(os.path.join(folder, "models_cache.json"), "w", encoding="utf-8") as handle:
+            json.dump({"models": entries}, handle)
+        report = core.models_report()
+        return {m["slug"]: m for m in report["codex"]["models"]}
+
+    def test_description_of_models_cache_is_passed_through_and_trimmed(self):
+        models = self.models([
+            {"slug": "a", "display_name": "A", "description": "  Fast and cheap.  ",
+             "supported_reasoning_levels": [{"effort": "low"}], "visibility": "list"},
+            {"slug": "long", "description": "x" * 500},
+        ])
+        self.assertEqual(models["a"], {"slug": "a", "display_name": "A", "efforts": ["low"],
+                                       "description": "Fast and cheap."})
+        self.assertEqual(len(models["long"]["description"]), core.MODEL_DESCRIPTION_MAX)
+
+    def test_description_cut_at_a_space_has_no_trailing_space(self):
+        text = "a" * (core.MODEL_DESCRIPTION_MAX - 1) + " wort"
+        models = self.models([{"slug": "cut", "description": text}])
+        self.assertEqual(models["cut"]["description"], "a" * (core.MODEL_DESCRIPTION_MAX - 1))
+
+    def test_empty_or_missing_description_is_left_out(self):
+        models = self.models([{"slug": "none"}, {"slug": "empty", "description": "  "},
+                              {"slug": "number", "description": 5}, {"slug": "null", "description": None}])
+        for slug, model in models.items():
+            with self.subTest(slug=slug):
+                self.assertNotIn("description", model)
+                self.assertEqual(set(model), {"slug", "display_name", "efforts"})
+
+
 class Layout(CoreCase):
     @staticmethod
     def rect(x, y, w, h):

@@ -170,6 +170,17 @@ class ClientRoleTests(HookCase):
         self.assertIn("You are the conductor.", next_card)
         self.assertIn("Board: board.md (1/6 ⟳, 1 parked)", next_card)
 
+    def test_conductor_card_asks_for_summary_before_details(self):
+        for lang, phrases in (("de", ("2 bis 4 Sätze Kurzfassung", "Alltagssprache", "eigenen Zeile `Details:`")),
+                              ("en", ("2 to 4 sentence plain-language summary", "standalone `Details:` line"))):
+            with self.subTest(lang=lang):
+                card = cards.conductor_card(self.bus, "board.md", "q", False, lang=lang)
+                for phrase in phrases:
+                    self.assertIn(phrase, card)
+                self.assertEqual(card.splitlines()[1].count("Details:"), 1)
+                if lang == "de":
+                    self.assertNotRegex(card.splitlines()[1], "[—–]")
+
     def test_get_ready_line_only_for_the_start_prompt(self):
         self.conductor()
         for session, text in (("en", protocol.START_PROMPTS["en"]), ("de", protocol.START_PROMPTS["de"])):

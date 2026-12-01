@@ -69,3 +69,4 @@ Im Review stehen immer zwei echte Fragen im Zentrum: (1) Erfüllt das fertige Er
 - Kontrolliere Server-Logs, HTTP-Statuscodes, TLS- und DNS-Verhalten und die sichtbare Seitenausgabe unmittelbar nach dem Eingriff.
 - Dokumentiere den genauen Änderungsbefehl, den Speicherort des Backups und den konkreten Rollback-Weg im Bericht.
 - Gib nie Geheimnisse, Passwörter oder private Schlüssel im Klartext in Berichten, Logs oder Aufträgen aus.
+- Wird ein CMS neu aufgesetzt, sichere Login-URL, Benutzername und Passwort im konfigurierten Passwortmanager (falls vorhanden); nenne im Bericht und auf dem Bus nur Eintragsname und Login-URL statt Klartext-Passwörtern.

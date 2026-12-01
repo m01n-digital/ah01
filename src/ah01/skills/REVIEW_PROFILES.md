@@ -69,3 +69,4 @@ A review always has two real questions at its centre: (1) Does the finished resu
 - Check server logs, HTTP status codes, TLS and DNS behaviour and the visible page output right after the intervention.
 - Document the exact change command, the location of the backup and the concrete rollback path in the report.
 - Never put secrets, passwords or private keys in plain text into reports, logs or tasks.
+- When a CMS is newly set up, save login URL, username and password in the configured password manager (if any); in the report and on the bus give only the entry name and login URL instead of plaintext passwords.

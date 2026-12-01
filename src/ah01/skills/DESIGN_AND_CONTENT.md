@@ -41,6 +41,7 @@ For `web-ui`, design, layouts, images and copy, a pure technical check is never 
 
 - Before deploying or reporting live, inspect real rendered views of new or changed pages yourself (full desktop and mobile views, not just partial crops) and show relevant views via `ah01 --show`.
 - **Post-handover visual gate:** never ship an unseen UI, design or content package live on a tech-only `STATUS: APPROVED` verdict without inspecting real views yourself or confirming explicit user sign-off in `$BUS_DIR/decisions.md`.
+- **CMS access:** For a new website with a CMS password, save login URL, username and password in the password manager (if configured); in the report or bus give only the entry and login URL, never plaintext.
 
 ## 7. Gallery hygiene
 

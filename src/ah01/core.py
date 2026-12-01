@@ -1146,6 +1146,9 @@ def require_installed(kind):
                           "agent (check with `ah01 --doctor`).", agent=kind))
 
 
+MODEL_DESCRIPTION_MAX = 140   # characters of a model description passed through by --models
+
+
 def codex_catalog():
     """Models from models_cache.json of Codex, or None if the file is missing or unreadable."""
     try:
@@ -1161,8 +1164,12 @@ def codex_catalog():
             continue
         efforts = [level.get("effort") if isinstance(level, dict) else level
                    for level in (model.get("supported_reasoning_levels") or [])]
-        out.append({"slug": model["slug"], "display_name": model.get("display_name") or model["slug"],
-                    "efforts": [e for e in efforts if e], "visibility": model.get("visibility")})
+        entry = {"slug": model["slug"], "display_name": model.get("display_name") or model["slug"],
+                 "efforts": [e for e in efforts if e], "visibility": model.get("visibility")}
+        description = model.get("description")
+        if isinstance(description, str) and description.strip():
+            entry["description"] = description.strip()[:MODEL_DESCRIPTION_MAX].rstrip()
+        out.append(entry)
     return out
 
 
@@ -1360,7 +1367,8 @@ def models_report(bus_dir=None):
             "enabled": cfg.is_enabled("codex"), "default_model": codex_model, "default_effort": codex_effort,
             "efforts": list(EFFORTS), "ultra": t("only models that offer ultra, otherwise max"),
             "source": "models_cache.json" if codex is not None else "models_cache.json missing",
-            "models": [{"slug": m["slug"], "display_name": m["display_name"], "efforts": m["efforts"]}
+            "models": [{"slug": m["slug"], "display_name": m["display_name"], "efforts": m["efforts"],
+                        **({"description": m["description"]} if "description" in m else {})}
                        for m in (codex or []) if m.get("visibility") in (None, "list")],
         },
     }

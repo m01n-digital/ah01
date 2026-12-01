@@ -448,6 +448,21 @@ class SkillBudgetTest(unittest.TestCase):
                     self.assertIn('"no-tools" shortcuts' if name == "REVIEW_PROFILES.md" else "„No-Tools“-Abkürzungen", body)
         self.assertIn("sauberer Zuschnitt und sichtbare Details", read_skill("REVIEW_PROFILES.de.md"))
 
+    def test_cms_password_manager_rule_and_byte_budgets(self):
+        for name, phrase in (("DESIGN_AND_CONTENT.md", "password manager"), ("DESIGN_AND_CONTENT.de.md", "Passwortmanager"),
+                             ("REVIEW_PROFILES.md", "password manager"), ("REVIEW_PROFILES.de.md", "Passwortmanager")):
+            with self.subTest(name=name):
+                text = read_skill(name)
+                body = text[text.index("server-live"):] if name.startswith("REVIEW") else text
+                self.assertIn(phrase, body)
+                self.assertIn("CMS", body)
+                self.assertTrue("Bus" in body or "bus" in body)
+                self.assertNotIn("/Users/", text)
+        for name in ("DESIGN_AND_CONTENT.md", "DESIGN_AND_CONTENT.de.md"):
+            self.assertLessEqual(os.path.getsize(os.path.join(SKILLS_DIR, name)), 5000, name)
+        for name in ("SKILL.md", "SKILL.de.md"):
+            self.assertLessEqual(os.path.getsize(os.path.join(SKILLS_DIR, name)), MAX_HANDBOOK_BYTES, name)
+
     def test_template_and_fan_out_gate_in_handbooks_and_design_guide(self):
         handbooks = {
             "SKILL.md": (

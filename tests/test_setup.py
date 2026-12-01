@@ -1114,6 +1114,22 @@ class SkillTest(IsolatedCase):
                 if proc.returncode == 0 and proc.stdout:    # no history in an unpacked sdist
                     self.assertEqual(hashlib.sha256(proc.stdout).hexdigest(), digest)
 
+    def test_a659868_design_guide_and_review_profiles_are_known_packaged_versions(self):
+        """The files of v0.1.1 stay recognised for upgrade and uninstall after the CMS password rule."""
+        repo = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        for name, lang, suffix, digest in (
+                ("DESIGN_AND_CONTENT.md", "en", ".md", "7ab2759efe0cae9533ac2a0250b2d1a4d69d63390f4c3a17a925af1a2996db55"),
+                ("DESIGN_AND_CONTENT.md", "de", ".de.md", "608f4f6f26f90f5ce9f5c25d64bc4b28a7a8ccf6e360853d8e4618ec80cb373d"),
+                ("REVIEW_PROFILES.md", "en", ".md", "125260fc53a4ddfe244cda3b19e181630cc9e1daaef5dd30bfbd854a0b8f55a4"),
+                ("REVIEW_PROFILES.md", "de", ".de.md", "b58ecfe946c0b1daf0008cd0326d22615f7c60c3c6206d09790812ad87151bc1")):
+            with self.subTest(name=name, lang=lang):
+                self.assertIn(digest, installer._PREVIOUS_PACKAGED_SHA256[name])
+                self.assertNotEqual(hashlib.sha256(self.packaged(name, lang=lang)).hexdigest(), digest)
+                proc = subprocess.run(["git", "-C", repo, "show", f"a659868:src/ah01/skills/{name[:-3]}{suffix}"],
+                                      capture_output=True, check=False)
+                if proc.returncode == 0 and proc.stdout:    # no history in an unpacked sdist
+                    self.assertEqual(hashlib.sha256(proc.stdout).hexdigest(), digest)
+
     def test_upgrade_from_1f52652_keeps_user_backups_and_uninstalls_cleanly(self):
         mine = {name: f"my own {name}\n".encode("utf-8") for name in installer.INSTALLED_FILES}
         for lang in ("en", "de"):
@@ -1127,7 +1143,7 @@ class SkillTest(IsolatedCase):
                     self.raw(os.path.join(folder, name + ".bak"), mine[name])
                 updated = installer.install_skill_to(folder, lang=lang)
                 self.assertEqual((updated["status"], updated["files"]),
-                                 ("updated", ["SKILL.md", "DESIGN_AND_CONTENT.md"]))
+                                 ("updated", ["SKILL.md", "DESIGN_AND_CONTENT.md", "REVIEW_PROFILES.md"]))
                 for name in installer.INSTALLED_FILES:
                     self.assertEqual(self.raw(os.path.join(folder, name)), self.packaged(name, lang=lang))
                     self.assertEqual(self.raw(os.path.join(folder, name + ".bak")), mine[name],
