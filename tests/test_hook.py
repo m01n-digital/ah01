@@ -170,14 +170,18 @@ class ClientRoleTests(HookCase):
         self.assertIn("You are the conductor.", next_card)
         self.assertIn("Board: board.md (1/6 ⟳, 1 parked)", next_card)
 
-    def test_conductor_card_asks_for_summary_before_details(self):
-        for lang, phrases in (("de", ("2 bis 4 Sätze Kurzfassung", "Alltagssprache", "eigenen Zeile `Details:`")),
-                              ("en", ("2 to 4 sentence plain-language summary", "standalone `Details:` line"))):
+    def test_conductor_card_asks_for_summary_at_the_bottom(self):
+        for lang, marker, phrases in (
+                ("de", "Fazit:", ("ganz unten", "eigenen Zeile `Fazit:`", "ohne Hochscrollen", "Niemals auf Text oben verweisen", "Alltagssprache")),
+                ("en", "Bottom line:", ("very bottom", "standalone `Bottom line:` line", "without scrolling up", "Never point back to text above", "plain-language"))):
             with self.subTest(lang=lang):
                 card = cards.conductor_card(self.bus, "board.md", "q", False, lang=lang)
                 for phrase in phrases:
                     self.assertIn(phrase, card)
-                self.assertEqual(card.splitlines()[1].count("Details:"), 1)
+                line = card.splitlines()[1]
+                self.assertEqual(line.count(marker), 1)
+                for old in ("Details:", "Kurz gesagt:", "In short:"):
+                    self.assertNotIn(old, line)
                 if lang == "de":
                     self.assertNotRegex(card.splitlines()[1], "[—–]")
 

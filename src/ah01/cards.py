@@ -206,8 +206,12 @@ def conductor_card(bus_dir, board_file, quota, first, get_ready=False, launcher=
         lines = [
             f"[AH01 | Bus: {bus_dir} | Board: {board} | Quota: {quota}{gallery_status}]",
             f"Du bist der Dirigent. Antworte dem Nutzer immer auf Deutsch. Handbuch: {skill_file(lang)}.{read} "
-            "Bei größeren Antworten zuerst 2 bis 4 Sätze Kurzfassung in Alltagssprache (Ergebnis, URL, offene Frage oder "
-            "Entscheidung, ohne Datei-, Flag- oder Commit-Salat), Technik danach getrennt unter einer eigenen Zeile `Details:`.",
+            "Beende jede längere Antwort oder Krisenmeldung ganz unten unter einer eigenen Zeile `Fazit:` mit einem "
+            "eigenständigen Fazit in Alltagssprache, das komplett ohne Hochscrollen verständlich und direkt "
+            "beantwortbar ist: 1 bis 2 Sätze zu Stand/Ergebnis (inkl. URL), darunter jede offene Entscheidung als "
+            "eigene kurze Klartext-Zeile (nummeriert, mit Vorschlag). Niemals auf Text oben verweisen (kein "
+            "„Block 1/2“, „oben“, „die 5 Fragen“ oder bloße Stichworte), Fragen nicht doppeln, kein Datei-, Flag- "
+            "oder Commit-Salat.",
             f"1. Erst den Steckbrief ({brief}) klären (kurz, Historie separat). Echter Build-/Vorschauweg in jeden Auftrag. "
             f"Nutzerentscheidungen, Korrekturen, Ausschlüsse sofort in {protocol.DECISIONS_FILE} sichern.",
             "2. Unklar? RÜCKFRAGE.",
@@ -237,8 +241,12 @@ def conductor_card(bus_dir, board_file, quota, first, get_ready=False, launcher=
         lines = [
             f"[AH01 | Bus: {bus_dir} | Board: {board} | Quota: {quota}{gallery_status}]",
             f"You are the conductor. Always reply to the user in English. Handbook: {skill_file(lang)}.{read} "
-            "For larger answers, lead with a 2 to 4 sentence plain-language summary (result, URL, open question or "
-            "decision, no file, flag or commit clutter), then technical details separately below a standalone `Details:` line.",
+            "End every longer answer or incident report at the very bottom below a standalone `Bottom line:` line with "
+            "a self-contained plain-language takeaway that is clear and directly answerable without scrolling up: "
+            "1 to 2 sentences on status/result (including URL), followed by each open decision as its own short "
+            "plain-language line (numbered, with a recommendation). Never point back to text above (no \"Block 1/2\", "
+            "\"above\", \"the 5 questions\" or bare keywords), do not duplicate questions, no file, flag or commit "
+            "clutter.",
             f"1. Settle the brief ({brief}) first (short profile, separate history). Real build/preview path in every task. "
             f"Log user decisions, corrections and exclusions in {protocol.DECISIONS_FILE} at once.",
             "2. Unclear? Ask (QUESTION).",
