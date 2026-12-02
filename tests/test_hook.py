@@ -276,6 +276,58 @@ class ClientRoleTests(HookCase):
             if lang == "de":
                 self.assertNotRegex(card, "[—–]")
 
+    def test_conductor_card_requires_evidence_before_claims_and_recommendations(self):
+        for lang, bottom, rule_needs in (
+                ("en", "(numbered, with a recommendation only when backed by evidence)",
+                 ("Evidence before every claim or recommendation",
+                  "never claim from gut feel that something is \"unused\", \"dead\", \"safe\" or "
+                  "\"can be disabled/blocked/removed\" without real measured evidence from the live system",
+                  "Never over-generalize partial measurements", "state measurement gaps openly",
+                  "Recommend blocking, disabling or deleting only with real usage evidence",
+                  "inspect read-only first", "label it explicitly as unverified",
+                  "(never recommend on a guess)")),
+                ("de", "(nummeriert, mit Vorschlag nur wenn belegt)",
+                 ("Belegpflicht vor jeder Behauptung oder Empfehlung",
+                  "Behaupte niemals aus dem Bauch heraus, etwas sei „ungenutzt“, „tot“, „sicher“ oder "
+                  "„kann weg/gesperrt werden“, ohne echten Messbeleg aus dem realen System",
+                  "Verallgemeinere Teil-Messungen nicht", "nenne Messlücken offen",
+                  "Empfiehl Sperren, Abschalten oder Löschen nur mit echtem Nutzungs-Nachweis",
+                  "erst rein lesend prüfen", "ausdrücklich als ungeprüft markieren",
+                  "(kein Vorschlag auf Verdacht)"))):
+            card = cards.conductor_card(self.bus, "board.md", "q", False, lang=lang)
+            lines = card.split("\n")
+            rule = [line for line in lines if line.startswith("2. ")]
+            with self.subTest(lang=lang):
+                self.assertEqual(len(rule), 1)
+                self.assertIn(bottom, lines[1])
+                self.assertNotIn("with a recommendation)", card)
+                self.assertNotIn("mit Vorschlag)", card)
+                for phrase in rule_needs:
+                    with self.subTest(lang=lang, phrase=phrase):
+                        self.assertIn(phrase, rule[0])
+                if lang == "de":
+                    self.assertNotRegex(card, "[—–]")
+
+    def test_worker_card_requires_evidence_before_claims(self):
+        task, result = os.path.join(self.bus, "task-builder.md"), os.path.join(self.bus, "result-builder.md")
+        for lang, needs, before in (
+                ("en", ("Never claim something is \"unused\", \"dead\" or \"safe\" without real measured evidence",
+                        "never over-generalize partial measurements", "state measurement gaps openly"),
+                 "Put QUESTION at the top"),
+                ("de", ("Behaupte niemals ungeprüft, etwas sei „ungenutzt“, „tot“ oder „sicher“",
+                        "verallgemeinere keine Teil-Messungen", "nenne Messlücken offen"),
+                 "RÜCKFRAGE oben in den Bericht")):
+            card = cards.worker_card("builder", task, result, lang)
+            rule = [line for line in card.split("\n") if line.startswith("1. ")]
+            with self.subTest(lang=lang):
+                self.assertEqual(len(rule), 1)
+                for phrase in needs:
+                    with self.subTest(lang=lang, phrase=phrase):
+                        self.assertIn(phrase, rule[0])
+                self.assertLess(rule[0].index(needs[0]), rule[0].index(before))
+                if lang == "de":
+                    self.assertNotRegex(card, "[—–]")
+
     def test_conductor_card_forbids_unasked_external_viewers(self):
         for lang, needs in (("en", ("never open external viewers (Preview, `open`, `xdg-open`) unasked",
                                     "only when the user explicitly asks", "--show")),

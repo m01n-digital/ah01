@@ -257,6 +257,37 @@ class SkillBudgetTest(unittest.TestCase):
                     with self.subTest(part="text profile", phrase=phrase):
                         self.assertIn(phrase, section)
 
+    def test_review_profiles_preamble_requires_evidence_before_claims(self):
+        for name, split, needs in (
+                ("REVIEW_PROFILES.md", "\n## Profile",
+                 ("**Evidence before claims and recommendations (all profiles):**",
+                  "never claim from gut feel or from a generic scanner hint alone that a service, port, account "
+                  "or feature is \"unused\", \"dead\", \"safe\" or \"can be blocked/disabled/deleted\" "
+                  "without real measured evidence from the live system",
+                  "Never over-generalize partial measurements (for example, do not generalize 0 SSH logins to web traffic)",
+                  "state measurement gaps openly (for example, an insufficient log level or unchecked hosts and clients)",
+                  "Recommend blocking, disabling or deleting only with real usage evidence",
+                  "otherwise inspect read-only first or mark the item explicitly as unverified",
+                  "(never recommend on a guess)")),
+                ("REVIEW_PROFILES.de.md", "\n## Profil",
+                 ("**Belegpflicht vor Behauptungen und Empfehlungen (alle Profile):**",
+                  "Behaupte niemals aus dem Bauch heraus oder allein anhand eines generischen Scanner-Hinweises, "
+                  "ein Dienst, Port, Konto oder Feature sei „ungenutzt“, „tot“, „sicher“ oder "
+                  "„kann gesperrt/gelöscht werden“, ohne echten Messbeleg aus dem realen System",
+                  "Verallgemeinere Teil-Messungen nicht (zum Beispiel 0 SSH-Logins nicht auf Web-Traffic übertragen)",
+                  "benenne Messlücken offen (zum Beispiel unzureichendes Log-Level oder ungeprüfte Hosts und Clients)",
+                  "Empfiehl Sperren, Abschalten oder Löschen nur mit echtem Nutzungs-Nachweis",
+                  "andernfalls prüfe zuerst rein lesend oder markiere den Punkt ausdrücklich als ungeprüft",
+                  "(kein Vorschlag auf Verdacht)"))):
+            text = read_skill(name)
+            preamble = text[:text.index(split)]
+            paragraphs = [p for p in preamble.split("\n\n") if p.startswith(needs[0])]
+            with self.subTest(file=name):
+                self.assertEqual(len(paragraphs), 1, "one standalone paragraph in the preamble")
+                for phrase in needs:
+                    with self.subTest(file=name, phrase=phrase):
+                        self.assertIn(phrase, paragraphs[0])
+
     def test_no_typographic_dashes_in_german_skill_files(self):
         for name in ("SKILL.de.md", "DESIGN_AND_CONTENT.de.md", "REVIEW_PROFILES.de.md"):
             text = read_skill(name)

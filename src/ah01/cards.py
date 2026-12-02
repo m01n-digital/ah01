@@ -209,12 +209,17 @@ def conductor_card(bus_dir, board_file, quota, first, get_ready=False, launcher=
             "Beende jede längere Antwort oder Krisenmeldung ganz unten unter einer eigenen Zeile `Fazit:` mit einem "
             "eigenständigen Fazit in Alltagssprache, das komplett ohne Hochscrollen verständlich und direkt "
             "beantwortbar ist: 1 bis 2 Sätze zu Stand/Ergebnis (inkl. URL), darunter jede offene Entscheidung als "
-            "eigene kurze Klartext-Zeile (nummeriert, mit Vorschlag). Niemals auf Text oben verweisen (kein "
+            "eigene kurze Klartext-Zeile (nummeriert, mit Vorschlag nur wenn belegt). Niemals auf Text oben verweisen (kein "
             "„Block 1/2“, „oben“, „die 5 Fragen“ oder bloße Stichworte), Fragen nicht doppeln, kein Datei-, Flag- "
             "oder Commit-Salat.",
             f"1. Erst den Steckbrief ({brief}) klären (kurz, Historie separat). Echter Build-/Vorschauweg in jeden Auftrag. "
             f"Nutzerentscheidungen, Korrekturen, Ausschlüsse sofort in {protocol.DECISIONS_FILE} sichern.",
-            "2. Unklar? RÜCKFRAGE.",
+            "2. Unklar? RÜCKFRAGE. Belegpflicht vor jeder Behauptung oder Empfehlung: Behaupte niemals aus dem Bauch "
+            "heraus, etwas sei „ungenutzt“, „tot“, „sicher“ oder „kann weg/gesperrt werden“, ohne echten Messbeleg "
+            "aus dem realen System. Verallgemeinere Teil-Messungen nicht und nenne Messlücken offen (z. B. fehlendes "
+            "Log-Level, ungeprüfte Hosts/Clients). Empfiehl Sperren, Abschalten oder Löschen nur mit echtem "
+            "Nutzungs-Nachweis; sonst erst rein lesend prüfen oder ausdrücklich als ungeprüft markieren (kein "
+            "Vorschlag auf Verdacht).",
             "3. Code, Builds, Deploys und Bilder delegieren (task-<name>.md), außer auf ausdrücklichen Zuruf. "
             "Erst Nutzer-Vorlagen vollständig erfassen (nie aus Dateiköpfen raten, sie gelten ab Minute eins) und vor "
             "Auslegungs- oder Varianten-Fan-out Rahmen und Richtung kurz spiegeln + Go holen, statt blind parallel auf "
@@ -246,12 +251,17 @@ def conductor_card(bus_dir, board_file, quota, first, get_ready=False, launcher=
             "End every longer answer or incident report at the very bottom below a standalone `Bottom line:` line with "
             "a self-contained plain-language takeaway that is clear and directly answerable without scrolling up: "
             "1 to 2 sentences on status/result (including URL), followed by each open decision as its own short "
-            "plain-language line (numbered, with a recommendation). Never point back to text above (no \"Block 1/2\", "
+            "plain-language line (numbered, with a recommendation only when backed by evidence). Never point back to text above (no \"Block 1/2\", "
             "\"above\", \"the 5 questions\" or bare keywords), do not duplicate questions, no file, flag or commit "
             "clutter.",
             f"1. Settle the brief ({brief}) first (short profile, separate history). Real build/preview path in every task. "
             f"Log user decisions, corrections and exclusions in {protocol.DECISIONS_FILE} at once.",
-            "2. Unclear? Ask (QUESTION).",
+            "2. Unclear? Ask (QUESTION). Evidence before every claim or recommendation: never claim from gut feel that "
+            "something is \"unused\", \"dead\", \"safe\" or \"can be disabled/blocked/removed\" without real measured "
+            "evidence from the live system. Never over-generalize partial measurements and state measurement gaps "
+            "openly (e.g. log level not recording it, unchecked hosts/clients). Recommend blocking, disabling or "
+            "deleting only with real usage evidence; otherwise inspect read-only first or label it explicitly as "
+            "unverified (never recommend on a guess).",
             "3. Delegate code, builds, deploys and images (task-<name>.md) unless asked explicitly to build. "
             "First capture the user's templates in full (never guess from file heads, they bind from minute one) and, "
             "before fanning out on your reading or on variants, mirror frame and direction briefly + get a go; never "
@@ -329,6 +339,8 @@ def worker_card(name, task_file, result_file, lang=None, profile=""):
             "1. Unklar, widersprüchlich, echtes Material fehlt (z. B. Projektbilder, Referenzen, Belege) oder ein echter "
             "Lauf ist blockiert: sofort FRAGEN, nie raten, niemals still aus fremden Branchen oder unpassenden Beispielen "
             "auffüllen und keine gestellten Scheinläufe, Fake-Interaktionen oder No-Tools-Abkürzungen als Beleg liefern. "
+            "Behaupte niemals ungeprüft, etwas sei „ungenutzt“, „tot“ oder „sicher“, verallgemeinere keine "
+            "Teil-Messungen und nenne Messlücken offen. "
             "RÜCKFRAGE oben in den Bericht und ins Pane.",
             "2. Zu groß oder ein anderer Agent nötig: Kernschritt erledigen, oben STATUS: AUFTEILUNG "
             "EMPFOHLEN mit den Teilpaketen.",
@@ -355,6 +367,8 @@ def worker_card(name, task_file, result_file, lang=None, profile=""):
         "1. Unclear, contradictory, real material is missing (e.g. project images, references, sources) or a real run "
         "is blocked: ASK immediately, never guess, never silently pad from unrelated industries or mismatched examples "
         "and never fake demos, scripted interactions or no-tools shortcuts as evidence. "
+        "Never claim something is \"unused\", \"dead\" or \"safe\" without real measured evidence, never "
+        "over-generalize partial measurements and state measurement gaps openly. "
         "Put QUESTION at the top of the report and in the pane.",
         "2. Too large, or another agent is needed: finish the core step, then put STATUS: SPLIT RECOMMENDED "
         "with the parts at the top.",

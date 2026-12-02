@@ -70,6 +70,8 @@ _PREVIOUS_PACKAGED_SHA256 = {
         "b58ecfe946c0b1daf0008cd0326d22615f7c60c3c6206d09790812ad87151bc1",  # a659868 DE
         "f6ef9ff82c818711ee811a38f438df2f2b9c1b41a49e4f685d13a1621138a036",  # 9901a72 EN
         "df4d091f576474c55b01926215256c8e2f39b8e622a59499fc8d1bf8d80a8f86",  # 9901a72 DE
+        "e0f12f8af75747d6077ce7256bfe45f5bb788de79df40e7d5770bc60a1fa84db",  # 51f2d3f EN
+        "27335f091dee7059bfb615bafa453f9d680f4e2f8560d3c30612ce02a7400f10",  # 51f2d3f DE
     }),
 }
 RECEIPT_NAME = "installed-skills.json"   # in the state directory: the skill folders --install-skill wrote to
