@@ -1130,6 +1130,20 @@ class SkillTest(IsolatedCase):
                 if proc.returncode == 0 and proc.stdout:    # no history in an unpacked sdist
                     self.assertEqual(hashlib.sha256(proc.stdout).hexdigest(), digest)
 
+    def test_9901a72_review_profiles_are_known_packaged_versions(self):
+        """The REVIEW_PROFILES of v0.1.2 stay recognised after the preview and gallery rule."""
+        repo = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        for lang, suffix, digest in (
+                ("en", ".md", "f6ef9ff82c818711ee811a38f438df2f2b9c1b41a49e4f685d13a1621138a036"),
+                ("de", ".de.md", "df4d091f576474c55b01926215256c8e2f39b8e622a59499fc8d1bf8d80a8f86")):
+            with self.subTest(lang=lang):
+                self.assertIn(digest, installer._PREVIOUS_PACKAGED_SHA256["REVIEW_PROFILES.md"])
+                self.assertNotEqual(hashlib.sha256(self.packaged("REVIEW_PROFILES.md", lang=lang)).hexdigest(), digest)
+                proc = subprocess.run(["git", "-C", repo, "show", f"9901a72:src/ah01/skills/REVIEW_PROFILES{suffix}"],
+                                      capture_output=True, check=False)
+                if proc.returncode == 0 and proc.stdout:    # no history in an unpacked sdist
+                    self.assertEqual(hashlib.sha256(proc.stdout).hexdigest(), digest)
+
     def test_upgrade_from_1f52652_keeps_user_backups_and_uninstalls_cleanly(self):
         mine = {name: f"my own {name}\n".encode("utf-8") for name in installer.INSTALLED_FILES}
         for lang in ("en", "de"):

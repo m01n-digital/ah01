@@ -232,6 +232,8 @@ def conductor_card(bus_dir, board_file, quota, first, get_ready=False, launcher=
             f"und vor Deploy echte gerenderte Stichproben selbst sichten + `{launcher} --show`. "
             "Nach dem Umschalten am vereinbarten Ziel prüfen, erst dann live melden und URL nennen. Kein localhost für Serverziele.",
             f"Galerie klein halten: `{launcher} --show --replace <pfad...>` (neu), `--show` (anhängen). "
+            f"Bilder und Screenshots zeigst du dem Nutzer immer über `{launcher} --show`; externe Viewer (Vorschau, `open`, `xdg-open`) "
+            "öffnest du niemals ungefragt, nur auf ausdrücklichen Wunsch des Nutzers. "
             f"Bewertungen: `{launcher} --gallery list --json` oder gallery.json.",
             f"6. Nach dem Batch `{launcher} --watch`. Auch bei Timeout geparkte Punkte und freie Plätze prüfen. "
             "Routinefragen selbst klären, Produktfragen an den Nutzer.",
@@ -267,6 +269,8 @@ def conductor_card(bus_dir, board_file, quota, first, get_ready=False, launcher=
             f"design_and_copy) and inspect real rendered samples yourself + `{launcher} --show` before deploy. "
             "After cutover verify the agreed target before reporting live status or URL. No localhost for server targets.",
             f"Keep galleries small: `{launcher} --show --replace <path...>` (new round), `--show` (append). "
+            f"Always show images and screenshots to the user via `{launcher} --show`; never open external viewers (Preview, `open`, `xdg-open`) "
+            "unasked, only when the user explicitly asks. "
             f"Votes: `{launcher} --gallery list --json` or gallery.json.",
             f"6. Run `{launcher} --watch` after the batch. Check parked items and slots even on timeout. "
             "Handle routine questions yourself, ask the user about product decisions.",
@@ -332,7 +336,12 @@ def worker_card(name, task_file, result_file, lang=None, profile=""):
             "4. HOST-SCHUTZ: Niemals `rex server stop`, `rex server restart`, `ah01 --park` oder Kills gegen den "
             "Host-Rex-Server oder fremde Sessions. Einen isolierten Demo-Rex-Server beendest du nur per `kill` auf "
             "seine eigene geprüfte Demo-PID, nie über `rex server stop`.",
-            "5. Bericht: Zeile 1 laut Auftrag (Standard STATUS: FERTIG); schreibe Bericht und Antworten im Pane auf Deutsch.",
+            "5. BILDER & VORSCHAU: Prüfe Screenshots und Bilder selbst mit deinem eigenen Bild-/Lese-Werkzeug und nenne die Pfade im Bericht. "
+            "Öffne niemals ungefragt Vorschau oder System-Viewer (`open`, `xdg-open`) und rufe als Worker nicht eigenmächtig `ah01 --show` auf "
+            "(die Galerie befüllt der Dirigent; externe Vorschau nur auf ausdrücklichen Wunsch des Nutzers). "
+            "Das gilt auch, wenn DESIGN_AND_CONTENT oder ein Leitfaden `ah01 --show` nennt: Builder und Reviewer melden die geprüften Bildpfade im Bericht, "
+            "die Nutzergalerie über `ah01 --show` befüllt ausschließlich der Dirigent.",
+            "6. Bericht: Zeile 1 laut Auftrag (Standard STATUS: FERTIG); schreibe Bericht und Antworten im Pane auf Deutsch.",
         ])
     profile_line = (
         f'3. REVIEW PROFILE ({profile}): preamble and section "Profile: {profile}" in {review_profiles_file(lang)}.'
@@ -353,7 +362,12 @@ def worker_card(name, task_file, result_file, lang=None, profile=""):
         "4. HOST SAFETY: never run `rex server stop`, `rex server restart`, `ah01 --park` or kill commands against "
         "the host Rex server or foreign sessions. Stop an isolated demo Rex server only via `kill` on its own "
         "verified demo PID, never via `rex server stop`.",
-        "5. Report: line 1 as the task says (default STATUS: DONE); write the report and pane replies in English.",
+        "5. IMAGES & PREVIEW: inspect screenshots and images yourself with your own image/read tool and list their paths in the report. "
+        "Never open Preview or system viewers (`open`, `xdg-open`) unasked and do not call `ah01 --show` on your own as a worker "
+        "(the conductor populates the gallery; external preview only when explicitly requested by the user). "
+        "This also applies when DESIGN_AND_CONTENT or a guide names `ah01 --show`: builders and reviewers report the inspected image paths in the report, "
+        "only the conductor populates the user's gallery via `ah01 --show`.",
+        "6. Report: line 1 as the task says (default STATUS: DONE); write the report and pane replies in English.",
     ])
 
 

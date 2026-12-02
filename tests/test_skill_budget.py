@@ -231,6 +231,32 @@ class SkillBudgetTest(unittest.TestCase):
                 with self.subTest(file=name, phrase=phrase):
                     self.assertIn(phrase, section)
 
+    def test_review_profiles_keep_workers_out_of_preview_and_gallery(self):
+        for name, head, old, pre_needs, text_needs in (
+                ("REVIEW_PROFILES.md", "## Profile: text", "(for example via `ah01 --show`)",
+                 ("own image or read tool", "Never open Preview or system viewers (`open`, `xdg-open`) unasked",
+                  "do not call `ah01 --show` on your own", "explicitly asks",
+                  "where `DESIGN_AND_CONTENT` names `ah01 --show`", "only the conductor populates"),
+                 ("own image or read tool", "no `open`/`xdg-open`", "no `ah01 --show` on your own")),
+                ("REVIEW_PROFILES.de.md", "## Profil: text", "(zum Beispiel über `ah01 --show`)",
+                 ("eigenen Bild- oder Lese-Werkzeug", "Vorschau oder System-Viewer (`open`, `xdg-open`) öffnest du niemals ungefragt", "nicht eigenmächtig `ah01 --show`",
+                  "ausdrücklichen Wunsch des Nutzers", "wo `DESIGN_AND_CONTENT` `ah01 --show` nennt",
+                  "ausschließlich der Dirigent"),
+                 ("eigenen Bild- oder Lese-Werkzeug", "kein `open`/`xdg-open`", "kein eigenmächtiges `ah01 --show`"))):
+            text = read_skill(name)
+            preamble = text[:text.index("\n## Profile" if name == "REVIEW_PROFILES.md" else "\n## Profil")]
+            start = text.index(head)
+            end = text.find("\n## ", start + 1)
+            section = text[start:end if end != -1 else len(text)]
+            with self.subTest(file=name):
+                self.assertNotIn(old, text)
+                for phrase in pre_needs:
+                    with self.subTest(part="preamble", phrase=phrase):
+                        self.assertIn(phrase, preamble)
+                for phrase in text_needs:
+                    with self.subTest(part="text profile", phrase=phrase):
+                        self.assertIn(phrase, section)
+
     def test_no_typographic_dashes_in_german_skill_files(self):
         for name in ("SKILL.de.md", "DESIGN_AND_CONTENT.de.md", "REVIEW_PROFILES.de.md"):
             text = read_skill(name)

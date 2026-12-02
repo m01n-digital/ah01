@@ -259,6 +259,35 @@ class ClientRoleTests(HookCase):
                 with self.subTest(lang=lang, phrase=phrase):
                     self.assertIn(phrase, card)
 
+    def test_worker_card_keeps_workers_out_of_preview_and_gallery(self):
+        task, result = os.path.join(self.bus, "task-builder.md"), os.path.join(self.bus, "result-builder.md")
+        for lang, needs in (("en", ("IMAGES & PREVIEW", "own image/read tool", "paths in the report", "Never open Preview",
+                                    "`xdg-open`", "do not call `ah01 --show` on your own", "explicitly requested by the user",
+                                    "also applies when DESIGN_AND_CONTENT", "only the conductor populates the user's gallery",
+                                    "6. Report:")),
+                            ("de", ("BILDER & VORSCHAU", "eigenen Bild-/Lese-Werkzeug", "Pfade im Bericht", "Öffne niemals ungefragt Vorschau",
+                                    "`xdg-open`", "nicht eigenmächtig `ah01 --show`", "ausdrücklichen Wunsch des Nutzers",
+                                    "auch, wenn DESIGN_AND_CONTENT", "ausschließlich der Dirigent",
+                                    "6. Bericht:"))):
+            card = cards.worker_card("builder", task, result, lang)
+            for phrase in needs:
+                with self.subTest(lang=lang, phrase=phrase):
+                    self.assertIn(phrase, card)
+            if lang == "de":
+                self.assertNotRegex(card, "[—–]")
+
+    def test_conductor_card_forbids_unasked_external_viewers(self):
+        for lang, needs in (("en", ("never open external viewers (Preview, `open`, `xdg-open`) unasked",
+                                    "only when the user explicitly asks", "--show")),
+                            ("de", ("externe Viewer (Vorschau, `open`, `xdg-open`) öffnest du niemals ungefragt",
+                                    "nur auf ausdrücklichen Wunsch des Nutzers", "--show"))):
+            card = cards.conductor_card(self.bus, "board.md", "q", False, lang=lang)
+            for phrase in needs:
+                with self.subTest(lang=lang, phrase=phrase):
+                    self.assertIn(phrase, card)
+            if lang == "de":
+                self.assertNotRegex(card, "[—–]")
+
     def test_worker_without_task_file_gets_no_card_until_it_exists(self):
         self.worker(task=None)
         self.assertEqual(hook.run_client(self.prompt(), "claude"), {})
