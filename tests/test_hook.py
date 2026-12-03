@@ -171,19 +171,30 @@ class ClientRoleTests(HookCase):
         self.assertIn("Board: board.md (1/6 ⟳, 1 parked)", next_card)
 
     def test_conductor_card_asks_for_summary_at_the_bottom(self):
-        for lang, marker, phrases in (
-                ("de", "Fazit:", ("ganz unten", "eigenen Zeile `Fazit:`", "ohne Hochscrollen", "Niemals auf Text oben verweisen", "Alltagssprache")),
-                ("en", "Bottom line:", ("very bottom", "standalone `Bottom line:` line", "without scrolling up", "Never point back to text above", "plain-language"))):
+        for lang, marker, phrases, turn_phrases in (
+                ("de", "Fazit:", ("ganz unten", "eigener Zeile `Fazit:`", "eigenständig ohne Rückverweis nach oben",
+                                  "1 bis 2 Sätze Stand inkl. URL", "offene Entscheidungen nummeriert im Klartext",
+                                  "nichts doppeln", "kein Datei-, Flag- oder Commit-Salat"),
+                 ("unten mit eigenständigem `Fazit:` ohne Rückverweis",)),
+                ("en", "Bottom line:", ("very bottom", "standalone `Bottom line:` line", "never pointing back up",
+                                        "1 to 2 sentences of status with URL", "open decisions numbered in plain language",
+                                        "no duplicates", "no file, flag or commit clutter"),
+                 ("self-contained `Bottom line:` that never points back up",))):
             with self.subTest(lang=lang):
-                card = cards.conductor_card(self.bus, "board.md", "q", False, lang=lang)
+                card = cards.conductor_card(self.bus, "board.md", "q", True, lang=lang)
+                rule = [line for line in card.splitlines() if line.startswith("6. ")]
+                self.assertEqual(len(rule), 1)
                 for phrase in phrases:
-                    self.assertIn(phrase, card)
-                line = card.splitlines()[1]
-                self.assertEqual(line.count(marker), 1)
+                    self.assertIn(phrase, rule[0])
+                self.assertEqual(card.count(marker), 1)
                 for old in ("Details:", "Kurz gesagt:", "In short:"):
-                    self.assertNotIn(old, line)
+                    self.assertNotIn(old, card)
+                turn = cards.conductor_card(self.bus, "board.md", "q", False, lang=lang)
+                self.assertEqual(turn.count(marker), 1)
+                for phrase in turn_phrases:
+                    self.assertIn(phrase, turn)
                 if lang == "de":
-                    self.assertNotRegex(card.splitlines()[1], "[—–]")
+                    self.assertNotRegex(card + turn, "[—–]")
 
     def test_get_ready_line_only_for_the_start_prompt(self):
         self.conductor()
@@ -278,28 +289,26 @@ class ClientRoleTests(HookCase):
 
     def test_conductor_card_requires_evidence_before_claims_and_recommendations(self):
         for lang, bottom, rule_needs in (
-                ("en", "(numbered, with a recommendation only when backed by evidence)",
-                 ("Evidence before every claim or recommendation",
-                  "never claim from gut feel that something is \"unused\", \"dead\", \"safe\" or "
-                  "\"can be disabled/blocked/removed\" without real measured evidence from the live system",
-                  "Never over-generalize partial measurements", "state measurement gaps openly",
-                  "Recommend blocking, disabling or deleting only with real usage evidence",
-                  "inspect read-only first", "label it explicitly as unverified",
-                  "(never recommend on a guess)")),
-                ("de", "(nummeriert, mit Vorschlag nur wenn belegt)",
-                 ("Belegpflicht vor jeder Behauptung oder Empfehlung",
-                  "Behaupte niemals aus dem Bauch heraus, etwas sei „ungenutzt“, „tot“, „sicher“ oder "
-                  "„kann weg/gesperrt werden“, ohne echten Messbeleg aus dem realen System",
-                  "Verallgemeinere Teil-Messungen nicht", "nenne Messlücken offen",
-                  "Empfiehl Sperren, Abschalten oder Löschen nur mit echtem Nutzungs-Nachweis",
-                  "erst rein lesend prüfen", "ausdrücklich als ungeprüft markieren",
-                  "(kein Vorschlag auf Verdacht)"))):
-            card = cards.conductor_card(self.bus, "board.md", "q", False, lang=lang)
+                ("en", "a recommendation only when backed by evidence",
+                 ("Unclear? Ask (QUESTION).", "Evidence before every claim or recommendation", "never guess",
+                  "web search and docs ≠ real state",
+                  "Nothing is \"unused\", \"dead\", \"safe\" or \"can go\" without measured evidence",
+                  "never over-generalize partial measurements", "state measurement gaps openly",
+                  "block or delete only with usage evidence", "else inspect read-only",
+                  "Once refuted, stop guessing.")),
+                ("de", "Vorschlag nur wenn belegt",
+                 ("Unklar? RÜCKFRAGE.", "Belegpflicht vor jeder Behauptung oder Empfehlung", "nie raten",
+                  "Web-Suche und Doku ≠ realer Zustand",
+                  "Nichts „ungenutzt“, „tot“, „sicher“ oder „kann weg“ ohne echten Messbeleg",
+                  "Teil-Messungen nicht verallgemeinern", "Messlücken offen nennen",
+                  "Sperren oder Löschen nur mit Nutzungs-Nachweis", "sonst rein lesend prüfen",
+                  "Nach Widerlegung nicht weiter raten."))):
+            card = cards.conductor_card(self.bus, "board.md", "q", True, lang=lang)
             lines = card.split("\n")
             rule = [line for line in lines if line.startswith("2. ")]
             with self.subTest(lang=lang):
                 self.assertEqual(len(rule), 1)
-                self.assertIn(bottom, lines[1])
+                self.assertIn(bottom, [line for line in lines if line.startswith("6. ")][0])
                 self.assertNotIn("with a recommendation)", card)
                 self.assertNotIn("mit Vorschlag)", card)
                 for phrase in rule_needs:
@@ -329,16 +338,23 @@ class ClientRoleTests(HookCase):
                     self.assertNotRegex(card, "[—–]")
 
     def test_conductor_card_forbids_unasked_external_viewers(self):
-        for lang, needs in (("en", ("never open external viewers (Preview, `open`, `xdg-open`) unasked",
-                                    "only when the user explicitly asks", "--show")),
-                            ("de", ("externe Viewer (Vorschau, `open`, `xdg-open`) öffnest du niemals ungefragt",
-                                    "nur auf ausdrücklichen Wunsch des Nutzers", "--show"))):
-            card = cards.conductor_card(self.bus, "board.md", "q", False, lang=lang)
+        for lang, needs, turn_needs in (
+                ("en", ("Images only via `ah01 --show`", "external viewers (`open`, `xdg-open`) only when the user asks",
+                        "`--show --replace`", "`--gallery list --json`"),
+                 ("images only via `ah01 --show`", "never `open`/Preview unasked")),
+                ("de", ("Bilder nur via `ah01 --show`", "externe Viewer (`open`, `xdg-open`) nur auf ausdrücklichen Wunsch",
+                        "`--show --replace`", "`--gallery list --json`"),
+                 ("Bilder nur via `ah01 --show`", "nie ungefragt `open`/Vorschau"))):
+            card = cards.conductor_card(self.bus, "board.md", "q", True, lang=lang)
+            turn = cards.conductor_card(self.bus, "board.md", "q", False, lang=lang)
             for phrase in needs:
                 with self.subTest(lang=lang, phrase=phrase):
                     self.assertIn(phrase, card)
+            for phrase in turn_needs:
+                with self.subTest(lang=lang, phrase=phrase, card="turn"):
+                    self.assertIn(phrase, turn)
             if lang == "de":
-                self.assertNotRegex(card, "[—–]")
+                self.assertNotRegex(card + turn, "[—–]")
 
     def test_worker_without_task_file_gets_no_card_until_it_exists(self):
         self.worker(task=None)
@@ -721,10 +737,73 @@ class AgyTests(HookCase):
         self.assertEqual(hook.run_agy(self.call(invocation=1, transcriptPath=path)), {})
         self.assertEqual(hook.run_agy(self.call(invocation=2, transcriptPath=path)), {})
         again = message(hook.run_agy(self.call(invocation=0, transcriptPath=path)))
-        self.assertIn("Always reply to the user in English.", again)
+        # A normal follow-up turn gets the two line turn card, not the full start card again.
+        self.assertEqual(again, cards.conductor_turn_card(self.bus, os.path.join(self.bus, "board.md"),
+                                                          cards.quota_line(self.bus), lang="en"))
+        self.assertEqual(len(again.splitlines()), 2)
+        self.assertTrue(again.startswith(f"[AH01 | Bus: {self.bus} | Board: board.md | Quota: "))
+        self.assertIn("Conductor, in English.", again)
         self.assertNotIn(cards.language_reminder("en"), again)
-        self.assertIn("You are the conductor.", again)
+        self.assertNotIn("You are the conductor.", again)
         self.assertNotIn("Read it once in full.", again)  # a turn card, not the first card of the session
+
+    def test_full_start_card_only_at_start_compaction_handover_and_policy_change(self):
+        """agy repeats the card in every turn: the full start card comes with the session start, a
+        compaction, a handover and a changed handbook or SYSTEM_AND_OPS guide, otherwise only the two
+        line turn card."""
+        self.conductor()
+        guide = self.write(os.path.join(self.tmp, "SYSTEM_AND_OPS.md"), "# Guide\n")
+        full_marks = ("Read it once in full.", "SYSTEM_AND_OPS.md", "1. Settle the brief", "6. Run `ah01 --watch`")
+
+        def turn(number, path, text="go"):
+            return message(hook.run_agy(self.call(text=text, invocation=0, transcriptPath=path,
+                                                  initialNumSteps=100 + number)))
+
+        def assert_full(card):
+            for mark in full_marks:
+                self.assertIn(mark, card)
+
+        def assert_turn(card):
+            self.assertEqual(len(card.splitlines()), 2, card)
+            self.assertTrue(card.startswith(f"[AH01 | Bus: {self.bus} | Board: board.md | Quota: "))
+            self.assertIn("Evidence first, never guess", card)
+            for mark in full_marks:
+                self.assertNotIn(mark, card)
+
+        with mock.patch.object(cards, "ops_guide_file", return_value=guide):
+            path = self.transcript(self.USER)
+            assert_full(turn(1, path))                                  # session start
+            assert_turn(turn(2, path))                                  # normal follow-up turns
+            assert_turn(turn(3, path))
+            compacted = self.transcript(self.USER, {"type": "CHECKPOINT"})
+            assert_full(turn(4, compacted))                             # compaction
+            assert_turn(turn(5, compacted))
+            self.write(guide, "# Guide\nA new rule for servers.\n")
+            assert_full(turn(6, compacted))                             # SYSTEM_AND_OPS changed
+            assert_turn(turn(7, compacted))
+            self.write(os.path.join(self.bus, "handover.md"), "# Handover\n")
+            handed = turn(8, compacted, protocol.HANDOVER_PROMPTS["en"])
+            assert_full(handed)                                         # handover
+            self.assertIn("[HANDOVER ACTIVE]", handed)
+            assert_turn(turn(9, compacted))
+
+    def test_skill_sig_follows_handbook_and_system_and_ops_guide(self):
+        handbook = self.write(os.path.join(self.tmp, "SKILL.md"), "# Handbook\n")
+        guide = self.write(os.path.join(self.tmp, "SYSTEM_AND_OPS.md"), "# Guide\n")
+        with mock.patch.object(cards, "skill_file", return_value=handbook), \
+                mock.patch.object(cards, "ops_guide_file", return_value=guide):
+            first = hook.skill_sig()
+            self.assertIn(handbook, first)
+            self.assertIn(guide, first)
+            self.assertEqual(hook.skill_sig(), first)
+            self.write(guide, "# Guide\nOne more rule.\n")
+            second = hook.skill_sig()
+            self.assertNotEqual(second, first)
+            self.write(handbook, "# Handbook\nOne more rule.\n")
+            self.assertNotEqual(hook.skill_sig(), second)
+        for lang in ("en", "de"):       # the real guides exist, so the signature is never empty for them
+            os.environ["AH01_LANG"] = lang
+            self.assertIn(cards.ops_guide_file(lang), hook.skill_sig())
 
     def test_first_card_asks_to_read_the_handbook_and_get_ready(self):
         self.conductor()

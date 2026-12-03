@@ -37,9 +37,9 @@ from . import agents, cards, runs
 from .i18n import t
 
 SKILL_NAME = "ah01"
-INSTALLED_FILES = ("SKILL.md", "DESIGN_AND_CONTENT.md", "REVIEW_PROFILES.md")
-# SHA-256 digests of unmodified previous packaged skill files (cf11691, 1113b14, 33a950c, 750e5c3, 1f52652, 04c2689;
-# EN & DE), so upgrades preserve existing user backups and --uninstall-skill removes clean legacy installs.
+INSTALLED_FILES = ("SKILL.md", "DESIGN_AND_CONTENT.md", "REVIEW_PROFILES.md", "SYSTEM_AND_OPS.md")
+# SHA-256 digests of unmodified previous packaged skill files (cf11691, 1113b14, 33a950c, 750e5c3, 1f52652, 04c2689,
+# a659868, 9901a72, 51f2d3f, 0b7c028; EN & DE), so upgrades preserve existing user backups and --uninstall-skill removes clean legacy installs.
 _PREVIOUS_PACKAGED_SHA256 = {
     "SKILL.md": frozenset({
         "c67cadf3a1293a6f3b40a58d6c71500f26e087d408574a064a99d11abd273e55",  # cf11691 EN
@@ -72,6 +72,8 @@ _PREVIOUS_PACKAGED_SHA256 = {
         "df4d091f576474c55b01926215256c8e2f39b8e622a59499fc8d1bf8d80a8f86",  # 9901a72 DE
         "e0f12f8af75747d6077ce7256bfe45f5bb788de79df40e7d5770bc60a1fa84db",  # 51f2d3f EN
         "27335f091dee7059bfb615bafa453f9d680f4e2f8560d3c30612ce02a7400f10",  # 51f2d3f DE
+        "e652081c20b73e5a2cccf006ef59002d954c2032c1bcb22a29ca860298e915f9",  # 0b7c028 EN (v0.2.0)
+        "09f9c9a4ff92688cac386d9f0f373bbdfbaa140f9f974fa181d69904950f0b84",  # 0b7c028 DE (v0.2.0)
     }),
 }
 RECEIPT_NAME = "installed-skills.json"   # in the state directory: the skill folders --install-skill wrote to
@@ -176,6 +178,7 @@ def packaged_skill(lang=None):
         "SKILL.md": cards.skill_file(lang),
         "DESIGN_AND_CONTENT.md": cards.design_guide_file(lang),
         "REVIEW_PROFILES.md": cards.review_profiles_file(lang),
+        "SYSTEM_AND_OPS.md": cards.ops_guide_file(lang),
     }
 
 
@@ -298,7 +301,7 @@ def _keep_skill_copy(target, name, old, shipped):
 
 
 def install_skill_to(target_dir, lang=None, force=False):
-    """Copies SKILL.md, DESIGN_AND_CONTENT.md and REVIEW_PROFILES.md into target_dir.
+    """Copies SKILL.md, DESIGN_AND_CONTENT.md, REVIEW_PROFILES.md and SYSTEM_AND_OPS.md into target_dir.
 
     A target that is a symlink is not written through unless `force` is set: it usually points to a
     skill that someone maintains elsewhere. An existing file with different content is kept as

@@ -516,7 +516,9 @@ def consume_handover(info, handover_file, sig, state):
 
 
 def skill_sig():
-    return file_sig(cards.skill_file())
+    """Signature of the handbook and of the SYSTEM_AND_OPS guide in the active language: a change to
+    either brings the full start card back into a running conductor session (policy_changed)."""
+    return "|".join(file_sig(path) for path in (cards.skill_file(), cards.ops_guide_file()))
 
 
 # ---------------------------------------------------------------------------
@@ -660,6 +662,8 @@ def run_agy(payload):
             current_skill = skill_sig()
             policy_changed = bool(state.get("skill_sig")) and state.get("skill_sig") != current_skill
             if card_due or new_checkpoint or handover_file or policy_changed:
+                # The full start card at session start, after a compaction, with a handover and after a
+                # handbook change; in every other turn only the two line turn card (agy repeats it).
                 first = fresh_session or new_checkpoint or bool(handover_file) or policy_changed
                 # The start-up line only in the very first card of the session, never in a later turn card
                 # (with agy, lastUserInput keeps the start prompt across wake-up turns).

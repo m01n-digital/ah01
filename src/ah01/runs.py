@@ -24,7 +24,7 @@ import tempfile
 import time
 import unicodedata
 
-from . import config, protocol
+from . import __version__, config, protocol
 from .i18n import t
 
 SCHEMA_VERSION = 1
@@ -361,7 +361,7 @@ def new_manifest(run_id, name, project_slug, root, ctx, cwd, agent, now, previou
         "archived_at": None, "host": "rex", "session_id": ctx.get("session_id") or "",
         "window_id": ctx.get("window_id") or "", "conductor_block_id": ctx.get("block_id") or "",
         "conductor_pid": os.getpid(), "cwd": cwd, "agent": agent, "model": model, "effort": effort,
-        "previous_run": previous_run,
+        "previous_run": previous_run, "ah01_version": __version__,
     }
 
 

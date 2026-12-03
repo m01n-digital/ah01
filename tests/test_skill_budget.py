@@ -288,8 +288,31 @@ class SkillBudgetTest(unittest.TestCase):
                     with self.subTest(file=name, phrase=phrase):
                         self.assertIn(phrase, paragraphs[0])
 
+    def test_review_profiles_preamble_limits_acceptance_and_routes_safety_checks_to_track_2(self):
+        for name, split, needs in (
+                ("REVIEW_PROFILES.md", "\n## Profile",
+                 ("Web search and documentation never prove the state of a specific device or image.",
+                  "An acceptance (`STATUS: APPROVED`) always names the checked subject and the open measurement gaps",
+                  "a dry run or syntax check never proves write, live or error paths",
+                  "Changes to device, deletion, flash or permission safety checks always belong in Track 2, "
+                  "never in Track 1.")),
+                ("REVIEW_PROFILES.de.md", "\n## Profil",
+                 ("Web-Suche und Doku belegen keinen konkreten Geräte- oder Image-Zustand.",
+                  "Eine Abnahme (`STATUS: ABGENOMMEN`) benennt immer klar den geprüften Gegenstand und offene Messlücken",
+                  "ein Dry-Run oder Syntax-Check belegt niemals Schreib-, Live- oder Fehlerpfade",
+                  "Änderungen an Geräte-, Lösch-, Flash- oder Berechtigungs-Schutzprüfungen gehören zwingend in "
+                  "Spur 2, nicht in Spur 1."))):
+            text = read_skill(name)
+            preamble = text[:text.index(split)]
+            evidence = [p for p in preamble.split("\n\n") if p.startswith("**Evidence before" if name == "REVIEW_PROFILES.md"
+                                                                         else "**Belegpflicht vor")]
+            self.assertEqual(len(evidence), 1)
+            for phrase in needs:
+                with self.subTest(file=name, phrase=phrase):
+                    self.assertIn(phrase, evidence[0])
+
     def test_no_typographic_dashes_in_german_skill_files(self):
-        for name in ("SKILL.de.md", "DESIGN_AND_CONTENT.de.md", "REVIEW_PROFILES.de.md"):
+        for name in ("SKILL.de.md", "DESIGN_AND_CONTENT.de.md", "REVIEW_PROFILES.de.md", "SYSTEM_AND_OPS.de.md"):
             text = read_skill(name)
             self.assertNotIn("\u2013", text, f"en-dash found in {name}")
             self.assertNotIn("\u2014", text, f"em-dash found in {name}")
@@ -665,3 +688,78 @@ class SkillBudgetTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SystemAndOpsGuideTest(unittest.TestCase):
+    MIN_BYTES, MAX_BYTES = 1800, 5000
+    REQUIRED = {
+        "SYSTEM_AND_OPS.md": (
+            # 1. evidence from the target system and image
+            "Web search, search summaries and general documentation are hypotheses, never evidence",
+            "specific machine, server or live image",
+            "Never write \"preinstalled\", \"unused\", \"dead\", \"safe\" or \"the cause is\" without real measured evidence",
+            "package list, running service, log, `lsblk`, a real screenshot",
+            "Never over-generalize partial measurements", "name measurement gaps openly",
+            # 2. real findings before destructive or locking steps
+            "Before deleting, partitioning, flashing, blocking or disabling",
+            "the exact wording of any warning and an unambiguous target mapping", "Never act on suspicion.",
+            "ask for a screenshot or a read-only device output with a targeted `QUESTION`",
+            # 3. complete handover of preconditions
+            "USB mouse", "live desktop", "password", "boot key", "backup step", "known warning of the old OS",
+            "must never be cut from the short instructions for the user",
+            # 4. Track 2 for safety checks, honest acceptance limits
+            "Changes to device, deletion, flash or permission safety checks always go to Track 2 (cross-model review)",
+            "A syntax check or a dry run never proves write, live or error paths.",
+            "the scope really checked and the open gaps", "never as a blanket \"all approved\"",
+            # 5. stop after a user refutation
+            "name the false statement, the missing evidence and the unknown state at once",
+            "Never guess again from search hits in the second attempt", "never invent excuses",
+        ),
+        "SYSTEM_AND_OPS.de.md": (
+            "Web-Suche, Suchzusammenfassungen und allgemeine Doku sind Hypothesen, niemals Belege",
+            "konkreten Rechners, Servers oder Live-Images",
+            "Niemals „vorinstalliert“, „ungenutzt“, „tot“, „sicher“ oder „Ursache ist“ ohne echten Messbeleg vom Zielsystem",
+            "Paketliste, laufender Dienst, Log, `lsblk`, echtes Bildschirmfoto",
+            "Teil-Messungen nie verallgemeinern", "Messlücken immer offen nennen",
+            "Vor Löschen, Partitionieren, Flashen, Sperren oder Abschalten",
+            "exakten Warnwortlaut und eindeutige Zielzuordnung", "Niemals auf Verdacht.",
+            "gezielt per `RÜCKFRAGE` nach Bildschirmfoto oder lesender Geräteausgabe fragen",
+            "USB-Maus", "Live-Desktop", "Passwort", "Boot-Taste", "Backup-Schritt", "bekannte Alt-OS-Warnung",
+            "niemals aus der Kurzanleitung an den Nutzer wegkürzen",
+            "Änderungen an Geräte-, Lösch-, Flash- oder Berechtigungs-Schutzprüfungen gehören zwingend in Spur 2 (Cross-Model-Review)",
+            "Syntax-Check oder Dry-Run belegen niemals Schreib-, Live- oder Fehlerpfade.",
+            "den wirklich geprüften Umfang und die offenen Lücken", "niemals pauschal „alles abgenommen“",
+            "sofort die falsche Aussage, den fehlenden Beleg und den unbekannten Zustand benennen",
+            "Niemals im zweiten Anlauf erneut aus Suchtreffern raten", "niemals Ausreden (wie „Tempo“) erfinden",
+        ),
+    }
+
+    def test_guide_exists_in_both_languages_within_its_size_range(self):
+        for name in self.REQUIRED:
+            size = os.path.getsize(os.path.join(SKILLS_DIR, name))
+            with self.subTest(file=name):
+                self.assertGreaterEqual(size, self.MIN_BYTES)
+                self.assertLessEqual(size, self.MAX_BYTES)
+
+    def test_guide_carries_every_required_rule(self):
+        for name, phrases in self.REQUIRED.items():
+            text = " ".join(read_skill(name).split())
+            for phrase in phrases:
+                with self.subTest(file=name, phrase=phrase):
+                    self.assertIn(phrase, text)
+
+    def test_both_languages_have_the_same_structure(self):
+        en, de = read_skill("SYSTEM_AND_OPS.md"), read_skill("SYSTEM_AND_OPS.de.md")
+        for marker in ("## 1.", "## 2.", "## 3.", "## 4.", "## 5.", "## 6."):
+            with self.subTest(marker=marker):
+                self.assertEqual(en.count(marker), 1)
+                self.assertEqual(de.count(marker), 1)
+        self.assertEqual(en.count("\n- "), de.count("\n- "))
+
+    def test_guide_stays_generic(self):
+        for name in self.REQUIRED:
+            text = read_skill(name).lower()
+            for word in ("/users/", "/home/", "~/"):     # no local paths: the guide is generic
+                with self.subTest(file=name, word=word):
+                    self.assertNotIn(word, text)
+            self.assertIsNone(re.search(r"\b\d{1,3}(\.\d{1,3}){3}\b", text), "no IP addresses")

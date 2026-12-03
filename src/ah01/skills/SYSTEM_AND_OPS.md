@@ -1,0 +1,38 @@
+# Guide for systems, hardware and operations (on demand for conductors)
+
+Read this guide whenever a task touches servers, hardware, OS installs, boot media, firmware, audits, or deleting, partitioning, flashing, blocking or disabling anything. Every rule binds conductors, builders and reviewers.
+
+## 1. Evidence from the target system and image
+
+- Web search, search summaries and general documentation are hypotheses, never evidence of the state of a specific machine, server or live image.
+- Never write "preinstalled", "unused", "dead", "safe" or "the cause is" without real measured evidence from the target: package list, running service, log, `lsblk`, a real screenshot.
+- Never over-generalize partial measurements. Always name measurement gaps openly (unchecked host, missing log level, other image version).
+
+## 2. Real findings before destructive or locking steps
+
+- Before deleting, partitioning, flashing, blocking or disabling, first record the current device or host state, the exact wording of any warning and an unambiguous target mapping (for example `lsblk` before and after plugging in, a diff, a pre-check). Never act on suspicion.
+- If the state cannot be read directly (physical hardware, BIOS or firmware screen, installer), ask for a screenshot or a read-only device output with a targeted `QUESTION`. Never guess what the screen shows.
+- Prefer read-only checks first; the destructive step comes only after the user has confirmed the exact target.
+
+## 3. Hand over every operating and safety precondition
+
+- Preconditions found by scouts or workers (for example a USB mouse, a live desktop, a password, the boot key, a backup step, a known warning of the old OS) must never be cut from the short instructions for the user.
+- A short guide stays short by dropping explanations, never by dropping a precondition.
+
+## 4. Track 2 for safety checks and honest acceptance limits
+
+- Changes to device, deletion, flash or permission safety checks always go to Track 2 (cross-model review), never Track 1 as a "single value".
+- A syntax check or a dry run never proves write, live or error paths.
+- Report every acceptance with the scope really checked and the open gaps, never as a blanket "all approved".
+
+## 5. Stop at once after a user refutation
+
+- When the user refutes a claim on the real system, name the false statement, the missing evidence and the unknown state at once, and get real output (command output, screenshot).
+- Never guess again from search hits in the second attempt, and never invent excuses (such as "speed").
+
+## 6. Short checklist before a risky step
+
+1. Which exact target (device, host, partition, account)? Measured, not assumed?
+2. What is the current state, and where is the backup or the way back?
+3. Which preconditions does the user need in hand?
+4. Who reviews the safety check (Track 2), and what stays unchecked?

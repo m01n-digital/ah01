@@ -91,6 +91,14 @@ class RunTest(IsolatedCase):
                 manifest = runs.new_manifest(*args, **options)
                 self.assertEqual((manifest["model"], manifest["effort"]), expected)
 
+    def test_new_manifest_names_the_ah01_version(self):
+        from ah01 import __version__
+        manifest = runs.new_manifest("demo-id", "demo", "demo", None, CTX, self.tmp, "claude", 1.0)
+        self.assertEqual(manifest["ah01_version"], __version__)
+        self.assertRegex(manifest["ah01_version"], r"^\d+\.\d+\.\d+")
+        run_id, run_dir = self.make_run()
+        self.assertEqual(runs.read_manifest(run_dir)["ah01_version"], __version__)
+
     def test_manifest_roundtrip_and_update(self):
         run_id, run_dir = self.make_run()
         manifest = runs.read_manifest(run_dir)

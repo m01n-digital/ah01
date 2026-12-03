@@ -764,7 +764,10 @@ class CardTest(MemoryCase):
             with self.subTest(lang=lang):
                 plain = cards.conductor_card(self.tmp, "", "", True, cfg=config.Config(path=""), lang=lang)
                 self.assertNotIn("--memory", plain)
-                self.assertEqual(len(plain.splitlines()), 9)
+                self.assertEqual(len(plain.splitlines()), 8)
+                turn = cards.conductor_card(self.tmp, "", "", False, cfg=config.Config(path=""), lang=lang)
+                self.assertNotIn("--memory", turn)
+                self.assertNotIn("Gedächtnis" if lang == "de" else "Memory", turn)
 
     def test_conductor_card_with_vault_adds_one_line(self):
         from ah01 import cards, config
@@ -782,6 +785,9 @@ class CardTest(MemoryCase):
                     self.assertIn(part, lines[-1])
                 self.assertNotIn("–", card)
                 self.assertNotIn("—", card)
+                turn = cards.conductor_card(self.tmp, "", "", False, cfg=cfg, lang=lang).splitlines()
+                self.assertEqual(len(turn), 2, "the turn card names the vault in its second line")
+                self.assertIn(f"{words[0]} {self.vault}.", turn[1])
                 ready = cards.conductor_card(self.tmp, "", "", True, cfg=cfg, lang=lang, get_ready=True)
                 self.assertEqual(ready.splitlines()[-1], cards.start_prompt_line(lang))
                 self.assertIn(self.vault, ready.splitlines()[-2])

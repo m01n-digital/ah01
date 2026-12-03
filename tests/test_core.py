@@ -2821,10 +2821,16 @@ class Start(CoreCase):
             self.assertEqual((manifest["agent"], manifest["model"], manifest["effort"]), ("claude", "fable", "high"))
             self.assertEqual((os.environ["AH01_MODEL"], os.environ["AH01_EFFORT"]), ("fable", "high"))
 
+            from ah01 import __version__
+            self.assertEqual(manifest["ah01_version"], __version__)
+            # A run started by an older ah01 (or without the field) names the version that runs it now.
+            runs.update_manifest(bus, ah01_version="0.0.1")
+
             code, _, _ = self.start("--agy", "--handover")
             self.assertEqual(code, 0)
             manifest = runs.read_manifest(bus)
             self.assertEqual((manifest["agent"], manifest["model"], manifest["effort"]), ("agy", None, None))
+            self.assertEqual(manifest["ah01_version"], __version__)
             self.assertNotIn("AH01_MODEL", os.environ)
             self.assertNotIn("AH01_EFFORT", os.environ)
 

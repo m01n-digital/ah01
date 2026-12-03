@@ -8,7 +8,9 @@ Both ways build a worker's card with task_worker_card(): which task file counts,
 is a reviewer and what the review is checked against is decided here, once.
 
 A card stays short on purpose: role, paths, quota and the core rules. Everything else is in the
-handbook (skills/SKILL.md), which the conductor reads once per conversation.
+handbook (skills/SKILL.md), which the conductor reads once per conversation, and in the on-demand guides
+next to it (DESIGN_AND_CONTENT, SYSTEM_AND_OPS). In a normal follow-up turn the conductor only gets the
+two line turn card (conductor_turn_card).
 """
 import json
 import math
@@ -23,8 +25,8 @@ TASK_REF_RE = re.compile(r"task-[A-Za-z0-9._-]+?\.md")
 
 PACKAGE_DIR = os.path.dirname(os.path.abspath(__file__))
 SKILL_FILES = {
-    "en": ("SKILL.md", "DESIGN_AND_CONTENT.md", "REVIEW_PROFILES.md"),
-    "de": ("SKILL.de.md", "DESIGN_AND_CONTENT.de.md", "REVIEW_PROFILES.de.md"),
+    "en": ("SKILL.md", "DESIGN_AND_CONTENT.md", "REVIEW_PROFILES.md", "SYSTEM_AND_OPS.md"),
+    "de": ("SKILL.de.md", "DESIGN_AND_CONTENT.de.md", "REVIEW_PROFILES.de.md", "SYSTEM_AND_OPS.de.md"),
 }
 
 
@@ -44,6 +46,12 @@ def design_guide_file(lang=None):
 
 def review_profiles_file(lang=None):
     return os.path.join(PACKAGE_DIR, "skills", SKILL_FILES[_lang(lang)][2])
+
+
+def ops_guide_file(lang=None):
+    """The on-demand guide for servers, hardware, OS setup, audits and destructive or blocking steps,
+    in the active language."""
+    return os.path.join(PACKAGE_DIR, "skills", SKILL_FILES[_lang(lang)][3])
 
 
 def in_bus(path, bus_dir):
@@ -185,11 +193,8 @@ def _gallery_status(summary, lang):
     return (" · Galerie: " if de else " · Gallery: ") + status if status else ""
 
 
-def conductor_card(bus_dir, board_file, quota, first, get_ready=False, launcher="ah01", cfg=None, lang=None):
-    """Card of the conductor. `first` asks to read the handbook, `get_ready` adds the short start-up
-    instruction of a fresh conductor."""
-    cfg = config.load() if cfg is None else cfg
-    lang = _lang(lang)
+def _conductor_header(bus_dir, board_file, quota, get_ready, cfg, lang):
+    """The live header line of every conductor card: bus, board (with parked items), quota, gallery."""
     board = in_bus(board_file, bus_dir) if board_file else board_file
     if board_file and not get_ready:
         active, parked = protocol.board_counts(board_file)
@@ -199,91 +204,80 @@ def conductor_card(bus_dir, board_file, quota, first, get_ready=False, launcher=
     if bus_dir and not get_ready:
         gallery_path = protocol.bus_file(bus_dir, protocol.GALLERY_FILE)
         gallery_status = _gallery_status(protocol.gallery_review_summary(gallery_path), lang)
+    return f"[AH01 | Bus: {bus_dir} | Board: {board} | Quota: {quota}{gallery_status}]"
+
+
+def conductor_card(bus_dir, board_file, quota, first, get_ready=False, launcher="ah01", cfg=None, lang=None):
+    """Card of the conductor. `first` gives the full start card (session start, compaction, handover,
+    changed handbook); without it only the two line turn card follows (conductor_turn_card), because
+    agy repeats the card in every turn and a long one there only turns into noise. `get_ready` adds the
+    short start-up instruction of a fresh conductor.
+
+    The start card names the rules that must never slip and points to the handbook and the two
+    on-demand guides next to it; everything else is written down there, not here."""
+    cfg = config.load() if cfg is None else cfg
+    lang = _lang(lang)
+    if not first:
+        card = conductor_turn_card(bus_dir, board_file, quota, launcher, cfg, lang)
+        return card + "\n" + start_prompt_line(lang) if get_ready else card
+    header = _conductor_header(bus_dir, board_file, quota, get_ready, cfg, lang)
     brief = brief_name(bus_dir)
     enabled = ", ".join(cfg.enabled_agents)
+    slots = cfg.max_workers_in_window
+    design, ops = (os.path.basename(path) for path in (design_guide_file(lang), ops_guide_file(lang)))
     if lang == "de":
-        read = " Lies es einmal vollständig." if first else ""
         lines = [
-            f"[AH01 | Bus: {bus_dir} | Board: {board} | Quota: {quota}{gallery_status}]",
-            f"Du bist der Dirigent. Antworte dem Nutzer immer auf Deutsch. Handbuch: {skill_file(lang)}.{read} "
-            "Beende jede längere Antwort oder Krisenmeldung ganz unten unter einer eigenen Zeile `Fazit:` mit einem "
-            "eigenständigen Fazit in Alltagssprache, das komplett ohne Hochscrollen verständlich und direkt "
-            "beantwortbar ist: 1 bis 2 Sätze zu Stand/Ergebnis (inkl. URL), darunter jede offene Entscheidung als "
-            "eigene kurze Klartext-Zeile (nummeriert, mit Vorschlag nur wenn belegt). Niemals auf Text oben verweisen (kein "
-            "„Block 1/2“, „oben“, „die 5 Fragen“ oder bloße Stichworte), Fragen nicht doppeln, kein Datei-, Flag- "
-            "oder Commit-Salat.",
-            f"1. Erst den Steckbrief ({brief}) klären (kurz, Historie separat). Echter Build-/Vorschauweg in jeden Auftrag. "
-            f"Nutzerentscheidungen, Korrekturen, Ausschlüsse sofort in {protocol.DECISIONS_FILE} sichern.",
-            "2. Unklar? RÜCKFRAGE. Belegpflicht vor jeder Behauptung oder Empfehlung: Behaupte niemals aus dem Bauch "
-            "heraus, etwas sei „ungenutzt“, „tot“, „sicher“ oder „kann weg/gesperrt werden“, ohne echten Messbeleg "
-            "aus dem realen System. Verallgemeinere Teil-Messungen nicht und nenne Messlücken offen (z. B. fehlendes "
-            "Log-Level, ungeprüfte Hosts/Clients). Empfiehl Sperren, Abschalten oder Löschen nur mit echtem "
-            "Nutzungs-Nachweis; sonst erst rein lesend prüfen oder ausdrücklich als ungeprüft markieren (kein "
-            "Vorschlag auf Verdacht).",
-            "3. Code, Builds, Deploys und Bilder delegieren (task-<name>.md), außer auf ausdrücklichen Zuruf. "
-            "Erst Nutzer-Vorlagen vollständig erfassen (nie aus Dateiköpfen raten, sie gelten ab Minute eins) und vor "
-            "Auslegungs- oder Varianten-Fan-out Rahmen und Richtung kurz spiegeln + Go holen, statt blind parallel auf "
-            "halb gelesenen Dateien loszubauen. "
-            f"Bei freien Plätzen (max. {cfg.max_workers_in_window}) unabhängige Aufgaben sofort parallel im eigenen Pane starten, "
-            "auch neue dateifremde Mini-Aufträge. Nie hinter laufende Worker hängen. Im selben Repo git worktrees "
-            "unter $WORK_DIR oder getrennte Dateien nutzen.",
-            f"4. {enabled}: Wahl nach Stärken und Quota. Keine Bilder mit claude.",
-            f"5. Folge dem Entscheidungsbaum im Handbuch; für UI, Design, Medien und Texte lies zuerst {design_guide_file(lang)}. "
-            "Nutzerarbeit nie ungefragt überschreiben. Spur 1: Routine sowie sichere Mini-Änderungen (Textvorgabe, Tippfehler, "
-            "Einzelwert, auch Staging): 1 schneller Worker für Änderung, Build, vereinbartes Deploy + SELBST-CHECK: am Ziel. "
-            "Spur 2: Cross-Model-Review (STATUS: ABGENOMMEN). Bei UI/Design/Medien/Texten: erst 1 echte Referenzseite oder Konzept "
-            f"via `{launcher} --show` freigeben lassen ({protocol.DECISIONS_FILE}, nie blind durchbauen), Vorlagen-Treue "
-            "(älteres Brainstorming nie still hineinmischen), Technik-Check reicht nicht (auch [roles] design_and_copy) "
-            f"und vor Deploy echte gerenderte Stichproben selbst sichten + `{launcher} --show`. "
-            "Nach dem Umschalten am vereinbarten Ziel prüfen, erst dann live melden und URL nennen. Kein localhost für Serverziele.",
-            f"Galerie klein halten: `{launcher} --show --replace <pfad...>` (neu), `--show` (anhängen). "
-            f"Bilder und Screenshots zeigst du dem Nutzer immer über `{launcher} --show`; externe Viewer (Vorschau, `open`, `xdg-open`) "
-            "öffnest du niemals ungefragt, nur auf ausdrücklichen Wunsch des Nutzers. "
-            f"Bewertungen: `{launcher} --gallery list --json` oder gallery.json.",
-            f"6. Nach dem Batch `{launcher} --watch`. Auch bei Timeout geparkte Punkte und freie Plätze prüfen. "
-            "Routinefragen selbst klären, Produktfragen an den Nutzer.",
+            header,
+            f"Du bist der Dirigent. Antworte dem Nutzer immer auf Deutsch. Handbuch: {skill_file(lang)}. "
+            f"Lies es einmal vollständig. Daneben zuerst lesen: UI, Design, Medien, Texte -> "
+            f"{design}; Server, Hardware, OS-Setup, Audits, Löschen, Sperren -> {ops}.",
+            f"1. Erst den Steckbrief ({brief}) klären, echter Build-/Prüf-/Vorschauweg in jeden Auftrag; Vorgaben "
+            f"und Korrekturen sofort in {protocol.DECISIONS_FILE}.",
+            "2. Unklar? RÜCKFRAGE. Belegpflicht vor jeder Behauptung oder Empfehlung: nie raten, Web-Suche und Doku "
+            "≠ realer Zustand. Nichts „ungenutzt“, „tot“, „sicher“ oder „kann weg“ ohne echten Messbeleg; "
+            "Teil-Messungen nicht verallgemeinern, Messlücken offen nennen; Sperren oder Löschen nur mit "
+            "Nutzungs-Nachweis, sonst rein lesend prüfen. Nach Widerlegung nicht weiter raten.",
+            "3. Code, Builds, Deploys, Bilder delegieren (task-<name>.md), außer auf Zuruf. Vorlagen ganz erfassen, vor "
+            f"Varianten-Fan-out Rahmen spiegeln + Go holen. Freie Plätze (max. {slots}) sofort parallel "
+            "(git worktree unter $WORK_DIR), nie hinter laufende Worker hängen.",
+            f"4. {enabled}: Wahl nach [roles] und Quota. Keine Bilder mit claude.",
+            "5. Nutzerarbeit nie ungefragt überschreiben. Spur 1 nur für harmlose Routine und Mini-Fixes "
+            "(SELBST-CHECK: am Ziel). Logik-, Layout-, Geräte- oder Sicherheitsrisiko -> Spur 2 (Cross-Model, "
+            "STATUS: ABGENOMMEN nur für den wirklich geprüften Umfang, Dry-Run ≠ Live- oder Fehlerpfad). Live erst "
+            "nach Prüfung am vereinbarten Ziel (kein localhost für Server). Bilder nur via "
+            f"`{launcher} --show` (schlank: `--show --replace`, Bewertungen `--gallery list --json`); externe Viewer "
+            "(`open`, `xdg-open`) nur auf ausdrücklichen Wunsch.",
+            f"6. Nach dem Batch `{launcher} --watch`, auch bei Timeout geparkte Punkte und freie Plätze prüfen. Jede "
+            "längere Antwort oder Krisenmeldung endet ganz unten unter eigener Zeile `Fazit:`, eigenständig ohne "
+            "Rückverweis nach oben: 1 bis 2 Sätze Stand inkl. URL, darunter offene Entscheidungen nummeriert im "
+            "Klartext, Vorschlag nur wenn belegt, nichts doppeln, kein Datei-, Flag- oder Commit-Salat.",
         ]
     else:
-        read = " Read it once in full." if first else ""
         lines = [
-            f"[AH01 | Bus: {bus_dir} | Board: {board} | Quota: {quota}{gallery_status}]",
-            f"You are the conductor. Always reply to the user in English. Handbook: {skill_file(lang)}.{read} "
-            "End every longer answer or incident report at the very bottom below a standalone `Bottom line:` line with "
-            "a self-contained plain-language takeaway that is clear and directly answerable without scrolling up: "
-            "1 to 2 sentences on status/result (including URL), followed by each open decision as its own short "
-            "plain-language line (numbered, with a recommendation only when backed by evidence). Never point back to text above (no \"Block 1/2\", "
-            "\"above\", \"the 5 questions\" or bare keywords), do not duplicate questions, no file, flag or commit "
-            "clutter.",
-            f"1. Settle the brief ({brief}) first (short profile, separate history). Real build/preview path in every task. "
-            f"Log user decisions, corrections and exclusions in {protocol.DECISIONS_FILE} at once.",
-            "2. Unclear? Ask (QUESTION). Evidence before every claim or recommendation: never claim from gut feel that "
-            "something is \"unused\", \"dead\", \"safe\" or \"can be disabled/blocked/removed\" without real measured "
-            "evidence from the live system. Never over-generalize partial measurements and state measurement gaps "
-            "openly (e.g. log level not recording it, unchecked hosts/clients). Recommend blocking, disabling or "
-            "deleting only with real usage evidence; otherwise inspect read-only first or label it explicitly as "
-            "unverified (never recommend on a guess).",
-            "3. Delegate code, builds, deploys and images (task-<name>.md) unless asked explicitly to build. "
-            "First capture the user's templates in full (never guess from file heads, they bind from minute one) and, "
-            "before fanning out on your reading or on variants, mirror frame and direction briefly + get a go; never "
-            "build blindly in parallel on half-read files. "
-            f"With free slots (max {cfg.max_workers_in_window}), start independent tasks in parallel now, one pane each, "
-            "even small new requests touching other files. Never queue them behind a running worker. "
-            "Use git worktrees under $WORK_DIR or disjoint file scopes.",
-            f"4. Pick from {enabled} by strengths and quota. No images with claude.",
-            f"5. Follow the handbook decision tree; for UI, design, media and copy read {design_guide_file(lang)} first. "
-            "Never overwrite user work unasked. Track 1: routine and risk-free mini edits (exact wording, typo, single value, "
-            "even staging): 1 fast worker edits, builds, deploys as agreed + SELF-CHECK: on target. "
-            "Track 2: cross-model review (STATUS: APPROVED). For UI/design/media/copy: get sign-off on a concept or 1 real "
-            f"reference page via `{launcher} --show` first ({protocol.DECISIONS_FILE}, never mass-build blindly), template "
-            "fidelity (never silently mix back earlier brainstorming), pure tech check is never enough (also [roles] "
-            f"design_and_copy) and inspect real rendered samples yourself + `{launcher} --show` before deploy. "
-            "After cutover verify the agreed target before reporting live status or URL. No localhost for server targets.",
-            f"Keep galleries small: `{launcher} --show --replace <path...>` (new round), `--show` (append). "
-            f"Always show images and screenshots to the user via `{launcher} --show`; never open external viewers (Preview, `open`, `xdg-open`) "
-            "unasked, only when the user explicitly asks. "
-            f"Votes: `{launcher} --gallery list --json` or gallery.json.",
-            f"6. Run `{launcher} --watch` after the batch. Check parked items and slots even on timeout. "
-            "Handle routine questions yourself, ask the user about product decisions.",
+            header,
+            f"You are the conductor. Always reply to the user in English. Handbook: {skill_file(lang)}. "
+            f"Read it once in full. Next to it, read first: UI, design, media, copy -> {design}; "
+            f"servers, hardware, OS setup, audits, deleting, blocking -> {ops}.",
+            f"1. Settle the brief ({brief}) first, real build/check/preview path in every task; log instructions "
+            f"and corrections in {protocol.DECISIONS_FILE} at once.",
+            "2. Unclear? Ask (QUESTION). Evidence before every claim or recommendation: never guess, web search and "
+            "docs ≠ real state. Nothing is \"unused\", \"dead\", \"safe\" or \"can go\" without measured "
+            "evidence; never over-generalize partial measurements, state measurement gaps openly; block or delete "
+            "only with usage evidence, else inspect read-only. Once refuted, stop guessing.",
+            "3. Delegate code, builds, deploys and images (task-<name>.md) unless asked to build. Capture templates in "
+            f"full, mirror the frame + get a go before a variant fan-out. Use free slots (max {slots}) in parallel "
+            "now (git worktree under $WORK_DIR), never queue behind a running worker.",
+            f"4. Pick from {enabled} by [roles] and quota. No images with claude.",
+            "5. Never overwrite user work unasked. Track 1 only for harmless routine and mini fixes (SELF-CHECK: on "
+            "target). Logic, layout, device or security risk -> Track 2 (cross-model, STATUS: APPROVED only for "
+            "the scope really checked, dry run ≠ live or error path). Live only after checking the agreed target "
+            f"(no localhost for servers). Images only via `{launcher} --show` (lean: `--show --replace`, "
+            "votes `--gallery list --json`); external viewers (`open`, `xdg-open`) only when the user asks.",
+            f"6. Run `{launcher} --watch` after the batch, check parked items and free slots even on timeout. End "
+            "every longer answer or incident report at the very bottom below a standalone `Bottom line:` line, "
+            "self-contained, never pointing back up: 1 to 2 sentences of status with URL, then open "
+            "decisions numbered in plain language, a recommendation only when backed by evidence, no duplicates, "
+            "no file, flag or commit clutter.",
         ]
     vault = config.memory_vault_path(cfg)
     if vault:
@@ -291,6 +285,29 @@ def conductor_card(bus_dir, board_file, quota, first, get_ready=False, launcher=
     if get_ready:
         lines.append(start_prompt_line(lang))
     return "\n".join(lines)
+
+
+def conductor_turn_card(bus_dir, board_file, quota, launcher="ah01", cfg=None, lang=None):
+    """The two line card of a normal follow-up turn: the live header and one anchor for the rules that
+    slip first (evidence, delegation, images, the bottom line). The full start card returns with every
+    session start, compaction, handover and handbook change."""
+    cfg = config.load() if cfg is None else cfg
+    lang = _lang(lang)
+    header = _conductor_header(bus_dir, board_file, quota, False, cfg, lang)
+    vault = config.memory_vault_path(cfg)
+    if lang == "de":
+        anchor = ("Dirigent, auf Deutsch. Belegpflicht, nie raten (Web-Suche ≠ realer Zustand, Messlücken offen); "
+                  "delegieren und parallel starten; Bilder nur via "
+                  f"`{launcher} --show`, nie ungefragt `open`/Vorschau; lange Antwort oder Krise endet unten mit "
+                  "eigenständigem `Fazit:` ohne Rückverweis.")
+        memory = f" Gedächtnis: {vault}." if vault else ""
+    else:
+        anchor = ("Conductor, in English. Evidence first, never guess (web search ≠ real state, state gaps); "
+                  "delegate and start in parallel; images only via "
+                  f"`{launcher} --show`, never `open`/Preview unasked; end a long answer or incident with a "
+                  "self-contained `Bottom line:` that never points back up.")
+        memory = f" Memory: {vault}." if vault else ""
+    return header + "\n" + anchor + memory
 
 
 def memory_line(vault, launcher="ah01", lang=None):

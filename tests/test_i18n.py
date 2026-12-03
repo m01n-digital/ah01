@@ -72,7 +72,7 @@ class CatalogTest(IsolatedCase):
         from ah01 import cards
         files = [os.path.join(PACKAGE, "skills", name) for name in cards.SKILL_FILES["de"]]
         self.assertEqual([os.path.basename(path) for path in files],
-                         ["SKILL.de.md", "DESIGN_AND_CONTENT.de.md", "REVIEW_PROFILES.de.md"])
+                         ["SKILL.de.md", "DESIGN_AND_CONTENT.de.md", "REVIEW_PROFILES.de.md", "SYSTEM_AND_OPS.de.md"])
         for path in files + [os.path.join(PACKAGE, "cards.py")]:     # the German cards are literals in cards.py
             with open(path, encoding="utf-8") as handle:
                 dashed = [f"{os.path.basename(path)}:{number}" for number, line in enumerate(handle, 1)
@@ -84,6 +84,7 @@ class CatalogTest(IsolatedCase):
             cards.worker_card("check", task, result, "de"),
             cards.reviewer_addendum("task-builder.md", result, "de"),
             cards.conductor_card(bus, os.path.join(bus, "board.md"), "", True, lang="de"),
+            cards.conductor_card(bus, os.path.join(bus, "board.md"), "", False, lang="de"),
             cards.handover_addendum(os.path.join(bus, "handover.md"), bus, os.path.join(bus, "board.md"), lang="de"),
             cards.compaction_notice(1, "de"), cards.warn_90_notice(180, 90, lang="de"),
             cards.warn_75_notice(150, 75, lang="de"), cards.conductor_handover_notice(160, 80, bus, lang="de"),
@@ -134,15 +135,16 @@ class LanguageTest(IsolatedCase):
     def test_conductor_dispatch_review_and_target_rules_in_both_languages(self):
         from ah01 import cards
         for lang, dispatch, delivery in (
-                ("de", ("sofort parallel im eigenen Pane", "dateifremde Mini-Aufträge", "Nie hinter laufende Worker"),
-                 ("1 schneller Worker", "Änderung, Build, vereinbartes Deploy", "SELBST-CHECK: am Ziel", "Staging",
-                  "Cross-Model", "STATUS: ABGENOMMEN", "Nach dem Umschalten am vereinbarten Ziel prüfen",
-                  "erst dann live melden und URL nennen")),
-                ("en", ("in parallel now, one pane each", "small new requests touching other files",
-                        "Never queue them behind a running worker"),
-                 ("1 fast worker edits, builds, deploys as agreed", "SELF-CHECK: on target", "staging",
-                  "cross-model", "STATUS: APPROVED", "After cutover verify the agreed target",
-                  "before reporting live status or URL"))):
+                ("de", ("Freie Plätze (max. 6) sofort parallel", "nie hinter laufende Worker hängen"),
+                 ("Spur 1 nur für harmlose Routine und Mini-Fixes", "SELBST-CHECK: am Ziel",
+                  "Logik-, Layout-, Geräte- oder Sicherheitsrisiko -> Spur 2", "Cross-Model",
+                  "STATUS: ABGENOMMEN nur für den wirklich geprüften Umfang", "Dry-Run ≠ Live- oder Fehlerpfad",
+                  "Live erst nach Prüfung am vereinbarten Ziel", "inkl. URL")),
+                ("en", ("Use free slots (max 6) in parallel now", "never queue behind a running worker"),
+                 ("Track 1 only for harmless routine and mini fixes", "SELF-CHECK: on target",
+                  "Logic, layout, device or security risk -> Track 2", "cross-model",
+                  "STATUS: APPROVED only for the scope really checked", "dry run ≠ live or error path",
+                  "Live only after checking the agreed target", "with URL"))):
             with self.subTest(lang=lang):
                 card = cards.conductor_card(self.tmp, "", "", True, lang=lang)
                 for part in (*dispatch, *delivery, "git worktree", "$WORK_DIR", "localhost", "--watch"):
@@ -151,16 +153,10 @@ class LanguageTest(IsolatedCase):
     def test_conductor_card_puts_templates_and_direction_before_the_fan_out(self):
         from ah01 import cards
         for lang, gate, dispatch in (
-                ("en", ("First capture the user's templates in full", "never guess from file heads",
-                        "they bind from minute one", "before fanning out on your reading or on variants",
-                        "mirror frame and direction briefly + get a go",
-                        "never build blindly in parallel on half-read files"),
-                 "With free slots"),
-                ("de", ("Erst Nutzer-Vorlagen vollständig erfassen", "nie aus Dateiköpfen raten",
-                        "sie gelten ab Minute eins", "vor Auslegungs- oder Varianten-Fan-out",
-                        "Rahmen und Richtung kurz spiegeln + Go holen",
-                        "statt blind parallel auf halb gelesenen Dateien loszubauen"),
-                 "Bei freien Plätzen")):
+                ("en", ("Capture templates in full", "mirror the frame + get a go before a variant fan-out"),
+                 "Use free slots"),
+                ("de", ("Vorlagen ganz erfassen", "vor Varianten-Fan-out Rahmen spiegeln + Go holen"),
+                 "Freie Plätze")):
             with self.subTest(lang=lang):
                 card = cards.conductor_card(self.tmp, "", "", True, lang=lang)
                 rule = [line for line in card.splitlines() if line.startswith("3. ")]
@@ -169,7 +165,7 @@ class LanguageTest(IsolatedCase):
                     self.assertIn(phrase, rule[0])
                     self.assertLess(rule[0].index(phrase), rule[0].index(dispatch),
                                     "the gate stands before the call to start in parallel")
-                self.assertEqual(len(card.splitlines()), 9, "the card stays as compact as before")
+                self.assertEqual(len(card.splitlines()), 8, "header, role line and the six rules")
 
     def test_quality_gates_in_cards_in_both_languages(self):
         from ah01 import cards
@@ -179,17 +175,15 @@ class LanguageTest(IsolatedCase):
         result = os.path.join(bus, "result-builder.md")
         cases = (
             ("en",
-             ("decision tree", "DESIGN_AND_CONTENT.md", "1 real reference page", "never mass-build blindly",
-              "never silently mix back earlier brainstorming", "pure tech check is never enough", "design_and_copy",
-              "inspect real rendered samples yourself"),
+             ("SKILL.md. Read it once in full.", "UI, design, media, copy -> DESIGN_AND_CONTENT.md",
+              "servers, hardware, OS setup, audits, deleting, blocking -> SYSTEM_AND_OPS.md"),
              ("Never ship an unseen design, UI or content package live", "tech-only APPROVED", "decisions.md"),
              ("real material is missing", "unrelated industries", "no-tools shortcuts", "QUESTION"),
              ("stay faithful to the approved template", "no blind task box-ticking",
               "even if the task asked for them", "STATUS: REVISION NEEDED")),
             ("de",
-             ("Entscheidungsbaum", "DESIGN_AND_CONTENT.de.md", "1 echte Referenzseite", "nie blind durchbauen",
-              "älteres Brainstorming nie still hineinmischen", "Technik-Check reicht nicht", "design_and_copy",
-              "echte gerenderte Stichproben"),
+             ("SKILL.de.md. Lies es einmal vollständig.", "UI, Design, Medien, Texte -> DESIGN_AND_CONTENT.de.md",
+              "Server, Hardware, OS-Setup, Audits, Löschen, Sperren -> SYSTEM_AND_OPS.de.md"),
              ("niemals ein ungesehenes Design-, UI- oder Inhalts-Paket", "Technik-ABGENOMMEN", "decisions.md"),
              ("echtes Material fehlt", "fremden Branchen", "No-Tools-Abkürzungen", "RÜCKFRAGE"),
              ("freigegebenen Vorlage treu", "kein blindes Auftrags-Abhaken",

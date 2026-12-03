@@ -27,7 +27,7 @@ import time
 import urllib.error
 import urllib.request
 
-from . import agents, cards, config, i18n, protocol, runs
+from . import __version__, agents, cards, config, i18n, protocol, runs
 from .agents import AGENT_MAP, VALID_AGENTS  # noqa: F401  (part of the core interface)
 from .i18n import t
 from .runs import RunError  # noqa: F401  (part of the core interface)
@@ -3338,7 +3338,7 @@ def start(adapter, prog, opts):
         fields = {"agent": kind, "model": opts["model"], "effort": opts["effort"],
                   "conductor_pid": os.getpid(), "conductor_block_id": ctx.get("block_id") or "",
                   "session_id": ctx.get("session_id") or "", "window_id": ctx.get("window_id") or "",
-                  "host": "rex"}
+                  "host": "rex", "ah01_version": __version__}   # which ah01 runs this conductor, for forensics
         if (runs.read_manifest(bus_dir) or {}).get("status") == "archived":
             # --continue or --handover on an archived run: active again, out of the index.
             fields.update(status="active", archived_at=None, archived_ts=None)
@@ -3701,7 +3701,8 @@ Setup:
   --config [--json]          Shows the active configuration, including the editable [roles] list
                              (which agent is preferred for which kind of task).
   --install-skill [--target claude|codex|agy|all] [--dir PATH] [--lang en|de]
-                             Installs the handbook (SKILL.md, DESIGN_AND_CONTENT.md, REVIEW_PROFILES.md) as a skill.
+                             Installs the handbook (SKILL.md, DESIGN_AND_CONTENT.md, REVIEW_PROFILES.md,
+                             SYSTEM_AND_OPS.md) as a skill.
   --uninstall-skill [--target claude|codex|agy|all]
                              Removes the installed handbook again: only where --install-skill put it,
                              and only files that still are the packaged handbook. Files of your own
