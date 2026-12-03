@@ -7,7 +7,9 @@ import fcntl
 import io
 import json
 import os
+import re
 import shutil
+import stat
 import threading
 import time
 import unittest
@@ -92,7 +94,7 @@ class SecretTest(MemoryCase):
         "ghp_" + "a1B2" * 9, "gho_" + "Z9y8" * 9, "github_pat_" + "11ABC" * 10,
         "sk-" + "proj" * 10, "sk-ant-" + "api03" * 8, "xoxb-" + "1234567890-abcdef",
         "AIza" + "Sy" * 18, "Authorization: Bearer " + "eyJhbGciOi" * 4,
-        "password=hunter2go", "api_key = 'abcdef123456'", "token=abc123def", "API-KEY=zz9yyyxxx",
+        "password=hunter2go", "api_key = 'abcdef123456'", "token=abc123def", "API-KEY=zzzyyyxxx", "API-KEY=zz9yyyxxx",
         'secret = "abc"', "token=abcdefghijklmnopqr", "password=sommer",
     )
     HARMLESS = (
@@ -223,8 +225,9 @@ class LogTest(MemoryCase):
                           run="run-1", clock="13:10")
         daily = self.read("Daily", "2026-12-03.md")
         self.assertTrue(daily.startswith("---\ndate: 2026-12-03\ntype: daily\n---\n\n# 2026-12-03\n"))
-        for part in ("## 13:10 · Milestone · Vault built", "- Project: [[ah01]]",
-                     "- Topics: [[Obsidian]], [[Wikilinks]], [[m01n.com]]", "- Links: [[2026-12-01]]",
+        for part in ("## 13:10 · Milestone · Vault built", "- Project: [[Projects/ah01|ah01]]",
+                     "- Topics: [[Topics/Obsidian|Obsidian]], [[Topics/Wikilinks|Wikilinks]], [[Topics/m01n.com|m01n.com]]",
+                     "- Links: [[2026-12-01]]",
                      "- Tags: #release #memory", "- Run: `run-1`", "Uses [[Rex]] and [[Obsidian#Graph]].",
                      "**Decision:** Keep it flat"):
             self.assertIn(part, daily)
@@ -235,10 +238,10 @@ class LogTest(MemoryCase):
         hub = self.read("Projects", "ah01.md")
         self.assertIn("## Entries\n- [[2026-12-03]] (13:10): Vault built · Milestone\n", hub)
         for other in ("Obsidian", "Wikilinks", "m01n.com"):
-            self.assertIn(f"- [[{other}]]", hub.split("## Related", 1)[1])
+            self.assertIn(f"- [[Topics/{other}|{other}]]", hub.split("## Related", 1)[1])
         topic = self.read("Topics", "Obsidian.md")
-        self.assertIn("- [[ah01]]", topic.split("## Related", 1)[1])
-        self.assertNotIn("- [[Obsidian]]", topic.split("## Related", 1)[1], "a hub never relates to itself")
+        self.assertIn("- [[Projects/ah01|ah01]]", topic.split("## Related", 1)[1])
+        self.assertNotIn("Obsidian]]", topic.split("## Related", 1)[1], "a hub never relates to itself")
 
     def test_back_links_and_related_are_deduplicated(self):
         self.init()
@@ -248,10 +251,10 @@ class LogTest(MemoryCase):
         self.log("Same thing", project="Shop", topics=["SEO 2"], clock="09:00")
         hub = self.read("Projects", "Shop.md")
         self.assertEqual(hub.count("- [[2026-12-03]] (09:00): Same thing"), 1, "a longer title is no duplicate")
-        self.assertEqual(hub.count("- [[SEO 2]]"), 1)
+        self.assertEqual(hub.count("- [[Topics/SEO 2|SEO 2]]"), 1)
         self.assertEqual(hub.count("- [[2026-12-03]] (09:00): Same\n"), 1)
         self.assertEqual(hub.count("- [[2026-12-03]] (10:00): Other"), 1)
-        self.assertEqual(hub.count("- [[SEO]]"), 1)
+        self.assertEqual(hub.count("- [[Topics/SEO|SEO]]"), 1)
         self.assertEqual(self.read("Daily", "2026-12-03.md").count("## 09:00 · Note · Same\n"), 2)
 
     def test_notes_of_the_user_in_hubs_and_start_page_stay(self):
@@ -273,12 +276,12 @@ class LogTest(MemoryCase):
             self.assertIn(kept, after)
         self.assertIn("- [[2026-12-03]] (08:00): First\n- [[2026-12-03]] (09:00): Second\n", after)
         self.assertLess(after.index("(09:00): Second"), after.index("A thought below the list."))
-        self.assertIn("## Related\n- [[Ads]]", after)
+        self.assertIn("## Related\n- [[Topics/Ads|Ads]]", after)
         new_start = self.read(memory.START_FILE)
         self.assertTrue(new_start.startswith("Top note of mine.\n"))
         self.assertTrue(new_start.endswith("\nBottom note of mine.\n"))
-        self.assertIn("09:00 · Note · Second ([[Shop]])", new_start)
-        self.assertIn("[[Ads]]", new_start)
+        self.assertIn("09:00 · Note · Second ([[Projects/Shop|Shop]])", new_start)
+        self.assertIn("[[Topics/Ads|Ads]]", new_start)
 
     def test_start_page_keeps_fifteen_entries_and_ignores_broken_markers(self):
         from ah01 import memory
@@ -309,12 +312,12 @@ class LogTest(MemoryCase):
         self.log("Gedächtnis gebaut", project="ah01", topics=["Obsidian"], decision="Flach", kind="decision",
                  clock="13:10", lang="de")
         daily = self.read("Tagebuch", "2026-12-03.md")
-        for part in ("## 13:10 · Entscheidung · Gedächtnis gebaut", "- Projekt: [[ah01]]", "- Themen: [[Obsidian]]",
+        for part in ("## 13:10 · Entscheidung · Gedächtnis gebaut", "- Projekt: [[Projekte/ah01|ah01]]", "- Themen: [[Themen/Obsidian|Obsidian]]",
                      "**Entscheidung:** Flach"):
             self.assertIn(part, daily)
         hub = self.read("Projekte", "ah01.md")
         self.assertIn("## Einträge\n- [[2026-12-03]] (13:10): Gedächtnis gebaut · Entscheidung", hub)
-        self.assertIn("## Verwandt\n- [[Obsidian]]", hub)
+        self.assertIn("## Verwandt\n- [[Themen/Obsidian|Obsidian]]", hub)
 
     def test_bad_values_are_refused_before_anything_is_written(self):
         from ah01 import memory
@@ -494,7 +497,7 @@ class ReadTest(MemoryCase):
         self.assertEqual(result["path"], os.path.join("Topics", "Payments.md"))
         backlinks = {link["name"] for link in result["backlinks"]}
         self.assertEqual(backlinks, {self.today, "Payments notes", "Shop", "Blog"})  # Blog: inline [[Payments]]
-        self.assertIn("Shop", {link["name"] for link in result["outgoing"]})
+        self.assertIn("Projects/Shop", {link["name"] for link in result["outgoing"]})
         ghost = memory.links(self.vault, "[[Nowhere|x]]")
         self.assertFalse(ghost["exists"])
         self.assertEqual(ghost["backlinks"], [])
@@ -548,7 +551,7 @@ class SyncTest(MemoryCase):
         self.assertTrue(first["synced"])
         self.assertEqual((first["decisions"], first["done"], first["secrets_skipped"]), (2, 1, 1))
         daily = self.read(first["file"])
-        for part in ("· Handover · Release · Handover sync", "- Project: [[Demo]]", "Brief: Demo shop",
+        for part in ("· Handover · Release · Handover sync", "- Project: [[Projects/Demo|Demo]]", "Brief: Demo shop",
                      "- [[2026-12-02]] 10:07: Previews only on request.",
                      "- [[2026-12-03]] 13:07: The vault is its own git repository, kept apart from other vaults.",
                      "**Done:**\n- Module built", "- Run: `20261203-1300-demo-abcd`"):
@@ -914,13 +917,6 @@ class ReviewRegressionTest(MemoryCase):
         for n in range(40):
             self.assertEqual(daily.count(f"Ende{n:02d}"), 1, n)
         self.assertFalse(memory.sync_run(bus, vault=self.vault, lang="en")["synced"])
-        # one item longer than an item may be: shortened and marked, never silently
-        long_bus = self.make_bus("- " + "x" * 900 + "\n", "", run_id="run-long")
-        memory.sync_run(long_bus, vault=self.vault, lang="en")
-        with open(daily_path, encoding="utf-8") as handle:
-            text = handle.read()
-        self.assertIn("- " + "x" * (memory.MAX_SYNC_ITEM - len(memory.CUT)) + memory.CUT + "\n", text)
-        self.assertNotIn("x" * (memory.MAX_SYNC_ITEM - len(memory.CUT) + 1), text)
 
     def test_3a_damaged_or_lost_sync_state_never_duplicates(self):
         from ah01 import memory
@@ -990,13 +986,13 @@ class ReviewRegressionTest(MemoryCase):
         result = self.log("Projektstart", project="Archiv", clock="10:00")
         self.assertIn(os.path.join("Projects", "Archiv.md"), result["created"])
         self.assertEqual(result["hubs"], [os.path.join("Projects", "Archiv.md")])
-        self.assertIn("- Project: [[Projects/Archiv]]", self.read("Daily", "2026-12-03.md"))
+        self.assertIn("- Project: [[Projects/Archiv|Archiv]]", self.read("Daily", "2026-12-03.md"))
         self.assertIn("(10:00): Projektstart", self.read("Projects", "Archiv.md"))
         self.assertNotIn("Projektstart", self.read("Topics", "Archiv.md"))
         self.assertEqual(memory._hub_names(os.path.realpath(self.vault), "projects"), ["Archiv"])
         start = self.read(memory.START_FILE)
-        self.assertIn("[[Projects/Archiv]]", start.split("## Projects", 1)[1].split("## Topics", 1)[0])
-        self.assertIn("[[Topics/Archiv]]", start.split("## Topics", 1)[1])
+        self.assertIn("[[Projects/Archiv|Archiv]]", start.split("## Projects", 1)[1].split("## Topics", 1)[0])
+        self.assertIn("[[Topics/Archiv|Archiv]]", start.split("## Topics", 1)[1])
         both = self.log("Beides", project="Archiv", topics=["Archiv 2"], clock="11:00")
         self.assertEqual(both["hubs"][0], os.path.join("Projects", "Archiv.md"))
         self.assertEqual(memory.links(self.vault, "Projects/Archiv")["path"], os.path.join("Projects", "Archiv.md"))
@@ -1109,6 +1105,105 @@ class ReviewRegressionTest(MemoryCase):
         self.assertTrue(_run_with_timeout(self, lambda: memory.links(self.vault, "Shop")["exists"]))
         result = _run_with_timeout(self, lambda: memory.sync_run(bus, vault=self.vault, lang="en"))
         self.assertEqual((result["decisions"], result["done"]), (0, 1))
+
+
+class ReviewFollowUpTest(MemoryCase):
+    """The five open points of the second review, one test each."""
+
+    def test_2_a_long_single_decision_stays_whole_when_it_fits(self):
+        from ah01 import memory
+        self.init()
+        item = "Einzelbeschluss " + "Redaktion " * 85 + "Frist bis Freitag"
+        bus = self.make_bus(f"- {item}\n", "")
+        result = memory.sync_run(bus, vault=self.vault, lang="en")
+        self.assertEqual((result["decisions"], result["pending"]), (1, False))
+        daily = self.read(result["file"])
+        self.assertIn(f"- {item}\n", daily)
+        self.assertNotIn(memory.CUT, daily)
+        # only an item larger than a whole entry is shortened, and then marked
+        huge = "y" * (memory.MAX_TEXT + 500)
+        result = memory.sync_run(self.make_bus(f"- {huge}\n", "", run_id="run-huge"), vault=self.vault, lang="en")
+        daily = self.read(result["file"])
+        self.assertIn("y" + memory.CUT + "\n", daily)
+        self.assertNotIn(huge, daily)
+
+    @unittest.skipIf(os.geteuid() == 0, "root ignores folder permissions")
+    def test_3_retry_after_a_failed_hub_write_finishes_hub_and_start_page(self):
+        from ah01 import memory
+        self.init()
+        self.log("Seed", project="Demo", clock="08:00")
+        bus = self.make_bus(DECISIONS, BOARD)
+        projects = os.path.join(self.vault, "Projects")
+        os.chmod(projects, 0o500)
+        try:
+            with self.assertRaises(OSError):
+                memory.sync_run(bus, vault=self.vault, lang="en")
+        finally:
+            os.chmod(projects, 0o755)
+        daily = self.read("Daily", datetime.date.today().isoformat() + ".md")
+        title = re.findall(r"^## (\d\d:\d\d) · [^·]+ · (.+)$", daily, re.M)[-1]
+        self.assertIn("sync", title[1])
+        self.assertNotIn(title[1], self.read("Projects", "Demo.md"))
+        self.assertNotIn(title[1], self.read(memory.START_FILE))
+        retry = memory.sync_run(bus, vault=self.vault, lang="en")
+        self.assertEqual((retry["synced"], retry["repaired"]), (False, 1))
+        back = f"- [[{datetime.date.today().isoformat()}]] ({title[0]}): {title[1]}"
+        self.assertEqual(self.read("Projects", "Demo.md").count(back), 1)
+        self.assertIn(title[1], self.read(memory.START_FILE))
+        hub, start = self.read("Projects", "Demo.md"), self.read(memory.START_FILE)
+        again = memory.sync_run(bus, vault=self.vault, lang="en")
+        self.assertEqual((again["synced"], again["repaired"]), (False, 0))
+        self.assertEqual((self.read("Projects", "Demo.md"), self.read(memory.START_FILE)), (hub, start))
+        self.assertEqual(self.read("Daily", datetime.date.today().isoformat() + ".md"), daily)
+
+    def test_5_links_keep_their_target_and_both_roles_stay(self):
+        from ah01 import memory
+        self.init()
+        self.log("Nur Thema", topics=["Archiv"], date="2026-11-18", clock="09:00")
+        before = memory.links(self.vault, "2026-11-18")["outgoing"]
+        self.assertEqual([link["path"] for link in before], [os.path.join("Topics", "Archiv.md")])
+        self.log("Projekt", project="Archiv", date="2026-11-19", clock="09:00")
+        self.assertEqual(memory.links(self.vault, "2026-11-18")["outgoing"], before)
+        both = self.log("Beides", project="Archiv", topics=["Archiv"], date="2026-11-20", clock="09:00")
+        self.assertEqual(both["topics"], ["Archiv"])
+        self.assertEqual(both["hubs"], [os.path.join("Projects", "Archiv.md"), os.path.join("Topics", "Archiv.md")])
+        day = self.read("Daily", "2026-11-20.md")
+        self.assertIn("- Project: [[Projects/Archiv|Archiv]]\n- Topics: [[Topics/Archiv|Archiv]]\n", day)
+        self.assertEqual(sorted(link["path"] for link in memory.links(self.vault, "2026-11-20")["outgoing"]),
+                         [os.path.join("Projects", "Archiv.md"), os.path.join("Topics", "Archiv.md")])
+        self.assertIn("(09:00): Beides", self.read("Topics", "Archiv.md"))
+
+    def test_8_replacing_a_protected_file_never_opens_its_content(self):
+        from ah01 import memory
+        self.init()
+        self.log("Eins", project="Shop", clock="09:00")
+        hub = os.path.join(self.vault, "Projects", "Shop.md")
+        real_fdopen, seen = os.fdopen, []
+
+        def spy(fd, *args, **kwargs):
+            seen.append(stat.S_IMODE(os.fstat(fd).st_mode))  # before the first byte of content
+            return real_fdopen(fd, *args, **kwargs)
+        old = os.umask(0)
+        try:
+            for mode in (0o600, 0o640):
+                os.chmod(hub, mode)
+                seen.clear()
+                with mock.patch.object(memory.os, "fdopen", spy):
+                    memory._write(hub, self.read("Projects", "Shop.md") + "x\n")
+                self.assertEqual(seen, [mode])
+                self.assertEqual(stat.S_IMODE(os.stat(hub).st_mode), mode)
+            seen.clear()
+            with mock.patch.object(memory.os, "fdopen", spy):
+                memory._write(os.path.join(self.vault, "Neu.md"), "neu\n")
+            self.assertEqual(seen, [0o666])
+        finally:
+            os.umask(old)
+
+    def test_10_the_old_plain_api_key_and_code_together(self):
+        from ah01.memory import find_secret
+        self.assertTrue(find_secret("API-KEY=zzzyyyxxx"))
+        self.assertIsNone(find_secret("token = next(iterator)"))
+        self.assertIsNone(find_secret("secret = load_key()"))
 
 
 if __name__ == "__main__":

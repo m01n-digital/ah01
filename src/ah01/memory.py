@@ -81,7 +81,6 @@ MAX_NAME = 100
 MAX_TITLE = 200
 MAX_TEXT = 20000
 MAX_SYNC_ITEMS = 40
-MAX_SYNC_ITEM = 600       # characters of one decision or done item in the diary
 CUT = " […]"              # marks text that was shortened
 SYNC_MARK = re.compile(r"<!-- ah01:sync run=(\S+) items=([^ ]*) -->")
 LOCK_TIMEOUT_S = 10.0
@@ -229,9 +228,10 @@ def _plain_secret(name, value):
         return False  # an attribute: token = self.token, key = os.environ
     if len(value) < 3:
         return False
-    if name.casefold().startswith(("pass", "pwd")):
-        return True
-    # token, secret, keys: a value with a digit or a long one; a plain word (token = iterator) is code.
+    folded = name.casefold()
+    if folded.startswith(("pass", "pwd")) or re.search(r"key|client", folded) or name.isupper():
+        return True  # passwords, API and access keys, and SETTINGS=style names: any plain value
+    # token, secret: a value with a digit or a long one; a plain word (token = iterator) is code.
     return bool(re.search(r"\d", value)) or len(value) >= 16
 
 
@@ -344,21 +344,25 @@ def _read(path):
     return data.decode("utf-8", errors="replace")
 
 
-def _temp(path, text):
-    """A temp file next to `path` with the text. It is created with 0666 minus the process umask, the
-    same bits a new file of any other tool gets."""
+def _temp(path, text, mode=None):
+    """A temp file next to `path` with the text. Without `mode` it is created with 0666 minus the process
+    umask, the bits a new file of any other tool gets. With `mode` (the bits of the file it replaces) it
+    is created owner-only and set to `mode` before the first byte is written, so the content is never
+    more open than the file it replaces."""
     folder = os.path.dirname(path)
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
     for _ in range(100):
         tmp = os.path.join(folder, f".{os.path.basename(path)}.{os.getpid()}.{secrets.token_hex(4)}.tmp")
         try:
-            fd = os.open(tmp, flags, 0o666)
+            fd = os.open(tmp, flags, 0o666 if mode is None else 0o600)
             break
         except FileExistsError:
             continue
     else:
         raise VaultError(t("{path} cannot be checked ({error}).", path=path, error="temp file"))
     try:
+        if mode is not None:
+            os.fchmod(fd, mode)
         with os.fdopen(fd, "w", encoding="utf-8", newline="") as handle:
             handle.write(text)
             handle.flush()
@@ -385,10 +389,8 @@ def _write(path, text):
         mode = stat.S_IMODE(os.lstat(path).st_mode)
     except OSError:
         mode = None
-    tmp = _temp(path, text)
+    tmp = _temp(path, text, mode)
     try:
-        if mode is not None:
-            os.chmod(tmp, mode)
         os.replace(tmp, path)
     except BaseException:
         _unlink(tmp)
@@ -594,7 +596,8 @@ def _entries_of(text, date, rel):
             kind = next((key for key, forms in KIND_LABELS.items()
                          if label.casefold() in (form.casefold() for form in forms)), "note")
             current = {"date": date, "time": head.group(1), "kind": kind, "title": head.group(3).strip(),
-                       "project": "", "project_link": "", "links": [], "file": rel, "order": len(out)}
+                       "project": "", "project_link": "", "links": [], "file": rel, "order": len(out),
+                       "hub_links": [], "sync_run": "", "sync_keys": []}
             out.append(current)
             continue
         if current is None:
@@ -602,7 +605,13 @@ def _entries_of(text, date, rel):
         if line.startswith("## ") or line.startswith("# "):
             current = None
             continue
+        mark = SYNC_MARK.search(line)
+        if mark:
+            current["sync_run"], current["sync_keys"] = mark.group(1), [k for k in mark.group(2).split(",") if k]
         field = FIELD.match(line)
+        if field and field.group(1) in ("Project", "Projekt", "Topics", "Themen"):
+            role = "projects" if field.group(1) in ("Project", "Projekt") else "topics"
+            current["hub_links"] += [(target, role) for target in link_paths(field.group(2))]
         if field and field.group(1) in ("Project", "Projekt") and not current["project"]:
             found = link_paths(field.group(2))
             current["project_link"] = found[0] if found else field.group(2).strip()
@@ -657,22 +666,13 @@ def _hub_path(root, name, keys=("projects", "topics")):
     return None, None
 
 
-def _name_count(root, stem):
-    """How many notes in the vault carry this name (any folder, any case)."""
-    wanted, count = stem.casefold(), 0
-    for folder, dirs, files in os.walk(root):
-        dirs[:] = [d for d in dirs if not d.startswith(".") and not os.path.islink(os.path.join(folder, d))]
-        count += sum(1 for name in files if _is_md(name) and name[:-3].casefold() == wanted)
-    return count
-
-
 def _link(root, path, counts=None):
-    """The wikilink for a note: [[Name]], or [[Folder/Name]] when another note has the same name."""
+    """The wikilink ah01 writes for a note: with its folder and the name as alias, [[Projects/Shop|Shop]].
+    It keeps naming exactly this note when a note of the same name appears later (a topic next to a
+    project), in Obsidian as in `links` and `search`."""
     stem = os.path.basename(path)[:-3]
-    count = _name_count(root, stem) if counts is None else counts.setdefault(stem.casefold(), _name_count(root, stem))
-    if count > 1:
-        return "[[" + os.path.relpath(path, root)[:-3].replace(os.sep, "/") + "]]"
-    return f"[[{stem}]]"
+    rel = os.path.relpath(path, root)[:-3].replace(os.sep, "/")
+    return f"[[{rel}|{stem}]]" if "/" in rel else f"[[{stem}]]"
 
 
 # ---------------------------------------------------------------------------
@@ -749,7 +749,8 @@ def _auto_block(root, lang):
     lines = [AUTO_START, f"## {words['recent']}"]
     for entry in recent:
         label = KIND_LABELS[entry["kind"]][1 if lang == "de" else 0]
-        project = f" ([[{entry['project_link']}]])" if entry["project_link"] else ""
+        link = entry["project_link"]
+        project = (f" ([[{link}|{entry['project']}]])" if "/" in link else f" ([[{link}]])") if link else ""
         lines.append(f"- [[{entry['date']}]] {entry['time']} · {label} · {entry['title']}{project}")
     if not recent:
         lines.append(f"- {words['none']}")
@@ -873,6 +874,29 @@ def _valid_date(text):
         return False
 
 
+def _finish_entry(root, lang, date, clock, kind, title, hub_paths):
+    """The links back from the hubs of an entry and the start page. Idempotent: lines that are there
+    already are never added twice, so an interrupted entry can be finished later."""
+    words = _words(lang)
+    label = KIND_LABELS[kind][1 if lang == "de" else 0]
+    back = f"- [[{date}]] ({clock}): {title}"
+    suffix = "" if kind == "note" else f" · {label}"
+    for path in hub_paths:
+        text = _read(path)
+        new, _ = add_to_section(text, SECTION_NAMES["entries"], words["entries"], back + suffix,
+                                lambda existing: existing.rstrip() == back or existing.startswith(back + " · "))
+        for other_path in hub_paths:
+            if other_path != path:
+                other_link = _link(root, other_path)
+                target = link_path(other_link[2:-2]).casefold()
+                new, _ = add_to_section(
+                    new, SECTION_NAMES["related"], words["related"], f"- {other_link}",
+                    lambda existing, target=target: target in (link.casefold() for link in link_paths(existing)))
+        if new != text:
+            _write(path, new)
+    _update_start(root, lang)
+
+
 def log_entry(vault, title, project=None, summary="", decision="", links=(), topics=(), tags=(), kind="note",
               run="", date=None, clock=None, lang=None, timeout=None, marker="", _root_locked=None):
     """Appends an entry to the daily file and links it both ways with its project and topic hubs.
@@ -918,12 +942,13 @@ def log_entry(vault, title, project=None, summary="", decision="", links=(), top
             if all(path != existing[0] for existing in hubs):
                 hubs.append((path, key))
 
-        def hub(name, key):
+        def hub(name, key, own=False):
             # A project has its own hub even when a topic of the same name exists. A topic that already
-            # is a project hub uses that one.
-            path, found = _hub_path(root, name, ("projects",) if key == "projects" else ("topics", "projects"))
+            # is a project hub uses that one, unless the entry names both (`own`): then each has its hub.
+            keys = ("projects",) if key == "projects" else (("topics",) if own else ("topics", "projects"))
+            path, found = _hub_path(root, name, keys)
             if path is None:
-                if key == "topics" and name.casefold() in notes_index():
+                if key == "topics" and not own and name.casefold() in notes_index():
                     return None  # a note of the user with this name: linked to, never turned into a hub
                 folder = _folder(root, key, lang, create=True)
                 path, found = _note_file(root, folder, name), key
@@ -934,12 +959,13 @@ def log_entry(vault, title, project=None, summary="", decision="", links=(), top
             return path
 
         project_path = hub(project_name, "projects") if project_name else None
-        topic_paths, seen_topics = [], {project_name.casefold()} if project_name else set()
+        topic_paths, seen_topics = [], set()
         for name in topic_names + link_names:
             if name.casefold() in seen_topics:
                 continue
             seen_topics.add(name.casefold())
-            topic_paths.append((name, hub(name, "topics")))
+            same = bool(project_name) and name.casefold() == project_name.casefold()
+            topic_paths.append((name, hub(name, "topics", own=same)))
         for name in inline:
             if DATE.match(name):
                 continue
@@ -947,10 +973,8 @@ def log_entry(vault, title, project=None, summary="", decision="", links=(), top
             if path is not None:
                 add(path, key)
 
-        counts = {}
-
         def link(name, path):
-            return _link(root, path, counts) if path else f"[[{name}]]"
+            return _link(root, path) if path else f"[[{name}]]"
 
         label = KIND_LABELS[kind][1 if lang == "de" else 0]
         body = [f"## {clock} · {label} · {title}"]
@@ -978,21 +1002,7 @@ def log_entry(vault, title, project=None, summary="", decision="", links=(), top
             old = f"---\ndate: {date}\ntype: daily\n---\n\n# {date}\n"
         _write(daily, _append(old, "\n".join(body)))
 
-        back = f"- [[{date}]] ({clock}): {title}"
-        suffix = "" if kind == "note" else f" · {label}"
-        for path, _ in hubs:
-            text = _read(path)
-            text, _ = add_to_section(text, SECTION_NAMES["entries"], words["entries"], back + suffix,
-                                     lambda existing: existing.rstrip() == back or existing.startswith(back + " · "))
-            for other_path, _ in hubs:
-                if other_path != path:
-                    other_link = _link(root, other_path, counts)
-                    target = link_path(other_link[2:-2]).casefold()
-                    text, _ = add_to_section(
-                        text, SECTION_NAMES["related"], words["related"], f"- {other_link}",
-                        lambda existing, target=target: target in (link.casefold() for link in link_paths(existing)))
-            _write(path, text)
-        _update_start(root, lang)
+        _finish_entry(root, lang, date, clock, kind, title, [path for path, _ in hubs])
         return {"vault": root, "file": os.path.relpath(daily, root), "date": date, "time": clock, "kind": kind,
                 "title": title, "project": project_name, "topics": shown_topics, "date_links": date_links,
                 "inline_links": inline, "tags": tag_names,
@@ -1061,29 +1071,34 @@ def _sync_marker(run_id, keys):
     return f"<!-- ah01:sync run={run_id} items={','.join(keys)} -->"
 
 
-def _synced_in_diary(root, run_id):
-    """The item keys of a run that sync markers in the day files already name. They count as synced even
-    when the sync state was lost or a sync stopped after writing the day file."""
-    keys = set()
-    for names in (FOLDERS["daily"]["de"], FOLDERS["daily"]["en"]):
-        folder = os.path.join(root, names)
-        if not os.path.isdir(folder) or os.path.islink(folder):
-            continue
-        for name in os.listdir(folder):
-            if not (_is_md(name) and DATE.match(name[:-3])):
-                continue
-            data = runs.read_regular(os.path.join(folder, name), MAX_NOTE_BYTES)
-            if data is None or b"ah01:sync" not in data:
-                continue
-            for match in SYNC_MARK.finditer(data.decode("utf-8", errors="replace")):
-                if match.group(1) == run_id:
-                    keys.update(key for key in match.group(2).split(",") if key)
-    return keys
+def _sync_entries(root, run_id):
+    """The entries in the day files that carry a sync marker of this run."""
+    return [entry for entry in entries(root) if entry["sync_run"] == run_id]
+
+
+def _heal(root, lang, entry):
+    """Finishes a sync entry that was written to the day file while a later step failed: its hubs (created
+    if still missing) get their links back and the start page is brought up to date."""
+    paths = []
+    for target, role in entry["hub_links"]:
+        if "/" in target:
+            folder, name = target.rsplit("/", 1)
+            if folder.casefold() not in {f.casefold() for key in ("projects", "topics") for f in FOLDERS[key].values()}:
+                continue  # not a hub of ah01
+            path = _note_file(root, folder, name)
+        else:
+            name = target
+            path, _ = _hub_path(root, name, ("projects",) if role == "projects" else ("topics", "projects"))
+            path = path or _note_file(root, _folder(root, role, lang, create=True), name)
+        if not os.path.lexists(path):
+            _create(path, _hub_text(name, role, lang))
+        paths.append(_note_file(root, os.path.dirname(os.path.relpath(path, root)), name))
+    _finish_entry(root, lang, entry["date"], entry["time"], entry["kind"], entry["title"], list(dict.fromkeys(paths)))
 
 
 def _shorten(text, limit):
-    text = _clean_line(text, 10 * limit)
-    return text if len(text) <= limit else text[:limit - len(CUT)].rstrip() + CUT
+    text = _clean_line(text, MAX_NOTE_BYTES)
+    return text if len(text) <= limit else text[:max(limit - len(CUT), 0)].rstrip() + CUT
 
 
 def sync_run(bus_dir, vault=None, reason="manual", project=None, lang=None, timeout=None, env=None):
@@ -1121,10 +1136,10 @@ def sync_run(bus_dir, vault=None, reason="manual", project=None, lang=None, time
     if not project:
         name = str(manifest.get("project") or "").strip()
         project = name if name and name != runs.PROJECT_FALLBACK else (heading.split("(")[0].strip() or None)
-    # (key, text in the diary); the key is the hash of the whole item, also when the text is shortened.
-    decisions = [("d:" + _hash(item), _with_date_links(_shorten(item, MAX_SYNC_ITEM)))
+    # (key, text in the diary); the key is the hash of the whole item. Items are kept whole.
+    decisions = [("d:" + _hash(item), _with_date_links(_clean_line(item, MAX_NOTE_BYTES)))
                  for item in _decisions(_bus_text(bus_dir, protocol.DECISIONS_FILE))]
-    done = [("x:" + _hash(found[2]), _shorten(found[2], MAX_SYNC_ITEM))
+    done = [("x:" + _hash(found[2]), _clean_line(found[2], MAX_NOTE_BYTES))
             for _, _, found in protocol.scan_board(board_text) if found is not None and found[1] == "x"]
 
     with locked(root, timeout):
@@ -1133,10 +1148,16 @@ def sync_run(bus_dir, vault=None, reason="manual", project=None, lang=None, time
         if not isinstance(seen, dict):
             seen = state["runs"][run_id] = {}
         stored = set(seen.get("items") or [])
-        known = stored | _synced_in_diary(root, run_id)
+        in_diary = _sync_entries(root, run_id)
+        known = stored | {key for entry in in_diary for key in entry["sync_keys"]}
+        # An entry whose keys the state does not know yet was written by a sync that stopped before its
+        # end (a hub or the start page could not be written): finish it now, before anything new.
+        interrupted = [entry for entry in in_diary if set(entry["sync_keys"]) - stored]
+        for entry in interrupted:
+            _heal(root, lang, entry)
         brief_key = "brief:" + _hash(heading) if heading else ""
         brief_line = heading if brief_key and brief_key not in known and not find_secret(heading) else ""
-        parts = [f"{words['brief']}: {_shorten(brief_line, MAX_SYNC_ITEM)}"] if brief_line else []
+        parts = [f"{words['brief']}: {_shorten(brief_line, MAX_TITLE)}"] if brief_line else []
         written = {"d:": [], "x:": []}
         skipped, full = 0, False
         budget = MAX_TEXT
@@ -1149,17 +1170,24 @@ def sync_run(bus_dir, vault=None, reason="manual", project=None, lang=None, time
                     continue
                 if full:
                     continue
-                lines = ([] if written[prefix] else ["", f"**{header}:**"]) + [f"- {text}"]
-                if (sum(len(w) for w in written.values()) >= MAX_SYNC_ITEMS
-                        or len("\n".join(parts + lines).strip()) > budget):
-                    full = True  # stays open for the next sync, never counted as synced
+                head = [] if written[prefix] else ["", f"**{header}:**"]
+                lines = head + [f"- {text}"]
+                if sum(len(w) for w in written.values()) >= MAX_SYNC_ITEMS:
+                    full = True
                     continue
+                if len("\n".join(parts + lines).strip()) > budget:
+                    if written["d:"] or written["x:"]:
+                        full = True  # stays open for the next sync, never counted as synced
+                        continue
+                    # Alone larger than a whole entry: shortened to fit, and marked as shortened.
+                    room = budget - len("\n".join(parts + head + ["- "]).strip()) - 1
+                    lines = head + [f"- {_shorten(text, room)}"]
                 parts += lines
                 written[prefix].append(key)
         new_keys = written["d:"] + written["x:"]
         result = {"synced": False, "run_id": run_id, "vault": root, "reason": reason,
                   "decisions": len(written["d:"]), "done": len(written["x:"]), "secrets_skipped": skipped,
-                  "pending": full}
+                  "pending": full, "repaired": len(interrupted)}
         if not new_keys:
             remember = known | ({brief_key} if brief_line else set())
             if remember != stored:  # only the brief is new, or the diary knows more than the state
