@@ -1,10 +1,12 @@
 """The two conductor cards: the full start card and the two line turn card agy gets in every
 follow-up turn. Size budgets, the rules that must never slip and the pointers to the guides."""
+import json
 import os
+import time
 
 from tests.helpers import IsolatedCase
 
-from ah01 import cards, config
+from ah01 import cards, config, runs
 
 START_CARD_MAX = 2300           # characters, without the memory line and the handover addendum
 TURN_CARD_MAX = 500             # characters, without the memory note
@@ -60,47 +62,103 @@ class SizeTest(IsolatedCase):
                 self.assertLess(len(turn_card(lang)) * 4, len(start_card(lang)))
 
 
+class QuotaWarningTest(IsolatedCase):
+    """Edge cases from the review: the start-up line of a ready start and quota warnings in the header
+    (two 5 hour notes and a reported weekly limit) must still fit both budgets."""
+    VAULT_98 = "/home/user/Documents/" + "v" * (98 - len("/home/user/Documents/"))
+
+    def warned_quota(self, lang):
+        now = time.time()
+        snapshot = {
+            "claude": {"weekly_percent": 40, "session_percent": 95, "session_reset_at": now + 3600},
+            "codex": {"weekly_percent": 100, "session_percent": 95, "session_reset_at": now + 3600,
+                      "rate_limit_reached": True, "rate_limit_scope": "week", "weekly_reset_at": now + 3 * 86400},
+        }
+        path = runs.runtime_path(self.tmp, "quota.json")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as handle:
+            json.dump(snapshot, handle)
+        quota = cards.quota_line(self.tmp, cfg=config.Config(path=""), lang=lang)
+        for warning in (("5h 95%", "Wochenlimit") if lang == "de" else ("5h 95%", "weekly limit")):
+            self.assertIn(warning, quota)
+        self.assertEqual(quota.count("5h 95%"), 2)
+        return quota
+
+    def test_ready_start_card_with_quota_warnings_stays_within_budget(self):
+        for lang in ("en", "de"):
+            with self.subTest(lang=lang):
+                quota = self.warned_quota(lang)
+                card = cards.conductor_card(BUS, os.path.join(BUS, "board.md"), quota, True, get_ready=True,
+                                            cfg=config.Config(path=""), lang=lang)
+                self.assertEqual(card.splitlines()[-1], cards.start_prompt_line(lang))
+                self.assertIn(quota, card.splitlines()[0])
+                self.assertLessEqual(measured(card, lang), START_CARD_MAX)
+
+    def test_turn_card_with_quota_warnings_stays_within_budget(self):
+        for lang in ("en", "de"):
+            with self.subTest(lang=lang):
+                quota = self.warned_quota(lang)
+                plain = cards.conductor_card(BUS, os.path.join(BUS, "board.md"), quota, False,
+                                             cfg=config.Config(path=""), lang=lang)
+                self.assertIn(quota, plain.splitlines()[0])
+                self.assertEqual(len(plain.splitlines()), 2)
+                self.assertLessEqual(len(plain), TURN_CARD_MAX)
+                with_memory = cards.conductor_card(BUS, os.path.join(BUS, "board.md"), quota, False,
+                                                   cfg=config.Config(path="", memory_vault=self.VAULT_98), lang=lang)
+                self.assertEqual(len(self.VAULT_98), 98)
+                self.assertIn(self.VAULT_98, with_memory.splitlines()[1])
+                self.assertEqual(len(with_memory.splitlines()), 2)
+                self.assertLessEqual(len(with_memory), TURN_CARD_WITH_MEMORY_MAX)
+
+
 class StartCardTest(IsolatedCase):
     RULES = {
         "en": (
-            ("You are the conductor.", "Always reply to the user in English.", "Read it once in full."),
-            ("1. Settle the brief (brief.md) first", "real build/check/preview path in every task", "decisions.md"),
-            ("2. Unclear? Ask (QUESTION).", "Evidence before every claim or recommendation", "never guess",
-             "web search and docs ≠ real state", "state measurement gaps openly", "Once refuted, stop guessing."),
-            ("3. Delegate code, builds, deploys and images (task-<name>.md)", "unless asked to build",
-             "Capture templates in full", "get a go before a variant fan-out", "(max 6) in parallel now",
-             "git worktree under $WORK_DIR", "never queue behind a running worker"),
-            ("4. Pick from", "by [roles] and quota", "No images with claude."),
-            ("5. Never overwrite user work unasked.", "Track 1 only for harmless routine and mini fixes",
-             "SELF-CHECK: on target", "Logic, layout, device or security risk -> Track 2",
-             "STATUS: APPROVED only for the scope really checked", "dry run ≠ live or error path",
-             "Live only after checking the agreed target", "no localhost for servers",
+            ("You are the conductor.", "Always reply in English.", "Read it once in full."),
+            ("1. Brief (brief.md) first", "real build/check/preview path in every task",
+             "instructions/corrections in decisions.md at once"),
+            ("2. Unclear? Ask (QUESTION).", "Evidence before any claim or advice", "never guess",
+             "web search/docs ≠ real state", "nothing \"unused\", \"dead\", \"safe\" without measured evidence",
+             "never generalize partial measurements", "name measurement gaps", "block/delete only with usage evidence",
+             "Once refuted, stop guessing."),
+            ("3. Delegate code, builds, deploys, images (task-<name>.md)", "unless asked to build",
+             "Capture templates in full", "get a go before a variant fan-out", "Fill free slots (max 6) now in parallel",
+             "git worktree under $WORK_DIR", "never queue behind workers"),
+            ("4. Pick from", "by [roles] and quota", "no images with claude."),
+            ("5. Never overwrite user work unasked.", "Track 1 only for harmless routine/mini fixes",
+             "SELF-CHECK: on target", "logic, layout, device or security risk -> Track 2",
+             "STATUS: APPROVED only for the scope checked", "dry run ≠ live/error path",
+             "Live only after checking the real target", "no localhost for servers",
              "Images only via `ah01 --show`", "`--show --replace`", "`--gallery list --json`",
-             "external viewers (`open`, `xdg-open`) only when the user asks"),
+             "`open`/`xdg-open` only on explicit request"),
             ("6. Run `ah01 --watch` after the batch", "parked items and free slots even on timeout",
-             "standalone `Bottom line:` line", "never pointing back up", "with URL",
-             "a recommendation only when backed by evidence"),
+             "at the very bottom", "self-contained `Bottom line:` line that never points back up",
+             "1 to 2 sentences of status with URL", "open decisions numbered in plain language",
+             "recommendation only with evidence", "no duplicates", "no file/flag/commit clutter"),
         ),
         "de": (
-            ("Du bist der Dirigent.", "Antworte dem Nutzer immer auf Deutsch.", "Lies es einmal vollständig."),
-            ("1. Erst den Steckbrief (brief.md) klären", "echter Build-/Prüf-/Vorschauweg in jeden Auftrag",
-             "decisions.md"),
-            ("2. Unklar? RÜCKFRAGE.", "Belegpflicht vor jeder Behauptung oder Empfehlung", "nie raten",
-             "Web-Suche und Doku ≠ realer Zustand", "Messlücken offen nennen", "Nach Widerlegung nicht weiter raten."),
+            ("Du bist der Dirigent.", "Antworte immer auf Deutsch.", "Lies es einmal ganz."),
+            ("1. Erst Steckbrief (brief.md)", "echter Build-/Prüf-/Vorschauweg in jeden Auftrag",
+             "Vorgaben/Korrekturen sofort in decisions.md"),
+            ("2. Unklar? RÜCKFRAGE.", "Belegpflicht vor Behauptung und Empfehlung", "nie raten",
+             "Web-Suche/Doku ≠ realer Zustand", "nichts „ungenutzt“, „tot“, „sicher“ ohne Messbeleg",
+             "Teil-Messungen nicht verallgemeinern", "Messlücken offen nennen",
+             "Sperren/Löschen nur mit Nutzungs-Nachweis", "Nach Widerlegung nicht weiter raten."),
             ("3. Code, Builds, Deploys, Bilder delegieren (task-<name>.md)", "außer auf Zuruf",
-             "Vorlagen ganz erfassen", "vor Varianten-Fan-out Rahmen spiegeln + Go holen",
+             "Vorlagen ganz erfassen", "vor Varianten-Fan-out Go holen",
              "Freie Plätze (max. 6) sofort parallel", "git worktree unter $WORK_DIR",
-             "nie hinter laufende Worker hängen"),
-            ("4. ", "Wahl nach [roles] und Quota", "Keine Bilder mit claude."),
-            ("5. Nutzerarbeit nie ungefragt überschreiben.", "Spur 1 nur für harmlose Routine und Mini-Fixes",
+             "nie hinter laufende Worker"),
+            ("4. ", "nach [roles] und Quota wählen", "keine Bilder mit claude."),
+            ("5. Nutzerarbeit nie ungefragt überschreiben.", "Spur 1 nur für harmlose Routine/Mini-Fixes",
              "SELBST-CHECK: am Ziel", "Logik-, Layout-, Geräte- oder Sicherheitsrisiko -> Spur 2",
-             "STATUS: ABGENOMMEN nur für den wirklich geprüften Umfang", "Dry-Run ≠ Live- oder Fehlerpfad",
-             "Live erst nach Prüfung am vereinbarten Ziel", "kein localhost für Server",
+             "STATUS: ABGENOMMEN nur für wirklich Geprüftes", "Dry-Run ≠ Live-/Fehlerpfad",
+             "Live erst nach Prüfung am echten Ziel", "kein localhost für Server",
              "Bilder nur via `ah01 --show`", "`--show --replace`", "`--gallery list --json`",
-             "externe Viewer (`open`, `xdg-open`) nur auf ausdrücklichen Wunsch"),
-            ("6. Nach dem Batch `ah01 --watch`", "auch bei Timeout geparkte Punkte und freie Plätze prüfen",
-             "eigener Zeile `Fazit:`", "eigenständig ohne Rückverweis nach oben", "inkl. URL",
-             "Vorschlag nur wenn belegt"),
+             "`open`/`xdg-open` nur auf ausdrücklichen Wunsch"),
+            ("6. Nach dem Batch `ah01 --watch`", "auch bei Timeout Geparktes und freie Plätze prüfen",
+             "ganz unten mit eigener Zeile `Fazit:`", "eigenständig ohne Rückverweis", "1 bis 2 Sätze Stand inkl. URL",
+             "offene Entscheidungen nummeriert im Klartext", "Vorschlag nur belegt", "nichts doppeln",
+             "kein Datei-/Flag-/Commit-Salat"),
         ),
     }
 
@@ -156,12 +214,12 @@ class StartCardTest(IsolatedCase):
 class TurnCardTest(IsolatedCase):
     def test_anchor_names_the_rules_that_slip_first(self):
         for lang, needs in (
-                ("en", ("Conductor, in English.", "Evidence first, never guess", "web search ≠ real state",
-                        "state gaps", "delegate and start in parallel", "images only via `ah01 --show`",
-                        "never `open`/Preview unasked", "self-contained `Bottom line:` that never points back up")),
-                ("de", ("Dirigent, auf Deutsch.", "Belegpflicht, nie raten", "Web-Suche ≠ realer Zustand",
-                        "Messlücken offen", "delegieren und parallel starten", "Bilder nur via `ah01 --show`",
-                        "nie ungefragt `open`/Vorschau", "eigenständigem `Fazit:` ohne Rückverweis"))):
+                ("en", ("Conductor, English.", "Evidence first: never guess", "web search ≠ real state",
+                        "name gaps", "delegate, parallel", "images via `ah01 --show`", "never `open` unasked",
+                        "long answer/incident: self-contained `Bottom line:` at the bottom")),
+                ("de", ("Dirigent, Deutsch.", "Belegpflicht: nie raten", "Web-Suche ≠ realer Zustand",
+                        "Messlücken nennen", "delegieren, parallel", "Bilder via `ah01 --show`",
+                        "nie ungefragt `open`", "lange Antwort/Krise: unten eigenständiges `Fazit:`"))):
             anchor = turn_card(lang).splitlines()[1]
             for phrase in needs:
                 with self.subTest(lang=lang, phrase=phrase):

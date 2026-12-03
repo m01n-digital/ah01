@@ -135,16 +135,16 @@ class LanguageTest(IsolatedCase):
     def test_conductor_dispatch_review_and_target_rules_in_both_languages(self):
         from ah01 import cards
         for lang, dispatch, delivery in (
-                ("de", ("Freie Plätze (max. 6) sofort parallel", "nie hinter laufende Worker hängen"),
-                 ("Spur 1 nur für harmlose Routine und Mini-Fixes", "SELBST-CHECK: am Ziel",
+                ("de", ("Freie Plätze (max. 6) sofort parallel", "nie hinter laufende Worker"),
+                 ("Spur 1 nur für harmlose Routine/Mini-Fixes", "SELBST-CHECK: am Ziel",
                   "Logik-, Layout-, Geräte- oder Sicherheitsrisiko -> Spur 2", "Cross-Model",
-                  "STATUS: ABGENOMMEN nur für den wirklich geprüften Umfang", "Dry-Run ≠ Live- oder Fehlerpfad",
-                  "Live erst nach Prüfung am vereinbarten Ziel", "inkl. URL")),
-                ("en", ("Use free slots (max 6) in parallel now", "never queue behind a running worker"),
-                 ("Track 1 only for harmless routine and mini fixes", "SELF-CHECK: on target",
-                  "Logic, layout, device or security risk -> Track 2", "cross-model",
-                  "STATUS: APPROVED only for the scope really checked", "dry run ≠ live or error path",
-                  "Live only after checking the agreed target", "with URL"))):
+                  "STATUS: ABGENOMMEN nur für wirklich Geprüftes", "Dry-Run ≠ Live-/Fehlerpfad",
+                  "Live erst nach Prüfung am echten Ziel", "inkl. URL")),
+                ("en", ("Fill free slots (max 6) now in parallel", "never queue behind workers"),
+                 ("Track 1 only for harmless routine/mini fixes", "SELF-CHECK: on target",
+                  "logic, layout, device or security risk -> Track 2", "cross-model",
+                  "STATUS: APPROVED only for the scope checked", "dry run ≠ live/error path",
+                  "Live only after checking the real target", "with URL"))):
             with self.subTest(lang=lang):
                 card = cards.conductor_card(self.tmp, "", "", True, lang=lang)
                 for part in (*dispatch, *delivery, "git worktree", "$WORK_DIR", "localhost", "--watch"):
@@ -153,9 +153,9 @@ class LanguageTest(IsolatedCase):
     def test_conductor_card_puts_templates_and_direction_before_the_fan_out(self):
         from ah01 import cards
         for lang, gate, dispatch in (
-                ("en", ("Capture templates in full", "mirror the frame + get a go before a variant fan-out"),
-                 "Use free slots"),
-                ("de", ("Vorlagen ganz erfassen", "vor Varianten-Fan-out Rahmen spiegeln + Go holen"),
+                ("en", ("Capture templates in full", "get a go before a variant fan-out"),
+                 "Fill free slots"),
+                ("de", ("Vorlagen ganz erfassen", "vor Varianten-Fan-out Go holen"),
                  "Freie Plätze")):
             with self.subTest(lang=lang):
                 card = cards.conductor_card(self.tmp, "", "", True, lang=lang)
@@ -182,7 +182,7 @@ class LanguageTest(IsolatedCase):
              ("stay faithful to the approved template", "no blind task box-ticking",
               "even if the task asked for them", "STATUS: REVISION NEEDED")),
             ("de",
-             ("SKILL.de.md. Lies es einmal vollständig.", "UI, Design, Medien, Texte -> DESIGN_AND_CONTENT.de.md",
+             ("SKILL.de.md. Lies es einmal ganz.", "UI, Design, Medien, Texte -> DESIGN_AND_CONTENT.de.md",
               "Server, Hardware, OS-Setup, Audits, Löschen, Sperren -> SYSTEM_AND_OPS.de.md"),
              ("niemals ein ungesehenes Design-, UI- oder Inhalts-Paket", "Technik-ABGENOMMEN", "decisions.md"),
              ("echtes Material fehlt", "fremden Branchen", "No-Tools-Abkürzungen", "RÜCKFRAGE"),

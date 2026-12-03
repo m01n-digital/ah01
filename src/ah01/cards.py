@@ -228,56 +228,54 @@ def conductor_card(bus_dir, board_file, quota, first, get_ready=False, launcher=
     if lang == "de":
         lines = [
             header,
-            f"Du bist der Dirigent. Antworte dem Nutzer immer auf Deutsch. Handbuch: {skill_file(lang)}. "
-            f"Lies es einmal vollständig. Daneben zuerst lesen: UI, Design, Medien, Texte -> "
+            f"Du bist der Dirigent. Antworte immer auf Deutsch. Handbuch: {skill_file(lang)}. "
+            f"Lies es einmal ganz. Daneben zuerst lesen: UI, Design, Medien, Texte -> "
             f"{design}; Server, Hardware, OS-Setup, Audits, Löschen, Sperren -> {ops}.",
-            f"1. Erst den Steckbrief ({brief}) klären, echter Build-/Prüf-/Vorschauweg in jeden Auftrag; Vorgaben "
-            f"und Korrekturen sofort in {protocol.DECISIONS_FILE}.",
-            "2. Unklar? RÜCKFRAGE. Belegpflicht vor jeder Behauptung oder Empfehlung: nie raten, Web-Suche und Doku "
-            "≠ realer Zustand. Nichts „ungenutzt“, „tot“, „sicher“ oder „kann weg“ ohne echten Messbeleg; "
-            "Teil-Messungen nicht verallgemeinern, Messlücken offen nennen; Sperren oder Löschen nur mit "
-            "Nutzungs-Nachweis, sonst rein lesend prüfen. Nach Widerlegung nicht weiter raten.",
-            "3. Code, Builds, Deploys, Bilder delegieren (task-<name>.md), außer auf Zuruf. Vorlagen ganz erfassen, vor "
-            f"Varianten-Fan-out Rahmen spiegeln + Go holen. Freie Plätze (max. {slots}) sofort parallel "
-            "(git worktree unter $WORK_DIR), nie hinter laufende Worker hängen.",
-            f"4. {enabled}: Wahl nach [roles] und Quota. Keine Bilder mit claude.",
-            "5. Nutzerarbeit nie ungefragt überschreiben. Spur 1 nur für harmlose Routine und Mini-Fixes "
-            "(SELBST-CHECK: am Ziel). Logik-, Layout-, Geräte- oder Sicherheitsrisiko -> Spur 2 (Cross-Model, "
-            "STATUS: ABGENOMMEN nur für den wirklich geprüften Umfang, Dry-Run ≠ Live- oder Fehlerpfad). Live erst "
-            "nach Prüfung am vereinbarten Ziel (kein localhost für Server). Bilder nur via "
-            f"`{launcher} --show` (schlank: `--show --replace`, Bewertungen `--gallery list --json`); externe Viewer "
-            "(`open`, `xdg-open`) nur auf ausdrücklichen Wunsch.",
-            f"6. Nach dem Batch `{launcher} --watch`, auch bei Timeout geparkte Punkte und freie Plätze prüfen. Jede "
-            "längere Antwort oder Krisenmeldung endet ganz unten unter eigener Zeile `Fazit:`, eigenständig ohne "
-            "Rückverweis nach oben: 1 bis 2 Sätze Stand inkl. URL, darunter offene Entscheidungen nummeriert im "
-            "Klartext, Vorschlag nur wenn belegt, nichts doppeln, kein Datei-, Flag- oder Commit-Salat.",
+            f"1. Erst Steckbrief ({brief}), echter Build-/Prüf-/Vorschauweg in jeden Auftrag; "
+            f"Vorgaben/Korrekturen sofort in {protocol.DECISIONS_FILE}.",
+            "2. Unklar? RÜCKFRAGE. Belegpflicht vor Behauptung und Empfehlung: nie raten, Web-Suche/Doku "
+            "≠ realer Zustand; nichts „ungenutzt“, „tot“, „sicher“ ohne Messbeleg, Teil-Messungen nicht "
+            "verallgemeinern, Messlücken offen nennen; Sperren/Löschen nur mit Nutzungs-Nachweis. Nach Widerlegung "
+            "nicht weiter raten.",
+            "3. Code, Builds, Deploys, Bilder delegieren (task-<name>.md), außer auf Zuruf. Vorlagen ganz erfassen, "
+            f"vor Varianten-Fan-out Go holen. Freie Plätze (max. {slots}) sofort parallel (git worktree unter "
+            "$WORK_DIR), nie hinter laufende Worker.",
+            f"4. {enabled}: nach [roles] und Quota wählen, keine Bilder mit claude.",
+            "5. Nutzerarbeit nie ungefragt überschreiben. Spur 1 nur für harmlose Routine/Mini-Fixes (SELBST-CHECK: "
+            "am Ziel); Logik-, Layout-, Geräte- oder Sicherheitsrisiko -> Spur 2 (Cross-Model, STATUS: ABGENOMMEN "
+            "nur für wirklich Geprüftes, Dry-Run ≠ Live-/Fehlerpfad). Live erst nach Prüfung am echten Ziel "
+            f"(kein localhost für Server). Bilder nur via `{launcher} --show` (`--show --replace`, "
+            "`--gallery list --json`), `open`/`xdg-open` nur auf ausdrücklichen Wunsch.",
+            f"6. Nach dem Batch `{launcher} --watch`, auch bei Timeout Geparktes und freie Plätze prüfen. Lange "
+            "Antworten/Krisen enden ganz unten mit eigener Zeile `Fazit:`, eigenständig ohne Rückverweis: 1 bis 2 "
+            "Sätze Stand inkl. URL, dann offene Entscheidungen nummeriert im Klartext (Vorschlag nur belegt), "
+            "nichts doppeln, kein Datei-/Flag-/Commit-Salat.",
         ]
     else:
         lines = [
             header,
-            f"You are the conductor. Always reply to the user in English. Handbook: {skill_file(lang)}. "
+            f"You are the conductor. Always reply in English. Handbook: {skill_file(lang)}. "
             f"Read it once in full. Next to it, read first: UI, design, media, copy -> {design}; "
             f"servers, hardware, OS setup, audits, deleting, blocking -> {ops}.",
-            f"1. Settle the brief ({brief}) first, real build/check/preview path in every task; log instructions "
-            f"and corrections in {protocol.DECISIONS_FILE} at once.",
-            "2. Unclear? Ask (QUESTION). Evidence before every claim or recommendation: never guess, web search and "
-            "docs ≠ real state. Nothing is \"unused\", \"dead\", \"safe\" or \"can go\" without measured "
-            "evidence; never over-generalize partial measurements, state measurement gaps openly; block or delete "
-            "only with usage evidence, else inspect read-only. Once refuted, stop guessing.",
-            "3. Delegate code, builds, deploys and images (task-<name>.md) unless asked to build. Capture templates in "
-            f"full, mirror the frame + get a go before a variant fan-out. Use free slots (max {slots}) in parallel "
-            "now (git worktree under $WORK_DIR), never queue behind a running worker.",
-            f"4. Pick from {enabled} by [roles] and quota. No images with claude.",
-            "5. Never overwrite user work unasked. Track 1 only for harmless routine and mini fixes (SELF-CHECK: on "
-            "target). Logic, layout, device or security risk -> Track 2 (cross-model, STATUS: APPROVED only for "
-            "the scope really checked, dry run ≠ live or error path). Live only after checking the agreed target "
-            f"(no localhost for servers). Images only via `{launcher} --show` (lean: `--show --replace`, "
-            "votes `--gallery list --json`); external viewers (`open`, `xdg-open`) only when the user asks.",
-            f"6. Run `{launcher} --watch` after the batch, check parked items and free slots even on timeout. End "
-            "every longer answer or incident report at the very bottom below a standalone `Bottom line:` line, "
-            "self-contained, never pointing back up: 1 to 2 sentences of status with URL, then open "
-            "decisions numbered in plain language, a recommendation only when backed by evidence, no duplicates, "
-            "no file, flag or commit clutter.",
+            f"1. Brief ({brief}) first, real build/check/preview path in every task; log instructions/corrections "
+            f"in {protocol.DECISIONS_FILE} at once.",
+            "2. Unclear? Ask (QUESTION). Evidence before any claim or advice: never guess, web search/docs "
+            "≠ real state; nothing \"unused\", \"dead\", \"safe\" without measured evidence, never "
+            "generalize partial measurements, name measurement gaps; block/delete only with usage "
+            "evidence. Once refuted, stop guessing.",
+            "3. Delegate code, builds, deploys, images (task-<name>.md) unless asked to build. Capture templates in "
+            f"full, get a go before a variant fan-out. Fill free slots (max {slots}) now in parallel (git worktree "
+            "under $WORK_DIR), never queue behind workers.",
+            f"4. Pick from {enabled} by [roles] and quota; no images with claude.",
+            "5. Never overwrite user work unasked. Track 1 only for harmless routine/mini fixes (SELF-CHECK: on "
+            "target); logic, layout, device or security risk -> Track 2 (cross-model, STATUS: APPROVED only for "
+            "the scope checked, dry run ≠ live/error path). Live only after checking the real target (no "
+            f"localhost for servers). Images only via `{launcher} --show` (`--show --replace`, "
+            "`--gallery list --json`), `open`/`xdg-open` only on explicit request.",
+            f"6. Run `{launcher} --watch` after the batch, check parked items and free slots even on timeout. Long "
+            "answers/incidents end at the very bottom with a self-contained `Bottom line:` line that never points "
+            "back up: 1 to 2 sentences of status with URL, then open decisions numbered in plain language "
+            "(recommendation only with evidence), no duplicates, no file/flag/commit clutter.",
         ]
     vault = config.memory_vault_path(cfg)
     if vault:
@@ -296,16 +294,14 @@ def conductor_turn_card(bus_dir, board_file, quota, launcher="ah01", cfg=None, l
     header = _conductor_header(bus_dir, board_file, quota, False, cfg, lang)
     vault = config.memory_vault_path(cfg)
     if lang == "de":
-        anchor = ("Dirigent, auf Deutsch. Belegpflicht, nie raten (Web-Suche ≠ realer Zustand, Messlücken offen); "
-                  "delegieren und parallel starten; Bilder nur via "
-                  f"`{launcher} --show`, nie ungefragt `open`/Vorschau; lange Antwort oder Krise endet unten mit "
-                  "eigenständigem `Fazit:` ohne Rückverweis.")
+        anchor = ("Dirigent, Deutsch. Belegpflicht: nie raten, Web-Suche ≠ realer Zustand, Messlücken nennen; "
+                  f"delegieren, parallel; Bilder via `{launcher} --show`, nie ungefragt `open`; lange Antwort/Krise: "
+                  "unten eigenständiges `Fazit:`.")
         memory = f" Gedächtnis: {vault}." if vault else ""
     else:
-        anchor = ("Conductor, in English. Evidence first, never guess (web search ≠ real state, state gaps); "
-                  "delegate and start in parallel; images only via "
-                  f"`{launcher} --show`, never `open`/Preview unasked; end a long answer or incident with a "
-                  "self-contained `Bottom line:` that never points back up.")
+        anchor = ("Conductor, English. Evidence first: never guess, web search ≠ real state, name gaps; "
+                  f"delegate, parallel; images via `{launcher} --show`, never `open` unasked; long answer/incident: "
+                  "self-contained `Bottom line:` at the bottom.")
         memory = f" Memory: {vault}." if vault else ""
     return header + "\n" + anchor + memory
 
