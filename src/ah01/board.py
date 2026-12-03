@@ -3,9 +3,9 @@
 The board of a run is a plain Markdown checklist (board.md in the bus directory). This module shows
 such a file as a live view in a Rex block: sections next to each other in up to three columns, open
 items with a box, questions for the user highlighted, done items hidden. The view reloads when the
-file changes, follows the item an agent marks as active (⟳) and lets you tick items off with the
-keyboard or the mouse. Agents and scripts use the same file through `ah01 --board list`, `add`,
-`check` and `uncheck`.
+file changes, highlights and follows the item an agent marks as active (⟳) and lets you tick items
+off with the keyboard or the mouse. Agents and scripts use the same file through
+`ah01 --board list`, `add`, `check` and `uncheck`.
 
 What the view reads:
 
@@ -15,6 +15,7 @@ What the view reads:
     - [x] item         done: hidden until you press x
     - [?] item         a question for the user: highlighted, counts as open
     - item             a plain bullet, counts as open
+    - [ ] item ⟳       active (⟳ anywhere in the text): highlighted in amber, the view follows it
     <!-- comment -->   skipped
 
 The parts, in this order: where the file is, the Markdown model, layout and viewport, input, the
@@ -56,6 +57,8 @@ QUESTION = "\x1b[38;2;226;104;140m"       # the text of a question
 BOX = "\x1b[38;2;150;160;166m"
 DONE = "\x1b[38;2;100;115;125m"
 SELECTED = "\x1b[48;2;45;52;70m"
+ACTIVE_BULLET = "\x1b[1;38;2;218;145;28m"  # the ⟳ marker of the item an agent works on: warm amber
+ACTIVE = "\x1b[38;2;218;145;28m"           # the text of that item
 ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 URGENT = re.compile(r"urgent|today|heute|dringend", re.I)
 
@@ -499,6 +502,20 @@ HEADER_ROWS = 2    # title line and one empty line stay in place while the rest 
 WHEEL_ROWS = 3     # lines per step of the mouse wheel
 ACTIVE_MARK = "⟳"  # an agent puts this into the item it is working on right now
 BLANK = ("", "", None)
+LEADING_MARK = re.compile("^" + re.escape(ACTIVE_MARK) + r"\s*")
+
+
+def is_active(item):
+    """An open item with the active mark. Done and question win: they keep their own look."""
+    return not item["done"] and not item["question"] and ACTIVE_MARK in item["text"]
+
+
+def shown_text(item):
+    """The text as the view shows it. The bullet of an active item already is ⟳, so a leading mark is
+    left out there, unless nothing else is left. The file and item["text"] keep the mark."""
+    if is_active(item):
+        return LEADING_MARK.sub("", item["text"]) or item["text"]
+    return item["text"]
 
 
 def render_lines(entries, colw, selected_id=None):
@@ -521,20 +538,23 @@ def render_lines(entries, colw, selected_id=None):
             if not item["done"]:
                 open_count += 1
             indent = "  " * min(item["level"], max(0, (colw - 12) // 2))
-            body = wrap(item["text"], max(1, colw - len(indent) - 2))
+            active = is_active(item)
+            body = wrap(shown_text(item), max(1, colw - len(indent) - 2))
             if item["id"] == selected_id:
                 bullet = HEAD + "▸ " + RESET
             elif item["done"]:
                 bullet = DONE + "✓ " + RESET
             elif item["question"]:
                 bullet = HIGHLIGHT + "? " + RESET
+            elif active:
+                bullet = ACTIVE_BULLET + ACTIVE_MARK + " " + RESET
             else:
                 bullet = BOX + "□ " + RESET
             for index, part in enumerate(body):
                 if item["done"]:
                     shown = DIM + STRIKE + part + RESET
                 else:
-                    shown = inline(part, QUESTION if item["question"] else "")
+                    shown = inline(part, QUESTION if item["question"] else ACTIVE if active else "")
                 lines.append(("item", indent + (bullet if index == 0 else "  ") + shown, item["id"]))
     return lines, open_count
 
@@ -1590,7 +1610,8 @@ add, check and uncheck take -f FILE (or --file FILE) before the text to name the
 
 The board is a Markdown file: `## Section`, `- [ ] open`, `- [x] done`, `- [?] question for the user`.
 Sections named `## Today` or `Urgent` (`## Heute`/`Dringend`) are highlighted. Done items are hidden
-until you press x. An item that contains ⟳ is the active one: the view follows it.
+until you press x. An item that contains ⟳ is the active one: it is shown in amber and the view
+follows it.
 
 Which file: FILE, otherwise $AH01_BOARD_FILE, otherwise the board of the run in this window, otherwise
 board.md, BOARD.md, TODO.md or offen.md in the working directory, otherwise boards/default.md in the

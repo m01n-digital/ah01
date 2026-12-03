@@ -503,6 +503,66 @@ class RenderTest(BoardCase):
         for line in lines:
             self.assertLessEqual(board.width(board.ANSI.sub("", line[1])), 30)
 
+    def item_lines(self, text, item_id=0, **kwargs):
+        lines, _ = self.lines(text, **kwargs)
+        return [line[1] for line in lines if line[2] == item_id]
+
+    def test_active_item_gets_the_amber_mark_once_and_keeps_its_colour_when_wrapped(self):
+        shown = self.item_lines("## A\n- [ ] ⟳ Release **bauen** with `uv build` " + "word " * 10 + "\n",
+                                colw=30)
+        self.assertGreater(len(shown), 1)
+        plain = [board.ANSI.sub("", line) for line in shown]
+        self.assertEqual(" ".join(part.strip() for part in plain),
+                         "⟳ Release bauen with `uv build` " + "word " * 9 + "word")
+        self.assertNotIn("⟳ ⟳", " ".join(plain))
+        self.assertNotIn("□", " ".join(plain))
+        self.assertTrue(shown[0].startswith(board.ACTIVE_BULLET + "⟳ " + board.RESET + board.ACTIVE))
+        self.assertIn(board.BOLD + "bauen" + board.RESET + board.ACTIVE, shown[0])   # back to amber after **…**
+        for line in shown[1:]:
+            self.assertTrue(line.startswith("  " + board.ACTIVE), line)
+            self.assertTrue(line.endswith(board.RESET), line)
+
+    def test_a_mark_inside_or_at_the_end_stays_in_the_text(self):
+        for text, expected in (("Release bauen ⟳", "⟳ Release bauen ⟳"),
+                               ("Release ⟳ bauen", "⟳ Release ⟳ bauen"),
+                               ("⟳", "⟳ ⟳")):            # nothing but the mark: never an empty line
+            shown = self.item_lines(f"- [ ] {text}\n")
+            self.assertEqual(board.ANSI.sub("", shown[0]), expected, text)
+            self.assertTrue(shown[0].startswith(board.ACTIVE_BULLET + "⟳ " + board.RESET + board.ACTIVE), text)
+
+    def test_done_and_question_win_over_the_active_mark(self):
+        lines, _ = self.lines("- [x] ⟳ Tag it\n- [?] ⟳ Which licence?\n- [ ] plain\n", show_done=True)
+        done, question, plain = (line[1] for line in lines)
+        self.assertEqual(board.ANSI.sub("", done), "✓ ⟳ Tag it")
+        self.assertIn(board.DIM + board.STRIKE + "⟳ Tag it", done)
+        self.assertEqual(board.ANSI.sub("", question), "? ⟳ Which licence?")
+        self.assertIn(board.HIGHLIGHT + "? " + board.RESET + board.QUESTION, question)
+        self.assertEqual(plain, board.BOX + "□ " + board.RESET + "plain")
+        for line in (done, question, plain):
+            self.assertNotIn(board.ACTIVE, line)
+
+    def test_selected_active_item_keeps_the_selection_marker_and_the_amber_text(self):
+        shown = self.item_lines("- [ ] ⟳ Release bauen\n", selected=0)
+        self.assertEqual(shown[0], board.HEAD + "▸ " + board.RESET + board.ACTIVE + "Release bauen" + board.RESET)
+        path = self.board("- [ ] ⟳ Release bauen\n- [ ] next\n")
+        out = io.StringIO()
+        board.paint(path, selected_id=0, size=(60, 8), out=out)
+        row = next(line for line in out.getvalue().split("\r\n") if "Release bauen" in line)
+        self.assertIn(board.SELECTED + board.HEAD + "▸ " + board.RESET + board.SELECTED + board.ACTIVE + "Release bauen",
+                      row)
+
+    def test_the_leading_mark_is_only_left_out_on_screen(self):
+        source = "## A\n- [ ] ⟳ Release bauen\n"
+        path = self.board(source)
+        _, items, _ = board.parse(path)
+        self.assertEqual(items[0]["text"], "⟳ Release bauen")
+        self.assertEqual(board.active_signature(items), ("⟳ Release bauen",))
+        self.assertEqual(board.shown_text(items[0]), "Release bauen")
+        self.assertEqual(board._locate(source.splitlines(keepends=True), 1, items[0]["text"]), 1)
+        self.assertEqual(board.toggle_item_in_file(path, items[0]["line_idx"], items[0]["text"], expect_done=False),
+                         (1, "- [ ] ⟳ Release bauen\n", "- [x] ⟳ Release bauen\n"))
+        self.assertEqual(self.read(path), "## A\n- [x] ⟳ Release bauen\n")
+
     def test_empty_section_notice_in_both_languages(self):
         self.assertEqual(self.lines("## Fresh\n")[0][1][1].strip(), "(empty)")
         self.german()

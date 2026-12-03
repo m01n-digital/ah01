@@ -65,7 +65,8 @@ add, check and uncheck take -f FILE (or --file FILE) before the text to name the
 
 The board is a Markdown file: `## Section`, `- [ ] open`, `- [x] done`, `- [?] question for the user`.
 Sections named `## Today` or `Urgent` (`## Heute`/`Dringend`) are highlighted. Done items are hidden
-until you press x. An item that contains ⟳ is the active one: the view follows it.
+until you press x. An item that contains ⟳ is the active one: it is shown in amber and the view
+follows it.
 
 Which file: FILE, otherwise $AH01_BOARD_FILE, otherwise the board of the run in this window, otherwise
 board.md, BOARD.md, TODO.md or offen.md in the working directory, otherwise boards/default.md in the
@@ -102,7 +103,7 @@ add, check und uncheck nehmen vor dem Text -f DATEI (oder --file DATEI), um die 
 Das Board ist eine Markdown-Datei: `## Abschnitt`, `- [ ] offen`, `- [x] erledigt`,
 `- [?] Rückfrage an den Nutzer`. Abschnitte mit `## Heute` oder `Dringend` (`## Today`/`Urgent`)
 werden hervorgehoben. Erledigte Punkte sind ausgeblendet, bis du x drückst. Ein Punkt, der ⟳
-enthält, ist der aktive: Die Ansicht folgt ihm.
+enthält, ist der aktive: Er leuchtet bernsteinfarben, und die Ansicht folgt ihm.
 
 Welche Datei: DATEI, sonst $AH01_BOARD_FILE, sonst das Board des Laufs in diesem Fenster, sonst board.md,
 BOARD.md, TODO.md oder offen.md im Arbeitsverzeichnis, sonst boards/default.md in der Ablage.
