@@ -1697,11 +1697,70 @@ class ReReviewHygieneTest(MemoryCase):
         self.log("Update", summary="About [[Ads]] inline.", clock="12:00")
         root = os.path.realpath(self.vault)
         line = "- [[2026-12-03]] (12:00): Update"
-        other = memory._diary_rank(root, os.path.join(root, "Projects", "Other.md"))
-        ads = memory._diary_rank(root, os.path.join(root, "Topics", "Ads.md"))
+        minute = ("2026-12-03", "12:00")
+        other = memory._diary_rank(root, "en", os.path.join(root, "Projects", "Other.md"), minute)
+        ads = memory._diary_rank(root, "en", os.path.join(root, "Topics", "Ads.md"), minute)
         self.assertEqual(other(line), ("2026-12-03", "12:00", 0))
         self.assertEqual(ads(line), ("2026-12-03", "12:00", 3), "the newer of the two Ads entries")
         self.assertEqual(ads("- [[2026-12-03]] (12:00): Note"), ("2026-12-03", "12:00", -1), "not an Ads entry")
+
+
+class FinalCheckHygieneTest(MemoryCase):
+    """The three edges left by the final check of the v0.2.4 hygiene."""
+
+    def test_1_the_module_imports_without_escape_warnings(self):
+        import ah01.memory
+        import warnings
+        with open(ah01.memory.__file__, encoding="utf-8") as handle:
+            source = handle.read()
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            compile(source, ah01.memory.__file__, "exec")
+
+    def test_2_an_escaped_bracket_at_the_cut_stays_whole(self):
+        from ah01 import memory
+        limit, cut = memory.MAX_SYNC_ITEM_CHARS, memory.CUT
+        tail = " continuation text"
+        self.assertEqual(memory._shorten("x" * 174 + "\\[" + tail, limit), "x" * 174 + "\\[" + cut)
+        self.assertEqual(memory._shorten("x" * 175 + "\\[" + tail, limit), "x" * 175 + cut, "a split pair goes whole")
+        self.assertEqual(memory._shorten("x" * 173 + "\\[[" + tail, limit), "x" * 173 + "\\[" + cut,
+                         "the second, unescaped [ goes, \\[ stays")
+        self.assertEqual(memory._shorten("x" * 173 + "\\\\[" + tail, limit), "x" * 173 + "\\\\" + cut,
+                         "after \\\\ the [ is not escaped and goes")
+        self.assertEqual(memory._shorten("x" * 172 + " [ [" + tail, limit), "x" * 172 + cut, "no lone [ is left")
+        self.init()
+        bus = self.make_bus("- " + "x" * 174 + "\\[" + tail + "\n", "")
+        daily = self.read(memory.sync_run(bus, vault=self.vault, lang="en")["file"])
+        self.assertIn("\n- " + "x" * 174 + "\\[" + cut + "\n", daily)
+
+    @unittest.skipIf(os.geteuid() == 0, "root ignores folder permissions")
+    def test_3_a_bare_inline_link_ranks_only_in_the_hub_it_was_written_to(self):
+        from ah01 import memory
+        self.init()
+        today = datetime.date.today().isoformat()
+        with mock.patch.object(memory, "_when", lambda date, clock: (date or today, clock or "12:00")):
+            self.log("Seed", project="Atlas", topics=["Atlas"], date=today, clock="12:00")
+            self.log("Update", topics=["Atlas"], date=today, clock="12:00")
+            bus = self.make_bus("- Map the coast, see [[Topics/Atlas]]\n", "", project="Atlas")
+            folders = [os.path.join(self.vault, name) for name in ("Projects", "Topics")]
+            for folder in folders:
+                os.chmod(folder, 0o500)
+            try:
+                with self.assertRaises(OSError):
+                    memory.sync_run(bus, vault=self.vault, lang="en")
+            finally:
+                for folder in folders:
+                    os.chmod(folder, 0o755)
+            written = self.log("Update", summary="More on [[Atlas]].", date=today, clock="12:00")
+            self.assertEqual([os.path.basename(os.path.dirname(hub)) for hub in written["hubs"]], ["Projects"])
+            self.assertEqual(memory.sync_run(bus, vault=self.vault, lang="en")["repaired"], 1)
+
+        def order(*parts):
+            hub = self.read(*parts).split("## Entries", 1)[1].split("## Related")[0]
+            return ["Run sync" if "Run sync" in line else line.split("): ", 1)[1]
+                    for line in hub.splitlines() if line.startswith("- ")]
+        self.assertEqual(order("Projects", "Atlas.md"), ["Update", "Run sync", "Seed"])
+        self.assertEqual(order("Topics", "Atlas.md"), ["Run sync", "Update", "Seed"])
 
 
 if __name__ == "__main__":

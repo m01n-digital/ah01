@@ -939,27 +939,25 @@ def _valid_date(text):
         return False
 
 
-def _links_hub(root, entry, path):
-    """True if the diary entry links to the hub at `path`: by its project or topics field or inline, with
-    the folder ([[Projects/Shop|Shop]]) or by the bare name, as log_entry and _heal link hubs."""
-    rel = os.path.relpath(path, root)[:-3].replace(os.sep, "/")
-    folder, _, stem = rel.rpartition("/")
-    for target in link_paths(entry["body"]):
-        place, _, name = target.rpartition("/")
-        if name.casefold() == stem.casefold() and (not place or place.casefold() == folder.casefold()):
-            return True
-    return False
+def _same_note(root, one, other):
+    """True if two paths in the vault name the same note (compared without case, as the notes are found)."""
+    def rel(path):
+        return unicodedata.normalize("NFC", os.path.relpath(path, root)).casefold()
+    return rel(one) == rel(other)
 
 
-def _diary_rank(root, path, all_entries=None):
+def _diary_rank(root, lang, path, minute, all_entries=None):
     """Back link line of the hub at `path` -> (date, time, place in the day file) of its entry, or None.
-    Only entries that link to this hub count, so an entry of the same minute and title in another
-    project never takes the place of the one of this hub; of two such entries in one hub the newer
-    counts. A back link whose entry is not found ranks by date and time only, before the entries of the
-    same minute."""
-    places = {}
+    Only entries of `minute` (date, time) that link to this hub count, found by the same rule as _heal
+    (_entry_hubs), so an entry of the same minute and title in another project, or in a topic that has
+    the name of a project, never takes the place of the one of this hub; of two such entries in one hub
+    the newer counts. Entries of other minutes need no place: their line ranks by date and time. A back
+    link whose entry is not found ranks by date and time only, before the entries of the same minute."""
+    places, cache = {}, {}
     for e in all_entries if all_entries is not None else entries(root):  # newest first
-        if _links_hub(root, e, path):
+        if (e["date"], e["time"]) != tuple(minute):
+            continue
+        if any(_same_note(root, hub, path) for hub in _entry_hubs(root, lang, e, cache=cache)):
             places.setdefault(f"- [[{e['date']}]] ({e['time']}): {e['title']}", (e["date"], e["time"], e["order"]))
 
     def rank(line):
@@ -984,7 +982,7 @@ def _finish_entry(root, lang, date, clock, kind, title, hub_paths, place=None):
     diary = entries(root) if place is not None else None
     for path in hub_paths:
         text = _read(path)
-        rank = _diary_rank(root, path, diary) if place is not None else None
+        rank = _diary_rank(root, lang, path, place[:2], diary) if place is not None else None
         new, _ = add_to_section(text, SECTION_NAMES["entries"], words["entries"], back + suffix,
                                 lambda existing: existing.rstrip() == back or existing.startswith(back + " · "),
                                 top=True, rank=rank, key=place)
@@ -1203,11 +1201,24 @@ def _sync_entries(root, run_id):
     return [entry for entry in entries(root) if entry["sync_run"] == run_id]
 
 
-def _heal(root, lang, entry):
-    """Finishes a sync entry that was written to the day file while a later step failed: its hubs (created
-    if still missing) get their links back and the start page is brought up to date."""
-    paths = []
+def _entry_hubs(root, lang, entry, create=False, cache=None):
+    """The paths of the hubs a diary entry links back from, the one rule for _heal and for the rank of a
+    late back link (_diary_rank): the project field -> the project hub, the topics field -> the topic
+    hub (or the project hub of that name), a field link with a hub folder -> that note; an inline link
+    with a hub folder -> that note, a bare inline link -> the one hub _hub_path finds for it (project
+    first), and only if it exists. With `create`, missing hubs of the fields are created; `cache` keeps
+    the hub lookups of one pass (only without `create`)."""
     hub_folders = {f.casefold() for key in ("projects", "topics") for f in FOLDERS[key].values()}
+
+    def find(name, keys):
+        if cache is None:
+            return _hub_path(root, name, keys)[0]
+        index = (unicodedata.normalize("NFC", name).casefold(), keys)
+        if index not in cache:
+            cache[index] = _hub_path(root, name, keys)[0]
+        return cache[index]
+
+    paths = []
     for target, role in entry["hub_links"]:
         if "/" in target:
             folder, name = target.rsplit("/", 1)
@@ -1216,9 +1227,9 @@ def _heal(root, lang, entry):
             path = _note_file(root, folder, name)
         else:
             name = target
-            path, _ = _hub_path(root, name, ("projects",) if role == "projects" else ("topics", "projects"))
-            path = path or _note_file(root, _folder(root, role, lang, create=True), name)
-        if not os.path.lexists(path):
+            path = find(name, ("projects",) if role == "projects" else ("topics", "projects"))
+            path = path or _note_file(root, _folder(root, role, lang, create=create), name)
+        if create and not os.path.lexists(path):
             _create(path, _hub_text(name, role, lang))
         paths.append(_note_file(root, os.path.dirname(os.path.relpath(path, root)), name))
     # Hubs named inline (title, summary, decision), as log_entry links them: only hubs that exist.
@@ -1226,15 +1237,21 @@ def _heal(root, lang, entry):
         folder, _, name = target.rpartition("/")
         if DATE.match(name) or (folder and folder.casefold() not in hub_folders):
             continue
-        path = _note_file(root, folder, name) if folder else _hub_path(root, name)[0]
+        path = _note_file(root, folder, name) if folder else find(name, ("projects", "topics"))
         if path is not None and os.path.isfile(path):
             paths.append(path)
-    _finish_entry(root, lang, entry["date"], entry["time"], entry["kind"], entry["title"], list(dict.fromkeys(paths)),
-                  place=(entry["date"], entry["time"], entry["order"]))
+    return list(dict.fromkeys(paths))
+
+
+def _heal(root, lang, entry):
+    """Finishes a sync entry that was written to the day file while a later step failed: its hubs (created
+    if still missing) get their links back and the start page is brought up to date."""
+    _finish_entry(root, lang, entry["date"], entry["time"], entry["kind"], entry["title"],
+                  _entry_hubs(root, lang, entry, create=True), place=(entry["date"], entry["time"], entry["order"]))
 
 
 def _markup_spans(text):
-    """(start, end, kind) of every part of one line that a cut must never split: a [[wikilink]] ("link"),
+    r"""(start, end, kind) of every part of one line that a cut must never split: a [[wikilink]] ("link"),
     a `code` span ("code") and a backslash escape like \` or \[ ("escape"). As in Markdown, a code span
     opens with a run of backticks and closes with the next run of the same length (`a`, ``a ` b``), a
     run without such a partner is plain text, and outside a code span a backslash escapes the next
@@ -1300,14 +1317,19 @@ def _plain(text):
 
 
 def _cut(text, room):
-    """Where to cut `text` to keep at most `room` characters: before a link, code span or escape that
-    the cut would split, and never so that a lone '[' ends the kept text."""
+    r"""Where to cut `text` to keep at most `room` characters: before a link, code span or escape that
+    the cut would split, and never so that a lone '[' ends the kept text. An escaped \[ at the end is
+    no lone '[' and stays; after \\ (one backslash) a '[' is not escaped and goes."""
+    spans = _markup_spans(text)
     cut = room
-    for start, end, _ in _markup_spans(text):
+    for start, end, _ in spans:
         if start < cut < end:
             cut = start
             break
-    return len(text[:cut].rstrip().rstrip("[").rstrip())
+    escaped = {end for _, end, kind in spans if kind == "escape"}  # \[ or \  stays whole
+    while cut > 0 and cut not in escaped and (text[cut - 1].isspace() or text[cut - 1] == "["):
+        cut -= 1
+    return cut
 
 
 def _shorten(text, limit):
