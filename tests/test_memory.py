@@ -1344,7 +1344,21 @@ class SyncHygieneTest(MemoryCase):
                             "# Board\n" + "".join(f"- [x] Punkt {n:02d}\n" for n in range(9)))
         daily = self.daily(memory.sync_run(bus, vault=self.vault, lang="de"))
         self.assertIn("**Neue Entscheidungen:**\n- … (+2 weitere ältere Entscheidungen)\n- Beschluss 02\n", daily)
-        self.assertIn("**Erledigt:**\n- … (+1 weitere erledigte Punkte)\n- Punkt 01\n", daily)
+        self.assertIn("**Erledigt:**\n- … (+1 weiterer erledigter Punkt)\n- Punkt 01\n", daily)
+        bus = self.make_bus("".join(f"- Wahl {n:02d}\n" for n in range(9)),
+                            "# Board\n" + "".join(f"- [x] Schritt {n:02d}\n" for n in range(10)), run_id="r-de-one")
+        daily = self.daily(memory.sync_run(bus, vault=self.vault, lang="de"))
+        self.assertIn("- … (+1 weitere ältere Entscheidung)\n- Wahl 01\n", daily)
+        self.assertIn("- … (+2 weitere erledigte Punkte)\n- Schritt 02\n", daily)
+
+    def test_the_older_line_has_a_singular_in_english(self):
+        from ah01 import memory
+        self.init()
+        bus = self.make_bus("".join(f"- Choice {n:02d}\n" for n in range(9)),
+                            "# Board\n" + "".join(f"- [x] Step {n:02d}\n" for n in range(9)))
+        daily = self.daily(memory.sync_run(bus, vault=self.vault, lang="en"))
+        self.assertIn("**New decisions:**\n- … (+1 older decision)\n- Choice 01\n", daily)
+        self.assertIn("**Done:**\n- … (+1 older done item)\n- Step 01\n", daily)
 
     def test_the_whole_entry_stays_within_its_budget(self):
         from ah01 import memory
@@ -1492,6 +1506,121 @@ class NewestFirstTest(MemoryCase):
         hub = self.read("Projekte", "Laden.md")
         self.assertIn("## Einträge\n- [[2026-12-03]] (09:00): Zwei\n- [[2026-12-03]] (08:00): Eins\n", hub)
         self.assertIn("## Verwandt\n- [[Themen/Satz|Satz]]\n- [[Themen/Bild|Bild]]\n", hub)
+
+
+class ReviewHygieneTest(MemoryCase):
+    """The seven points of the cross-model review of the v0.2.4 hygiene, one test each."""
+
+    def test_1_a_secret_beyond_any_length_limit_is_found_in_the_whole_item(self):
+        from ah01 import memory
+        self.init()
+        long = "Harmlos " + "x" * (memory.MAX_NOTE_BYTES + 50) + " token=abc123secretvalue"
+        bus = self.make_bus(f"- {long}\n- Sichtbar\n", f"# Board\n- [x] {long}\n- [x] Auch sichtbar\n")
+        result = memory.sync_run(bus, vault=self.vault, lang="en")
+        self.assertEqual((result["decisions"], result["done"], result["secrets_skipped"]), (1, 1, 2))
+        daily = self.read(result["file"])
+        self.assertIn("- Sichtbar\n", daily)
+        self.assertIn("- Auch sichtbar\n", daily)
+        self.assertNotIn("Harmlos", daily)
+        self.assertNotIn("abc123secretvalue", daily)
+
+    def test_2_a_cut_keeps_links_and_code_spans_whole_and_never_leaves_an_empty_line(self):
+        from ah01 import memory
+        limit, cut = memory.MAX_SYNC_ITEM_CHARS, memory.CUT
+        # the cut falls between the two opening brackets of a link: no lone '[' stays
+        self.assertEqual(memory._shorten("a" * 174 + " [[Note name]] more text " * 3, limit), "a" * 174 + cut)
+        # a code span with two backticks (``a ` b``) goes as a whole
+        short = memory._shorten("b" * 165 + " ``a ` long code span here`` end", limit)
+        self.assertEqual(short, "b" * 165 + cut)
+        # an overlong link or code span at the start keeps its content as plain text
+        self.assertEqual(memory._shorten("[[" + "N" * 300 + "|Alias text]] and more", limit), "Alias text and more")
+        for text, char in (("`" + "c" * 300 + "` tail", "c"), ("[[" + "N" * 300 + "]]", "N"),
+                           ("``" + "d" * 300 + "``", "d")):
+            with self.subTest(text=text[:4]):
+                short = memory._shorten(text, limit)
+                self.assertTrue(short.startswith(char * 100), short[:20])
+                self.assertTrue(short.endswith(cut))
+                self.assertLessEqual(len(short), limit)
+                self.assertNotIn("`", short)
+                self.assertNotIn("[", short[:-len(cut)])
+        self.init()
+        result = memory.sync_run(self.make_bus("- [[" + "N" * 300 + "|Langer Link]] am Anfang\n", ""),
+                                 vault=self.vault, lang="en")
+        self.assertIn("- Langer Link am Anfang\n", self.read(result["file"]))
+
+    def test_3_a_sub_heading_stays_part_of_its_archive_section(self):
+        from ah01 import memory
+        board = ("# Board\n## Active\n- [x] Current\n## Done (v1)\n### Documentation\n"
+                 + "".join(f"- [x] Old {n}\n" for n in range(8)) + "### Tests\n- [x] Old 8\n")
+        self.assertEqual(memory._done_items(board), [f"Old {n}" for n in range(9)] + ["Current"])
+        active = "# Board\n## Active\n### Part\n- [x] A\n## Later\n- [x] B\n"
+        self.assertEqual(memory._done_items(active), ["A", "B"], "a sub heading of a plain section stays plain")
+        self.init()
+        result = memory.sync_run(self.make_bus("", board), vault=self.vault, lang="en")
+        self.assertEqual((result["done"], result["done_older"]), (8, 2))
+        self.assertIn("- Current\n", self.read(result["file"]))
+
+    def test_4_a_project_field_names_an_existing_hub_by_link_or_by_its_full_name(self):
+        from ah01 import memory
+        self.init()
+        self.log("Seed", project="North Sea Atlas", clock="08:00")
+        self.log("Seed", project="Atlas", clock="08:05")
+        bus = self.make_bus("- Eins.\n", "", brief="# Brief: Maps\n- **Project:** North Sea Atlas (maps)\n",
+                            run_id="r-full", project="repo")
+        self.assertEqual(memory.sync_run(bus, vault=self.vault, lang="en")["project"], "North Sea Atlas")
+        bus = self.make_bus("- Eins.\n", "", brief="# Brief: Maps\n- **Projekt:** [[Atlas|Map]] (Karte)\n",
+                            run_id="r-link", project="repo")
+        self.assertEqual(memory.sync_run(bus, vault=self.vault, lang="en")["project"], "Atlas")
+        self.assertEqual(sorted(os.listdir(os.path.join(self.vault, "Projects"))), ["Atlas.md", "North Sea Atlas.md"])
+        self.assertEqual(memory._field_project("- **Projekt:** [[Projects/Globus|Erde]], die Karte\n"), "Globus")
+        self.assertEqual(memory._field_project("- **Project:** north sea atlas, the big map\n", ["North Sea Atlas"]),
+                         "North Sea Atlas")
+        self.assertEqual(memory._field_project("- **Project:** North Sea Atlas\n"), "", "no hub: three words are no name")
+
+    def test_5_fenced_examples_in_a_hub_are_never_the_list(self):
+        self.init()
+        path = os.path.join(self.vault, "Projects", "Shop.md")
+        own = ("# Shop\r\n\r\n## Entries\r\n```markdown\r\n- [[2026-12-03]] (09:00): Example\r\n## Related\r\n```\r\n"
+               "- [[2026-12-02]] (08:00): Real\r\n\r\n## Related\r\n")
+        with open(path, "w", encoding="utf-8", newline="") as handle:
+            handle.write(own)
+        self.log("Example", project="Shop", topics=["Ads"], clock="09:00")
+        with open(path, encoding="utf-8", newline="") as handle:
+            after = handle.read()
+        self.assertEqual(after, own.replace("- [[2026-12-02]] (08:00): Real\r\n",
+                                            "- [[2026-12-03]] (09:00): Example\r\n- [[2026-12-02]] (08:00): Real\r\n")
+                         + "- [[Topics/Ads|Ads]]\r\n")
+        fenced_only = "# Note\n\n## Entries\n~~~\n- sample\n~~~\n\n## Related\n"
+        self.write(os.path.join(self.vault, "Projects", "Fenced.md"), fenced_only)
+        self.log("First", project="Fenced", clock="10:00")
+        self.assertIn("## Entries\n- [[2026-12-03]] (10:00): First\n~~~\n- sample\n~~~\n",
+                      self.read("Projects", "Fenced.md"))
+
+    @unittest.skipIf(os.geteuid() == 0, "root ignores folder permissions")
+    def test_6_a_late_repair_puts_the_back_link_below_newer_entries(self):
+        from ah01 import memory
+        self.init()
+        today = datetime.date.today().isoformat()
+        self.log("Seed", project="Demo", date=today, clock="00:00")
+        bus = self.make_bus(DECISIONS, BOARD)
+        projects = os.path.join(self.vault, "Projects")
+        os.chmod(projects, 0o500)
+        try:
+            with self.assertRaises(OSError):
+                memory.sync_run(bus, vault=self.vault, lang="en")
+        finally:
+            os.chmod(projects, 0o755)
+        self.log("Later manual note", project="Demo", date=today)  # the minute of now, after the sync
+        self.assertEqual(memory.sync_run(bus, vault=self.vault, lang="en")["repaired"], 1)
+        listed = [line for line in self.read("Projects", "Demo.md").split("## Entries", 1)[1].split("## Related")[0]
+                  .splitlines() if line.startswith("- ")]
+        self.assertEqual(len(listed), 3)
+        self.assertIn("Later manual note", listed[0])
+        self.assertIn("Run sync", listed[1])
+        self.assertIn("Seed", listed[2])
+        from ah01.memory import entries
+        diary = [e["title"] for e in entries(os.path.realpath(self.vault))]
+        self.assertEqual(diary[0], "Later manual note")
 
 
 if __name__ == "__main__":

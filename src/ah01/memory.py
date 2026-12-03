@@ -63,7 +63,8 @@ WORDS = {
            "start_intro": "Shared memory of all agents. Notes of your own outside the auto block are kept.",
            "hub_intro": "Notes of your own are welcome anywhere outside the two lists.",
            "new_decisions": "New decisions", "done_items": "Done", "brief": "Brief",
-           "older_decisions": "… (+{count} older decisions)", "older_done": "… (+{count} older done items)",
+           "older_decisions": ("… (+{count} older decision)", "… (+{count} older decisions)"),
+           "older_done": ("… (+{count} older done item)", "… (+{count} older done items)"),
            "sync_title": {"handover": "Handover sync", "archive": "Archive sync", "manual": "Run sync"}},
     "de": {"project": "Projekt", "topics": "Themen", "links": "Links", "tags": "Tags", "run": "Lauf",
            "decision": "Entscheidung", "entries": "Einträge", "related": "Verwandt", "recent": "Letzte Einträge",
@@ -72,8 +73,9 @@ WORDS = {
                           "bleiben erhalten.",
            "hub_intro": "Eigene Notizen sind überall außerhalb der beiden Listen willkommen.",
            "new_decisions": "Neue Entscheidungen", "done_items": "Erledigt", "brief": "Steckbrief",
-           "older_decisions": "… (+{count} weitere ältere Entscheidungen)",
-           "older_done": "… (+{count} weitere erledigte Punkte)",
+           "older_decisions": ("… (+{count} weitere ältere Entscheidung)",
+                               "… (+{count} weitere ältere Entscheidungen)"),
+           "older_done": ("… (+{count} weiterer erledigter Punkt)", "… (+{count} weitere erledigte Punkte)"),
            "sync_title": {"handover": "Übergabe-Sync", "archive": "Archiv-Sync", "manual": "Lauf-Sync"}},
 }
 SECTION_NAMES = {"entries": ("Entries", "Einträge"), "related": ("Related", "Verwandt")}
@@ -723,37 +725,68 @@ def _append(text, block):
     return text + block.replace("\n", nl) + nl
 
 
+FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
+BACK_LINK = re.compile(r"^- \[\[(\d{4}-\d{2}-\d{2})\]\] \((\d{2}:\d{2})\): ")
+
+
+def _fenced(lines):
+    """For every line: True if it belongs to a fenced code block (``` or ~~~, the fences included)."""
+    out, fence = [], None
+    for line in lines:
+        match = FENCE.match(line.rstrip("\r\n"))
+        if fence is None:
+            if match and not (match.group(1)[0] == "`" and "`" in match.group(2)):
+                fence = match.group(1)
+                out.append(True)
+                continue
+            out.append(False)
+        else:
+            out.append(True)
+            if match and match.group(1)[0] == fence[0] and len(match.group(1)) >= len(fence) \
+                    and not match.group(2).strip():
+                fence = None
+    return out
+
+
 def _section_bounds(lines, titles):
     """(heading index, end index) of the first `## <title>` with one of the titles, or None. `lines` keep
-    their line endings."""
+    their line endings. Headings inside fenced code blocks do not count."""
     wanted = {title.casefold() for title in titles}
+    fenced = _fenced(lines)
     for index, line in enumerate(lines):
         bare = line.rstrip("\r\n")
-        if bare.startswith("## ") and bare[3:].strip().casefold() in wanted:
+        if not fenced[index] and bare.startswith("## ") and bare[3:].strip().casefold() in wanted:
             end = index + 1
-            while end < len(lines) and not re.match(r"^#{1,2} ", lines[end]):
+            while end < len(lines) and (fenced[end] or not re.match(r"^#{1,2} ", lines[end])):
                 end += 1
             return index, end
     return None
 
 
-def add_to_section(text, titles, title, line, seen, top=False):
+def add_to_section(text, titles, title, line, seen, top=False, rank=None, key=None):
     """Adds `line` to the list under `## <title>` unless `seen(existing line)` is true for a line there.
-    The list is the run of bullets in the section; the line goes after its last bullet, or with `top`
-    before its first one (right below the heading when the list is empty). A missing section is
-    appended at the end of the note. Every other byte of the note stays as it is, line endings
-    included."""
+    The list is the run of bullets in the section, lines in fenced code blocks (an example of the user)
+    not counted; the line goes after its last bullet, or with `top` before its first one (right below
+    the heading when the list is empty). With `top`, `rank` (line -> sort key or None) and the `key` of
+    the new line, the line goes before the first bullet that ranks lower (older), so a late line still
+    lands in its place of a newest-first list. A missing section is appended at the end of the note.
+    Every other byte of the note stays as it is, line endings included."""
     nl = _newline(text)
     lines = text.splitlines(keepends=True)
     bounds = _section_bounds(lines, titles)
     if bounds is None:
         return _append(text, f"## {title}\n{line}"), True
     head, end = bounds
-    section = [existing.rstrip("\r\n") for existing in lines[head + 1:end]]
-    if any(seen(existing) for existing in section):
+    fenced = _fenced(lines)
+    section = [(index, lines[index].rstrip("\r\n")) for index in range(head + 1, end) if not fenced[index]]
+    if any(seen(existing) for _, existing in section):
         return text, False
-    bullets = [head + 1 + offset for offset, existing in enumerate(section) if existing.startswith("- ")]
-    if top:
+    bullets = [index for index, existing in section if existing.startswith("- ")]
+    if top and rank is not None and key is not None:
+        older = [index for index in bullets
+                 if rank(lines[index].rstrip("\r\n")) is not None and rank(lines[index].rstrip("\r\n")) < key]
+        at = older[0] if older else (bullets[-1] + 1 if bullets else head + 1)
+    elif top:
         at = bullets[0] if bullets else head + 1
     else:
         at = bullets[-1] + 1 if bullets else head + 1
@@ -906,19 +939,37 @@ def _valid_date(text):
         return False
 
 
-def _finish_entry(root, lang, date, clock, kind, title, hub_paths):
+def _diary_rank(root):
+    """Back link line of a hub -> (date, time, place in the day file) of its entry, or None. A back link
+    whose entry is not found ranks by date and time only, before the entries of the same minute."""
+    places = {f"- [[{e['date']}]] ({e['time']}): {e['title']}": (e["date"], e["time"], e["order"])
+              for e in entries(root)}
+
+    def rank(line):
+        line = line.rstrip()
+        for candidate in (line, line.rsplit(" · ", 1)[0]):
+            if candidate in places:
+                return places[candidate]
+        match = BACK_LINK.match(line)
+        return (match.group(1), match.group(2), -1) if match else None
+    return rank
+
+
+def _finish_entry(root, lang, date, clock, kind, title, hub_paths, place=None):
     """The links back from the hubs of an entry and the start page. Idempotent: lines that are there
     already are never added twice, so an interrupted entry can be finished later. A back link goes to
-    the top of the entries list (newest first); related hubs are added at the end of their list."""
+    the top of the entries list (newest first); a late one (`place`: date, time and place in the day file
+    of the entry) goes below the newer entries. Related hubs are added at the end of their list."""
     words = _words(lang)
     label = KIND_LABELS[kind][1 if lang == "de" else 0]
     back = f"- [[{date}]] ({clock}): {title}"
     suffix = "" if kind == "note" else f" · {label}"
+    rank = _diary_rank(root) if place is not None else None
     for path in hub_paths:
         text = _read(path)
         new, _ = add_to_section(text, SECTION_NAMES["entries"], words["entries"], back + suffix,
                                 lambda existing: existing.rstrip() == back or existing.startswith(back + " · "),
-                                top=True)
+                                top=True, rank=rank, key=place)
         for other_path in hub_paths:
             if other_path != path:
                 other_link = _link(root, other_path)
@@ -1077,15 +1128,18 @@ def _done_items(board_text):
     """The done items of a board, oldest first. A plain board grows downwards, so its order is kept.
     Items in archive sections (ARCHIVE_SECTION) count as older than all others, and of two archive
     sections the lower one is the older: '## Active' over '## Done (v2)' over '## Done (v1)' gives
-    v1, v2, active."""
-    current, archived, heading = [], [], None
+    v1, v2, active. A ### heading stays part of the ## section above it."""
+    current, archived, heading, archive = [], [], None, False
+    raw = board_text.splitlines()
     for line, section, found in protocol.scan_board(board_text):
         if found is None:
-            heading = line
+            level = len(raw[line]) - len(raw[line].lstrip("#")) if line < len(raw) else 2
+            if level <= 2:  # a ### heading belongs to its ## section and keeps its kind
+                heading, archive = line, bool(ARCHIVE_SECTION.match((section or "").strip("*_ ")))
             continue
         if found[1] != "x":
             continue
-        if section and ARCHIVE_SECTION.match(section.strip("*_ ")):
+        if archive:
             if not archived or archived[-1][0] != heading:
                 archived.append((heading, []))
             archived[-1][1].append(found[2])
@@ -1157,22 +1211,75 @@ def _heal(root, lang, entry):
         path = _note_file(root, folder, name) if folder else _hub_path(root, name)[0]
         if path is not None and os.path.isfile(path):
             paths.append(path)
-    _finish_entry(root, lang, entry["date"], entry["time"], entry["kind"], entry["title"], list(dict.fromkeys(paths)))
+    _finish_entry(root, lang, entry["date"], entry["time"], entry["kind"], entry["title"], list(dict.fromkeys(paths)),
+                  place=(entry["date"], entry["time"], entry["order"]))
+
+
+def _markup_spans(text):
+    """(start, end) of every [[wikilink]] and `code` span of one line, which a cut must never split. A
+    code span opens with a run of backticks and closes with the next run of the same length, as in
+    Markdown (`a`, ``a ` b``); a run without such a partner is plain text."""
+    spans, i = [], 0
+    while i < len(text):
+        if text.startswith("[[", i):
+            end = text.find("]]", i + 2)
+            if end >= 0:
+                spans.append((i, end + 2))
+                i = end + 2
+                continue
+            i += 2
+            continue
+        if text[i] == "`":
+            j = i
+            while j < len(text) and text[j] == "`":
+                j += 1
+            run, k, close = j - i, j, None
+            while close is None:
+                k = text.find("`", k)
+                if k < 0:
+                    break
+                m = k
+                while m < len(text) and text[m] == "`":
+                    m += 1
+                if m - k == run:
+                    close = m
+                k = m
+            if close is not None:
+                spans.append((i, close))
+                i = close
+            else:
+                i = j
+            continue
+        i += 1
+    return spans
+
+
+def _plain(text):
+    """The line without link and code marks: [[Note|Alias]] -> Alias, `code` -> code."""
+    text = WIKILINK.sub(lambda match: match.group(1).split("|", 1)[-1].strip(), text)
+    return " ".join(re.sub(r"[\[\]`]+", " ", text).split())
 
 
 def _shorten(text, limit):
-    """One line of at most `limit` characters; a cut is marked with CUT and never splits a [[wikilink]]
-    or a `code` span."""
+    """One line of at most `limit` characters; a cut is marked with CUT. It never splits a [[wikilink]]
+    or a `code` span (of any number of backticks) and leaves no lone '[' behind. When a link or code
+    span at the start alone is too long, the line is shortened as plain text, so it keeps content."""
     text = _clean_line(text, MAX_NOTE_BYTES)
     if len(text) <= limit:
         return text
-    head = text[:max(limit - len(CUT), 0)]
-    opened = head.rfind("[[")
-    if opened >= 0 and head.find("]]", opened) < 0:
-        head = head[:opened]  # the cut would fall inside a link: the link goes as a whole
-    if head.count("`") % 2:
-        head = head[:head.rfind("`")]  # the same for `code`
-    return head.rstrip() + CUT
+    room = max(limit - len(CUT), 0)
+    cut = room
+    for start, end in _markup_spans(text):
+        if start < cut < end:
+            cut = start
+            break
+    head = text[:cut].rstrip().rstrip("[").rstrip()
+    if not head:
+        plain = _plain(text)
+        if len(plain) <= limit:
+            return plain
+        head = plain[:room].rstrip()
+    return head + CUT
 
 
 # ---------------------------------------------------------------------------
@@ -1183,17 +1290,28 @@ def _generic_project(name):
     return " ".join(str(name or "").split()).casefold() in GENERIC_PROJECT_NAMES | {runs.PROJECT_FALLBACK}
 
 
-def _field_project(brief):
-    """A short, clear project name from a `Project:` field in the head of the brief, or "". Only a name
-    counts ('`ah01` (pronounced ...)' -> ah01, 'Kiosk (bakery ...), ...' -> Kiosk), never a description:
-    text with a comma or a path, or more than MAX_PROJECT_WORDS words, is no name."""
+def _field_project(brief, hubs=()):
+    """A short, clear project name from a `Project:` field in the head of the brief, or "". A [[link]]
+    counts as the note it names ([[Atlas|Map]] -> Atlas); a field that starts with one names that note. The name of an existing project hub (`hubs`)
+    always counts, in its own spelling, also with more words. Otherwise only a name counts
+    ('`ah01` (pronounced ...)' -> ah01, 'Kiosk (bakery ...), ...' -> Kiosk), never a description: text
+    with a comma or a path, or more than MAX_PROJECT_WORDS words, is no name."""
+    known = {unicodedata.normalize("NFC", hub).casefold(): hub for hub in hubs}
     for line in brief.splitlines()[:40]:
         match = PROJECT_FIELD.match(line)
         if not match:
             continue
-        text = match.group(1).replace("`", "").split("(", 1)[0]
+        first = WIKILINK.match(match.group(1))
+        if first and link_target(first.group(1)) and not _generic_project(link_target(first.group(1))):
+            target = link_target(first.group(1))  # a link names its note, whatever follows it
+            return known.get(unicodedata.normalize("NFC", target).casefold(), target)
+        text = WIKILINK.sub(lambda link: link_target(link.group(1)), match.group(1))
+        text = text.replace("`", "").split("(", 1)[0]
         text = NAME_SEPARATOR.split(text, 1)[0].split(";", 1)[0]
         text = " ".join(text.split()).strip(" *_[].,;:")
+        for candidate in dict.fromkeys((text, text.split(",", 1)[0].strip())):
+            if candidate and unicodedata.normalize("NFC", candidate).casefold() in known:
+                return known[unicodedata.normalize("NFC", candidate).casefold()]
         if (text and "," not in text and "/" not in text and "\\" not in text and len(text) <= MAX_PROJECT_CHARS
                 and len(text.split()) <= MAX_PROJECT_WORDS and not _generic_project(text)):
             return text
@@ -1213,16 +1331,18 @@ def _heading_project(heading):
     return "" if not text or _generic_project(text) else text
 
 
-def _derive_project(manifest, brief, heading):
+def _derive_project(manifest, brief, heading, hubs=()):
     """(name, explicit) of the project of a run without --project: `memory_project` of the manifest
     (explicit), else a short `Project:` field of the brief, else the project of the manifest unless it is
-    a generic folder (Projects, Desktop, tmp), else the cleaned heading of the brief. (None, False) if
-    nothing is usable."""
+    a generic folder (Projects, Desktop, tmp), else the cleaned heading of the brief. `hubs` are the names
+    of the existing project hubs, which a `Project:` field may name exactly. (None, False) if nothing is
+    usable."""
     explicit = " ".join(str(manifest.get("memory_project") or "").split())
     if explicit:
         return explicit, True
     named = " ".join(str(manifest.get("project") or "").split())
-    for candidate in (_field_project(brief), "" if _generic_project(named) else named, _heading_project(heading)):
+    for candidate in (_field_project(brief, hubs), "" if _generic_project(named) else named,
+                      _heading_project(heading)):
         if candidate:
             return candidate, False
     return None, False
@@ -1286,13 +1406,11 @@ def sync_run(bus_dir, vault=None, reason="manual", project=None, lang=None, time
     heading = next((line.lstrip("#").strip() for line in brief.splitlines() if line.startswith("# ")), "")
     heading = re.sub(r"^(?:Steckbrief|Brief)\s*:\s*", "", heading, flags=re.I).strip()
     derived = not project
-    if derived:
-        project, explicit = _derive_project(manifest, brief, heading)
-        derived = bool(project) and not explicit
-    # (key, whole text); the key is the hash of the whole item, the diary shows it shortened to one line.
-    decisions = [("d:" + _hash(item), _with_date_links(_clean_line(item, MAX_NOTE_BYTES)))
+    # (key, item as read, text for the diary): the key is the hash of the whole item, the secret check
+    # reads the whole item as read, and the diary shows it shortened to one line.
+    decisions = [("d:" + _hash(item), item, _with_date_links(_clean_line(item, MAX_NOTE_BYTES)))
                  for item in _decisions(_bus_text(bus_dir, protocol.DECISIONS_FILE))]
-    done = [("x:" + _hash(item), _clean_line(item, MAX_NOTE_BYTES)) for item in _done_items(board_text)]
+    done = [("x:" + _hash(item), item, _clean_line(item, MAX_NOTE_BYTES)) for item in _done_items(board_text)]
 
     with locked(root, timeout):
         state_path, state = _read_sync_state(root)
@@ -1315,11 +1433,11 @@ def sync_run(bus_dir, vault=None, reason="manual", project=None, lang=None, time
                                                      words["older_decisions"]),
                                                     (done, "x:", words["done_items"], MAX_SYNC_DONE, words["older_done"])):
             fresh, taken = [], set()
-            for key, text in items:
+            for key, whole, text in items:
                 if key in known or key in taken:
                     continue
                 taken.add(key)
-                if find_secret(text):  # the whole text, before anything is shortened
+                if find_secret(whole, text):  # the whole item as read, before any limit or change
                     skipped += 1
                     continue
                 fresh.append((key, text))
@@ -1333,7 +1451,8 @@ def sync_run(bus_dir, vault=None, reason="manual", project=None, lang=None, time
                 if group["shown"]:
                     lines += ["", f"**{group['header']}:**"]
                     if group["older"]:
-                        lines.append("- " + group["older_line"].format(count=len(group["older"])))
+                        count = len(group["older"])
+                        lines.append("- " + group["older_line"][0 if count == 1 else 1].format(count=count))
                     lines += [f"- {_shorten(text, MAX_SYNC_ITEM_CHARS)}" for _, text in group["shown"]]
             return "\n".join(lines).strip()
 
@@ -1358,7 +1477,10 @@ def sync_run(bus_dir, vault=None, reason="manual", project=None, lang=None, time
                 _write(state_path, json.dumps(state, ensure_ascii=False, indent=2, sort_keys=True) + "\n")
             return result
         if derived:
-            project = _match_project(root, project)
+            hubs = _hub_names(root, "projects")
+            project, explicit = _derive_project(manifest, brief, heading, hubs)
+            if project and not explicit:
+                project = _match_project(root, project)
         keys = new_keys + ([brief_key] if brief_line else [])
         topic = runs.topic_of(bus_dir) or heading or run_id
         kind = {"handover": "handover", "archive": "milestone"}.get(reason, "note")
