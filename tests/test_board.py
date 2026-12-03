@@ -468,6 +468,22 @@ class TextTest(BoardCase):
         self.assertEqual(board.inline("a **b** c"), f"a {board.BOLD}b{board.RESET} c")
         self.assertEqual(board.inline("a **b** c", board.QUESTION),
                          f"{board.QUESTION}a {board.BOLD}b{board.RESET}{board.QUESTION} c{board.RESET}")
+        for text in ("a **b** c", "**a b** c", "a ** b", "plain", ""):
+            for base in ("", board.QUESTION):
+                self.assertEqual(board.wrap_inline(text, 40, base), [board.inline(" ".join(text.split()), base)],
+                                 (text, base))
+        # A span at the end of the line: one reset, without the empty colour run inline() leaves there.
+        self.assertEqual(board.wrap_inline("a **b**", 40, board.QUESTION),
+                         [f"{board.QUESTION}a {board.BOLD}b{board.RESET}"])
+        self.assertEqual(board.wrap_inline("a **b**", 40), [board.inline("a **b**")])
+
+    def test_wrap_inline_keeps_a_bold_span_across_lines(self):
+        lines = board.wrap_inline("one **two three** four", 10, board.ACTIVE)
+        self.assertEqual(lines, [f"{board.ACTIVE}one {board.BOLD}two{board.RESET}",
+                                 f"{board.ACTIVE}{board.BOLD}three{board.RESET}{board.ACTIVE} four{board.RESET}"])
+        self.assertEqual([board.ANSI.sub("", line) for line in board.wrap_inline("a **" + "x" * 12 + "**", 5)],
+                         ["a", "xxxxx", "xxxxx", "xx"])   # the marks take no columns, a long word is cut hard
+        self.assertEqual(board.wrap("a  b\tc " + "x" * 7, 3), ["a b", "c", "xxx", "xxx", "x"])
 
 
 class RenderTest(BoardCase):
@@ -485,7 +501,9 @@ class RenderTest(BoardCase):
         self.assertEqual(by_text["TODAY"][0], board.HIGHLIGHT)   # "today" is an urgent section
         self.assertEqual(by_text["LATER"][0], board.HEAD)
         self.assertIn(board.HIGHLIGHT + "? " + board.RESET + board.QUESTION, by_text["? Which licence text?"][1])
-        self.assertIn(board.DIM + board.STRIKE + "Tag the release", by_text["✓ Tag the release"][1])
+        self.assertEqual(by_text["✓ Tag the release"][1],
+                         board.DONE + "✓ " + board.RESET + board.DIM + board.STRIKE + "Tag the release" + board.RESET)
+        self.assertIn(board.BOX + "□ " + board.RESET, by_text["□ Write the changelog"][1])
         self.assertIn(board.BOLD + "installer" + board.RESET, by_text["□ Ship the installer"][1])
 
     def test_urgent_words_of_both_languages(self):
@@ -502,6 +520,101 @@ class RenderTest(BoardCase):
         self.assertTrue(first[1][1].startswith("  "))
         for line in lines:
             self.assertLessEqual(board.width(board.ANSI.sub("", line[1])), 30)
+
+    def item_lines(self, text, item_id=0, **kwargs):
+        lines, _ = self.lines(text, **kwargs)
+        return [line[1] for line in lines if line[2] == item_id]
+
+    def test_active_item_gets_the_amber_mark_once_and_keeps_its_colour_when_wrapped(self):
+        shown = self.item_lines("## A\n- [ ] ⟳ Release **bauen** with `uv build` " + "word " * 10 + "\n",
+                                colw=30)
+        self.assertGreater(len(shown), 1)
+        plain = [board.ANSI.sub("", line) for line in shown]
+        self.assertEqual(" ".join(part.strip() for part in plain),
+                         "⟳ Release bauen with `uv build` " + "word " * 9 + "word")
+        self.assertNotIn("⟳ ⟳", " ".join(plain))
+        self.assertNotIn("□", " ".join(plain))
+        self.assertTrue(shown[0].startswith(board.ACTIVE_BULLET + "⟳ " + board.RESET + board.ACTIVE))
+        self.assertIn(board.BOLD + "bauen" + board.RESET + board.ACTIVE, shown[0])   # back to amber after **…**
+        for line in shown[1:]:
+            self.assertTrue(line.startswith("  " + board.ACTIVE), line)
+            self.assertTrue(line.endswith(board.RESET), line)
+
+    def test_bold_span_broken_by_the_wrap_stays_bold_and_amber(self):
+        source = "- [ ] ⟳ Release vorbereiten **Build prüfen** und freigeben\n"
+        shown = self.item_lines(source, colw=29)
+        self.assertEqual(shown, [
+            board.ACTIVE_BULLET + "⟳ " + board.RESET + board.ACTIVE + "Release vorbereiten "
+            + board.BOLD + "Build" + board.RESET,
+            "  " + board.ACTIVE + board.BOLD + "prüfen" + board.RESET + board.ACTIVE + " und freigeben" + board.RESET])
+        out = io.StringIO()
+        board.paint(self.board(source), size=(31, 10), out=out)
+        rows = [board.ANSI.sub("", row) for row in out.getvalue().split("\r\n")]
+        self.assertIn(" ⟳ Release vorbereiten Build", rows)
+        self.assertIn("   prüfen und freigeben", rows)
+        self.assertNotIn("**", out.getvalue())
+
+    def test_text_colours_come_from_the_terminal_palette(self):
+        # A theme palette (Rex: Use Theme Palette) maps RGB onto its nearest colour: amber and red
+        # ended up the same. Palette colours stay apart in every light and dark theme.
+        expected = {"HEAD": "\x1b[2;36m", "ACCENT": "\x1b[1;36m", "HIGHLIGHT": "\x1b[1;31m",
+                    "QUESTION": "\x1b[31m", "ACTIVE_BULLET": "\x1b[1;33m", "ACTIVE": "\x1b[33m",
+                    "BOX": "\x1b[90m", "DONE": "\x1b[32m"}
+        for name, code in expected.items():
+            self.assertEqual(getattr(board, name), code, name)
+            self.assertNotIn("38;2;", code, name)
+        self.assertEqual(len({board.HEAD, board.ACCENT, board.HIGHLIGHT, board.QUESTION, board.ACTIVE_BULLET,
+                              board.ACTIVE, board.BOX, board.DONE}), 8)
+        self.assertEqual(board.SELECTED, "\x1b[48;2;45;52;70m")   # the selection bar is a background
+
+    def test_repeated_leading_marks_fold_into_the_one_bullet(self):
+        for text, expected in (("⟳ ⟳ Text", "⟳ Text"), ("⟳⟳ Text", "⟳ Text"), ("⟳ \t⟳  Text ⟳", "⟳ Text ⟳"),
+                               ("⟳ ⟳", "⟳ ⟳"), ("⟳⟳⟳", "⟳ ⟳")):
+            shown = self.item_lines(f"- [ ] {text}\n")
+            self.assertEqual(board.ANSI.sub("", shown[0]), expected, text)
+        _, items, _ = board.parse(self.board("- [ ] ⟳ ⟳ Text\n"))
+        self.assertEqual(items[0]["text"], "⟳ ⟳ Text")   # only the view folds them
+
+    def test_a_mark_inside_or_at_the_end_stays_in_the_text(self):
+        for text, expected in (("Release bauen ⟳", "⟳ Release bauen ⟳"),
+                               ("Release ⟳ bauen", "⟳ Release ⟳ bauen"),
+                               ("⟳", "⟳ ⟳")):            # nothing but the mark: never an empty line
+            shown = self.item_lines(f"- [ ] {text}\n")
+            self.assertEqual(board.ANSI.sub("", shown[0]), expected, text)
+            self.assertTrue(shown[0].startswith(board.ACTIVE_BULLET + "⟳ " + board.RESET + board.ACTIVE), text)
+
+    def test_done_and_question_win_over_the_active_mark(self):
+        lines, _ = self.lines("- [x] ⟳ Tag it\n- [?] ⟳ Which licence?\n- [ ] plain\n", show_done=True)
+        done, question, plain = (line[1] for line in lines)
+        self.assertEqual(board.ANSI.sub("", done), "✓ ⟳ Tag it")
+        self.assertIn(board.DIM + board.STRIKE + "⟳ Tag it", done)
+        self.assertEqual(board.ANSI.sub("", question), "? ⟳ Which licence?")
+        self.assertIn(board.HIGHLIGHT + "? " + board.RESET + board.QUESTION, question)
+        self.assertEqual(plain, board.BOX + "□ " + board.RESET + "plain")
+        for line in (done, question, plain):
+            self.assertNotIn(board.ACTIVE, line)
+
+    def test_selected_active_item_keeps_the_selection_marker_and_the_amber_text(self):
+        shown = self.item_lines("- [ ] ⟳ Release bauen\n", selected=0)
+        self.assertEqual(shown[0], board.ACCENT + "▸ " + board.RESET + board.ACTIVE + "Release bauen" + board.RESET)
+        path = self.board("- [ ] ⟳ Release bauen\n- [ ] next\n")
+        out = io.StringIO()
+        board.paint(path, selected_id=0, size=(60, 8), out=out)
+        row = next(line for line in out.getvalue().split("\r\n") if "Release bauen" in line)
+        self.assertIn(board.SELECTED + board.ACCENT + "▸ " + board.RESET + board.SELECTED + board.ACTIVE + "Release bauen",
+                      row)
+
+    def test_the_leading_mark_is_only_left_out_on_screen(self):
+        source = "## A\n- [ ] ⟳ Release bauen\n"
+        path = self.board(source)
+        _, items, _ = board.parse(path)
+        self.assertEqual(items[0]["text"], "⟳ Release bauen")
+        self.assertEqual(board.active_signature(items), ("⟳ Release bauen",))
+        self.assertEqual(board.shown_text(items[0]), "Release bauen")
+        self.assertEqual(board._locate(source.splitlines(keepends=True), 1, items[0]["text"]), 1)
+        self.assertEqual(board.toggle_item_in_file(path, items[0]["line_idx"], items[0]["text"], expect_done=False),
+                         (1, "- [ ] ⟳ Release bauen\n", "- [x] ⟳ Release bauen\n"))
+        self.assertEqual(self.read(path), "## A\n- [x] ⟳ Release bauen\n")
 
     def test_empty_section_notice_in_both_languages(self):
         self.assertEqual(self.lines("## Fresh\n")[0][1][1].strip(), "(empty)")
@@ -617,6 +730,79 @@ class ViewportTest(BoardCase):
         self.assertIn("[inkl. erledigt]", text)
         self.assertIn("(Leertaste: abhaken · u: rückgängig · e: bearbeiten · Esc)", text)
         self.assertIn(" offen · Stand ", board.ANSI.sub("", text))
+
+    def header(self, path, **kwargs):
+        _, text = self.paint(path, **kwargs)
+        return text.split("\r\n")[0]
+
+    def assert_fits(self, row, cols):
+        self.assertLessEqual(board.width(board.ANSI.sub("", row)), cols - 1, board.ANSI.sub("", row))
+
+    def test_header_legend_full_form_in_colour_in_a_wide_block(self):
+        path = self.board()
+        row = self.header(path, size=(100, 12))
+        plain = board.ANSI.sub("", row)
+        self.assertTrue(plain.endswith("   ⟳ active · ? question · □ open · ✓ done (x)"), plain)
+        sep = board.DIM + " · " + board.RESET
+        self.assertIn(board.ACTIVE_BULLET + "⟳" + board.RESET + " " + board.ACTIVE + "active" + board.RESET + sep
+                      + board.HIGHLIGHT + "?" + board.RESET + " " + board.QUESTION + "question" + board.RESET + sep
+                      + board.BOX + "□" + board.RESET + " " + board.DIM + "open" + board.RESET + sep
+                      + board.DONE + "✓" + board.RESET + " " + board.DIM + "done (x)" + board.RESET, row)
+        self.assert_fits(row, 100)
+        plain = board.ANSI.sub("", self.header(path, show_done=True, size=(100, 12)))
+        self.assertTrue(plain.endswith("[incl. done]   ⟳ active · ? question · □ open · ✓ done"), plain)
+
+    def test_header_legend_falls_back_to_the_short_form_and_then_to_nothing(self):
+        path = self.board()
+        for cols, tail in ((75, "   ⟳ active · ? question · □ open"), (45, "updated")):
+            row = self.header(path, size=(cols, 12))
+            plain = board.ANSI.sub("", row)
+            self.assertIn(tail, plain, cols)
+            self.assertNotIn("✓", plain, cols)
+            self.assert_fits(row, cols)
+        self.assertNotIn("⟳", board.ANSI.sub("", self.header(path, size=(45, 12))))
+        # Exactly as wide as the block allows: the last column stays free.
+        title = board.ANSI.sub("", self.header(self.board("## A\n- [ ] one\n", "one.md"), size=(200, 12)))
+        short = board.ANSI.sub("", board.legend()[1])
+        just = title.split("   ⟳")[0]
+        for cols, shown in ((board.width(just) + 3 + board.width(short) + 1, True),
+                            (board.width(just) + 3 + board.width(short), False)):
+            plain = board.ANSI.sub("", self.header(self.board("## A\n- [ ] one\n", "one.md"), size=(cols, 12)))
+            self.assertEqual(plain.endswith(short), shown, (cols, plain))
+
+    def test_header_legend_gives_way_to_the_key_hint_and_the_flash(self):
+        path = self.board()
+        plain = board.ANSI.sub("", self.header(path, selected_id=0, size=(100, 12)))
+        self.assertIn("(Space: check · u: undo · e: edit · Esc)", plain)
+        self.assertNotIn("⟳", plain)
+        row = self.header(path, flash_msg="✓ Checked (u = undo)", size=(100, 12))
+        self.assertIn(board.ACCENT + "✓ Checked (u = undo)" + board.RESET, row)
+        self.assertNotIn("⟳", board.ANSI.sub("", row))
+
+    def test_header_legend_leaves_room_for_the_scroll_indicator(self):
+        path = self.board(self.LONG)
+        for cols in range(40, 121):
+            state, text = self.paint(path, scroll_offset=5, size=(cols, 12))
+            row = text.split("\r\n")[0]
+            plain = board.ANSI.sub("", row)
+            self.assertGreater(state["max_scroll"], 0)
+            self.assertTrue(plain.endswith(f"↕ 6-15/{state['total_rows']}"), (cols, plain))
+            self.assertEqual(board.width(plain), cols - 1, cols)
+            if "⟳" in plain:
+                self.assertRegex(plain, r"(□ open|✓ done \(x\)) +↕ ", cols)   # never cut, at least one space
+        self.assertIn("✓ done (x)", board.ANSI.sub("", self.paint(path, size=(120, 12))[1].split("\r\n")[0]))
+
+    def test_header_legend_in_german(self):
+        path = self.board()
+        self.german()
+        plain = board.ANSI.sub("", self.header(path, size=(100, 12)))
+        self.assertTrue(plain.endswith("   ⟳ aktiv · ? Rückfrage · □ offen · ✓ erledigt (x)"), plain)
+        plain = board.ANSI.sub("", self.header(path, size=(70, 12)))
+        self.assertTrue(plain.endswith("   ⟳ aktiv · ? Frage · □ offen"), plain)
+        self.assertLessEqual(board.width(plain), 69)
+        plain = board.ANSI.sub("", self.header(path, show_done=True, size=(120, 12)))
+        self.assertTrue(plain.endswith("[inkl. erledigt]   ⟳ aktiv · ? Rückfrage · □ offen · ✓ erledigt"), plain)
+        self.assertNotIn("⟳", board.ANSI.sub("", self.header(path, size=(45, 12))))
 
     def test_hit_map_knows_screen_lines_of_the_visible_part(self):
         state, _ = self.paint(self.board(self.LONG), scroll_offset=3)
@@ -1594,9 +1780,15 @@ class CommandLineTest(BoardCase):
             for word in ("--open-pane", "--toggle-pane", "--path", "list", "add", "check", "uncheck", "edit",
                          "$AH01_BOARD_FILE", "- [?]", "⟳", "editor_command"):
                 self.assertIn(word, result.stdout, word)
+            self.assertIn("The view follows open items marked with ⟳. These items appear in yellow, while\n"
+                          "[?] questions stay red and done items get a green tick. A legend in the header names the "
+                          "marks.", result.stdout)
         german = self.cli("--lang", "de", "--board", "--help")
         self.assertTrue(german.stdout.startswith("Aufruf: ah01 --board [DATEI]"))
         self.assertIn("Rückfrage an den Nutzer", german.stdout)
+        self.assertIn("Die Ansicht folgt\noffenen Punkten mit ⟳. Diese Punkte erscheinen gelb, Rückfragen mit [?] "
+                      "bleiben rot, erledigte\nPunkte bekommen einen grünen Haken. Eine Legende in der Kopfzeile nennt "
+                      "die Zeichen.", german.stdout)
         self.assertEqual(self.run_board("--help", env={"AH01_LANG": "de"}).stdout, german.stdout)
 
     def test_help_among_the_options_of_a_command_prints_help_and_changes_nothing(self):

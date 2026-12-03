@@ -3,18 +3,19 @@
 The board of a run is a plain Markdown checklist (board.md in the bus directory). This module shows
 such a file as a live view in a Rex block: sections next to each other in up to three columns, open
 items with a box, questions for the user highlighted, done items hidden. The view reloads when the
-file changes, follows the item an agent marks as active (⟳) and lets you tick items off with the
-keyboard or the mouse. Agents and scripts use the same file through `ah01 --board list`, `add`,
-`check` and `uncheck`.
+file changes, follows the open items an agent marks as active (⟳), shows them in yellow and lets you
+tick items off with the keyboard or the mouse. A legend in the header names the marks. Agents and scripts use the same file through
+`ah01 --board list`, `add`, `check` and `uncheck`.
 
 What the view reads:
 
     # Title            skipped
     ## Section         a section heading (### and deeper as well)
     - [ ] item         open
-    - [x] item         done: hidden until you press x
-    - [?] item         a question for the user: highlighted, counts as open
+    - [x] item         done: green tick, struck through, hidden until you press x
+    - [?] item         a question for the user: highlighted in red (also with ⟳), counts as open
     - item             a plain bullet, counts as open
+    - [ ] item ⟳       open and marked with ⟳ (anywhere in the text): yellow, the view follows it
     <!-- comment -->   skipped
 
 The parts, in this order: where the file is, the Markdown model, layout and viewport, input, the
@@ -50,11 +51,16 @@ SWITCH_TIMEOUT_S = 2.5               # how long --open-pane waits for a running 
 LOCK_TIMEOUT_S = 10.0                # how long a change waits for another change of the same board
 
 RESET, BOLD, DIM, STRIKE = "\x1b[0m", "\x1b[1m", "\x1b[2m", "\x1b[9m"
-HEAD = "\x1b[1;38;2;52;147;139m"          # section headings and the selection marker
-HIGHLIGHT = "\x1b[1;38;2;226;104;140m"    # urgent sections, the question marker, errors
-QUESTION = "\x1b[38;2;226;104;140m"       # the text of a question
-BOX = "\x1b[38;2;150;160;166m"
-DONE = "\x1b[38;2;100;115;125m"
+# Text colours come from the 16 colour palette of the terminal, never as RGB: every light or dark
+# theme, and a terminal that maps colours onto its theme palette, keeps them apart and readable.
+HEAD = "\x1b[2;36m"            # section headings: a calm cyan
+ACCENT = "\x1b[1;36m"          # the selection marker and the flash message in the header
+HIGHLIGHT = "\x1b[1;31m"       # urgent sections, the question marker, errors
+QUESTION = "\x1b[31m"          # the text of a question
+ACTIVE_BULLET = "\x1b[1;33m"   # the ⟳ marker of the item an agent works on
+ACTIVE = "\x1b[33m"            # its text: plain, so **bold** inside still stands out
+BOX = "\x1b[90m"               # the box of an open item
+DONE = "\x1b[32m"              # the tick of a done item; its text is dimmed and struck through
 SELECTED = "\x1b[48;2;45;52;70m"
 ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 URGENT = re.compile(r"urgent|today|heute|dringend", re.I)
@@ -459,36 +465,79 @@ def fit(text, columns):
     return "".join(out) + "…"
 
 
+BOLD_SPAN = re.compile(r"\*\*(.+?)\*\*")
+
+
 def inline(text, base=""):
     """**bold** as a terminal attribute. `base` is the colour the text goes on in afterwards."""
-    return base + re.sub(r"\*\*(.+?)\*\*", BOLD + r"\1" + RESET + base, text) + (RESET if base else "")
+    return base + BOLD_SPAN.sub(BOLD + r"\1" + RESET + base, text) + (RESET if base else "")
+
+
+def _wrap_spans(text, columns):
+    """The lines of wrap() as (start, end) ranges of the words, or word parts, of `text`."""
+    columns = max(1, columns)
+    lines, current, used = [], [], 0
+    for match in re.finditer(r"\S+", text):
+        start, end = match.span()
+        while width(text[start:end]) > columns:
+            if current:
+                lines.append(current)
+                current, used = [], 0
+            cut, cut_width = start, 0
+            while cut < end and (cut == start or cut_width + width(text[cut]) <= columns):
+                cut_width += width(text[cut])
+                cut += 1
+            lines.append([(start, cut)])
+            start = cut
+        if start == end:
+            continue
+        word_width = width(text[start:end])
+        if current and used + 1 + word_width > columns:
+            lines.append(current)
+            current, used = [], 0
+        used += (1 if current else 0) + word_width
+        current.append((start, end))
+    if current:
+        lines.append(current)
+    return lines
 
 
 def wrap(text, columns):
     """Breaks the text at spaces. A word wider than the column (a URL) is cut hard."""
-    columns = max(1, columns)
-    lines, current = [], ""
-    for word in text.split():
-        while width(word) > columns:
-            if current:
-                lines.append(current)
-                current = ""
-            cut, used = 0, 0
-            while cut < len(word) and (cut == 0 or used + width(word[cut]) <= columns):
-                used += width(word[cut])
-                cut += 1
-            lines.append(word[:cut])
-            word = word[cut:]
-        if not word:
-            continue
-        if current and width(current) + 1 + width(word) > columns:
-            lines.append(current)
-            current = word
-        else:
-            current = word if not current else current + " " + word
-    if current:
-        lines.append(current)
-    return lines or [""]
+    return [" ".join(text[start:end] for start, end in line) for line in _wrap_spans(text, columns)] or [""]
+
+
+def wrap_inline(text, columns, base=""):
+    """wrap() and inline() in one: the ** marks take no columns, and a bold span that is broken
+    across lines stays bold on each of them. Every line starts in `base`."""
+    plain, bold, pos = [], [], 0
+    for match in BOLD_SPAN.finditer(text):
+        plain += [text[pos:match.start()], match.group(1)]
+        bold += [False] * (match.start() - pos) + [True] * len(match.group(1))
+        pos = match.end()
+    plain.append(text[pos:])
+    bold += [False] * (len(text) - pos)
+    plain = "".join(plain)
+    lines = []
+    for line in _wrap_spans(plain, columns) or [[]]:
+        out, on, last = [base], False, None
+        for start, end in line:
+            if last is not None:
+                # The space between two words is bold only inside a span, so a span ends right after its word.
+                if on and not bold[start]:
+                    out.append(RESET + base)
+                    on = False
+                out.append(" ")
+            for index in range(start, end):
+                if bold[index] != on:
+                    out.append(BOLD if bold[index] else RESET + base)
+                    on = bold[index]
+                out.append(plain[index])
+            last = end
+        if on or base:
+            out.append(RESET)
+        lines.append("".join(out))
+    return lines
 
 
 # ---------------------------------------------------------------------------
@@ -499,6 +548,20 @@ HEADER_ROWS = 2    # title line and one empty line stay in place while the rest 
 WHEEL_ROWS = 3     # lines per step of the mouse wheel
 ACTIVE_MARK = "⟳"  # an agent puts this into the item it is working on right now
 BLANK = ("", "", None)
+LEADING_MARKS = re.compile("^(?:" + re.escape(ACTIVE_MARK) + r"\s*)+")
+
+
+def is_active(item):
+    """An open item with the active mark. Done and question win: they keep their own look."""
+    return not item["done"] and not item["question"] and ACTIVE_MARK in item["text"]
+
+
+def shown_text(item):
+    """The text as the view shows it. The bullet of an active item already is ⟳, so leading marks are
+    left out there; an item of nothing but marks shows one. The file and item["text"] keep them."""
+    if is_active(item):
+        return LEADING_MARKS.sub("", item["text"]) or ACTIVE_MARK
+    return item["text"]
 
 
 def render_lines(entries, colw, selected_id=None):
@@ -521,20 +584,24 @@ def render_lines(entries, colw, selected_id=None):
             if not item["done"]:
                 open_count += 1
             indent = "  " * min(item["level"], max(0, (colw - 12) // 2))
-            body = wrap(item["text"], max(1, colw - len(indent) - 2))
+            active = is_active(item)
+            text_cols = max(1, colw - len(indent) - 2)
+            if item["done"]:
+                body = [DIM + STRIKE + part + RESET for part in wrap(item["text"], text_cols)]
+            else:
+                base = QUESTION if item["question"] else ACTIVE if active else ""
+                body = wrap_inline(shown_text(item), text_cols, base)
             if item["id"] == selected_id:
-                bullet = HEAD + "▸ " + RESET
+                bullet = ACCENT + "▸ " + RESET
             elif item["done"]:
                 bullet = DONE + "✓ " + RESET
             elif item["question"]:
                 bullet = HIGHLIGHT + "? " + RESET
+            elif active:
+                bullet = ACTIVE_BULLET + ACTIVE_MARK + " " + RESET
             else:
                 bullet = BOX + "□ " + RESET
-            for index, part in enumerate(body):
-                if item["done"]:
-                    shown = DIM + STRIKE + part + RESET
-                else:
-                    shown = inline(part, QUESTION if item["question"] else "")
+            for index, shown in enumerate(body):
                 lines.append(("item", indent + (bullet if index == 0 else "  ") + shown, item["id"]))
     return lines, open_count
 
@@ -699,6 +766,25 @@ def follow_target(items, old_signature):
     return (new or active)[0]["id"]
 
 
+LEGEND_GAP = "   "
+
+
+def legend(show_done=False):
+    """The colour key of the header: the full form first, then the short one. Each translation keeps
+    its labels apart with |, so a short form may use shorter words than the full one."""
+    full = t("active|question|open|done") if show_done else t("active|question|open|done (x)")
+    forms = []
+    for labels in (full, t("active|question|open")):
+        labels = labels.split("|")
+        parts = [f"{ACTIVE_BULLET}{ACTIVE_MARK}{RESET} {ACTIVE}{labels[0]}{RESET}",
+                 f"{HIGHLIGHT}?{RESET} {QUESTION}{labels[1]}{RESET}",
+                 f"{BOX}□{RESET} {DIM}{labels[2]}{RESET}"]
+        if len(labels) > 3:
+            parts.append(f"{DONE}✓{RESET} {DIM}{labels[3]}{RESET}")
+        forms.append(f"{DIM} · {RESET}".join(parts))
+    return forms
+
+
 def paint(path, selected_id=None, show_done=False, flash_msg=None, scroll_offset=0, selected_key=None,
           reveal=False, follow=None, size=None, out=None):
     """Draws the header and the visible part from scroll_offset on. Returns the drawn state.
@@ -739,15 +825,23 @@ def paint(path, selected_id=None, show_done=False, flash_msg=None, scroll_offset
     title = f" {BOLD}{PANE_LABEL}{RESET}{DIM} · {summary}{RESET}"
     if show_done:
         title += DIM + " · " + t("[incl. done]") + RESET
+    # Scroll indicator at the right edge of the header: visible lines / all lines.
+    indicator = (f"↕ {offset + 1}-{min(total_rows, offset + body_rows)}/{total_rows}"
+                 if max_scroll and body_rows > 0 else "")
     if flash_msg:
-        title += f"  {HEAD}{flash_msg}{RESET}"
+        title += f"  {ACCENT}{flash_msg}{RESET}"
     elif selected_id is not None:
         hint = "  " + t("(Space: check · u: undo · e: edit · Esc)")
         if width(ANSI.sub("", title)) + width(hint) < cols:   # only where the whole hint fits
             title += DIM + hint + RESET
-    if max_scroll and body_rows > 0:
-        # Scroll indicator at the right edge of the header: visible lines / all lines.
-        indicator = f"↕ {offset + 1}-{min(total_rows, offset + body_rows)}/{total_rows}"
+    else:
+        # The last column stays free, and the indicator needs its own space in front.
+        room = cols - 1 - width(ANSI.sub("", title)) - (1 + width(indicator) if indicator else 0)
+        for form in legend(show_done):
+            if len(LEGEND_GAP) + width(ANSI.sub("", form)) <= room:
+                title += LEGEND_GAP + form
+                break
+    if indicator:
         title = clip_terminal_line(title, cols - width(indicator) - 1)
         used = width(ANSI.sub("", title))
         title += RESET + " " * max(1, cols - 1 - width(indicator) - used) + DIM + indicator + RESET
@@ -1590,7 +1684,8 @@ add, check and uncheck take -f FILE (or --file FILE) before the text to name the
 
 The board is a Markdown file: `## Section`, `- [ ] open`, `- [x] done`, `- [?] question for the user`.
 Sections named `## Today` or `Urgent` (`## Heute`/`Dringend`) are highlighted. Done items are hidden
-until you press x. An item that contains ⟳ is the active one: the view follows it.
+until you press x. The view follows open items marked with ⟳. These items appear in yellow, while
+[?] questions stay red and done items get a green tick. A legend in the header names the marks.
 
 Which file: FILE, otherwise $AH01_BOARD_FILE, otherwise the board of the run in this window, otherwise
 board.md, BOARD.md, TODO.md or offen.md in the working directory, otherwise boards/default.md in the
