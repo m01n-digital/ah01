@@ -10,6 +10,10 @@ MESSAGES = {
     "%m-%d %H:%M": "%d.%m. %H:%M",
     "{count} open · updated {stamp}": "{count} offen · Stand {stamp}",
     "[incl. done]": "[inkl. erledigt]",
+    # The legend in the header: the labels apart with |, the short form with shorter words
+    "active|question|open|done (x)": "aktiv|Rückfrage|offen|erledigt (x)",
+    "active|question|open|done": "aktiv|Rückfrage|offen|erledigt",
+    "active|question|open": "aktiv|Frage|offen",
     "(Space: check · u: undo · e: edit · Esc)": "(Leertaste: abhaken · u: rückgängig · e: bearbeiten · Esc)",
     "↺ Open again": "↺ Wieder offen",
     "✓ Checked (u = undo)": "✓ Abgehakt (u = rückgängig)",
@@ -65,8 +69,8 @@ add, check and uncheck take -f FILE (or --file FILE) before the text to name the
 
 The board is a Markdown file: `## Section`, `- [ ] open`, `- [x] done`, `- [?] question for the user`.
 Sections named `## Today` or `Urgent` (`## Heute`/`Dringend`) are highlighted. Done items are hidden
-until you press x. The view follows open items marked with ⟳. These items appear in amber, while
-[?] questions stay pink.
+until you press x. The view follows open items marked with ⟳. These items appear in yellow, while
+[?] questions stay red and done items get a green tick. A legend in the header names the marks.
 
 Which file: FILE, otherwise $AH01_BOARD_FILE, otherwise the board of the run in this window, otherwise
 board.md, BOARD.md, TODO.md or offen.md in the working directory, otherwise boards/default.md in the
@@ -103,7 +107,8 @@ add, check und uncheck nehmen vor dem Text -f DATEI (oder --file DATEI), um die 
 Das Board ist eine Markdown-Datei: `## Abschnitt`, `- [ ] offen`, `- [x] erledigt`,
 `- [?] Rückfrage an den Nutzer`. Abschnitte mit `## Heute` oder `Dringend` (`## Today`/`Urgent`)
 werden hervorgehoben. Erledigte Punkte sind ausgeblendet, bis du x drückst. Die Ansicht folgt
-offenen Punkten mit ⟳. Diese Punkte erscheinen bernsteinfarben, Rückfragen mit [?] bleiben pink.
+offenen Punkten mit ⟳. Diese Punkte erscheinen gelb, Rückfragen mit [?] bleiben rot, erledigte
+Punkte bekommen einen grünen Haken. Eine Legende in der Kopfzeile nennt die Zeichen.
 
 Welche Datei: DATEI, sonst $AH01_BOARD_FILE, sonst das Board des Laufs in diesem Fenster, sonst board.md,
 BOARD.md, TODO.md oder offen.md im Arbeitsverzeichnis, sonst boards/default.md in der Ablage.
