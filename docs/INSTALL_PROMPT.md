@@ -19,6 +19,7 @@ My wishes (use the default where I wrote "default"):
 - agy context window: default          (default: 512000 tokens)
 - Language: en                         (en or de)
 - Mobile web app (PWA): optional       (ask me after setup; can set up ah01 --web, Tailscale Serve, and a background service)
+- Shared memory vault: optional        (ask me after setup; can create an Obsidian-compatible Markdown vault with ah01 --memory init)
 
 Steps:
 1. Check the prerequisites and tell me what is missing: `rex` on PATH, Python 3.10 or newer,
@@ -74,6 +75,15 @@ Steps:
       to Home screen); on iOS in Safari, Share -> Add to Home Screen. Also tell me to switch off
       battery optimisation for the Tailscale app on my phone, so the connection does not fall
       asleep overnight.
+9. Shared memory vault (optional). Skip this step if my wish "Shared memory vault" says "no". If
+   it says "yes" or "optional", ask me after step 8 whether you should set up a shared Markdown
+   memory vault (`ah01 --memory`) for all agents (works with Obsidian and outside Rex, no vector
+   database). Do nothing without my clear yes. If I say no, stop here. If I say yes:
+   a) Ask me for the target folder (suggest `~/Documents/ah01-Vault`) and whether to initialise a
+      local Git repository in it (`--git`). Never touch any existing Obsidian vault of mine unless
+      I explicitly name that path.
+   b) Run `ah01 --memory init <path> --set-config` (with `--git` if I agreed), then verify with
+      `ah01 --memory status` and `ah01 --config` and show me the vault path and start page.
 
 Do not start a conductor and do not run `ah01 --park`. Ask me before anything that is not on this list.
 ```
@@ -91,6 +101,7 @@ Do not start a conductor and do not run `ah01 --park`. Ask me before anything th
 | agy context window | `--agy-window-tokens 512000` (at least 1000) | 512000 tokens |
 | Language | `--lang en\|de` | en |
 | Mobile web app (PWA) | no flag: step 8 of the prompt asks you after setup, then sets up `ah01 --web`, Tailscale Serve and, if you want, a background service | optional (asked, never done without your yes) |
+| Shared memory vault | `--memory-vault PATH` (or `none` to turn it off); step 9 asks you after setup and runs `ah01 --memory init <path> --set-config` | optional (off by default; asked, never created without your yes) |
 | Handbook as a skill for the enabled agents | `--install-skill` | not installed |
 | Hook entries for the enabled agents | `--install-hooks` | not installed |
 
@@ -159,6 +170,23 @@ tailscale serve --https=443 --set-path=/ off
 
 See [Mobile web interface](../README.md#mobile-web-interface) for custom ports (`--port`), additional state directories (`--state-dir`), and background options.
 
+## Optional: Shared memory vault
+
+If you want Claude Code, Codex, Antigravity, and your own standalone sessions outside Rex to share one long-lived memory across tabs and runs, you can create a plain Obsidian-compatible Markdown vault (`ah01 --memory`). It uses no vector database and no background service, and stays off until you configure a folder.
+
+In step 9 of the install prompt, the agent asks before doing anything, asks you for the target folder (suggesting `~/Documents/ah01-Vault`) and whether to run `git init`, and never touches an existing Obsidian vault of yours unless you explicitly name that path.
+
+To set it up yourself (or later on):
+
+```bash
+ah01 --memory init ~/Documents/ah01-Vault --git --set-config
+ah01 --memory status
+```
+
+`ah01 --memory init` creates the folder layout (`_Start.md`, `Daily/` or German `Tagebuch/`, `Projects/` or `Projekte/`, `Topics/` or `Themen/`, and a minimal `.obsidian/app.json`) without ever replacing existing files. `--git` adds a `.gitignore` and runs `git init`; `--set-config` writes `memory_vault` into `~/.config/ah01/config.toml` (you can also set or clear that path directly with `ah01 --init --memory-vault PATH` or `none`, or override it per shell via `$AH01_MEMORY_VAULT`).
+
+See [Shared memory](../README.md#shared-memory-optional) for logging milestones, 1-hop `[[wikilink]]` search, backlinks, and the automatic handover/archive safety-net sync.
+
 ## Removing it again
 
 ```bash
@@ -179,4 +207,4 @@ ah01 --uninstall-skill --target claude     # or codex, agy, all: the same compar
 
 Never remove a skill folder recursively: it can hold files of your own and the `.bak` / `.bak.N` copies the installer made of files it replaced. A folder that is not empty afterwards stays, look at what is left. The config files keep their first version as `<file>.bak-ah01`.
 
-Runs, park files and board state stay in `~/.local/state/ah01/` until you delete them.
+Runs, park files and board state stay in `~/.local/state/ah01/` until you delete them, and any shared memory vault you created is left untouched.

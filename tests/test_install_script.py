@@ -346,15 +346,21 @@ class ShippedFilesTest(unittest.TestCase):
         # missing otherwise.
         self.assertIn("ah01 --install-hooks --target claude --wrap-statusline", blocks[0])
         self.assertIn("Ask me whether ah01 may wrap my status line. Only if I agree", blocks[0])
-        self.assertEqual(re.findall(r"^(\d)\. ", blocks[0], re.M), list("12345678"))
+        self.assertEqual(re.findall(r"^(\d)\. ", blocks[0], re.M), list("123456789"))
         # The optional mobile web app: asked after setup, loopback only, nothing without consent.
         self.assertIn('ah01 (pronounced "ahoy"', blocks[0])
         self.assertIn("- Mobile web app (PWA): optional", blocks[0])
+        self.assertIn("- Shared memory vault: optional", blocks[0])
         flat8 = " ".join(blocks[0].split())
         self.assertIn("Do nothing of the following without my clear yes", flat8)
         self.assertIn("never pass `--host 0.0.0.0` and never open a router port", flat8)
         self.assertIn("Before `tailscale serve --bg 8787`, ask me", flat8)
         self.assertIn("`tailscale serve --https=443 --set-path=/ off`", flat8)
+        # The optional shared memory vault: asked after setup, never touches existing vaults without consent.
+        self.assertIn("ah01 --memory init", flat8)
+        self.assertIn("Do nothing without my clear yes", flat8)
+        self.assertIn("Never touch any existing Obsidian vault of mine unless I explicitly name that path", flat8)
+        self.assertIn("ah01 --memory status", flat8)
         flat = " ".join(blocks[0].split())
         # Only codex is there and the conductor was left on "default": the agent asks instead of
         # letting the automatic choice fall on codex without a word.

@@ -4,11 +4,11 @@
 
 **[Website & live walkthrough: ah01.m01n.com](https://ah01.m01n.com)**
 
-Hidden subagents run inside a black box, and manual copy-paste between terminal tabs breaks down as soon as a project gets real. **ah01** gives one agent the conductor's seat inside Rex (the terminal workspace by Superlogical) while specialists work in visible panes beside it, backed by a plain Markdown file bus, a live checklist board, an inline gallery, an optional mobile PWA, and independent cross-model review.
+Hidden subagents run inside a black box, and manual copy-paste between terminal tabs breaks down as soon as a project gets real. **ah01** gives one agent the conductor's seat inside Rex (the terminal workspace by Superlogical) while specialists work in visible panes beside it, backed by a plain Markdown file bus, a live checklist board, an inline gallery, independent cross-model review, plus optional Obsidian-compatible shared memory and a mobile PWA.
 
 `Rex-native (public CLI only)` · `Claude Code + Codex + Antigravity` · `Python 3.10+` · `Zero dependencies` · `MIT` · `EN / DE`
 
-[At a glance](#at-a-glance) · [What you can run](#what-you-can-run-with-it) · [How a run feels](#how-a-run-feels) · [Install by prompt](#install-by-prompt-recommended) · [The live board](#the-live-board) · [Mobile web interface](#mobile-web-interface) · [Configuration](#configuration) · [Commands](#commands) · [What ah01 reads](#what-ah01-reads)
+[At a glance](#at-a-glance) · [What you can run](#what-you-can-run-with-it) · [How a run feels](#how-a-run-feels) · [Install by prompt](#install-by-prompt-recommended) · [The live board](#the-live-board) · [Shared memory](#shared-memory-optional) · [Mobile web interface](#mobile-web-interface) · [Configuration](#configuration) · [Commands](#commands) · [What ah01 reads](#what-ah01-reads)
 
 https://github.com/user-attachments/assets/9c23f131-6003-4120-9892-afa129679e79
 
@@ -23,6 +23,7 @@ https://github.com/user-attachments/assets/9c23f131-6003-4120-9892-afa129679e79
 | **Built-in live checklist board** | Opens at the top right, follows active work (`⟳`), highlights questions (`[?]`), and ticks off by key or mouse. |
 | **Stack tasks & walk away** | Drop new ideas into the conductor chat mid-run; independent tasks run in parallel and dependent ones queue on the board. |
 | **Inline Kitty Graphics gallery** | Browse UI screenshots, layouts, and generated images right in Rex (`ah01 --show`) with arrow keys, voting, and notes. |
+| **Shared memory vault (`ah01 --memory`)** | Optional Obsidian-compatible Markdown folder with `[[wikilinks]]` and 1-hop graph search across Claude, Codex, and Antigravity; works standalone without Rex, no vector DB. |
 | **Mobile-first PWA** | Chat with running conductors, review galleries, and launch runs from your phone (`ah01 --web`, loopback + Tailscale Serve). |
 | **Cross-model review on real targets** | Another model family checks real code, builds, UI, or copy before sign-off, never paper plans or mock-ups. |
 | **Handover, `--resume-all` & existing plans** | Clean context handover at 80 %, restart recovery (`--park`/`--resume-all`), and zero API keys: runs on your existing agent subscriptions. |
@@ -52,6 +53,7 @@ ah01 does not promise that you can stop looking. It brings the discipline of a r
 - **Structured briefings over a plain file bus.** A run is a directory of plain Markdown files (`brief.md`, `decisions.md`, `board.md`, `task-*.md`, `result-*.md`, `handover.md`). The brief describes the project in 8 to 15 lines and changes only when the project facts change. Binding user decisions, preferences, corrections and exclusions go straight into `decisions.md` as `- [YYYY-MM-DD HH:MM] ...`. Entries carry across handovers verbatim until the user explicitly changes them. Every task states the goal, the real build, check, or preview path, file boundaries, and what must not be touched.
 - **A live board instead of a hidden plan.** The run's checklist is a plain Markdown file that opens automatically in the top-right pane, follows the active item (`⟳`), highlights open questions for you (`[?]`), and lets you tick items off with keys or the mouse. See [The live board](#the-live-board).
 - **Stack tasks mid-run and walk away.** Because workers run in their own panes and `ah01 --watch` waits in the background, your conductor chat stays open at all times (at your desk or on your phone via `ah01 --web`). Whenever another idea comes up mid-run, just drop it in: independent work starts in parallel as soon as a slot is free, dependent items stack cleanly on the live board (`board.md`), and the conductor keeps working through the queue on its own even after you walk away, including across 80 % handovers.
+- **Optional shared memory across tabs, agents, and solo sessions.** Runs end, tabs close, and you switch between Claude Code, Codex, and Antigravity. With `ah01 --memory`, all agents and you share one plain Obsidian-compatible Markdown vault linked with `[[wikilinks]]`: project and topic hubs, 1-hop graph search, atomic writes under a shared lock, secret refusal, and a best-effort safety-net sync at handover and archive. There is no vector database and no background service, and the same CLI works in standalone sessions outside Rex too. See [Shared memory](#shared-memory-optional).
 - **A calm mobile web app instead of phone terminal scrolling.** `ah01 --web` serves a mobile-first PWA for Android, iOS, and desktop browsers: every running conductor shows up as a clean messenger thread instead of raw terminal noise, picks up your active Rex theme on macOS, keeps the conversation continuous across handovers, includes a swipeable fullscreen gallery for voting and notes, and launches new conductors in one tap. See [Mobile web interface](#mobile-web-interface).
 - **Independent cross-model review on the real target (and early sign-off for big UI changes).** Reviewers never review paper plans, only real deliverables, while new navigation, layouts, or multi-page series still get user sign-off on a brief concept or one real reference page via `ah01 --show` before mass-building. What one model builds, another model family inspects on the actual target: `codex` for code, technical checks, and security, and a design- and copy-strong reviewer (typically `agy` via `[roles]` `design_and_copy`) for visual craft, UX, navigation, images, and editorial quality. Mock-ups do not count as a delivery.
 - **Context handover instead of lossy compaction.** Hooks track context usage across all three clients. At a configurable threshold (default 80 %), the conductor writes `handover.md` and boots a fresh successor in the same run before compaction erases details you already verified.
@@ -100,6 +102,7 @@ My wishes (use the default where I wrote "default"):
 - agy context window: default          (default: 512000 tokens)
 - Language: en                         (en or de)
 - Mobile web app (PWA): optional       (ask me after setup; can set up ah01 --web, Tailscale Serve, and a background service)
+- Shared memory vault: optional        (ask me after setup; can create an Obsidian-compatible Markdown vault with ah01 --memory init)
 
 Steps:
 1. Check the prerequisites and tell me what is missing: `rex` on PATH, Python 3.10 or newer,
@@ -155,6 +158,15 @@ Steps:
       to Home screen); on iOS in Safari, Share -> Add to Home Screen. Also tell me to switch off
       battery optimisation for the Tailscale app on my phone, so the connection does not fall
       asleep overnight.
+9. Shared memory vault (optional). Skip this step if my wish "Shared memory vault" says "no". If
+   it says "yes" or "optional", ask me after step 8 whether you should set up a shared Markdown
+   memory vault (`ah01 --memory`) for all agents (works with Obsidian and outside Rex, no vector
+   database). Do nothing without my clear yes. If I say no, stop here. If I say yes:
+   a) Ask me for the target folder (suggest `~/Documents/ah01-Vault`) and whether to initialise a
+      local Git repository in it (`--git`). Never touch any existing Obsidian vault of mine unless
+      I explicitly name that path.
+   b) Run `ah01 --memory init <path> --set-config` (with `--git` if I agreed), then verify with
+      `ah01 --memory status` and `ah01 --config` and show me the vault path and start page.
 
 Do not start a conductor and do not run `ah01 --park`. Ask me before anything that is not on this list.
 ```
