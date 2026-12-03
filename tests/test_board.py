@@ -1709,11 +1709,13 @@ class CommandLineTest(BoardCase):
             for word in ("--open-pane", "--toggle-pane", "--path", "list", "add", "check", "uncheck", "edit",
                          "$AH01_BOARD_FILE", "- [?]", "⟳", "editor_command"):
                 self.assertIn(word, result.stdout, word)
-            self.assertIn("an open item\nthat is not a [?] question is shown in amber", result.stdout)
+            self.assertIn("The view follows open items marked with ⟳. These items appear in amber, while\n"
+                          "[?] questions stay pink.", result.stdout)
         german = self.cli("--lang", "de", "--board", "--help")
         self.assertTrue(german.stdout.startswith("Aufruf: ah01 --board [DATEI]"))
         self.assertIn("Rückfrage an den Nutzer", german.stdout)
-        self.assertIn("ist er offen und keine [?]-Rückfrage, leuchtet er\nbernsteinfarben", german.stdout)
+        self.assertIn("Die Ansicht folgt\noffenen Punkten mit ⟳. Diese Punkte erscheinen bernsteinfarben, "
+                      "Rückfragen mit [?] bleiben pink.", german.stdout)
         self.assertEqual(self.run_board("--help", env={"AH01_LANG": "de"}).stdout, german.stdout)
 
     def test_help_among_the_options_of_a_command_prints_help_and_changes_nothing(self):

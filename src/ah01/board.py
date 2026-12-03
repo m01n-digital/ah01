@@ -3,8 +3,8 @@
 The board of a run is a plain Markdown checklist (board.md in the bus directory). This module shows
 such a file as a live view in a Rex block: sections next to each other in up to three columns, open
 items with a box, questions for the user highlighted, done items hidden. The view reloads when the
-file changes, highlights and follows the item an agent marks as active (⟳) and lets you tick items
-off with the keyboard or the mouse. Agents and scripts use the same file through
+file changes, follows the open items an agent marks as active (⟳), shows them in amber and lets you
+tick items off with the keyboard or the mouse. Agents and scripts use the same file through
 `ah01 --board list`, `add`, `check` and `uncheck`.
 
 What the view reads:
@@ -13,9 +13,9 @@ What the view reads:
     ## Section         a section heading (### and deeper as well)
     - [ ] item         open
     - [x] item         done: hidden until you press x
-    - [?] item         a question for the user: highlighted, counts as open
+    - [?] item         a question for the user: highlighted in pink (also with ⟳), counts as open
     - item             a plain bullet, counts as open
-    - [ ] item ⟳       active (⟳ anywhere in the text): highlighted in amber, the view follows it
+    - [ ] item ⟳       open and marked with ⟳ (anywhere in the text): amber, the view follows it
     <!-- comment -->   skipped
 
 The parts, in this order: where the file is, the Markdown model, layout and viewport, input, the
@@ -1655,8 +1655,8 @@ add, check and uncheck take -f FILE (or --file FILE) before the text to name the
 
 The board is a Markdown file: `## Section`, `- [ ] open`, `- [x] done`, `- [?] question for the user`.
 Sections named `## Today` or `Urgent` (`## Heute`/`Dringend`) are highlighted. Done items are hidden
-until you press x. An item that contains ⟳ is the active one and the view follows it; an open item
-that is not a [?] question is shown in amber.
+until you press x. The view follows open items marked with ⟳. These items appear in amber, while
+[?] questions stay pink.
 
 Which file: FILE, otherwise $AH01_BOARD_FILE, otherwise the board of the run in this window, otherwise
 board.md, BOARD.md, TODO.md or offen.md in the working directory, otherwise boards/default.md in the
