@@ -18,8 +18,10 @@ Nothing is read or written outside the real path of the vault, and no symlink in
 An entry that looks like it holds a secret is refused without showing the secret.
 
 Reading (recent, search, links, status) works anywhere, without Rex and without a run. `sync` copies
-new decisions and done board items of a run into the diary, exactly once (state in .ah01-sync.json);
-handover and archiving call it as a best-effort safety net that never stops them.
+new decisions and done board items of a run into the diary, exactly once (state in .ah01-sync.json),
+as a short entry: each item cut to one line, only the newest few per kind, older ones only counted.
+Handover and archiving call it as a best-effort safety net that never stops them. New back links go to
+the top of the entries list of a hub, so the newest entry is the first thing a hub shows.
 """
 import contextlib
 import datetime
@@ -61,6 +63,7 @@ WORDS = {
            "start_intro": "Shared memory of all agents. Notes of your own outside the auto block are kept.",
            "hub_intro": "Notes of your own are welcome anywhere outside the two lists.",
            "new_decisions": "New decisions", "done_items": "Done", "brief": "Brief",
+           "older_decisions": "… (+{count} older decisions)", "older_done": "… (+{count} older done items)",
            "sync_title": {"handover": "Handover sync", "archive": "Archive sync", "manual": "Run sync"}},
     "de": {"project": "Projekt", "topics": "Themen", "links": "Links", "tags": "Tags", "run": "Lauf",
            "decision": "Entscheidung", "entries": "Einträge", "related": "Verwandt", "recent": "Letzte Einträge",
@@ -69,6 +72,8 @@ WORDS = {
                           "bleiben erhalten.",
            "hub_intro": "Eigene Notizen sind überall außerhalb der beiden Listen willkommen.",
            "new_decisions": "Neue Entscheidungen", "done_items": "Erledigt", "brief": "Steckbrief",
+           "older_decisions": "… (+{count} weitere ältere Entscheidungen)",
+           "older_done": "… (+{count} weitere erledigte Punkte)",
            "sync_title": {"handover": "Übergabe-Sync", "archive": "Archiv-Sync", "manual": "Lauf-Sync"}},
 }
 SECTION_NAMES = {"entries": ("Entries", "Einträge"), "related": ("Related", "Verwandt")}
@@ -80,7 +85,27 @@ MAX_NOTES = 20000
 MAX_NAME = 100
 MAX_TITLE = 200
 MAX_TEXT = 20000
-MAX_SYNC_ITEMS = 40
+# One sync entry stays short: every item one line of at most MAX_SYNC_ITEM_CHARS, the newest
+# MAX_SYNC_DECISIONS decisions and MAX_SYNC_DONE done items, all of it within MAX_SYNC_TEXT characters.
+# Older new items are only counted in one line and remembered as synced, never written later.
+MAX_SYNC_ITEM_CHARS = 180
+MAX_SYNC_DECISIONS = 8
+MAX_SYNC_DONE = 8
+MAX_SYNC_TEXT = 2400
+# A project name taken from the `Project:` field of a brief is short: a name, not a description.
+MAX_PROJECT_WORDS = 2
+MAX_PROJECT_CHARS = 40
+# Folder names that hold projects but are none: a run started in ~/Projects is not the project "Projects".
+GENERIC_PROJECT_NAMES = {"project", "projects", "projekt", "projekte", "documents", "dokumente", "desktop",
+                         "downloads", "home", "users", "tmp", "temp", "var", "work", "workspace", "workspaces",
+                         "code", "dev", "src", "repos", "git"}
+PROJECT_FIELD = re.compile(r"^\s*(?:[-*+]\s+)?(?:\*\*|__)?(?:Projekt|Project)(?:\s*(?:&|/|\+|und|and)\s*[^:*\n]{1,30}?)?"
+                           r"\s*(?:\*\*|__)?\s*:\s*(?:\*\*|__)?\s*(.+?)\s*$", re.I)
+BRIEF_PREFIX = re.compile(r"^(?:Steckbrief|Brief)(?:\s*:|\s*[—–]|\s+-)\s*", re.I)
+NAME_SEPARATOR = re.compile(r"\s+[—–|-]\s+|:\s")
+# Board sections that keep finished work of earlier rounds ("## Erledigt (v0.2.1)", "## Done"). They are
+# older than the other sections, and a newer one is put above an older one.
+ARCHIVE_SECTION = re.compile(r"^(?:erledigt|done|archiv|archive|abgeschlossen|completed|finished)\b", re.I)
 CUT = " […]"              # marks text that was shortened
 SYNC_MARK = re.compile(r"<!-- ah01:sync run=(\S+) items=([^ ]*) -->")
 LOCK_TIMEOUT_S = 10.0
@@ -136,8 +161,8 @@ class MemoryHelp(Exception):
 
 def note_name(raw):
     """A readable file name for a note, as Obsidian shows it: umlauts, spaces and dots (m01n.com) stay.
-    Path separators, characters Obsidian or other systems refuse, control characters, leading dots and
-    '..' are removed. Raises VaultError for a name with nothing usable left."""
+    Path separators, characters Obsidian or other systems refuse, backticks, control characters, leading
+    dots and '..' are removed. Raises VaultError for a name with nothing usable left."""
     text = unicodedata.normalize("NFC", str(raw or "")).strip()
     if text.startswith("[[") and text.endswith("]]"):
         text = link_target(text[2:-2])
@@ -145,6 +170,8 @@ def note_name(raw):
         text = text[:-3]
     out = []
     for char in text:
+        if char == "`":
+            continue  # code marks of a heading (`foo`) are no part of a file name
         if char in _FORBIDDEN_DASH:
             out.append("-")
         elif char == ":" or char in _FORBIDDEN_SPACE or unicodedata.category(char)[0] in "CZ" and char != " ":
@@ -710,10 +737,11 @@ def _section_bounds(lines, titles):
     return None
 
 
-def add_to_section(text, titles, title, line, seen):
+def add_to_section(text, titles, title, line, seen, top=False):
     """Adds `line` to the list under `## <title>` unless `seen(existing line)` is true for a line there.
-    The list is the run of bullets in the section; the line goes after its last bullet. A missing section
-    is appended at the end of the note. Every other byte of the note stays as it is, line endings
+    The list is the run of bullets in the section; the line goes after its last bullet, or with `top`
+    before its first one (right below the heading when the list is empty). A missing section is
+    appended at the end of the note. Every other byte of the note stays as it is, line endings
     included."""
     nl = _newline(text)
     lines = text.splitlines(keepends=True)
@@ -725,7 +753,10 @@ def add_to_section(text, titles, title, line, seen):
     if any(seen(existing) for existing in section):
         return text, False
     bullets = [head + 1 + offset for offset, existing in enumerate(section) if existing.startswith("- ")]
-    at = bullets[-1] + 1 if bullets else head + 1
+    if top:
+        at = bullets[0] if bullets else head + 1
+    else:
+        at = bullets[-1] + 1 if bullets else head + 1
     if not lines[at - 1].endswith(("\n", "\r")):
         lines[at - 1] += nl
     lines.insert(at, line + nl)
@@ -877,7 +908,8 @@ def _valid_date(text):
 
 def _finish_entry(root, lang, date, clock, kind, title, hub_paths):
     """The links back from the hubs of an entry and the start page. Idempotent: lines that are there
-    already are never added twice, so an interrupted entry can be finished later."""
+    already are never added twice, so an interrupted entry can be finished later. A back link goes to
+    the top of the entries list (newest first); related hubs are added at the end of their list."""
     words = _words(lang)
     label = KIND_LABELS[kind][1 if lang == "de" else 0]
     back = f"- [[{date}]] ({clock}): {title}"
@@ -885,7 +917,8 @@ def _finish_entry(root, lang, date, clock, kind, title, hub_paths):
     for path in hub_paths:
         text = _read(path)
         new, _ = add_to_section(text, SECTION_NAMES["entries"], words["entries"], back + suffix,
-                                lambda existing: existing.rstrip() == back or existing.startswith(back + " · "))
+                                lambda existing: existing.rstrip() == back or existing.startswith(back + " · "),
+                                top=True)
         for other_path in hub_paths:
             if other_path != path:
                 other_link = _link(root, other_path)
@@ -1040,6 +1073,27 @@ def _decisions(text):
     return [" ".join(parts) for parts in items if " ".join(parts).strip()]
 
 
+def _done_items(board_text):
+    """The done items of a board, oldest first. A plain board grows downwards, so its order is kept.
+    Items in archive sections (ARCHIVE_SECTION) count as older than all others, and of two archive
+    sections the lower one is the older: '## Active' over '## Done (v2)' over '## Done (v1)' gives
+    v1, v2, active."""
+    current, archived, heading = [], [], None
+    for line, section, found in protocol.scan_board(board_text):
+        if found is None:
+            heading = line
+            continue
+        if found[1] != "x":
+            continue
+        if section and ARCHIVE_SECTION.match(section.strip("*_ ")):
+            if not archived or archived[-1][0] != heading:
+                archived.append((heading, []))
+            archived[-1][1].append(found[2])
+        else:
+            current.append(found[2])
+    return [text for _, items in reversed(archived) for text in items] + current
+
+
 def _with_date_links(text):
     """'[2026-12-03 13:07] text' -> '[[2026-12-03]] 13:07: text', so the entry links the day it names."""
     match = LEADING_STAMP.match(text)
@@ -1107,18 +1161,106 @@ def _heal(root, lang, entry):
 
 
 def _shorten(text, limit):
+    """One line of at most `limit` characters; a cut is marked with CUT and never splits a [[wikilink]]
+    or a `code` span."""
     text = _clean_line(text, MAX_NOTE_BYTES)
-    return text if len(text) <= limit else text[:max(limit - len(CUT), 0)].rstrip() + CUT
+    if len(text) <= limit:
+        return text
+    head = text[:max(limit - len(CUT), 0)]
+    opened = head.rfind("[[")
+    if opened >= 0 and head.find("]]", opened) < 0:
+        head = head[:opened]  # the cut would fall inside a link: the link goes as a whole
+    if head.count("`") % 2:
+        head = head[:head.rfind("`")]  # the same for `code`
+    return head.rstrip() + CUT
+
+
+# ---------------------------------------------------------------------------
+# The project of a run, derived for sync
+# ---------------------------------------------------------------------------
+
+def _generic_project(name):
+    return " ".join(str(name or "").split()).casefold() in GENERIC_PROJECT_NAMES | {runs.PROJECT_FALLBACK}
+
+
+def _field_project(brief):
+    """A short, clear project name from a `Project:` field in the head of the brief, or "". Only a name
+    counts ('`ah01` (pronounced ...)' -> ah01, 'Kiosk (bakery ...), ...' -> Kiosk), never a description:
+    text with a comma or a path, or more than MAX_PROJECT_WORDS words, is no name."""
+    for line in brief.splitlines()[:40]:
+        match = PROJECT_FIELD.match(line)
+        if not match:
+            continue
+        text = match.group(1).replace("`", "").split("(", 1)[0]
+        text = NAME_SEPARATOR.split(text, 1)[0].split(";", 1)[0]
+        text = " ".join(text.split()).strip(" *_[].,;:")
+        if (text and "," not in text and "/" not in text and "\\" not in text and len(text) <= MAX_PROJECT_CHARS
+                and len(text.split()) <= MAX_PROJECT_WORDS and not _generic_project(text)):
+            return text
+    return ""
+
+
+def _heading_project(heading):
+    """The project named by the heading of a brief: without 'Steckbrief:'/'Brief:', backticks and
+    (additions), and cut before a subtitle (' — Round 6', ' - ', ' | ', ': ')."""
+    text = BRIEF_PREFIX.sub("", heading.strip()).replace("`", "")
+    text = re.sub(r"\([^()]*\)", " ", text).split("(", 1)[0]
+    text = " ".join(text.split())
+    head = NAME_SEPARATOR.split(text, 1)
+    if len(head) > 1 and len(head[0].strip(" *_.,;:")) >= 2 and not _generic_project(head[0]):
+        text = head[0]
+    text = text.strip(" *_.,;:—–|-")
+    return "" if not text or _generic_project(text) else text
+
+
+def _derive_project(manifest, brief, heading):
+    """(name, explicit) of the project of a run without --project: `memory_project` of the manifest
+    (explicit), else a short `Project:` field of the brief, else the project of the manifest unless it is
+    a generic folder (Projects, Desktop, tmp), else the cleaned heading of the brief. (None, False) if
+    nothing is usable."""
+    explicit = " ".join(str(manifest.get("memory_project") or "").split())
+    if explicit:
+        return explicit, True
+    named = " ".join(str(manifest.get("project") or "").split())
+    for candidate in (_field_project(brief), "" if _generic_project(named) else named, _heading_project(heading)):
+        if candidate:
+            return candidate, False
+    return None, False
+
+
+def _match_project(root, candidate):
+    """The existing project hub a derived name belongs to, so no splinter hub is created: the hub of the
+    same name (its spelling kept), else the one hub whose name (3+ characters) starts the candidate as
+    whole words ('Kiosk' for 'Kiosk Snake'). With no hub or with two or more such hubs: the candidate."""
+    try:
+        name = note_name(candidate)
+    except VaultError:
+        return None
+    wanted = unicodedata.normalize("NFC", name).casefold()
+    hubs = _hub_names(root, "projects")
+    folded = {hub: unicodedata.normalize("NFC", hub).casefold() for hub in hubs}
+    for hub in hubs:
+        if folded[hub] == wanted:
+            return hub
+    prefixed = [hub for hub in hubs if len(folded[hub]) >= 3 and wanted.startswith(folded[hub] + " ")]
+    return prefixed[0] if len(prefixed) == 1 else name
 
 
 def sync_run(bus_dir, vault=None, reason="manual", project=None, lang=None, timeout=None, env=None):
-    """Writes new decisions and done board items of a run as one entry into the diary, exactly once.
+    """Writes new decisions and done board items of a run as one short entry into the diary, exactly once.
 
-    Only items written in full are counted as synced: what does not fit into one entry stays open for
-    the next sync. The entry carries a fingerprint of its items, and the remembered state is
-    .ah01-sync.json: a second call with nothing new writes nothing and returns synced False, also
-    after the state was lost or a sync stopped half way. An item that looks like a secret is skipped
-    and only counted."""
+    Every item is one line of at most MAX_SYNC_ITEM_CHARS characters. Of the new items the newest
+    MAX_SYNC_DECISIONS decisions (the last ones of decisions.md) and MAX_SYNC_DONE done items (see
+    _done_items) are written, within MAX_SYNC_TEXT characters; older new items are only counted in one
+    line ("... (+N older decisions)") and remembered as synced as well, so a later sync never writes
+    them as a late dump. The key of an item is the hash of its whole text, as before. The entry carries
+    a fingerprint of all its keys, and the remembered state is .ah01-sync.json: a second call with
+    nothing new writes nothing and returns synced False, also after the state was lost or a sync
+    stopped half way. An item that looks like a secret anywhere in its whole text is skipped and only
+    counted.
+
+    Without `project`, the project is derived (see _derive_project) and, unless the manifest names it
+    explicitly, matched against the existing project hubs (see _match_project)."""
     if reason not in ("handover", "archive", "manual"):
         raise MemoryUsage(t("--reason expects handover, archive or manual, not {value!r}.", value=reason))
     if not bus_dir:
@@ -1143,14 +1285,14 @@ def sync_run(bus_dir, vault=None, reason="manual", project=None, lang=None, time
             break
     heading = next((line.lstrip("#").strip() for line in brief.splitlines() if line.startswith("# ")), "")
     heading = re.sub(r"^(?:Steckbrief|Brief)\s*:\s*", "", heading, flags=re.I).strip()
-    if not project:
-        name = str(manifest.get("project") or "").strip()
-        project = name if name and name != runs.PROJECT_FALLBACK else (heading.split("(")[0].strip() or None)
-    # (key, text in the diary); the key is the hash of the whole item. Items are kept whole.
+    derived = not project
+    if derived:
+        project, explicit = _derive_project(manifest, brief, heading)
+        derived = bool(project) and not explicit
+    # (key, whole text); the key is the hash of the whole item, the diary shows it shortened to one line.
     decisions = [("d:" + _hash(item), _with_date_links(_clean_line(item, MAX_NOTE_BYTES)))
                  for item in _decisions(_bus_text(bus_dir, protocol.DECISIONS_FILE))]
-    done = [("x:" + _hash(found[2]), _clean_line(found[2], MAX_NOTE_BYTES))
-            for _, _, found in protocol.scan_board(board_text) if found is not None and found[1] == "x"]
+    done = [("x:" + _hash(item), _clean_line(item, MAX_NOTE_BYTES)) for item in _done_items(board_text)]
 
     with locked(root, timeout):
         state_path, state = _read_sync_state(root)
@@ -1168,47 +1310,60 @@ def sync_run(bus_dir, vault=None, reason="manual", project=None, lang=None, time
         brief_key = "brief:" + _hash(heading) if heading else ""
         brief_line = heading if brief_key and brief_key not in known and not find_secret(heading) else ""
         parts = [f"{words['brief']}: {_shorten(brief_line, MAX_TITLE)}"] if brief_line else []
-        written = {"d:": [], "x:": []}
-        skipped, full = 0, False
-        budget = MAX_TEXT
-        for items, prefix, header in ((decisions, "d:", words["new_decisions"]), (done, "x:", words["done_items"])):
+        groups, skipped = [], 0
+        for items, prefix, header, limit, older in ((decisions, "d:", words["new_decisions"], MAX_SYNC_DECISIONS,
+                                                     words["older_decisions"]),
+                                                    (done, "x:", words["done_items"], MAX_SYNC_DONE, words["older_done"])):
+            fresh, taken = [], set()
             for key, text in items:
-                if key in known or key in written[prefix]:
+                if key in known or key in taken:
                     continue
-                if find_secret(text):
+                taken.add(key)
+                if find_secret(text):  # the whole text, before anything is shortened
                     skipped += 1
                     continue
-                if full:
-                    continue
-                head = [] if written[prefix] else ["", f"**{header}:**"]
-                lines = head + [f"- {text}"]
-                if sum(len(w) for w in written.values()) >= MAX_SYNC_ITEMS:
-                    full = True
-                    continue
-                if len("\n".join(parts + lines).strip()) > budget:
-                    if written["d:"] or written["x:"]:
-                        full = True  # stays open for the next sync, never counted as synced
-                        continue
-                    # Alone larger than a whole entry: shortened to fit, and marked as shortened.
-                    room = budget - len("\n".join(parts + head + ["- "]).strip()) - 1
-                    lines = head + [f"- {_shorten(text, room)}"]
-                parts += lines
-                written[prefix].append(key)
-        new_keys = written["d:"] + written["x:"]
+                fresh.append((key, text))
+            cut = max(len(fresh) - limit, 0)
+            groups.append({"prefix": prefix, "header": header, "older_line": older,
+                           "older": fresh[:cut], "shown": fresh[cut:]})
+
+        def summary():
+            lines = list(parts)
+            for group in groups:
+                if group["shown"]:
+                    lines += ["", f"**{group['header']}:**"]
+                    if group["older"]:
+                        lines.append("- " + group["older_line"].format(count=len(group["older"])))
+                    lines += [f"- {_shorten(text, MAX_SYNC_ITEM_CHARS)}" for _, text in group["shown"]]
+            return "\n".join(lines).strip()
+
+        # Over the budget of one entry: the oldest shown item of the longer list (done items first on a
+        # tie) moves to the counted older ones, until the entry fits. Every list keeps its newest item.
+        while len(summary()) > MAX_SYNC_TEXT:
+            longer = [group for group in groups if len(group["shown"]) > 1]
+            if not longer:
+                break
+            group = max(longer, key=lambda g: (len(g["shown"]), g["prefix"] == "x:"))
+            group["older"].append(group["shown"].pop(0))
+        by = {group["prefix"]: group for group in groups}
+        new_keys = [key for group in groups for key, _ in group["older"] + group["shown"]]
         result = {"synced": False, "run_id": run_id, "vault": root, "reason": reason,
-                  "decisions": len(written["d:"]), "done": len(written["x:"]), "secrets_skipped": skipped,
-                  "pending": full, "repaired": len(interrupted)}
+                  "decisions": len(by["d:"]["shown"]), "done": len(by["x:"]["shown"]),
+                  "decisions_older": len(by["d:"]["older"]), "done_older": len(by["x:"]["older"]),
+                  "secrets_skipped": skipped, "repaired": len(interrupted)}
         if not new_keys:
             remember = known | ({brief_key} if brief_line else set())
             if remember != stored:  # only the brief is new, or the diary knows more than the state
                 seen["items"] = sorted(remember)
                 _write(state_path, json.dumps(state, ensure_ascii=False, indent=2, sort_keys=True) + "\n")
             return result
+        if derived:
+            project = _match_project(root, project)
         keys = new_keys + ([brief_key] if brief_line else [])
         topic = runs.topic_of(bus_dir) or heading or run_id
         kind = {"handover": "handover", "archive": "milestone"}.get(reason, "note")
         entry = log_entry(root, f"{_clean_line(topic, 80)} · {words['sync_title'][reason]}", project=project,
-                          summary="\n".join(parts).strip(), kind=kind, run=run_id, lang=lang,
+                          summary=summary(), kind=kind, run=run_id, lang=lang,
                           marker=_sync_marker(run_id, keys), _root_locked=root)
         seen["items"] = sorted(known | set(keys))
         seen["last"] = runs.iso(time.time())

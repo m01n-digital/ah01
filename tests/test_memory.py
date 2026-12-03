@@ -274,7 +274,7 @@ class LogTest(MemoryCase):
         after = self.read("Projects", "Shop.md")
         for kept in ("My intro line.", "A thought below the list.", "## My own section\n- keep me"):
             self.assertIn(kept, after)
-        self.assertIn("- [[2026-12-03]] (08:00): First\n- [[2026-12-03]] (09:00): Second\n", after)
+        self.assertIn("## Entries\n- [[2026-12-03]] (09:00): Second\n- [[2026-12-03]] (08:00): First\n", after)
         self.assertLess(after.index("(09:00): Second"), after.index("A thought below the list."))
         self.assertIn("## Related\n- [[Topics/Ads|Ads]]", after)
         new_start = self.read(memory.START_FILE)
@@ -896,33 +896,26 @@ class ReviewRegressionTest(MemoryCase):
         self.assertEqual([n for n in os.listdir(os.path.join(self.vault, "Daily")) if "12-04" in n], ["2026-12-04.MD"])
         self.assertEqual([e["title"] for e in memory.recent(self.vault, limit=1)["entries"]], ["Day"])
 
-    def test_2_sync_counts_only_items_written_in_full(self):
+    def test_2_a_long_backlog_writes_the_newest_and_never_dumps_the_rest_later(self):
         from ah01 import memory
         self.init()
         decisions = "".join(f"- Beschluss {n:02d} " + "Redaktion " * 56 + f"Ende{n:02d}\n" for n in range(40))
         bus = self.make_bus(decisions, "")
         first = memory.sync_run(bus, vault=self.vault, lang="en")
-        daily_path = os.path.join(self.vault, first["file"])
-        with open(daily_path, encoding="utf-8") as handle:
-            daily = handle.read()
-        written = [n for n in range(40) if f"Ende{n:02d}" in daily]
+        daily = self.read(first["file"])
+        shown = [n for n in range(40) if f"Beschluss {n:02d} " in daily]
         self.assertTrue(first["synced"])
-        self.assertTrue(first["pending"])
-        self.assertEqual(first["decisions"], len(written))
-        self.assertLess(len(written), 40)
-        self.assertEqual(written, list(range(len(written))), "in order, nothing in between dropped")
-        for n in written:
-            self.assertIn(f"Beschluss {n:02d} " + "Redaktion " * 56 + f"Ende{n:02d}", daily)
+        self.assertEqual(shown, list(range(40 - memory.MAX_SYNC_DECISIONS, 40)), "the newest, in order")
+        self.assertEqual((first["decisions"], first["decisions_older"]), (memory.MAX_SYNC_DECISIONS, 32))
+        self.assertIn("- … (+32 older decisions)\n- Beschluss 32 ", daily)
+        self.assertNotIn("Ende", daily, "every item is cut to one short line")
         state = json.loads(self.read(".ah01-sync.json"))["runs"]["20261203-1300-demo-abcd"]["items"]
-        self.assertEqual(len([key for key in state if key.startswith("d:")]), len(written))
-        second = memory.sync_run(bus, vault=self.vault, lang="en")
-        self.assertTrue(second["synced"])
-        self.assertEqual(first["decisions"] + second["decisions"], 40)
-        with open(daily_path, encoding="utf-8") as handle:
-            daily = handle.read()
-        for n in range(40):
-            self.assertEqual(daily.count(f"Ende{n:02d}"), 1, n)
-        self.assertFalse(memory.sync_run(bus, vault=self.vault, lang="en")["synced"])
+        self.assertEqual(len([key for key in state if key.startswith("d:")]), 40, "the older ones count as synced")
+        for _ in range(2):
+            self.assertFalse(memory.sync_run(bus, vault=self.vault, lang="en")["synced"])
+        os.unlink(os.path.join(self.vault, ".ah01-sync.json"))
+        self.assertFalse(memory.sync_run(bus, vault=self.vault, lang="en")["synced"], "the marker knows them too")
+        self.assertEqual(self.read(first["file"]), daily)
 
     def test_3a_damaged_or_lost_sync_state_never_duplicates(self):
         from ah01 import memory
@@ -1045,7 +1038,7 @@ class ReviewRegressionTest(MemoryCase):
         with open(path, "rb") as handle:
             again = handle.read()
         self.assertTrue(again.startswith(own))
-        self.assertIn(b"- [[2026-12-03]] (09:00): One\r\n- [[2026-12-03]] (10:00): Two\r\n", again)
+        self.assertIn(b"- [[2026-12-03]] (10:00): Two\r\n- [[2026-12-03]] (09:00): One\r\n", again)
         self.assertNotIn(b"\n", again.replace(b"\r\n", b""))
         start = os.path.join(self.vault, memory.START_FILE)
         with open(start, "rb") as handle:
@@ -1116,22 +1109,16 @@ class ReviewRegressionTest(MemoryCase):
 class ReviewFollowUpTest(MemoryCase):
     """The five open points of the second review, one test each."""
 
-    def test_2_a_long_single_decision_stays_whole_when_it_fits(self):
+    def test_2_a_long_decision_is_cut_to_one_marked_line(self):
         from ah01 import memory
         self.init()
         item = "Einzelbeschluss " + "Redaktion " * 85 + "Frist bis Freitag"
-        bus = self.make_bus(f"- {item}\n", "")
-        result = memory.sync_run(bus, vault=self.vault, lang="en")
-        self.assertEqual((result["decisions"], result["pending"]), (1, False))
-        daily = self.read(result["file"])
-        self.assertIn(f"- {item}\n", daily)
-        self.assertNotIn(memory.CUT, daily)
-        # only an item larger than a whole entry is shortened, and then marked
-        huge = "y" * (memory.MAX_TEXT + 500)
-        result = memory.sync_run(self.make_bus(f"- {huge}\n", "", run_id="run-huge"), vault=self.vault, lang="en")
-        daily = self.read(result["file"])
-        self.assertIn("y" + memory.CUT + "\n", daily)
-        self.assertNotIn(huge, daily)
+        result = memory.sync_run(self.make_bus(f"- {item}\n", ""), vault=self.vault, lang="en")
+        self.assertEqual((result["decisions"], result["decisions_older"]), (1, 0))
+        line = next(line for line in self.read(result["file"]).splitlines() if line.startswith("- Einzelbeschluss"))
+        self.assertLessEqual(len(line), 2 + memory.MAX_SYNC_ITEM_CHARS)
+        self.assertTrue(line.endswith(memory.CUT), line)
+        self.assertNotIn("Frist bis Freitag", self.read(result["file"]))
 
     @unittest.skipIf(os.geteuid() == 0, "root ignores folder permissions")
     def test_3_retry_after_a_failed_hub_write_finishes_hub_and_start_page(self):
@@ -1240,6 +1227,271 @@ class ReviewFollowUpTest(MemoryCase):
         self.assertTrue(find_secret("API-KEY=zzzyyyxxx"))
         self.assertIsNone(find_secret("token = next(iterator)"))
         self.assertIsNone(find_secret("secret = load_key()"))
+
+
+# ---------------------------------------------------------------------------
+# v0.2.4 memory hygiene: short sync entries, clean project names, newest entries on top
+# ---------------------------------------------------------------------------
+
+class SyncHygieneTest(MemoryCase):
+    def daily(self, result):
+        return self.read(result["file"])
+
+    def test_items_are_cut_to_one_line_and_the_hash_of_the_whole_item_stays(self):
+        from ah01 import memory
+        self.init()
+        decision = "[2026-12-03 10:00] Beschluss " + "Redaktion " * 60 + "ENDE-DER-ENTSCHEIDUNG"
+        done = "Erledigt " + "Schritt " * 60 + "ENDE-DES-PUNKTS"
+        bus = self.make_bus(f"- {decision}\n", f"# Board\n- [x] {done}\n")
+        first = memory.sync_run(bus, vault=self.vault, lang="en")
+        daily = self.daily(first)
+        lines = [line for line in daily.splitlines() if line.startswith(("- [[2026-12-03]] 10:00: Beschluss",
+                                                                         "- Erledigt"))]
+        self.assertEqual(len(lines), 2)
+        for line in lines:
+            self.assertLessEqual(len(line), 2 + memory.MAX_SYNC_ITEM_CHARS)
+            self.assertTrue(line.endswith(memory.CUT), line)
+        self.assertNotIn("ENDE-DER-ENTSCHEIDUNG", daily)
+        self.assertNotIn("ENDE-DES-PUNKTS", daily)
+        state = json.loads(self.read(".ah01-sync.json"))["runs"]["20261203-1300-demo-abcd"]["items"]
+        self.assertIn("d:" + memory._hash(decision), state, "the key is the hash of the whole item")
+        self.assertIn("x:" + memory._hash(done), state)
+        self.assertFalse(memory.sync_run(bus, vault=self.vault, lang="en")["synced"])
+        self.assertEqual(self.daily(first), daily)
+
+    def test_a_state_of_the_old_version_writes_nothing_twice(self):
+        from ah01 import memory
+        self.init()
+        items = ["Previews only on request. " + "Detail " * 40, "The vault is its own repository."]
+        keys = sorted(["d:" + memory._hash(item) for item in items] + ["x:" + memory._hash("Module built"),
+                                                                       "brief:" + memory._hash("Demo shop")])
+        self.write(os.path.join(self.vault, ".ah01-sync.json"),
+                   json.dumps({"version": 1, "runs": {"20261203-1300-demo-abcd": {"items": keys}}}))
+        bus = self.make_bus("".join(f"- {item}\n" for item in items), BOARD)
+        self.assertFalse(memory.sync_run(bus, vault=self.vault, lang="en")["synced"])
+        self.assertFalse(os.path.exists(os.path.join(self.vault, "Daily", datetime.date.today().isoformat() + ".md")))
+
+    def test_a_secret_behind_the_cut_is_still_found(self):
+        from ah01 import memory
+        self.init()
+        hidden = "Harmloser Anfang " + "Füllwort " * 30 + "token=abc123secretvalue"
+        self.assertGreater(hidden.index("token="), memory.MAX_SYNC_ITEM_CHARS)
+        bus = self.make_bus(f"- {hidden}\n- Sichtbarer Beschluss\n", "")
+        result = memory.sync_run(bus, vault=self.vault, lang="en")
+        self.assertEqual((result["decisions"], result["secrets_skipped"]), (1, 1))
+        daily = self.daily(result)
+        self.assertIn("- Sichtbarer Beschluss", daily)
+        self.assertNotIn("Harmloser Anfang", daily)
+        self.assertNotIn("abc123secretvalue", daily)
+
+    def test_a_cut_never_splits_a_wikilink(self):
+        from ah01 import memory
+        text = "a" * 160 + " see [[Some long note name]] and more text after it"
+        short = memory._shorten(text, memory.MAX_SYNC_ITEM_CHARS)
+        self.assertTrue(short.endswith(memory.CUT))
+        self.assertEqual(short.count("[["), short.count("]]"))
+        self.assertEqual(memory._shorten("short", 180), "short")
+        code = memory._shorten("b" * 165 + " uses `a long code span` here", memory.MAX_SYNC_ITEM_CHARS)
+        self.assertEqual(code.count("`") % 2, 0, code)
+
+    def test_newest_done_items_follow_the_sections_of_the_board(self):
+        from ah01 import memory
+        board = ("# Board\n## Aktiv (v3)\n- [x] A1\n- [ ] offen\n- [x] A2\n- [x] A3\n"
+                 "## Erledigt (v2)\n- [x] B1\n- [x] B2\n## Done (v1)\n- [x] C1\n- [x] C2\n")
+        self.assertEqual(memory._done_items(board), ["C1", "C2", "B1", "B2", "A1", "A2", "A3"])
+        rounds = "# Board\n## Runde 1\n- [x] R1\n## Runde 2 (abgeschlossen)\n- [x] R2\n## Runde 3\n- [x] R3\n"
+        self.assertEqual(memory._done_items(rounds), ["R1", "R2", "R3"], "a plain board grows downwards")
+        self.init()
+        result = memory.sync_run(self.make_bus("", board.replace("v1)\n", "v1)\n" + "".join(
+            f"- [x] Alt {n:02d}\n" for n in range(10)))), vault=self.vault, lang="en")
+        daily = self.read(result["file"])
+        self.assertEqual((result["done"], result["done_older"]), (8, 9))
+        self.assertIn("**Done:**\n- … (+9 older done items)\n- Alt 09\n- C1\n- C2\n- B1\n- B2\n- A1\n- A2\n- A3\n",
+                      daily)
+
+    def test_many_new_items_keep_the_newest_and_count_the_rest_once(self):
+        from ah01 import memory
+        self.init()
+        decisions = "".join(f"- Beschluss {n:02d}\n" for n in range(20))
+        board = "# Board\n" + "".join(f"- [x] Punkt {n:02d}\n" for n in range(12)) + "- [ ] Offen\n"
+        bus = self.make_bus(decisions, board)
+        first = memory.sync_run(bus, vault=self.vault, lang="en")
+        self.assertEqual((first["decisions"], first["decisions_older"], first["done"], first["done_older"]),
+                         (8, 12, 8, 4))
+        daily = self.daily(first)
+        self.assertEqual([n for n in range(20) if f"Beschluss {n:02d}" in daily], list(range(12, 20)))
+        self.assertEqual([n for n in range(12) if f"Punkt {n:02d}" in daily], list(range(4, 12)))
+        self.assertIn("**New decisions:**\n- … (+12 older decisions)\n- Beschluss 12\n", daily)
+        self.assertIn("**Done:**\n- … (+4 older done items)\n- Punkt 04\n", daily)
+        state = json.loads(self.read(".ah01-sync.json"))["runs"]["20261203-1300-demo-abcd"]["items"]
+        self.assertEqual(len(state), 20 + 12 + 1)
+        marker = re.search(r"<!-- ah01:sync run=\S+ items=(\S*) -->", daily).group(1).split(",")
+        self.assertEqual(sorted(marker), sorted(state))
+        again = memory.sync_run(bus, vault=self.vault, lang="en")
+        self.assertFalse(again["synced"], "no late dump of the older items")
+        self.assertEqual(self.daily(first), daily)
+        self.write(os.path.join(bus, "decisions.md"), decisions + "- Beschluss 20\n")
+        third = memory.sync_run(bus, vault=self.vault, lang="en")
+        self.assertEqual((third["decisions"], third["decisions_older"], third["done"]), (1, 0, 0))
+        block = self.daily(third).rsplit("\n## ", 1)[1]
+        self.assertEqual(re.findall(r"Beschluss \d\d", block), ["Beschluss 20"])
+        self.assertNotIn("older", block)
+
+    def test_the_older_line_in_german(self):
+        from ah01 import memory
+        self.init(lang="de")
+        bus = self.make_bus("".join(f"- Beschluss {n:02d}\n" for n in range(10)),
+                            "# Board\n" + "".join(f"- [x] Punkt {n:02d}\n" for n in range(9)))
+        daily = self.daily(memory.sync_run(bus, vault=self.vault, lang="de"))
+        self.assertIn("**Neue Entscheidungen:**\n- … (+2 weitere ältere Entscheidungen)\n- Beschluss 02\n", daily)
+        self.assertIn("**Erledigt:**\n- … (+1 weitere erledigte Punkte)\n- Punkt 01\n", daily)
+
+    def test_the_whole_entry_stays_within_its_budget(self):
+        from ah01 import memory
+        self.init()
+        decisions = "".join(f"- Entscheidung {n:02d} " + "lang " * 60 + "\n" for n in range(8))
+        board = "# Board\n" + "".join(f"- [x] Erledigt {n:02d} " + "lang " * 60 + "\n" for n in range(8))
+        result = memory.sync_run(self.make_bus(decisions, board), vault=self.vault, lang="en")
+        daily = self.daily(result)
+        summary = daily[daily.index("Brief: Demo shop"):daily.index("<!-- ah01:sync")].strip()
+        self.assertLessEqual(len(summary), memory.MAX_SYNC_TEXT)
+        self.assertEqual(result["decisions"] + result["decisions_older"], 8)
+        self.assertEqual(result["done"] + result["done_older"], 8)
+        self.assertLess(result["decisions"] + result["done"], 16)
+        self.assertGreaterEqual(result["decisions"], result["done"], "done items give way first")
+        self.assertIn("Entscheidung 07", summary)
+        self.assertIn("Erledigt 07", summary)
+        self.assertEqual(len(json.loads(self.read(".ah01-sync.json"))["runs"]["20261203-1300-demo-abcd"]["items"]),
+                         17)
+
+
+class ProjectNameTest(MemoryCase):
+    def test_derived_names(self):
+        from ah01 import memory
+        cases = (
+            ({"project": "Projects"}, "# Steckbrief: Kiosk Schlange — Runde 6 (12 Vorschläge)\n", "Kiosk Schlange"),
+            ({"project": "Desktop"}, "# Brief: Vorfall-Prüfung `example.org` / `ops@example.org` (Hinweis)\n",
+             "Vorfall-Prüfung example.org / ops@example.org"),
+            ({"project": "tmp"}, "", None),
+            ({"project": "project"}, "# Projekte\n", None),
+            ({"project": "project"}, "# Steckbrief: ah01 (Open-Source-Release)\n"
+                                     "- **Projekt & Repo:** `ah01` (pronounced \"ahoy\"), Zero-Dependency\n", "ah01"),
+            ({"project": "project"}, "# Steckbrief: Kiosk Hero-Schlange (Runde 5)\n"
+                                     "- **Projekt & Kunde:** Kiosk (Bäckerei am Deich), Startseite des Kunden\n",
+             "Kiosk"),
+            ({"project": "Projects"}, "# Steckbrief: Küsten Hero (WebGL2)\n"
+                                      "- **Projekt:** Eigenständige, leicht stürmische Küste als Hintergrund\n",
+             "Küsten Hero"),
+            ({"project": "Projects"}, "# Steckbrief — Neue Website (Astro-Prototyp)\n"
+                                      "- **Projekt & Ziel:** Das Astro-Projekt `/srv/site-neu` (Richtung B)\n",
+             "Neue Website"),
+            ({"project": "Projects"}, "# Steckbrief: Analyse\n- **Projekt:** Vollständige Analyse des aktuellen "
+                                      "Antragsstands für die Förderung (Spiel)\n", "Analyse"),
+            ({"project": "ah01-site"}, "# Steckbrief: ah01.m01n.com — Runde 6\n"
+                                       "- **Projekt:** Öffentliche, englischsprachige Produktseite\n", "ah01-site"),
+            ({"project": "shop", "memory_project": "Laden"}, "- **Projekt:** Kiosk\n", "Laden"),
+            ({"project": "Projects"}, "# Formular-Audit Server-1 (01.12.2026)\n", "Formular-Audit Server-1"),
+            ({"project": "Projects"}, "# Steckbrief: Release | intern\n", "Release"),
+            ({"project": "project"}, "# Steckbrief: Härtungsplan & Bewertung\n"
+                                     "- **Projekt:** Absicherung der Infrastruktur (Server)\n", "Härtungsplan & Bewertung"),
+            ({"project": "project"}, "# Steckbrief: Winterspiel & Versand\n"
+                                     "- **Projekt:** Kiosk Winterspiel („Winterlauf“) auf der Website\n",
+             "Kiosk Winterspiel"),
+        )
+        for manifest, brief, expected in cases:
+            heading = next((line[2:].strip() for line in brief.splitlines() if line.startswith("# ")), "")
+            with self.subTest(brief=brief[:40]):
+                name, explicit = memory._derive_project(manifest, brief, heading)
+                self.assertEqual(name, expected)
+                self.assertEqual(explicit, "memory_project" in manifest)
+
+    def test_backticks_never_reach_a_file_name(self):
+        from ah01 import memory
+        self.assertEqual(memory.note_name("Vorfall-Prüfung `example.org`"), "Vorfall-Prüfung example.org")
+        self.assertEqual(memory.note_name("`ah01`"), "ah01")
+        with self.assertRaises(memory.VaultError):
+            memory.note_name("``")
+
+    def test_sync_joins_an_existing_hub_instead_of_a_splinter(self):
+        from ah01 import memory
+        self.init()
+        self.log("Seed", project="Kiosk", clock="08:00")
+        bus = self.make_bus("- Neue Farben.\n", "", brief="# Steckbrief: Kiosk Schlange — Runde 6 (12 Vorschläge)\n",
+                            project="Projects")
+        result = memory.sync_run(bus, vault=self.vault, lang="en")
+        self.assertEqual(result["project"], "Kiosk")
+        self.assertEqual(sorted(os.listdir(os.path.join(self.vault, "Projects"))), ["Kiosk.md"])
+        self.assertIn("Run sync", self.read("Projects", "Kiosk.md").split("## Entries", 1)[1].splitlines()[1])
+        self.assertIn("- Project: [[Projects/Kiosk|Kiosk]]", self.read(result["file"]))
+
+    def test_exact_match_keeps_the_spelling_of_the_hub(self):
+        from ah01 import memory
+        self.init()
+        self.log("Seed", project="Shop", clock="08:00")
+        result = memory.sync_run(self.make_bus("- Eins.\n", "", project="shop"), vault=self.vault, lang="en")
+        self.assertEqual(result["project"], "Shop")
+        self.assertEqual(os.listdir(os.path.join(self.vault, "Projects")), ["Shop.md"])
+
+    def test_no_guess_on_two_hubs_on_a_dash_or_with_an_explicit_project(self):
+        from ah01 import memory
+        self.init()
+        self.log("Seed", project="Kiosk", clock="08:00")
+        self.log("Seed", project="Kiosk Schlange", clock="08:05")
+        self.log("Seed", project="ah01", clock="08:10")
+        two = memory.sync_run(self.make_bus("- Eins.\n", "", brief="# Kiosk Schlange Runde 7 (neu)\n", run_id="r-two",
+                                            project="Projects"), vault=self.vault, lang="en")
+        self.assertEqual(two["project"], "Kiosk Schlange Runde 7")
+        dash = memory.sync_run(self.make_bus("- Eins.\n", "", run_id="r-dash", project="ah01-site"),
+                               vault=self.vault, lang="en")
+        self.assertEqual(dash["project"], "ah01-site", "ah01-site is a project of its own, not ah01")
+        explicit = memory.sync_run(self.make_bus("- Eins.\n", "", run_id="r-explicit"), vault=self.vault,
+                                   project="Kiosk Neu", lang="en")
+        self.assertEqual(explicit["project"], "Kiosk Neu")
+        manifest = memory.sync_run(self.make_bus("- Eins.\n", "", run_id="r-manifest", project="Projects"),
+                                   vault=self.vault, lang="en")
+        self.assertEqual(manifest["project"], "Demo shop", "the heading of the brief, not the folder Projects")
+        self.assertEqual(sorted(name[:-3] for name in os.listdir(os.path.join(self.vault, "Projects"))),
+                         ["Demo shop", "Kiosk", "Kiosk Neu", "Kiosk Schlange", "Kiosk Schlange Runde 7", "ah01",
+                          "ah01-site"])
+
+    def test_memory_project_in_the_manifest_is_taken_as_it_is(self):
+        from ah01 import memory
+        self.init()
+        self.log("Seed", project="Kiosk", clock="08:00")
+        bus = self.make_bus("- Eins.\n", "", run_id="r-mp")
+        self.write(os.path.join(bus, ".session.json"),
+                   json.dumps({"run_id": "r-mp", "project": "Projects", "memory_project": "Kiosk Archiv"}))
+        self.assertEqual(memory.sync_run(bus, vault=self.vault, lang="en")["project"], "Kiosk Archiv")
+
+
+class NewestFirstTest(MemoryCase):
+    def test_entries_newest_first_related_in_order_and_own_text_kept(self):
+        self.init()
+        own = "---\ntype: project\n---\n\n# Shop\n\nMy own intro,\nkept byte for byte.\n\n## Entries\n"
+        self.write(os.path.join(self.vault, "Projects", "Shop.md"), own)
+        self.log("First", project="Shop", topics=["SEO"], clock="08:00")
+        path = os.path.join(self.vault, "Projects", "Shop.md")
+        self.write(path, self.read("Projects", "Shop.md").replace("## Entries\n", "## Entries\nA line of mine above the list.\n"))
+        self.log("Second", project="Shop", topics=["Ads"], clock="09:00")
+        self.log("Third", project="Shop", topics=["SEO"], clock="10:00")
+        hub = self.read("Projects", "Shop.md")
+        self.assertTrue(hub.startswith(own), hub)
+        self.assertIn("A line of mine above the list.\n- [[2026-12-03]] (10:00): Third\n"
+                      "- [[2026-12-03]] (09:00): Second\n- [[2026-12-03]] (08:00): First\n", hub)
+        self.assertIn("## Related\n- [[Topics/SEO|SEO]]\n- [[Topics/Ads|Ads]]\n", hub)
+        topic = self.read("Topics", "SEO.md")
+        self.assertIn("## Entries\n- [[2026-12-03]] (10:00): Third\n- [[2026-12-03]] (08:00): First\n", topic)
+        self.assertIn("## Related\n- [[Projects/Shop|Shop]]\n", topic)
+        self.log("Third", project="Shop", topics=["SEO"], clock="10:00")
+        self.assertEqual(self.read("Projects", "Shop.md").count("(10:00): Third"), 1, "still no duplicates")
+
+    def test_german_hubs(self):
+        self.init(lang="de")
+        for clock, title, topic in (("08:00", "Eins", "Satz"), ("09:00", "Zwei", "Bild")):
+            self.log(title, project="Laden", topics=[topic], clock=clock, lang="de")
+        hub = self.read("Projekte", "Laden.md")
+        self.assertIn("## Einträge\n- [[2026-12-03]] (09:00): Zwei\n- [[2026-12-03]] (08:00): Eins\n", hub)
+        self.assertIn("## Verwandt\n- [[Themen/Satz|Satz]]\n- [[Themen/Bild|Bild]]\n", hub)
 
 
 if __name__ == "__main__":
