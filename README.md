@@ -138,7 +138,7 @@ Steps:
    the new hook.
 8. Mobile web app (PWA). Skip this step if my wish "Mobile web app (PWA)" says "no". If it says
    "yes" or "optional", ask me after step 7 whether you should now also set up the mobile web app
-   (`ah01 --web`). Do nothing of the following without my clear yes. If I say no, stop here. If I
+   (`ah01 --web`). Do nothing of the following without my clear yes. If I say no, continue with step 9. If I
    say yes, go through it one part at a time and wait for me whenever I have to do something myself:
    a) Run `tailscale status`. If `tailscale` is not installed, or I am not signed in, guide me step
       by step through installing it and signing in, on this computer and on my phone, with the same
