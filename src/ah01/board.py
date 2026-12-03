@@ -57,8 +57,9 @@ QUESTION = "\x1b[38;2;226;104;140m"       # the text of a question
 BOX = "\x1b[38;2;150;160;166m"
 DONE = "\x1b[38;2;100;115;125m"
 SELECTED = "\x1b[48;2;45;52;70m"
-ACTIVE_BULLET = "\x1b[1;38;2;218;145;28m"  # the ⟳ marker of the item an agent works on: warm amber
-ACTIVE = "\x1b[38;2;218;145;28m"           # the text of that item
+# Amber for the item an agent works on: at least 3.2:1 on white, 4.5:1 on #1E1E1E, 3.5:1 on SELECTED
+ACTIVE_BULLET = "\x1b[1;38;2;200;122;16m"  # its ⟳ marker
+ACTIVE = "\x1b[38;2;200;122;16m"           # its text
 ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 URGENT = re.compile(r"urgent|today|heute|dringend", re.I)
 
@@ -462,36 +463,79 @@ def fit(text, columns):
     return "".join(out) + "…"
 
 
+BOLD_SPAN = re.compile(r"\*\*(.+?)\*\*")
+
+
 def inline(text, base=""):
     """**bold** as a terminal attribute. `base` is the colour the text goes on in afterwards."""
-    return base + re.sub(r"\*\*(.+?)\*\*", BOLD + r"\1" + RESET + base, text) + (RESET if base else "")
+    return base + BOLD_SPAN.sub(BOLD + r"\1" + RESET + base, text) + (RESET if base else "")
+
+
+def _wrap_spans(text, columns):
+    """The lines of wrap() as (start, end) ranges of the words, or word parts, of `text`."""
+    columns = max(1, columns)
+    lines, current, used = [], [], 0
+    for match in re.finditer(r"\S+", text):
+        start, end = match.span()
+        while width(text[start:end]) > columns:
+            if current:
+                lines.append(current)
+                current, used = [], 0
+            cut, cut_width = start, 0
+            while cut < end and (cut == start or cut_width + width(text[cut]) <= columns):
+                cut_width += width(text[cut])
+                cut += 1
+            lines.append([(start, cut)])
+            start = cut
+        if start == end:
+            continue
+        word_width = width(text[start:end])
+        if current and used + 1 + word_width > columns:
+            lines.append(current)
+            current, used = [], 0
+        used += (1 if current else 0) + word_width
+        current.append((start, end))
+    if current:
+        lines.append(current)
+    return lines
 
 
 def wrap(text, columns):
     """Breaks the text at spaces. A word wider than the column (a URL) is cut hard."""
-    columns = max(1, columns)
-    lines, current = [], ""
-    for word in text.split():
-        while width(word) > columns:
-            if current:
-                lines.append(current)
-                current = ""
-            cut, used = 0, 0
-            while cut < len(word) and (cut == 0 or used + width(word[cut]) <= columns):
-                used += width(word[cut])
-                cut += 1
-            lines.append(word[:cut])
-            word = word[cut:]
-        if not word:
-            continue
-        if current and width(current) + 1 + width(word) > columns:
-            lines.append(current)
-            current = word
-        else:
-            current = word if not current else current + " " + word
-    if current:
-        lines.append(current)
-    return lines or [""]
+    return [" ".join(text[start:end] for start, end in line) for line in _wrap_spans(text, columns)] or [""]
+
+
+def wrap_inline(text, columns, base=""):
+    """wrap() and inline() in one: the ** marks take no columns, and a bold span that is broken
+    across lines stays bold on each of them. Every line starts in `base`."""
+    plain, bold, pos = [], [], 0
+    for match in BOLD_SPAN.finditer(text):
+        plain += [text[pos:match.start()], match.group(1)]
+        bold += [False] * (match.start() - pos) + [True] * len(match.group(1))
+        pos = match.end()
+    plain.append(text[pos:])
+    bold += [False] * (len(text) - pos)
+    plain = "".join(plain)
+    lines = []
+    for line in _wrap_spans(plain, columns) or [[]]:
+        out, on, last = [base], False, None
+        for start, end in line:
+            if last is not None:
+                # The space between two words is bold only inside a span, so a span ends right after its word.
+                if on and not bold[start]:
+                    out.append(RESET + base)
+                    on = False
+                out.append(" ")
+            for index in range(start, end):
+                if bold[index] != on:
+                    out.append(BOLD if bold[index] else RESET + base)
+                    on = bold[index]
+                out.append(plain[index])
+            last = end
+        if on or base:
+            out.append(RESET)
+        lines.append("".join(out))
+    return lines
 
 
 # ---------------------------------------------------------------------------
@@ -502,7 +546,7 @@ HEADER_ROWS = 2    # title line and one empty line stay in place while the rest 
 WHEEL_ROWS = 3     # lines per step of the mouse wheel
 ACTIVE_MARK = "⟳"  # an agent puts this into the item it is working on right now
 BLANK = ("", "", None)
-LEADING_MARK = re.compile("^" + re.escape(ACTIVE_MARK) + r"\s*")
+LEADING_MARKS = re.compile("^(?:" + re.escape(ACTIVE_MARK) + r"\s*)+")
 
 
 def is_active(item):
@@ -511,10 +555,10 @@ def is_active(item):
 
 
 def shown_text(item):
-    """The text as the view shows it. The bullet of an active item already is ⟳, so a leading mark is
-    left out there, unless nothing else is left. The file and item["text"] keep the mark."""
+    """The text as the view shows it. The bullet of an active item already is ⟳, so leading marks are
+    left out there; an item of nothing but marks shows one. The file and item["text"] keep them."""
     if is_active(item):
-        return LEADING_MARK.sub("", item["text"]) or item["text"]
+        return LEADING_MARKS.sub("", item["text"]) or ACTIVE_MARK
     return item["text"]
 
 
@@ -539,7 +583,12 @@ def render_lines(entries, colw, selected_id=None):
                 open_count += 1
             indent = "  " * min(item["level"], max(0, (colw - 12) // 2))
             active = is_active(item)
-            body = wrap(shown_text(item), max(1, colw - len(indent) - 2))
+            text_cols = max(1, colw - len(indent) - 2)
+            if item["done"]:
+                body = [DIM + STRIKE + part + RESET for part in wrap(item["text"], text_cols)]
+            else:
+                base = QUESTION if item["question"] else ACTIVE if active else ""
+                body = wrap_inline(shown_text(item), text_cols, base)
             if item["id"] == selected_id:
                 bullet = HEAD + "▸ " + RESET
             elif item["done"]:
@@ -550,11 +599,7 @@ def render_lines(entries, colw, selected_id=None):
                 bullet = ACTIVE_BULLET + ACTIVE_MARK + " " + RESET
             else:
                 bullet = BOX + "□ " + RESET
-            for index, part in enumerate(body):
-                if item["done"]:
-                    shown = DIM + STRIKE + part + RESET
-                else:
-                    shown = inline(part, QUESTION if item["question"] else ACTIVE if active else "")
+            for index, shown in enumerate(body):
                 lines.append(("item", indent + (bullet if index == 0 else "  ") + shown, item["id"]))
     return lines, open_count
 
@@ -1610,8 +1655,8 @@ add, check and uncheck take -f FILE (or --file FILE) before the text to name the
 
 The board is a Markdown file: `## Section`, `- [ ] open`, `- [x] done`, `- [?] question for the user`.
 Sections named `## Today` or `Urgent` (`## Heute`/`Dringend`) are highlighted. Done items are hidden
-until you press x. An item that contains ⟳ is the active one: it is shown in amber and the view
-follows it.
+until you press x. An item that contains ⟳ is the active one and the view follows it; an open item
+that is not a [?] question is shown in amber.
 
 Which file: FILE, otherwise $AH01_BOARD_FILE, otherwise the board of the run in this window, otherwise
 board.md, BOARD.md, TODO.md or offen.md in the working directory, otherwise boards/default.md in the

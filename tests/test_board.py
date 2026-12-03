@@ -468,6 +468,22 @@ class TextTest(BoardCase):
         self.assertEqual(board.inline("a **b** c"), f"a {board.BOLD}b{board.RESET} c")
         self.assertEqual(board.inline("a **b** c", board.QUESTION),
                          f"{board.QUESTION}a {board.BOLD}b{board.RESET}{board.QUESTION} c{board.RESET}")
+        for text in ("a **b** c", "**a b** c", "a ** b", "plain", ""):
+            for base in ("", board.QUESTION):
+                self.assertEqual(board.wrap_inline(text, 40, base), [board.inline(" ".join(text.split()), base)],
+                                 (text, base))
+        # A span at the end of the line: one reset, without the empty colour run inline() leaves there.
+        self.assertEqual(board.wrap_inline("a **b**", 40, board.QUESTION),
+                         [f"{board.QUESTION}a {board.BOLD}b{board.RESET}"])
+        self.assertEqual(board.wrap_inline("a **b**", 40), [board.inline("a **b**")])
+
+    def test_wrap_inline_keeps_a_bold_span_across_lines(self):
+        lines = board.wrap_inline("one **two three** four", 10, board.ACTIVE)
+        self.assertEqual(lines, [f"{board.ACTIVE}one {board.BOLD}two{board.RESET}",
+                                 f"{board.ACTIVE}{board.BOLD}three{board.RESET}{board.ACTIVE} four{board.RESET}"])
+        self.assertEqual([board.ANSI.sub("", line) for line in board.wrap_inline("a **" + "x" * 12 + "**", 5)],
+                         ["a", "xxxxx", "xxxxx", "xx"])   # the marks take no columns, a long word is cut hard
+        self.assertEqual(board.wrap("a  b\tc " + "x" * 7, 3), ["a b", "c", "xxx", "xxx", "x"])
 
 
 class RenderTest(BoardCase):
@@ -521,6 +537,45 @@ class RenderTest(BoardCase):
         for line in shown[1:]:
             self.assertTrue(line.startswith("  " + board.ACTIVE), line)
             self.assertTrue(line.endswith(board.RESET), line)
+
+    def test_bold_span_broken_by_the_wrap_stays_bold_and_amber(self):
+        source = "- [ ] ⟳ Release vorbereiten **Build prüfen** und freigeben\n"
+        shown = self.item_lines(source, colw=29)
+        self.assertEqual(shown, [
+            board.ACTIVE_BULLET + "⟳ " + board.RESET + board.ACTIVE + "Release vorbereiten "
+            + board.BOLD + "Build" + board.RESET,
+            "  " + board.ACTIVE + board.BOLD + "prüfen" + board.RESET + board.ACTIVE + " und freigeben" + board.RESET])
+        out = io.StringIO()
+        board.paint(self.board(source), size=(31, 10), out=out)
+        rows = [board.ANSI.sub("", row) for row in out.getvalue().split("\r\n")]
+        self.assertIn(" ⟳ Release vorbereiten Build", rows)
+        self.assertIn("   prüfen und freigeben", rows)
+        self.assertNotIn("**", out.getvalue())
+
+    def test_amber_is_readable_on_light_dark_and_selected_backgrounds(self):
+        def luminance(rgb):
+            linear = [v / 12.92 if v <= 0.03928 else ((v + 0.055) / 1.055) ** 2.4 for v in (c / 255 for c in rgb)]
+            return 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2]
+
+        def contrast(a, b):
+            high, low = sorted((luminance(a), luminance(b)), reverse=True)
+            return (high + 0.05) / (low + 0.05)
+
+        for code in (board.ACTIVE, board.ACTIVE_BULLET):
+            amber = tuple(int(v) for v in code[2:-1].split(";")[-3:])
+            self.assertEqual(amber, (200, 122, 16))
+            self.assertGreaterEqual(contrast(amber, (255, 255, 255)), 3.2)
+            self.assertGreaterEqual(contrast(amber, (30, 30, 30)), 4.5)
+            self.assertGreaterEqual(contrast(amber, (45, 52, 70)), 3.5)   # SELECTED
+        self.assertEqual(board.SELECTED, "\x1b[48;2;45;52;70m")
+
+    def test_repeated_leading_marks_fold_into_the_one_bullet(self):
+        for text, expected in (("⟳ ⟳ Text", "⟳ Text"), ("⟳⟳ Text", "⟳ Text"), ("⟳ \t⟳  Text ⟳", "⟳ Text ⟳"),
+                               ("⟳ ⟳", "⟳ ⟳"), ("⟳⟳⟳", "⟳ ⟳")):
+            shown = self.item_lines(f"- [ ] {text}\n")
+            self.assertEqual(board.ANSI.sub("", shown[0]), expected, text)
+        _, items, _ = board.parse(self.board("- [ ] ⟳ ⟳ Text\n"))
+        self.assertEqual(items[0]["text"], "⟳ ⟳ Text")   # only the view folds them
 
     def test_a_mark_inside_or_at_the_end_stays_in_the_text(self):
         for text, expected in (("Release bauen ⟳", "⟳ Release bauen ⟳"),
@@ -1654,9 +1709,11 @@ class CommandLineTest(BoardCase):
             for word in ("--open-pane", "--toggle-pane", "--path", "list", "add", "check", "uncheck", "edit",
                          "$AH01_BOARD_FILE", "- [?]", "⟳", "editor_command"):
                 self.assertIn(word, result.stdout, word)
+            self.assertIn("an open item\nthat is not a [?] question is shown in amber", result.stdout)
         german = self.cli("--lang", "de", "--board", "--help")
         self.assertTrue(german.stdout.startswith("Aufruf: ah01 --board [DATEI]"))
         self.assertIn("Rückfrage an den Nutzer", german.stdout)
+        self.assertIn("ist er offen und keine [?]-Rückfrage, leuchtet er\nbernsteinfarben", german.stdout)
         self.assertEqual(self.run_board("--help", env={"AH01_LANG": "de"}).stdout, german.stdout)
 
     def test_help_among_the_options_of_a_command_prints_help_and_changes_nothing(self):
