@@ -1156,6 +1156,36 @@ class ReviewFollowUpTest(MemoryCase):
         self.assertEqual((self.read("Projects", "Demo.md"), self.read(memory.START_FILE)), (hub, start))
         self.assertEqual(self.read("Daily", datetime.date.today().isoformat() + ".md"), daily)
 
+    @unittest.skipIf(os.geteuid() == 0, "root ignores folder permissions")
+    def test_3_retry_also_finishes_hubs_named_inline(self):
+        from ah01 import memory
+        self.init()
+        self.log("Seed", project="Redaktion", clock="08:00")
+        self.log("Seed", topics=["Satz"], clock="08:05")
+        bus = self.make_bus("- Kommas nach [[Satz]] prüfen.\n", "", run_id="run-satz", project="Redaktion")
+        projects = os.path.join(self.vault, "Projects")
+        os.chmod(projects, 0o500)
+        try:
+            with self.assertRaises(OSError):
+                memory.sync_run(bus, vault=self.vault, lang="en")
+        finally:
+            os.chmod(projects, 0o755)
+        daily = self.read("Daily", datetime.date.today().isoformat() + ".md")
+        clock, title = re.findall(r"^## (\d\d:\d\d) · [^·]+ · (.+)$", daily, re.M)[-1]
+        back = f"- [[{datetime.date.today().isoformat()}]] ({clock}): {title}"
+        self.assertNotIn(back, self.read("Topics", "Satz.md"))
+        retry = memory.sync_run(bus, vault=self.vault, lang="en")
+        self.assertEqual((retry["synced"], retry["repaired"]), (False, 1))
+        for parts in (("Projects", "Redaktion.md"), ("Topics", "Satz.md")):
+            self.assertEqual(self.read(*parts).count(back), 1, parts)
+        self.assertEqual(self.read("Projects", "Redaktion.md").split("## Related", 1)[1].count("[[Topics/Satz|Satz]]"), 1)
+        self.assertEqual(self.read("Topics", "Satz.md").split("## Related", 1)[1].count("[[Projects/Redaktion|Redaktion]]"), 1)
+        self.assertIn(title, self.read(memory.START_FILE))
+        snapshot = [self.read(*parts) for parts in (("Projects", "Redaktion.md"), ("Topics", "Satz.md"), (memory.START_FILE,))]
+        self.assertEqual(memory.sync_run(bus, vault=self.vault, lang="en")["repaired"], 0)
+        self.assertEqual([self.read(*parts) for parts in (("Projects", "Redaktion.md"), ("Topics", "Satz.md"),
+                                                          (memory.START_FILE,))], snapshot)
+
     def test_5_links_keep_their_target_and_both_roles_stay(self):
         from ah01 import memory
         self.init()

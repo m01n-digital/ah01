@@ -597,7 +597,7 @@ def _entries_of(text, date, rel):
                          if label.casefold() in (form.casefold() for form in forms)), "note")
             current = {"date": date, "time": head.group(1), "kind": kind, "title": head.group(3).strip(),
                        "project": "", "project_link": "", "links": [], "file": rel, "order": len(out),
-                       "hub_links": [], "sync_run": "", "sync_keys": []}
+                       "hub_links": [], "sync_run": "", "sync_keys": [], "body": head.group(3)}
             out.append(current)
             continue
         if current is None:
@@ -605,6 +605,7 @@ def _entries_of(text, date, rel):
         if line.startswith("## ") or line.startswith("# "):
             current = None
             continue
+        current["body"] += "\n" + line
         mark = SYNC_MARK.search(line)
         if mark:
             current["sync_run"], current["sync_keys"] = mark.group(1), [k for k in mark.group(2).split(",") if k]
@@ -1080,10 +1081,11 @@ def _heal(root, lang, entry):
     """Finishes a sync entry that was written to the day file while a later step failed: its hubs (created
     if still missing) get their links back and the start page is brought up to date."""
     paths = []
+    hub_folders = {f.casefold() for key in ("projects", "topics") for f in FOLDERS[key].values()}
     for target, role in entry["hub_links"]:
         if "/" in target:
             folder, name = target.rsplit("/", 1)
-            if folder.casefold() not in {f.casefold() for key in ("projects", "topics") for f in FOLDERS[key].values()}:
+            if folder.casefold() not in hub_folders:
                 continue  # not a hub of ah01
             path = _note_file(root, folder, name)
         else:
@@ -1093,6 +1095,14 @@ def _heal(root, lang, entry):
         if not os.path.lexists(path):
             _create(path, _hub_text(name, role, lang))
         paths.append(_note_file(root, os.path.dirname(os.path.relpath(path, root)), name))
+    # Hubs named inline (title, summary, decision), as log_entry links them: only hubs that exist.
+    for target in link_paths(entry["body"]):
+        folder, _, name = target.rpartition("/")
+        if DATE.match(name) or (folder and folder.casefold() not in hub_folders):
+            continue
+        path = _note_file(root, folder, name) if folder else _hub_path(root, name)[0]
+        if path is not None and os.path.isfile(path):
+            paths.append(path)
     _finish_entry(root, lang, entry["date"], entry["time"], entry["kind"], entry["title"], list(dict.fromkeys(paths)))
 
 
