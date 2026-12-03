@@ -40,6 +40,10 @@ MESSAGES = {
         "--max-workers-in-window erwartet eine ganze Zahl von 1 bis 12, angegeben wurde {value!r}.",
     "  live board:              {value}": "  Live-Board:              {value}",
     "  board editor:            {value}": "  Board-Editor:            {value}",
+    "  memory vault:            {value}": "  Gedächtnis-Vault:        {value}",
+    "off (ah01 --init --memory-vault PATH)": "aus (ah01 --init --memory-vault PFAD)",
+    "{path} (missing, create it with ah01 --memory init)": "{path} (fehlt, anlegen mit ah01 --memory init)",
+    "--memory-vault expects a folder path.": "--memory-vault erwartet einen Ordnerpfad.",
     "  roles (preferred agent per kind of task, edit [roles] in config.toml):":
         "  Rollen (bevorzugter Agent je Aufgabenart, [roles] in config.toml bearbeiten):",
     "$VISUAL or $EDITOR, otherwise the system default": "$VISUAL oder $EDITOR, sonst das Standardprogramm des Systems",

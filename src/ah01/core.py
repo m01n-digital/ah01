@@ -2783,8 +2783,14 @@ def cmd_successor(adapter, prog, argv):
         write_atomic(runtime(ctx["bus_dir"], "previous-conductor.json"), json.dumps(previous, ensure_ascii=False))
     res = adapter.successor(ctx, kind=kind, handover_file=handover, launcher=launcher_path(), model=model,
                             effort=effort, cwd=os.getcwd(), dry=dry_run())
-    print(json.dumps({"result": dict(res, old_block_id=ctx.get("block_id"), agent=kind, handover_file=handover)},
-                     ensure_ascii=False, indent=2))
+    out = dict(res, old_block_id=ctx.get("block_id"), agent=kind, handover_file=handover)
+    if not dry_run():
+        # Safety net of the shared memory (memory_vault): best effort, never stops the handover.
+        from . import memory
+        synced = memory.safety_net(ctx["bus_dir"], "handover")
+        if synced is not None:
+            out["memory"] = synced
+    print(json.dumps({"result": out}, ensure_ascii=False, indent=2))
     return 0
 
 
@@ -3575,6 +3581,7 @@ def usage_text(prog):
        {prog} --resume-all [--file PATH] [--session LABEL|ID] [--dry-run] [--json]
        {prog} --board [FILE] | --board --open-pane|--toggle-pane|--path [FILE]
        {prog} --board list [FILE] | add [-s SECTION] TEXT | check QUERY | uncheck QUERY | edit | --help
+       {prog} --memory init|log|recent|search|links|status|sync ... | --memory --help
        {prog} --doctor | --init | --config | --install-skill | --uninstall-skill | --install-hooks
        {prog} --uninstall-hooks | --version | --help
 
@@ -3640,6 +3647,13 @@ Board:
                              Read and change the board from the command line. All keys and the file
                              lookup: {prog} --board --help
 
+Memory (optional, memory_vault in config.toml):
+  --memory COMMAND           A shared memory for all agents: an Obsidian compatible Markdown vault with
+                             [[wikilinks]]. log writes an entry, recent and search look things up (search
+                             also follows links one hop), links shows links and backlinks of a note,
+                             sync copies decisions and done items of a run. Works without Rex.
+                             Help: {prog} --memory --help
+
 Context handover:
   --successor                Opens the successor block with focus and starts {prog} --handover there in the
                              same run. By default it reads $BUS_DIR/handover.md and keeps the same conductor
@@ -3680,7 +3694,8 @@ Setup:
   --init [--lang en|de] [--agents a,b] [--conductor auto|agy|claude|codex]
          [--quota-limit AGENT=PERCENT|none ...] [--session-limit AGENT=PERCENT|none ...]
          [--handover-threshold PERCENT] [--worker-rotation PERCENT] [--agy-window-tokens TOKENS]
-         [--max-workers-in-window N] [--conductor-prefix TEXT] [--install-skill] [--install-hooks]
+         [--max-workers-in-window N] [--conductor-prefix TEXT] [--memory-vault PATH|none]
+         [--install-skill] [--install-hooks]
                              Writes config.toml without asking anything. --quota-limit is the weekly
                              limit, --session-limit the limit of the rolling 5 hour window.
   --config [--json]          Shows the active configuration, including the editable [roles] list

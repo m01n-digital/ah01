@@ -1,0 +1,1336 @@
+"""The shared memory: `ah01 --memory`, an Obsidian compatible Markdown vault.
+
+Optional. It is off until `memory_vault` in config.toml (or $AH01_MEMORY_VAULT) names a folder. All
+agents and the user read and write the same plain Markdown files, linked with [[wikilinks]]:
+
+    _Start.md                  start page; ah01 only rewrites the part between the auto markers
+    Daily/YYYY-MM-DD.md        one file per day with the entries (German vault: Tagebuch/)
+    Projects/<name>.md         project hub: back links to the entries, related projects and topics
+    Topics/<name>.md           topic hub, the same (German vault: Themen/)
+
+A folder that already exists in the other language is used as it is: a vault never gets both
+Daily/ and Tagebuch/ because the language changed.
+
+Writing: every change takes the exclusive lock <vault>/.ah01-memory.lock and replaces files
+atomically, so parallel tabs never break a file. Only lists that ah01 owns are added to (the entries
+and related lists of a hub, the auto block of the start page); text of the user is never rewritten.
+Nothing is read or written outside the real path of the vault, and no symlink inside it is followed.
+An entry that looks like it holds a secret is refused without showing the secret.
+
+Reading (recent, search, links, status) works anywhere, without Rex and without a run. `sync` copies
+new decisions and done board items of a run into the diary, exactly once (state in .ah01-sync.json);
+handover and archiving call it as a best-effort safety net that never stops them.
+"""
+import contextlib
+import datetime
+import errno
+import fcntl
+import hashlib
+import json
+import os
+import re
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+import unicodedata
+
+from . import config, protocol, runs
+from .i18n import t
+
+START_FILE = "_Start.md"
+LOCK_FILE = ".ah01-memory.lock"
+SYNC_FILE = ".ah01-sync.json"
+AUTO_START = "<!-- ah01:auto:start -->"
+AUTO_END = "<!-- ah01:auto:end -->"
+FOLDERS = {"daily": {"de": "Tagebuch", "en": "Daily"},
+           "projects": {"de": "Projekte", "en": "Projects"},
+           "topics": {"de": "Themen", "en": "Topics"}}
+KINDS = ("milestone", "decision", "finding", "blocker", "handover", "note")
+KIND_LABELS = {"milestone": ("Milestone", "Meilenstein"), "decision": ("Decision", "Entscheidung"),
+               "finding": ("Finding", "Erkenntnis"), "blocker": ("Blocker", "Stolperfalle"),
+               "handover": ("Handover", "Übergabe"), "note": ("Note", "Notiz")}
+# Words written into the vault. They follow the configured language at the time of writing, and both
+# forms are recognised when the vault is read.
+WORDS = {
+    "en": {"project": "Project", "topics": "Topics", "links": "Links", "tags": "Tags", "run": "Run",
+           "decision": "Decision", "entries": "Entries", "related": "Related", "recent": "Recent entries",
+           "projects": "Projects", "all_topics": "Topics", "none": "(none yet)",
+           "start_intro": "Shared memory of all agents. Notes of your own outside the auto block are kept.",
+           "hub_intro": "Notes of your own are welcome anywhere outside the two lists.",
+           "new_decisions": "New decisions", "done_items": "Done", "brief": "Brief",
+           "sync_title": {"handover": "Handover sync", "archive": "Archive sync", "manual": "Run sync"}},
+    "de": {"project": "Projekt", "topics": "Themen", "links": "Links", "tags": "Tags", "run": "Lauf",
+           "decision": "Entscheidung", "entries": "Einträge", "related": "Verwandt", "recent": "Letzte Einträge",
+           "projects": "Projekte", "all_topics": "Themen", "none": "(noch keine)",
+           "start_intro": "Gemeinsames Gedächtnis aller Agenten. Eigene Notizen außerhalb des Auto-Blocks "
+                          "bleiben erhalten.",
+           "hub_intro": "Eigene Notizen sind überall außerhalb der beiden Listen willkommen.",
+           "new_decisions": "Neue Entscheidungen", "done_items": "Erledigt", "brief": "Steckbrief",
+           "sync_title": {"handover": "Übergabe-Sync", "archive": "Archiv-Sync", "manual": "Lauf-Sync"}},
+}
+SECTION_NAMES = {"entries": ("Entries", "Einträge"), "related": ("Related", "Verwandt")}
+OBSIDIAN_APP = {"useMarkdownLinks": False, "newLinkFormat": "shortest"}
+GITIGNORE = ".obsidian/workspace*.json\n.obsidian/cache\n.trash/\n.ah01-memory.lock\n.DS_Store\n"
+MAX_START_ENTRIES = 15
+MAX_NOTE_BYTES = 2 * 1024 * 1024
+MAX_NOTES = 20000
+MAX_NAME = 100
+MAX_TITLE = 200
+MAX_TEXT = 20000
+MAX_SYNC_ITEMS = 40
+LOCK_TIMEOUT_S = 10.0
+SAFETY_NET_LOCK_TIMEOUT_S = 3.0
+
+DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+TIME = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
+WIKILINK = re.compile(r"\[\[([^\[\]\n]+?)\]\]")
+TAG = re.compile(r"(?<![\w/#&])#([^\s#\[\]()<>{}\"'`,.;:!?]+)")
+ENTRY_HEAD = re.compile(r"^## (\d{2}:\d{2}) · ([^·]+?) · (.*)$")
+FIELD = re.compile(r"^- ([^:\n]{1,20}): (.*)$")
+LEADING_STAMP = re.compile(r"^\[(\d{4}-\d{2}-\d{2})(?: (\d{2}:\d{2}))?\]\s*")
+_FORBIDDEN_SPACE = set('*?"<>#^[]')
+_FORBIDDEN_DASH = set("/\\|")
+
+# Obvious secrets. A hit refuses the entry; the message names the kind, never the text.
+SECRETS = (
+    ("private key", re.compile(r"BEGIN [A-Z0-9 ]*PRIVATE KEY")),
+    ("GitHub token", re.compile(r"\bgh[pousr]_[A-Za-z0-9]{16,}")),
+    ("GitHub token", re.compile(r"\bgithub_pat_[A-Za-z0-9_]{16,}")),
+    ("API key", re.compile(r"\bsk-(?:ant-)?[A-Za-z0-9_-]{16,}")),
+    ("Slack token", re.compile(r"\bxox[baprs]-[A-Za-z0-9-]{10,}")),
+    ("Google API key", re.compile(r"\bAIza[0-9A-Za-z_-]{20,}")),
+    ("bearer token", re.compile(r"\b[Bb]earer [A-Za-z0-9._~+/-]{20,}")),
+    ("password or key in plain text", re.compile(
+        r"(?i)\b(?:password|passwd|passwort|pwd|api[_-]?key|apikey|secret|token|access[_-]?key|client[_-]?secret)"
+        r"\s*=\s*[\"']?(?![<${*\s])[^\s\"']{3,}")),
+)
+
+
+class VaultError(Exception):
+    """A problem with the vault or an entry: message for people, exit code 1."""
+
+
+class MemoryUsage(Exception):
+    """A usage problem of `ah01 --memory`: message to stderr, exit code 2."""
+
+
+class MemoryHelp(Exception):
+    """-h or --help: print the help of the command, exit code 0, change nothing."""
+
+    def __init__(self, command=""):
+        super().__init__(command)
+        self.command = command
+
+
+# ---------------------------------------------------------------------------
+# Names, links and secrets
+# ---------------------------------------------------------------------------
+
+def note_name(raw):
+    """A readable file name for a note, as Obsidian shows it: umlauts, spaces and dots (m01n.com) stay.
+    Path separators, characters Obsidian or other systems refuse, control characters, leading dots and
+    '..' are removed. Raises VaultError for a name with nothing usable left."""
+    text = unicodedata.normalize("NFC", str(raw or "")).strip()
+    if text.startswith("[[") and text.endswith("]]"):
+        text = link_target(text[2:-2])
+    if text.lower().endswith(".md"):
+        text = text[:-3]
+    out = []
+    for char in text:
+        if char in _FORBIDDEN_DASH:
+            out.append("-")
+        elif char == ":" or char in _FORBIDDEN_SPACE or unicodedata.category(char)[0] in "CZ" and char != " ":
+            out.append(" ")
+        else:
+            out.append(char)
+    text = " ".join("".join(out).split())
+    while ".." in text:
+        text = text.replace("..", ".")
+    text = text.lstrip(". -").rstrip(". ")[:MAX_NAME].rstrip(". ")
+    if not text:
+        raise VaultError(t("{value!r} is not a usable note name.", value=str(raw or "")[:80]))
+    return text
+
+
+def link_target(raw):
+    """The note a wikilink points to: [[Note|Alias]], [[Note#Heading]], [[Folder/Note.md]] -> Note."""
+    text = str(raw or "").split("|", 1)[0].split("#", 1)[0].split("^", 1)[0].strip()
+    text = text.replace("\\", "/").rsplit("/", 1)[-1].strip()
+    if text.lower().endswith(".md"):
+        text = text[:-3]
+    return text
+
+
+def wikilinks(text):
+    """The targets of all [[wikilinks]] in the text, in order, without duplicates (compared without case)."""
+    seen, out = set(), []
+    for match in WIKILINK.finditer(text or ""):
+        target = link_target(match.group(1))
+        if target and target.casefold() not in seen:
+            seen.add(target.casefold())
+            out.append(target)
+    return out
+
+
+def split_list(values):
+    """['A,B', 'C'] -> ['A', 'B', 'C']: repeated and comma separated options, without empty parts."""
+    out = []
+    for value in values or ():
+        for part in str(value).split(","):
+            part = part.strip()
+            if part.startswith("[[") and part.endswith("]]"):
+                part = part[2:-2].strip()
+            if part:
+                out.append(part)
+    return out
+
+
+def find_secret(*texts):
+    """The kind of the first obvious secret in the texts, or None. The secret itself is never returned."""
+    for text in texts:
+        for kind, pattern in SECRETS:
+            if text and pattern.search(text):
+                return kind
+    return None
+
+
+def _check_secret(*texts):
+    kind = find_secret(*texts)
+    if kind:
+        raise VaultError(t("The entry looks like it contains a secret ({kind}). Nothing was written. Remove "
+                           "it and log again; secrets belong in a password manager, never in the vault.",
+                           kind=kind))
+
+
+# ---------------------------------------------------------------------------
+# The vault on disk: paths, lock, atomic writes
+# ---------------------------------------------------------------------------
+
+def vault_path(explicit=None, env=None):
+    """The vault to use: an explicit path, otherwise $AH01_MEMORY_VAULT, otherwise memory_vault from
+    config.toml. Absolute and with ~ expanded, or "" when no vault is configured."""
+    if explicit:
+        return os.path.abspath(os.path.expanduser(explicit))
+    return config.memory_vault_path(env=env)
+
+
+def _root(vault):
+    """The real path of an existing vault folder."""
+    if not vault:
+        raise VaultError(t("No memory vault is configured. Create one with: ah01 --memory init PATH --set-config"))
+    real = os.path.realpath(vault)
+    if not os.path.isdir(real):
+        raise VaultError(t("The memory vault {path} does not exist. Create it with: ah01 --memory init {path}",
+                           path=vault))
+    return real
+
+
+def _inside(root, path):
+    real = os.path.realpath(path)
+    return real == root or real.startswith(root.rstrip(os.sep) + os.sep)
+
+
+def _target(root, *parts):
+    """The path of a file or folder inside the vault. Every part is one plain name, nothing along the
+    way may be a symlink, and the result stays inside the real path of the vault."""
+    path = root
+    for part in parts:
+        if not part or part in (".", "..") or "/" in part or "\\" in part or "\0" in part:
+            raise VaultError(t("{name!r} is not allowed as a name in the vault.", name=part))
+        path = os.path.join(path, part)
+        try:
+            st = os.lstat(path)
+        except FileNotFoundError:
+            continue
+        except OSError as exc:
+            raise VaultError(t("{path} cannot be checked ({error}).", path=path, error=exc.strerror or exc))
+        if stat.S_ISLNK(st.st_mode):
+            raise VaultError(t("{path} is a symlink. ah01 never follows symlinks inside the vault.", path=path))
+    if not _inside(root, path):
+        raise VaultError(t("{path} is outside of the vault.", path=path))
+    return path
+
+
+def _folder(root, key, lang, create=False):
+    """The name of the daily, projects or topics folder. A folder that already exists in either language
+    is kept; otherwise the one of the language."""
+    names = FOLDERS[key]
+    other = "en" if lang == "de" else "de"
+    for name in (names[lang], names[other]):
+        path = os.path.join(root, name)
+        if os.path.isdir(path) and not os.path.islink(path):
+            return name
+    name = names[lang]
+    if create:
+        _mkdir(root, name)
+    return name
+
+
+def _mkdir(root, *parts):
+    path = _target(root, *parts)
+    if not os.path.isdir(path):
+        try:
+            os.mkdir(path, 0o755)
+        except FileExistsError:
+            pass
+        if not os.path.isdir(path) or os.path.islink(path):
+            raise VaultError(t("{path} exists and is not a folder.", path=path))
+    return path
+
+
+def _read(path):
+    """Text of a regular file inside the vault, "" when it is missing. Never follows a symlink."""
+    if not os.path.lexists(path):
+        return ""
+    data = runs.read_regular(path, MAX_NOTE_BYTES)
+    if data is None:
+        raise VaultError(t("{path} is not a regular file the vault may read (symlink, folder or too large).",
+                           path=path))
+    return data.decode("utf-8", errors="replace")
+
+
+def _write(path, text):
+    """Replaces the file atomically through a temp file in the same folder; the file keeps its permission
+    bits, a new one is readable for the user's other tools (0644)."""
+    folder = os.path.dirname(path)
+    if os.path.islink(path):
+        raise VaultError(t("{path} is a symlink. ah01 never follows symlinks inside the vault.", path=path))
+    try:
+        mode = stat.S_IMODE(os.lstat(path).st_mode)
+    except OSError:
+        mode = 0o644
+    fd, tmp = tempfile.mkstemp(dir=folder, prefix="." + os.path.basename(path) + ".", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="") as handle:
+            handle.write(text)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.chmod(tmp, mode)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def _create(path, text):
+    """Writes a new file only if there is none: an existing file of the user is never replaced."""
+    if os.path.lexists(path):
+        return False
+    _write(path, text)
+    return True
+
+
+@contextlib.contextmanager
+def locked(root, timeout=None):
+    """Holds the exclusive lock of the vault (flock on .ah01-memory.lock) around a whole read, change
+    and replace. It ends with the process. Raises VaultError after `timeout` seconds of waiting."""
+    path = _target(root, LOCK_FILE)
+    try:
+        fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0), 0o600)
+    except OSError as exc:
+        raise VaultError(t("The vault lock {path} cannot be opened ({error}).", path=path,
+                           error=exc.strerror or exc))
+    try:
+        deadline = time.monotonic() + (LOCK_TIMEOUT_S if timeout is None else timeout)
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except OSError as exc:
+                if exc.errno not in (errno.EAGAIN, errno.EACCES, errno.EINTR):
+                    raise
+                if time.monotonic() >= deadline:
+                    raise VaultError(t("Another process is writing to the vault. Try again in a moment."))
+                time.sleep(0.01)
+        yield
+    finally:
+        os.close(fd)
+
+
+def _language(env=None):
+    from . import i18n
+    return i18n.language(env)
+
+
+def _words(lang):
+    return WORDS["de" if lang == "de" else "en"]
+
+
+# ---------------------------------------------------------------------------
+# Reading the vault
+# ---------------------------------------------------------------------------
+
+def _frontmatter_tags(text):
+    if not text.startswith("---"):
+        return []
+    end = text.find("\n---", 3)
+    if end < 0:
+        return []
+    tags, in_list = [], False
+    for line in text[3:end].splitlines():
+        key, sep, value = line.partition(":")
+        if sep and not line.startswith((" ", "-", "\t")):
+            in_list = key.strip() in ("tags", "tag")
+            if in_list and value.strip():
+                tags += [part.strip(" []\"'#") for part in value.split(",")]
+        elif in_list and line.strip().startswith("-"):
+            tags.append(line.strip()[1:].strip(" \"'#"))
+    return [tag for tag in tags if tag]
+
+
+def notes(root):
+    """Every Markdown note of the vault: dicts with name, rel, text, mtime, links and tags. Hidden folders
+    (.obsidian, .git, .trash) and symlinks are skipped."""
+    found = []
+    for folder, dirs, files in os.walk(root):
+        dirs[:] = sorted(d for d in dirs if not d.startswith(".") and not os.path.islink(os.path.join(folder, d)))
+        for name in sorted(files):
+            if not name.lower().endswith(".md") or name.startswith("."):
+                continue
+            path = os.path.join(folder, name)
+            data = runs.read_regular(path, MAX_NOTE_BYTES)
+            if data is None:
+                continue
+            text = data.decode("utf-8", errors="replace")
+            if folder == root and name == START_FILE:
+                # The auto block only mirrors the vault: it is neither a hit nor a link of its own.
+                text, _ = _replace_auto_block(text, "")
+            try:
+                mtime = os.lstat(path).st_mtime
+            except OSError:
+                continue
+            found.append({"name": name[:-3], "rel": os.path.relpath(path, root), "path": path, "text": text,
+                          "mtime": mtime, "links": wikilinks(text),
+                          "tags": sorted({tag.casefold() for tag in TAG.findall(text) + _frontmatter_tags(text)})})
+            if len(found) >= MAX_NOTES:
+                return found
+    return found
+
+
+def _index(all_notes):
+    """name (casefold) -> note. The shortest path wins, as in Obsidian."""
+    index = {}
+    for note in sorted(all_notes, key=lambda n: (n["rel"].count(os.sep), n["rel"])):
+        index.setdefault(note["name"].casefold(), note)
+    return index
+
+
+def _entries_of(text, date, rel):
+    out, current = [], None
+    for line in text.splitlines():
+        head = ENTRY_HEAD.match(line)
+        if head:
+            label = head.group(2).strip()
+            kind = next((key for key, forms in KIND_LABELS.items()
+                         if label.casefold() in (form.casefold() for form in forms)), "note")
+            current = {"date": date, "time": head.group(1), "kind": kind, "title": head.group(3).strip(),
+                       "project": "", "links": [], "file": rel}
+            out.append(current)
+            continue
+        if current is None:
+            continue
+        if line.startswith("## ") or line.startswith("# "):
+            current = None
+            continue
+        field = FIELD.match(line)
+        if field and field.group(1) in ("Project", "Projekt") and not current["project"]:
+            found = wikilinks(field.group(2))
+            current["project"] = found[0] if found else field.group(2).strip()
+        for target in wikilinks(line):
+            if target.casefold() not in (link.casefold() for link in current["links"]):
+                current["links"].append(target)
+    return out
+
+
+def entries(root):
+    """All entries of the daily files (both language folders), newest first."""
+    out = []
+    for names in (FOLDERS["daily"]["de"], FOLDERS["daily"]["en"]):
+        folder = os.path.join(root, names)
+        if not os.path.isdir(folder) or os.path.islink(folder):
+            continue
+        for name in os.listdir(folder):
+            if not (name.endswith(".md") and DATE.match(name[:-3])):
+                continue
+            data = runs.read_regular(os.path.join(folder, name), MAX_NOTE_BYTES)
+            if data is not None:
+                out += _entries_of(data.decode("utf-8", errors="replace"), name[:-3], os.path.join(names, name))
+    out.sort(key=lambda e: (e["date"], e["time"]), reverse=True)
+    return out
+
+
+def _hub_names(root, key):
+    names = []
+    for lang in ("de", "en"):
+        folder = os.path.join(root, FOLDERS[key][lang])
+        if os.path.isdir(folder) and not os.path.islink(folder):
+            names += [name[:-3] for name in os.listdir(folder) if name.endswith(".md") and not name.startswith(".")]
+    return sorted(set(names), key=str.casefold)
+
+
+def _hub_path(root, name):
+    """(path, kind) of an existing project or topic hub with this name, or (None, None)."""
+    for key in ("projects", "topics"):
+        for lang in ("de", "en"):
+            folder = os.path.join(root, FOLDERS[key][lang])
+            if not os.path.isdir(folder) or os.path.islink(folder):
+                continue
+            for entry in os.listdir(folder):
+                if entry.endswith(".md") and entry[:-3].casefold() == name.casefold():
+                    return _target(root, FOLDERS[key][lang], entry), key
+    return None, None
+
+
+# ---------------------------------------------------------------------------
+# Changing notes without touching the user's text
+# ---------------------------------------------------------------------------
+
+def _section_bounds(lines, titles):
+    """(heading index, end index) of the first `## <title>` with one of the titles, or None."""
+    wanted = {title.casefold() for title in titles}
+    for index, line in enumerate(lines):
+        if line.startswith("## ") and line[3:].strip().casefold() in wanted:
+            end = index + 1
+            while end < len(lines) and not re.match(r"^#{1,2} ", lines[end]):
+                end += 1
+            return index, end
+    return None
+
+
+def add_to_section(text, titles, title, line, seen):
+    """Adds `line` to the list under `## <title>` unless `seen(existing line)` is true for a line there.
+    The list is the run of bullets in the section; the line goes after its last bullet. A missing section
+    is appended at the end of the note. Nothing else in the note changes."""
+    lines = text.splitlines()
+    bounds = _section_bounds(lines, titles)
+    if bounds is None:
+        while lines and not lines[-1].strip():
+            lines.pop()
+        lines += ["", f"## {title}", line]
+        return "\n".join(lines) + "\n", True
+    head, end = bounds
+    section = lines[head + 1:end]
+    if any(seen(existing) for existing in section):
+        return text, False
+    bullets = [head + 1 + offset for offset, existing in enumerate(section) if existing.startswith("- ")]
+    at = bullets[-1] + 1 if bullets else head + 1
+    lines.insert(at, line)
+    tail = "\n" if text.endswith("\n") or not text else ""
+    return "\n".join(lines) + tail, True
+
+
+def _replace_auto_block(text, block):
+    """The text with the part between the auto markers replaced. Without markers the block is appended.
+    Broken markers (start without end, wrong order) leave the text unchanged: (text, False)."""
+    start, end = text.find(AUTO_START), text.find(AUTO_END)
+    if start < 0 and end < 0:
+        return text.rstrip("\n") + ("\n\n" if text.strip() else "") + block + "\n", True
+    if start < 0 or end < 0 or end < start or text.count(AUTO_START) != 1 or text.count(AUTO_END) != 1:
+        return text, False
+    return text[:start] + block + text[end + len(AUTO_END):], True
+
+
+def _auto_block(root, lang):
+    words = _words(lang)
+    recent = entries(root)[:MAX_START_ENTRIES]
+    lines = [AUTO_START, f"## {words['recent']}"]
+    for entry in recent:
+        label = KIND_LABELS[entry["kind"]][1 if lang == "de" else 0]
+        project = f" ([[{entry['project']}]])" if entry["project"] else ""
+        lines.append(f"- [[{entry['date']}]] {entry['time']} · {label} · {entry['title']}{project}")
+    if not recent:
+        lines.append(f"- {words['none']}")
+    for key, title in (("projects", words["projects"]), ("topics", words["all_topics"])):
+        names = _hub_names(root, key)
+        lines += ["", f"## {title}", " · ".join(f"[[{name}]]" for name in names) if names else words["none"]]
+    lines.append(AUTO_END)
+    return "\n".join(lines)
+
+
+def _start_text(root, lang):
+    words = _words(lang)
+    return (f"---\ntype: start\n---\n\n# {os.path.basename(root) or 'ah01'}\n\n{words['start_intro']}\n\n"
+            f"{_auto_block(root, lang)}\n")
+
+
+def _update_start(root, lang):
+    """Rewrites the auto block of _Start.md (creates the page if missing). True if it changed."""
+    path = _target(root, START_FILE)
+    old = _read(path)
+    if not old:
+        _write(path, _start_text(root, lang))
+        return True
+    new, ok = _replace_auto_block(old, _auto_block(root, lang))
+    if ok and new != old:
+        _write(path, new)
+        return True
+    return False
+
+
+def _hub_text(name, kind, lang):
+    words = _words(lang)
+    return (f"---\ntype: {'project' if kind == 'projects' else 'topic'}\n---\n\n# {name}\n\n"
+            f"{words['hub_intro']}\n\n## {words['entries']}\n\n## {words['related']}\n")
+
+
+# ---------------------------------------------------------------------------
+# Commands: init, log, sync
+# ---------------------------------------------------------------------------
+
+def init_vault(path, git=False, lang=None):
+    """Creates the folders, _Start.md, .obsidian/app.json and optionally .gitignore and a git repository.
+    Existing files are never replaced. Returns a dict of what was created."""
+    if not path:
+        raise VaultError(t("No memory vault is configured. Create one with: ah01 --memory init PATH --set-config"))
+    lang = lang or _language()
+    vault = os.path.abspath(os.path.expanduser(path))
+    if os.path.lexists(vault) and not os.path.isdir(vault):
+        raise VaultError(t("{path} exists and is not a folder.", path=vault))
+    os.makedirs(vault, mode=0o755, exist_ok=True)
+    root = _root(vault)
+    created = []
+    with locked(root):
+        for key in ("daily", "projects", "topics"):
+            name = _folder(root, key, lang)
+            if not os.path.isdir(os.path.join(root, name)):
+                _mkdir(root, name)
+                created.append(name + "/")
+        if not os.path.isdir(_target(root, ".obsidian")):
+            _mkdir(root, ".obsidian")
+        if _create(_target(root, ".obsidian", "app.json"), json.dumps(OBSIDIAN_APP, indent=2) + "\n"):
+            created.append(".obsidian/app.json")
+        if _create(_target(root, START_FILE), _start_text(root, lang)):
+            created.append(START_FILE)
+        git_state = None
+        if git:
+            if _create(_target(root, ".gitignore"), GITIGNORE):
+                created.append(".gitignore")
+            git_state = _git_init(root)
+    return {"vault": root, "created": created, "git": git_state, "language": lang}
+
+
+def _git_init(root):
+    if os.path.lexists(os.path.join(root, ".git")):
+        return "exists"
+    if not shutil.which("git"):
+        return "git not found"
+    try:
+        result = subprocess.run(["git", "init", "-q", root], capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.SubprocessError) as exc:
+        return f"failed: {exc}"
+    return "created" if result.returncode == 0 else f"failed: {(result.stderr or '').strip()[:200]}"
+
+
+def _clean_line(text, limit):
+    return " ".join(str(text or "").split())[:limit]
+
+
+def _clean_block(text):
+    """Multi-line text for the body of an entry: no headings that could end the entry early."""
+    lines = [line.rstrip() for line in str(text or "").replace("\r\n", "\n").replace("\r", "\n").split("\n")]
+    lines = ["\\" + line if line.lstrip().startswith("#") and re.match(r"^\s*#+\s", line) else line
+             for line in lines]
+    return "\n".join(lines).strip()[:MAX_TEXT]
+
+
+def _tag(raw):
+    tag = re.sub(r"[^\w/-]+", "-", str(raw).strip().lstrip("#"), flags=re.UNICODE).strip("-")
+    return tag[:60]
+
+
+def _when(date, clock):
+    now = datetime.datetime.now()
+    if date is not None and not (DATE.match(date) and _valid_date(date)):
+        raise MemoryUsage(t("--date expects YYYY-MM-DD, not {value!r}.", value=date))
+    if clock is not None and not TIME.match(clock):
+        raise MemoryUsage(t("--time expects HH:MM, not {value!r}.", value=clock))
+    return date or now.strftime("%Y-%m-%d"), clock or now.strftime("%H:%M")
+
+
+def _valid_date(text):
+    try:
+        datetime.date.fromisoformat(text)
+        return True
+    except ValueError:
+        return False
+
+
+def log_entry(vault, title, project=None, summary="", decision="", links=(), topics=(), tags=(), kind="note",
+              run="", date=None, clock=None, lang=None, timeout=None, _root_locked=None):
+    """Appends an entry to the daily file and links it both ways with its project and topic hubs.
+
+    Returns a dict with the daily file, the hubs touched and the links of the entry."""
+    title = _clean_line(title, MAX_TITLE)
+    if not title:
+        raise MemoryUsage(t("--title is required and must not be empty."))
+    if kind not in KINDS:
+        raise MemoryUsage(t("--kind expects one of {kinds}, not {value!r}.", kinds=", ".join(KINDS), value=kind))
+    summary, decision = _clean_block(summary), _clean_block(decision)
+    _check_secret(title, summary, decision, project or "", run or "", *links, *topics, *tags)
+    date, clock = _when(date, clock)
+    lang = lang or _language()
+    project_name = note_name(project) if project else ""
+    topic_names = list(dict.fromkeys(note_name(topic) for topic in topics))
+    link_names, date_links = [], []
+    for link in links:
+        target = link_target(link) if "|" in link or "#" in link else link
+        if DATE.match(target.strip()) and _valid_date(target.strip()):
+            date_links.append(target.strip())
+        else:
+            link_names.append(note_name(target))
+    inline = [name for name in wikilinks("\n".join((title, summary, decision)))]
+    tag_names = [tag for tag in (_tag(raw) for raw in tags) if tag]
+
+    def work(root):
+        daily_dir = _folder(root, "daily", lang, create=True)
+        projects_dir = _folder(root, "projects", lang, create=bool(project_name))
+        words = _words(lang)
+        # Hubs: the project, every explicit topic, every --links name that is no note yet. Existing hubs
+        # named in the text are linked back as well; other notes of the user are only linked to.
+        hubs, created = [], []
+
+        def hub(name, key):
+            path, found_key = _hub_path(root, name)
+            if path is None:
+                if key == "topics" and name.casefold() in notes_index():
+                    return  # a note of the user with this name: linked to, never turned into a hub
+                folder = projects_dir if key == "projects" else _folder(root, "topics", lang, create=True)
+                path = _target(root, folder, name + ".md")
+                _write(path, _hub_text(name, key, lang))
+                created.append(os.path.relpath(path, root))
+                found_key = key
+            if all(path != existing[0] for existing in hubs):
+                hubs.append((path, found_key, os.path.basename(path)[:-3]))
+
+        cache = {}
+
+        def notes_index():
+            if "index" not in cache:
+                cache["index"] = _index(notes(root))
+            return cache["index"]
+
+        if project_name:
+            hub(project_name, "projects")
+        for name in topic_names + [name for name in link_names if name.casefold() not in
+                                   (topic.casefold() for topic in topic_names)]:
+            if project_name and name.casefold() == project_name.casefold():
+                continue
+            hub(name, "topics")
+        for name in inline:
+            if DATE.match(name):
+                continue
+            path, key = _hub_path(root, name)
+            if path is not None and all(path != existing[0] for existing in hubs):
+                hubs.append((path, key, os.path.basename(path)[:-3]))
+
+        label = KIND_LABELS[kind][1 if lang == "de" else 0]
+        body = [f"## {clock} · {label} · {title}"]
+        if project_name:
+            body.append(f"- {words['project']}: [[{project_name}]]")
+        shown_topics = [name for name in dict.fromkeys(topic_names + link_names)
+                        if not project_name or name.casefold() != project_name.casefold()]
+        if shown_topics:
+            body.append(f"- {words['topics']}: " + ", ".join(f"[[{name}]]" for name in shown_topics))
+        if date_links:
+            body.append(f"- {words['links']}: " + ", ".join(f"[[{name}]]" for name in dict.fromkeys(date_links)))
+        if tag_names:
+            body.append(f"- {words['tags']}: " + " ".join(f"#{tag}" for tag in dict.fromkeys(tag_names)))
+        if run:
+            body.append(f"- {words['run']}: `{_clean_line(run, 80)}`")
+        if summary:
+            body += ["", summary]
+        if decision:
+            body += ["", f"**{words['decision']}:** {decision}"]
+
+        daily = _target(root, daily_dir, date + ".md")
+        old = _read(daily)
+        if not old.strip():
+            old = f"---\ndate: {date}\ntype: daily\n---\n\n# {date}\n"
+        _write(daily, old.rstrip("\n") + "\n\n" + "\n".join(body) + "\n")
+
+        back = f"- [[{date}]] ({clock}): {title}"
+        suffix = "" if kind == "note" else f" · {label}"
+        for path, key, name in hubs:
+            text = _read(path)
+            text, _ = add_to_section(text, SECTION_NAMES["entries"], words["entries"], back + suffix,
+                                     lambda existing: existing.rstrip() == back or existing.startswith(back + " · "))
+            for other_path, _, other in hubs:
+                if other_path != path:
+                    text, _ = add_to_section(
+                        text, SECTION_NAMES["related"], words["related"], f"- [[{other}]]",
+                        lambda existing, other=other: other.casefold() in (link.casefold() for link in wikilinks(existing)))
+            _write(path, text)
+        _update_start(root, lang)
+        return {"vault": root, "file": os.path.relpath(daily, root), "date": date, "time": clock, "kind": kind,
+                "title": title, "project": project_name, "topics": shown_topics, "date_links": date_links,
+                "inline_links": inline, "tags": tag_names,
+                "hubs": [os.path.relpath(path, root) for path, _, _ in hubs], "created": created}
+
+    if _root_locked is not None:
+        return work(_root_locked)
+    root = _root(vault)
+    with locked(root, timeout):
+        return work(root)
+
+
+def _hash(text):
+    return hashlib.sha256(" ".join(text.split()).casefold().encode("utf-8")).hexdigest()[:20]
+
+
+def _bus_text(bus_dir, name):
+    path = protocol.bus_file(bus_dir, name)
+    data = runs.read_regular(path, 4 * 1024 * 1024)
+    return "" if data is None else data.decode("utf-8", errors="replace")
+
+
+def _decisions(text):
+    """Top-level bullets of decisions.md, each with its continuation lines folded in."""
+    items, current = [], None
+    for line in text.splitlines():
+        if re.match(r"^[-*] ", line):
+            current = [line[2:].strip()]
+            items.append(current)
+        elif current is not None and line.startswith((" ", "\t")) and line.strip():
+            current.append(line.strip())
+        else:
+            current = None
+    return [" ".join(parts) for parts in items if " ".join(parts).strip()]
+
+
+def _with_date_links(text):
+    """'[2026-12-03 13:07] text' -> '[[2026-12-03]] 13:07: text', so the entry links the day it names."""
+    match = LEADING_STAMP.match(text)
+    if not match:
+        return text
+    clock = f" {match.group(2)}" if match.group(2) else ""
+    return f"[[{match.group(1)}]]{clock}: {text[match.end():]}"
+
+
+def _read_sync_state(root):
+    path = _target(root, SYNC_FILE)
+    try:
+        data = json.loads(_read(path) or "{}")
+    except ValueError:
+        data = {}
+    if not isinstance(data, dict) or not isinstance(data.get("runs"), dict):
+        data = {"version": 1, "runs": {}}
+    return path, data
+
+
+def sync_run(bus_dir, vault=None, reason="manual", project=None, lang=None, timeout=None, env=None):
+    """Writes new decisions and done board items of a run as one entry into the diary, exactly once.
+
+    What was written is remembered per run in .ah01-sync.json: a second call with nothing new writes
+    nothing and returns synced False. An item that looks like a secret is skipped and only counted."""
+    if reason not in ("handover", "archive", "manual"):
+        raise MemoryUsage(t("--reason expects handover, archive or manual, not {value!r}.", value=reason))
+    if not bus_dir:
+        raise MemoryUsage(t("No run: pass --bus PATH or run this inside an ah01 run ($BUS_DIR)."))
+    bus_dir = os.path.abspath(os.path.expanduser(bus_dir))
+    if not os.path.isdir(bus_dir):
+        raise VaultError(t("{path} is not a run directory.", path=bus_dir))
+    root = _root(vault_path(vault, env))
+    lang = lang or _language(env)
+    words = _words(lang)
+    manifest = runs.read_manifest(bus_dir) or {}
+    run_id = str(manifest.get("run_id") or os.path.basename(bus_dir.rstrip(os.sep)))
+    brief = ""
+    for name in (protocol.BRIEF_FILE, *protocol.BRIEF_ALIASES):
+        brief = _bus_text(bus_dir, name)
+        if brief:
+            break
+    board_text = ""
+    for name in (protocol.BOARD_FILE, *protocol.BOARD_ALIASES):
+        board_text = _bus_text(bus_dir, name)
+        if board_text:
+            break
+    heading = next((line.lstrip("#").strip() for line in brief.splitlines() if line.startswith("# ")), "")
+    heading = re.sub(r"^(?:Steckbrief|Brief)\s*:\s*", "", heading, flags=re.I).strip()
+    if not project:
+        name = str(manifest.get("project") or "").strip()
+        project = name if name and name != runs.PROJECT_FALLBACK else (heading.split("(")[0].strip() or None)
+    decisions = [_with_date_links(_clean_line(item, 600)) for item in _decisions(_bus_text(bus_dir, protocol.DECISIONS_FILE))]
+    done = [_clean_line(found[2], 400) for _, _, found in protocol.scan_board(board_text)
+            if found is not None and found[1] == "x"]
+
+    with locked(root, timeout):
+        state_path, state = _read_sync_state(root)
+        seen = state["runs"].setdefault(run_id, {})
+        known = set(seen.get("items") or [])
+        new_decisions, new_done, skipped, marks = [], [], 0, []
+        brief_line = ""
+        if heading and "brief:" + _hash(heading) not in known and not find_secret(heading):
+            brief_line = heading
+            marks.append("brief:" + _hash(heading))
+        for bucket, items, prefix in ((new_decisions, decisions, "d:"), (new_done, done, "x:")):
+            for item in items:
+                key = prefix + _hash(item)
+                if key in known or key in marks:
+                    continue
+                if find_secret(item):
+                    skipped += 1
+                    continue
+                if len(new_decisions) + len(new_done) >= MAX_SYNC_ITEMS:
+                    break
+                bucket.append(item)
+                marks.append(key)
+        result = {"synced": False, "run_id": run_id, "vault": root, "reason": reason,
+                  "decisions": len(new_decisions), "done": len(new_done), "secrets_skipped": skipped}
+        if not new_decisions and not new_done:
+            if marks:  # only the brief is new: remember it, but an entry needs real content
+                seen["items"] = sorted(known | set(marks))
+                _write(state_path, json.dumps(state, ensure_ascii=False, indent=2, sort_keys=True) + "\n")
+            return result
+        parts = []
+        if brief_line:
+            parts.append(f"{words['brief']}: {brief_line}")
+        if new_decisions:
+            parts += ["", f"**{words['new_decisions']}:**", *(f"- {item}" for item in new_decisions)]
+        if new_done:
+            parts += ["", f"**{words['done_items']}:**", *(f"- {item}" for item in new_done)]
+        topic = runs.topic_of(bus_dir) or heading or run_id
+        kind = {"handover": "handover", "archive": "milestone"}.get(reason, "note")
+        entry = log_entry(root, f"{_clean_line(topic, 80)} · {words['sync_title'][reason]}", project=project,
+                          summary="\n".join(parts).strip(), kind=kind, run=run_id, lang=lang, _root_locked=root)
+        seen["items"] = sorted(known | set(marks))
+        seen["last"] = runs.iso(time.time())
+        _write(state_path, json.dumps(state, ensure_ascii=False, indent=2, sort_keys=True) + "\n")
+        result.update(synced=True, file=entry["file"], title=entry["title"], project=entry["project"])
+        return result
+
+
+def safety_net(bus_dir, reason, env=None):
+    """Best-effort sync for handover and archiving: None without a configured, existing vault, otherwise
+    the result of sync_run. Never raises: a problem is reported in one line on stderr and returned."""
+    try:
+        vault = config.memory_vault_path(env=env)
+        if not vault or not os.path.isdir(vault) or not bus_dir:
+            return None
+        return sync_run(bus_dir, vault=vault, reason=reason, timeout=SAFETY_NET_LOCK_TIMEOUT_S, env=env)
+    except Exception as exc:  # the safety net never stops a handover or an archive
+        message = str(exc) if isinstance(exc, (VaultError, MemoryUsage)) else type(exc).__name__
+        try:
+            print(t("Note: the memory sync was skipped ({error}).", error=message), file=sys.stderr)
+        except Exception:
+            pass
+        return {"synced": False, "error": message}
+
+
+# ---------------------------------------------------------------------------
+# Commands: recent, search, links, status
+# ---------------------------------------------------------------------------
+
+def recent(vault, days=None, limit=10, project=None):
+    root = _root(vault)
+    found = entries(root)
+    if days is not None:
+        first = (datetime.date.today() - datetime.timedelta(days=max(days, 1) - 1)).isoformat()
+        found = [entry for entry in found if entry["date"] >= first]
+    if project:
+        wanted = link_target(project.strip().strip("[]")).casefold()
+        found = [entry for entry in found if entry["project"].casefold() == wanted
+                 or wanted in (link.casefold() for link in entry["links"])]
+    return {"vault": root, "entries": found[:max(limit, 0)]}
+
+
+def _snippet(text, terms):
+    for line in text.splitlines():
+        folded = line.casefold()
+        if line.strip() and not line.startswith("---") and any(term in folded for term in terms):
+            return _clean_line(line, 160)
+    return ""
+
+
+def search(vault, query, depth=1, limit=20):
+    """Notes that contain every word of the query (in text, name or tags), plus the notes linked to
+    them within `depth` hops, with the reason of each connection."""
+    root = _root(vault)
+    terms = [term.casefold() for term in str(query or "").split() if term.strip()]
+    if not terms:
+        raise MemoryUsage(t("search expects a query."))
+    all_notes = notes(root)
+    index = _index(all_notes)
+    hits = []
+    for note in all_notes:
+        haystack = " ".join((note["name"], note["text"], " ".join("#" + tag for tag in note["tags"]))).casefold()
+        if all(term.lstrip("#") in note["tags"] or term in haystack for term in terms):
+            score = sum(haystack.count(term) for term in terms) + 10 * sum(term in note["name"].casefold()
+                                                                           for term in terms)
+            hits.append((score, note))
+    hits.sort(key=lambda pair: (-pair[0], -pair[1]["mtime"], pair[1]["rel"]))
+    hits = [note for _, note in hits[:max(limit, 1)]]
+    direct = [{"name": note["name"], "path": note["rel"], "snippet": _snippet(note["text"], terms)} for note in hits]
+
+    backlinks = {}
+    for note in all_notes:
+        for target in note["links"]:
+            backlinks.setdefault(target.casefold(), []).append(note)
+    known = {note["rel"] for note in hits}
+    related, frontier = {}, hits
+    for hop in range(1, max(0, min(int(depth), 3)) + 1):
+        following = []
+        for source in frontier:
+            neighbours = [(index.get(target.casefold()), "out") for target in source["links"]]
+            neighbours += [(other, "in") for other in backlinks.get(source["name"].casefold(), [])]
+            for other, direction in neighbours:
+                if other is None or other["rel"] in known or other["rel"] == source["rel"]:
+                    continue
+                item = related.get(other["rel"])
+                if item is None:
+                    item = related[other["rel"]] = {"name": other["name"], "path": other["rel"], "hop": hop, "via": []}
+                    following.append(other)
+                if hop == item["hop"]:
+                    via = {"from": source["name"], "direction": direction}
+                    if via not in item["via"]:
+                        item["via"].append(via)
+        known |= {note["rel"] for note in following}
+        frontier = following
+    ordered = sorted(related.values(), key=lambda item: (item["hop"], -len(item["via"]), item["path"]))
+    return {"vault": root, "query": query, "depth": depth, "hits": direct, "related": ordered[:max(limit, 1) * 3]}
+
+
+def links(vault, name):
+    """Outgoing [[wikilinks]] of a note and the notes that link to it."""
+    root = _root(vault)
+    target = link_target(name.strip().strip("[]")) or name
+    all_notes = notes(root)
+    index = _index(all_notes)
+    note = index.get(target.casefold())
+    outgoing = []
+    if note is not None:
+        for link in note["links"]:
+            found = index.get(link.casefold())
+            outgoing.append({"name": link, "path": found["rel"] if found else None, "exists": found is not None})
+    incoming = [{"name": other["name"], "path": other["rel"]} for other in all_notes
+                if other is not note and target.casefold() in (link.casefold() for link in other["links"])]
+    return {"vault": root, "name": note["name"] if note else target, "path": note["rel"] if note else None,
+            "exists": note is not None, "outgoing": outgoing, "backlinks": incoming}
+
+
+def status(vault):
+    root = _root(vault)
+    all_notes = notes(root)
+    daily = [note for note in all_notes if DATE.match(note["name"])
+             and os.path.dirname(note["rel"]) in FOLDERS["daily"].values()]
+    newest = max(all_notes, key=lambda note: note["mtime"], default=None)
+    lang = _language()
+    return {"vault": root, "exists": True, "notes": len(all_notes), "days": len(daily),
+            "projects": len(_hub_names(root, "projects")), "topics": len(_hub_names(root, "topics")),
+            "entries": len(entries(root)), "links": sum(len(WIKILINK.findall(note["text"])) for note in all_notes),
+            "folders": {key: _folder(root, key, lang) for key in FOLDERS},
+            "last_update": runs.iso(newest["mtime"]) if newest else None,
+            "last_file": newest["rel"] if newest else None,
+            "git": os.path.isdir(os.path.join(root, ".git"))}
+
+
+# ---------------------------------------------------------------------------
+# Command line
+# ---------------------------------------------------------------------------
+
+def help_text(command=""):
+    if command == "init":
+        return t("""Usage: ah01 --memory init [PATH] [--git] [--set-config] [--json]
+
+Creates the vault: Daily/ (German: Tagebuch/), Projects/, Topics/, _Start.md and a minimal
+.obsidian/app.json. Existing files are never replaced. PATH defaults to the configured vault.
+  --git          also write .gitignore and run git init
+  --set-config   store PATH as memory_vault in config.toml
+""")
+    if command == "log":
+        return t("""Usage: ah01 --memory log --title TEXT [--project NAME] [--summary TEXT] [--decision TEXT]
+                        [--links A,B,YYYY-MM-DD] [--topics T1,T2] [--tags t1,t2]
+                        [--kind milestone|decision|finding|blocker|handover|note] [--run ID]
+                        [--date YYYY-MM-DD] [--time HH:MM] [--json]
+
+Appends a short entry to the daily file and links it both ways: the project and every topic get a
+hub note (created if missing) with a back link and their related hubs. [[Links]] in --summary and
+--decision count as well. --links, --topics and --tags may repeat or hold a comma separated list.
+--run defaults to the run of $BUS_DIR. Entries that look like secrets are refused.
+""")
+    if command == "recent":
+        return t("""Usage: ah01 --memory recent [--days N] [--limit N] [--project NAME] [--json]
+
+The newest entries, newest first (default 10).
+""")
+    if command == "search":
+        return t("""Usage: ah01 --memory search QUERY... [--depth N] [--limit N] [--json]
+
+Full text and tag search over every note, plus the notes connected to each hit by a [[wikilink]] or a
+back link (--depth 1 by default, 0 turns it off), with the reason of every connection.
+""")
+    if command == "links":
+        return t("""Usage: ah01 --memory links NAME [--json]
+
+The outgoing [[wikilinks]] of a note and every note that links to it.
+""")
+    if command == "status":
+        return t("""Usage: ah01 --memory status [--json]
+
+Vault path, number of days, projects, topics and links, and the last change.
+""")
+    if command == "sync":
+        return t("""Usage: ah01 --memory sync [--bus PATH] [--reason handover|archive|manual] [--project NAME] [--json]
+
+Copies new decisions (decisions.md) and done board items (board.md) of a run into the diary as one
+entry with project and date links. Repeating it writes nothing new: {"synced": false}. Handover and
+archiving do this on their own when a vault is configured.
+""")
+    return t("""Usage: ah01 --memory init [PATH] [--git] [--set-config] [--json]
+       ah01 --memory log --title TEXT [--project NAME] [--summary TEXT] [--decision TEXT] [--links ...]
+                         [--topics ...] [--tags ...] [--kind KIND] [--run ID] [--date D] [--time T] [--json]
+       ah01 --memory recent [--days N] [--limit N] [--project NAME] [--json]
+       ah01 --memory search QUERY... [--depth N] [--limit N] [--json]
+       ah01 --memory links NAME [--json]
+       ah01 --memory status [--json]
+       ah01 --memory sync [--bus PATH] [--reason handover|archive|manual] [--json]
+       ah01 --memory COMMAND --help
+
+A shared memory for all agents and for you: an Obsidian compatible folder of Markdown notes, linked
+with [[wikilinks]]. No database, no Rex needed. Every command takes --vault PATH; otherwise
+$AH01_MEMORY_VAULT, otherwise memory_vault in config.toml (set it with ah01 --init --memory-vault PATH).
+
+Log real milestones, decisions and pitfalls right away, short and with [[links]]; no noise, never
+secrets. Look things up before new work with recent and search.
+""")
+
+
+def _parse(argv, command, flags=(), valued=(), repeated=(), positional=0):
+    opts, rest, i = {name: [] for name in repeated}, [], 0
+    while i < len(argv):
+        arg = argv[i]
+        name, sep, inline = arg.partition("=")
+        if arg in ("-h", "--help"):
+            raise MemoryHelp(command)
+        if arg in flags:
+            opts[arg], i = True, i + 1
+        elif name in valued or name in repeated or name == "--vault":
+            if sep:
+                value, i = inline, i + 1
+            elif i + 1 < len(argv):
+                value, i = argv[i + 1], i + 2
+            else:
+                raise MemoryUsage(t("Option {name} expects a value.", name=name))
+            if name in repeated:
+                opts[name].append(value)
+            else:
+                opts[name] = value
+        elif arg.startswith("-") and arg != "-":
+            raise MemoryUsage(t("Unknown option {option}. Help: ah01 --memory {command} --help", option=arg,
+                                command=command))
+        else:
+            rest.append(arg)
+            i += 1
+    if positional is not None and len(rest) > positional:
+        raise MemoryUsage(t("Too many arguments: {args}. Help: ah01 --memory {command} --help",
+                            args=" ".join(rest), command=command))
+    return opts, rest
+
+
+def _number(opts, name, default, low=0):
+    value = opts.get(name)
+    if value is None:
+        return default
+    try:
+        number = int(value)
+    except ValueError:
+        raise MemoryUsage(t("{name} expects a whole number, not {value!r}.", name=name, value=value))
+    if number < low:
+        raise MemoryUsage(t("{name} expects a whole number of at least {low}.", name=name, low=low))
+    return number
+
+
+def _print_json(data):
+    print(json.dumps(data, ensure_ascii=False, indent=2))
+
+
+def _cmd_init(argv):
+    opts, rest = _parse(argv, "init", flags=("--git", "--set-config", "--json"), positional=1)
+    path = rest[0] if rest else (opts.get("--vault") or vault_path())
+    result = init_vault(path, git=bool(opts.get("--git")))
+    if opts.get("--set-config"):
+        try:
+            written = config.init(memory_vault=result["vault"])
+        except (OSError, ValueError) as exc:
+            raise VaultError(t("The config file was not written: {error}", error=exc))
+        result["config"] = written["path"]
+    if opts.get("--json"):
+        _print_json(dict(result, ok=True))
+        return 0
+    print(t("Vault ready: {path}", path=result["vault"]))
+    for name in result["created"]:
+        print(t("  created {name}", name=name))
+    if not result["created"]:
+        print(t("  nothing new, existing files left as they are"))
+    if result["git"]:
+        print(t("  git: {state}", state=result["git"]))
+    if result.get("config"):
+        print(t("memory_vault saved in {path}", path=result["config"]))
+    elif not config.memory_vault_path():
+        print(t("Activate it with: ah01 --init --memory-vault {path}", path=result["vault"]))
+    return 0
+
+
+def _cmd_log(argv):
+    opts, _ = _parse(argv, "log", flags=("--json",),
+                     valued=("--title", "--project", "--summary", "--decision", "--kind", "--run", "--date", "--time"),
+                     repeated=("--links", "--link", "--topics", "--topic", "--tags", "--tag"), positional=0)
+    if not opts.get("--title"):
+        raise MemoryUsage(t("--title is required and must not be empty."))
+    run = opts.get("--run")
+    if run is None and os.environ.get("BUS_DIR"):
+        manifest = runs.read_manifest(os.environ["BUS_DIR"]) or {}
+        run = str(manifest.get("run_id") or os.path.basename(os.environ["BUS_DIR"].rstrip(os.sep)))
+    result = log_entry(vault_path(opts.get("--vault")), opts["--title"], project=opts.get("--project"),
+                       summary=opts.get("--summary") or "", decision=opts.get("--decision") or "",
+                       links=split_list(opts["--links"] + opts["--link"]),
+                       topics=split_list(opts["--topics"] + opts["--topic"]),
+                       tags=split_list(opts["--tags"] + opts["--tag"]),
+                       kind=(opts.get("--kind") or "note").strip().lower(), run=run or "",
+                       date=opts.get("--date"), clock=opts.get("--time"))
+    if opts.get("--json"):
+        _print_json(dict(result, ok=True))
+        return 0
+    print(t("✓ Logged in {file}: {title}", file=result["file"], title=result["title"]))
+    if result["hubs"]:
+        print(t("  linked with {hubs}", hubs=", ".join(result["hubs"])))
+    return 0
+
+
+def _cmd_recent(argv):
+    opts, _ = _parse(argv, "recent", flags=("--json",), valued=("--days", "--limit", "--project"), positional=0)
+    days = _number(opts, "--days", None, 1)
+    result = recent(vault_path(opts.get("--vault")), days=days, limit=_number(opts, "--limit", 10, 1),
+                    project=opts.get("--project"))
+    if opts.get("--json"):
+        _print_json(result)
+        return 0
+    if not result["entries"]:
+        print(t("No entries yet."))
+    for entry in result["entries"]:
+        label = KIND_LABELS[entry["kind"]][1 if _language() == "de" else 0]
+        project = f" [[{entry['project']}]]" if entry["project"] else ""
+        print(f"{entry['date']} {entry['time']}  {label}: {entry['title']}{project}")
+    return 0
+
+
+def _cmd_search(argv):
+    opts, rest = _parse(argv, "search", flags=("--json",), valued=("--depth", "--limit"), positional=None)
+    result = search(vault_path(opts.get("--vault")), " ".join(rest), depth=_number(opts, "--depth", 1, 0),
+                    limit=_number(opts, "--limit", 20, 1))
+    if opts.get("--json"):
+        _print_json(result)
+        return 0
+    print(t("Hits for {query!r}: {count}", query=result["query"], count=len(result["hits"])))
+    for hit in result["hits"]:
+        print(f"  [[{hit['name']}]]  {hit['path']}")
+        if hit["snippet"]:
+            print(f"      {hit['snippet']}")
+    if result["related"]:
+        print(t("Connected by links:"))
+        for item in result["related"]:
+            reasons = "; ".join(t("links to {name}", name=via["from"]) if via["direction"] == "in"
+                                else t("linked from {name}", name=via["from"]) for via in item["via"])
+            print(f"  [[{item['name']}]]  {item['path']}  ({reasons})")
+    return 0 if result["hits"] else 1
+
+
+def _cmd_links(argv):
+    opts, rest = _parse(argv, "links", flags=("--json",), positional=None)
+    if not rest:
+        raise MemoryUsage(t("links expects the name of a note."))
+    result = links(vault_path(opts.get("--vault")), " ".join(rest))
+    if opts.get("--json"):
+        _print_json(result)
+        return 0 if result["exists"] or result["backlinks"] else 1
+    if result["exists"]:
+        print(f"[[{result['name']}]]  {result['path']}")
+    else:
+        print(t("No note named {name!r} (yet).", name=result["name"]))
+    print(t("Outgoing ({count}):", count=len(result["outgoing"])))
+    for link in result["outgoing"]:
+        print(f"  → [[{link['name']}]]" + (f"  {link['path']}" if link["path"] else t("  (no note yet)")))
+    print(t("Backlinks ({count}):", count=len(result["backlinks"])))
+    for link in result["backlinks"]:
+        print(f"  ← [[{link['name']}]]  {link['path']}")
+    return 0 if result["exists"] or result["backlinks"] else 1
+
+
+def _cmd_status(argv):
+    opts, _ = _parse(argv, "status", flags=("--json",), positional=0)
+    vault = vault_path(opts.get("--vault"))
+    if not vault or not os.path.isdir(vault):
+        result = {"vault": vault or None, "exists": False}
+        if opts.get("--json"):
+            _print_json(result)
+        else:
+            print(t("No memory vault is configured. Create one with: ah01 --memory init PATH --set-config")
+                  if not vault else t("The memory vault {path} does not exist. Create it with: ah01 --memory init {path}",
+                                      path=vault))
+        return 1
+    result = status(vault)
+    if opts.get("--json"):
+        _print_json(result)
+        return 0
+    print(t("Vault: {path}", path=result["vault"]))
+    print(t("  days {days} · projects {projects} · topics {topics} · notes {notes} · entries {entries} · "
+            "links {links}", **{key: result[key] for key in ("days", "projects", "topics", "notes", "entries", "links")}))
+    if result["last_update"]:
+        print(t("  last change {when} ({file})", when=result["last_update"], file=result["last_file"]))
+    return 0
+
+
+def _cmd_sync(argv):
+    opts, _ = _parse(argv, "sync", flags=("--json",), valued=("--bus", "--reason", "--project"), positional=0)
+    bus = opts.get("--bus") or os.environ.get("BUS_DIR") or ""
+    result = sync_run(bus, vault=opts.get("--vault"), reason=(opts.get("--reason") or "manual").strip().lower(),
+                      project=opts.get("--project"))
+    if opts.get("--json"):
+        _print_json(result)
+        return 0
+    if result["synced"]:
+        print(t("✓ Synced into {file}: {decisions} decision(s), {done} done item(s).", file=result["file"],
+                decisions=result["decisions"], done=result["done"]))
+    else:
+        print(t("Nothing new to sync."))
+    if result["secrets_skipped"]:
+        print(t("Skipped {count} item(s) that look like secrets.", count=result["secrets_skipped"]), file=sys.stderr)
+    return 0
+
+
+COMMANDS = {"init": _cmd_init, "log": _cmd_log, "recent": _cmd_recent, "search": _cmd_search, "links": _cmd_links,
+            "status": _cmd_status, "sync": _cmd_sync}
+
+
+def main(argv=None):
+    """`ah01 --memory ...`: argv is everything after --memory."""
+    args = list(argv or [])
+    first, rest = (args[0] if args else ""), args[1:]
+    try:
+        if first in ("", "-h", "--help", "help"):
+            if first == "help" and rest and rest[0] in COMMANDS:
+                print(help_text(rest[0]), end="")
+            else:
+                print(help_text(), end="")
+            return 0
+        command = COMMANDS.get(first)
+        if command is None:
+            raise MemoryUsage(t("Unknown memory command {command!r}. Help: ah01 --memory --help", command=first))
+        return command(rest)
+    except MemoryHelp as exc:
+        print(help_text(exc.command), end="")
+        return 0
+    except MemoryUsage as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+    except VaultError as exc:
+        print(t("Error: {message}", message=exc), file=sys.stderr)
+        return 1
+    except OSError as exc:
+        print(t("Error: {message}", message=exc.strerror or exc), file=sys.stderr)
+        return 1

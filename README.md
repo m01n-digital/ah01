@@ -274,6 +274,42 @@ ah01 --board --help
 
 **An own viewer.** Set `viewer_command` under `[board]` to swap in another program instead of the built-in viewer. Setting `auto_open = false` keeps the board closed until you run `ah01 --board --open-pane`.
 
+## Shared memory (optional)
+
+Runs end, tabs close, agents change. `ah01 --memory` gives every agent (`agy`, `claude`, `codex`) and you one shared memory across tabs and sessions: a plain [Obsidian](https://obsidian.md) compatible folder of Markdown notes, linked with `[[wikilinks]]`. No vector database, no service, no Rex needed: open the folder in Obsidian, read it with any editor, or put it under git.
+
+It is off until you create a vault and point the config at it:
+
+```bash
+ah01 --memory init ~/Documents/ah01-Vault --git --set-config   # folders, _Start.md, .obsidian/app.json, git init
+```
+
+The layout stays flat:
+
+```text
+_Start.md                 start page: recent entries, projects and topics (only between the ah01 markers)
+Daily/2026-12-03.md       one file per day with the entries        (German vault: Tagebuch/)
+Projects/ah01.md          project hub: back links and related hubs (German vault: Projekte/)
+Topics/Obsidian.md        topic hub, the same                      (German vault: Themen/)
+```
+
+Log real milestones, decisions and pitfalls as they happen, short and with links:
+
+```bash
+ah01 --memory log --title "Checkout fixed" --project Shop --topics Payments,Stripe \
+     --kind milestone --summary "Webhook retries were the cause, see [[Stripe]]."
+ah01 --memory recent --days 7            # the newest entries
+ah01 --memory search webhook             # full text and #tag search, plus notes one [[link]] away, with the reason
+ah01 --memory links Shop                 # outgoing links and backlinks of a note
+ah01 --memory status                     # path, days, projects, topics, links, last change
+ah01 --memory sync                       # decisions and done board items of this run, exactly once
+ah01 --memory --help                     # every command also has its own --help
+```
+
+Each entry links both ways: the project and every topic get a small hub note (created if missing) with a one-line back link and their related hubs. Your own text in hubs and on the start page is never rewritten; ah01 only adds lines to its lists and replaces the block between `<!-- ah01:auto:start -->` and `<!-- ah01:auto:end -->`. Parallel tabs share one lock (`.ah01-memory.lock`) and every file is replaced atomically. Nothing is read or written outside the vault, symlinks inside it are never followed, and an entry that looks like a secret (private keys, GitHub, OpenAI/Anthropic, Slack or Google keys, bearer tokens, `password=...`) is refused without echoing it.
+
+With a vault configured, the conductor card asks the conductor to look things up before new work and to log what matters, and `ah01 --successor` and `ah01 --archive` sync new decisions and done items of the run as a safety net. That sync is best effort: it never stops a handover or an archive.
+
 ## Mobile web interface
 
 Mobile terminal apps are built for raw shell output: narrow wrapped lines, ANSI redraws, and walls of tool calls. `ah01 --web` gives you a calm, mobile-first messenger PWA for Android, iOS, and desktop browsers that talks directly to every running conductor in your local Rex server:
@@ -345,6 +381,7 @@ Once added, `ah01` launches fullscreen from your home screen with its own app ic
 language = "en"                                # "en" or "de": CLI output, hook cards, installed skill
 enabled_agents = ["agy", "claude", "codex"]    # which agent CLIs ah01 may start
 default_conductor = "auto"                     # "auto" (agy, then claude, then codex) or one agent
+memory_vault = ""                              # shared memory folder, e.g. "~/Documents/ah01-Vault"; empty = off
 
 [quota_limits]                                 # weekly usage in percent above which an agent is spared
 claude = 70
@@ -418,6 +455,8 @@ Set the active pane prefix with `ah01 --init --conductor-prefix TEXT`. After han
 
 Set the worker limit with `ah01 --init --max-workers-in-window N` (1 to 12). Existing configurations without this setting use 6.
 
+Turn on the shared memory with `ah01 --init --memory-vault PATH` (alias `--vault`; `none` turns it off again). `$AH01_MEMORY_VAULT` overrides it for one shell or session.
+
 `ah01 --init` never prompts interactively. Unspecified keys keep their existing values, and any modified file is backed up to `config.toml.bak`. If `--install-skill` or `--install-hooks` fails on any target, `--init` exits with code 1 and `--json` reports `"ok": false` with the failed targets under `"failed"`.
 
 **Language.** English is the default. `language = "de"`, `AH01_LANG=de`, or `--lang de` switch CLI output, hook cards, and the installed handbook to German. The bus protocol understands both languages regardless: `STATUS: FERTIG`, `STATUS: ABGENOMMEN`, `STATUS: NACHBESSERUNG NÖTIG`, `STATUS: AUFTEILUNG EMPFOHLEN`, and `RÜCKFRAGE` are parsed identically to their English equivalents, and a run containing `steckbrief.md` or `offen.md` uses them as brief and board.
@@ -439,6 +478,7 @@ Set the worker limit with `ah01 --init --max-workers-in-window N` (1 to 12). Exi
 | `ah01 --board [FILE]` | The live board in this terminal. See [The live board](#the-live-board). |
 | `ah01 --board --open-pane [FILE]` / `--toggle-pane` | Open the board block of this window or point it at a file, show or hide it. |
 | `ah01 --board list` / `add [-s SECTION] TEXT` / `check QUERY` / `uncheck QUERY` / `edit` / `--path` | Read and change the board from the command line. |
+| `ah01 --memory init\|log\|recent\|search\|links\|status\|sync ...` | The optional shared memory, an Obsidian compatible Markdown vault. Works without Rex. See [Shared memory](#shared-memory-optional). |
 | `ah01 --web [--host HOST] [--port PORT] [--state-dir PATH]...` | Serve the local mobile-first web chat and gallery PWA (default `127.0.0.1:8787`, port `0` picks a free port). See [Mobile web interface](#mobile-web-interface). |
 | `ah01 --quota` | Weekly and 5-hour usage with the configured limits per agent, and a recommendation. |
 | `ah01 --models` | Models and effort levels of the three agents. |
@@ -516,6 +556,7 @@ ah01 has no telemetry and sends nothing anywhere, with one opt-out exception:
   Labels and folder paths are your own names, so treat the manifest as private. No prompt, no terminal content, and no process arguments are ever stored in it. `ah01 --resume-all` writes `resume-state.json` beside it: at the top level `parked_ts`, `restore_instance` (Rex's server ID) and `restore_started_ts`, and under `blocks` per parked block ID a `status`, a `ts` and the `target_block` (the replacement block ID).
 
 - A running board records which file it displays in `~/.local/state/ah01/boards/rex-<block id>.json` (process ID, file path, block ID, timestamp; mode `0600` in a `0700` directory), and removes that file on exit. `ah01 --board --open-pane` reads it to check whether the board already shows the right file, and asks a running board to switch files via `rex-<block id>.target` beside it. The board reads and writes only the Markdown file it shows. Every change of a board (`add`, `check`, `uncheck`, ticking and undo in the view) holds an advisory lock for the moment of its read and write, so parallel changes never lose each other's ticks. The lock is an empty file `~/.local/state/ah01/boards/lock-<sha256 of the board's real path>.lock` (mode `0600`): nothing is ever put next to a board in your project folder.
+- `ah01 --memory` reads and writes only inside the vault you configured (`memory_vault`), never through a symlink. Besides your notes it keeps `.ah01-memory.lock` (an empty lock file) and `.ah01-sync.json` (per run id the hashes of the decisions and board items already synced, so a sync never writes them twice). The sync reads `brief.md`, `decisions.md`, `board.md` and the manifest of the run.
 - `ah01 --install-skill` records the skill folders it wrote to in `~/.local/state/ah01/installed-skills.json` (mode `0600`): per folder the path and the agent, nothing else. `ah01 --uninstall-skill` reads it to know where ah01 itself installed the handbook, and removes the entry of every folder it has dealt with.
 - `ah01 --web` (only while you run it) reads local Rex sessions, windows, blocks, and foreground process status via the `rex` CLI. From `~/.local/state/ah01/` (or `$AH01_STATE_DIR` / `$XDG_STATE_HOME/ah01/`) and any `--state-dir` paths you pass, it reads run bindings, manifests, context records, and `gallery.json`. Conductor transcripts and gallery media files are opened from the absolute paths recorded in those files, which may live outside the state directory. On macOS it optionally reads `~/Library/Preferences/com.superlogical.rex.plist` (and `~/Library/Preferences/.GlobalPreferences.plist` when Rex follows system appearance) plus Rex's local theme bundle (`themes.json` inside `Rex.app`) to mirror your active theme colours. There is no external telemetry and the web UI enforces a strict `default-src 'self'` Content Security Policy so browsers make no third-party requests; when you expose the server through Tailscale Serve, chats, any terminal-capture fallback output, and gallery media are served to the browsers permitted by your tailnet ACLs.
 

@@ -208,6 +208,7 @@ MESSAGES = {
        {prog} --resume-all [--file PATH] [--session LABEL|ID] [--dry-run] [--json]
        {prog} --board [FILE] | --board --open-pane|--toggle-pane|--path [FILE]
        {prog} --board list [FILE] | add [-s SECTION] TEXT | check QUERY | uncheck QUERY | edit | --help
+       {prog} --memory init|log|recent|search|links|status|sync ... | --memory --help
        {prog} --doctor | --init | --config | --install-skill | --uninstall-skill | --install-hooks
        {prog} --uninstall-hooks | --version | --help
 
@@ -273,6 +274,13 @@ Board:
                              Read and change the board from the command line. All keys and the file
                              lookup: {prog} --board --help
 
+Memory (optional, memory_vault in config.toml):
+  --memory COMMAND           A shared memory for all agents: an Obsidian compatible Markdown vault with
+                             [[wikilinks]]. log writes an entry, recent and search look things up (search
+                             also follows links one hop), links shows links and backlinks of a note,
+                             sync copies decisions and done items of a run. Works without Rex.
+                             Help: {prog} --memory --help
+
 Context handover:
   --successor                Opens the successor block with focus and starts {prog} --handover there in the
                              same run. By default it reads $BUS_DIR/handover.md and keeps the same conductor
@@ -313,7 +321,8 @@ Setup:
   --init [--lang en|de] [--agents a,b] [--conductor auto|agy|claude|codex]
          [--quota-limit AGENT=PERCENT|none ...] [--session-limit AGENT=PERCENT|none ...]
          [--handover-threshold PERCENT] [--worker-rotation PERCENT] [--agy-window-tokens TOKENS]
-         [--max-workers-in-window N] [--conductor-prefix TEXT] [--install-skill] [--install-hooks]
+         [--max-workers-in-window N] [--conductor-prefix TEXT] [--memory-vault PATH|none]
+         [--install-skill] [--install-hooks]
                              Writes config.toml without asking anything. --quota-limit is the weekly
                              limit, --session-limit the limit of the rolling 5 hour window.
   --config [--json]          Shows the active configuration, including the editable [roles] list
@@ -362,6 +371,7 @@ Examples:
        {prog} --resume-all [--file PFAD] [--session LABEL|ID] [--dry-run] [--json]
        {prog} --board [DATEI] | --board --open-pane|--toggle-pane|--path [DATEI]
        {prog} --board list [DATEI] | add [-s ABSCHNITT] TEXT | check SUCHTEXT | uncheck SUCHTEXT | edit | --help
+       {prog} --memory init|log|recent|search|links|status|sync ... | --memory --help
        {prog} --doctor | --init | --config | --install-skill | --uninstall-skill | --install-hooks
        {prog} --uninstall-hooks | --version | --help
 
@@ -429,6 +439,13 @@ Board:
                              Das Board von der Kommandozeile lesen und ändern. Alle Tasten und die
                              Dateisuche: {prog} --board --help
 
+Gedächtnis (optional, memory_vault in der config.toml):
+  --memory BEFEHL            Ein gemeinsames Gedächtnis aller Agenten: ein Obsidian-kompatibler Markdown-Vault
+                             mit [[Wikilinks]]. log schreibt einen Eintrag, recent und search schlagen nach
+                             (search folgt Links auch einen Schritt weit), links zeigt Links und Rückverweise
+                             einer Notiz, sync übernimmt Entscheidungen und Erledigtes eines Laufs. Läuft ohne Rex.
+                             Hilfe: {prog} --memory --help
+
 Kontext-Handover:
   --successor                Öffnet den Nachfolger-Block mit Fokus und startet dort {prog} --handover im
                              selben Lauf. Standardmäßig liest er $BUS_DIR/handover.md und übernimmt Dirigenten-Client,
@@ -472,7 +489,8 @@ Einrichtung:
   --init [--lang en|de] [--agents a,b] [--conductor auto|agy|claude|codex]
          [--quota-limit AGENT=PROZENT|none ...] [--session-limit AGENT=PROZENT|none ...]
          [--handover-threshold PROZENT] [--worker-rotation PROZENT] [--agy-window-tokens TOKENS]
-         [--max-workers-in-window N] [--conductor-prefix TEXT] [--install-skill] [--install-hooks]
+         [--max-workers-in-window N] [--conductor-prefix TEXT] [--memory-vault PFAD|none]
+         [--install-skill] [--install-hooks]
                              Schreibt die config.toml ohne Rückfragen. --quota-limit ist die
                              Wochengrenze, --session-limit die Grenze des rollierenden 5-Stunden-Fensters.
   --config [--json]          Zeigt die aktive Konfiguration, einschließlich der editierbaren

@@ -2,7 +2,8 @@
 
 Setup commands are handled here: --version, --doctor, --init, --config, --install-skill,
 --uninstall-skill, --install-hooks, --uninstall-hooks, the two commands the agent CLIs call themselves
-(--hook, --statusline) and the live board (--board, see board.main). Everything else (starting a
+(--hook, --statusline), the live board (--board, see board.main) and the shared memory (--memory, see
+memory.main), which both work without Rex. Everything else (starting a
 conductor, worker verbs, --park, --resume-all and --help) goes to core.main. After a Rex restart,
 --resume-all can also recover agents from the restored blocks without a prior --park.
 
@@ -18,7 +19,8 @@ from .i18n import t
 INIT_USAGE = ("ah01 --init [--lang en|de] [--agents a,b,c] [--conductor auto|agy|claude|codex] "
               "[--quota-limit AGENT=PERCENT|none ...] [--session-limit AGENT=PERCENT|none ...] "
               "[--handover-threshold PERCENT] [--worker-rotation PERCENT] [--agy-window-tokens TOKENS] "
-              "[--max-workers-in-window N] [--conductor-prefix TEXT] [--install-skill] [--install-hooks] [--json]")
+              "[--max-workers-in-window N] [--conductor-prefix TEXT] [--memory-vault PATH|none] [--install-skill] "
+              "[--install-hooks] [--json]")
 
 
 class CliError(Exception):
@@ -144,7 +146,8 @@ def cmd_init(argv, lang=None):
     from . import agents, config
     opts = _options(argv, flags=("--install-skill", "--install-hooks", "--wrap-statusline", "--json"),
                     valued=("--agents", "--conductor", "--handover-threshold", "--handoff-threshold",
-                            "--worker-rotation", "--agy-window-tokens", "--max-workers-in-window", "--conductor-prefix"),
+                            "--worker-rotation", "--agy-window-tokens", "--max-workers-in-window", "--conductor-prefix",
+                            "--memory-vault", "--vault"),
                     repeated=("--quota-limit", "--session-limit"), usage=INIT_USAGE)
     current = config.load()
     found = agents.installed_agents()
@@ -173,6 +176,7 @@ def cmd_init(argv, lang=None):
         result = config.init(
             agy_window_tokens=window, max_workers_in_window=workers, conductor_prefix=opts.get("--conductor-prefix"),
             language=lang, enabled=enabled, conductor=opts.get("--conductor"),
+            memory_vault=opts.get("--memory-vault", opts.get("--vault")),
             quota_limits=_limits(opts["--quota-limit"], "--quota-limit"),
             session_limits=_limits(opts["--session-limit"], "--session-limit"),
             handover=None if threshold is None else _percent(threshold, "--handover-threshold"),
@@ -235,6 +239,16 @@ def _board_text(cfg):
     return t("built in, opened by hand (ah01 --board --open-pane)")
 
 
+def _memory_text(cfg):
+    from . import config
+    vault = config.memory_vault_path(cfg)
+    if not vault:
+        return t("off (ah01 --init --memory-vault PATH)")
+    if os.path.isdir(vault):
+        return vault
+    return t("{path} (missing, create it with ah01 --memory init)", path=vault)
+
+
 def _config_text(cfg, conductor):
     def shown(limit):
         return ", ".join(f"{kind} {limit(kind) if limit(kind) is not None else 'none'}"
@@ -256,6 +270,7 @@ def _config_text(cfg, conductor):
         t("  live board:              {value}", value=_board_text(cfg)),
         t("  board editor:            {value}",
           value=" ".join(cfg.board_editor) or t("$VISUAL or $EDITOR, otherwise the system default")),
+        t("  memory vault:            {value}", value=_memory_text(cfg)),
         t("  roles (preferred agent per kind of task, edit [roles] in config.toml):"),
         *(f"    {name + ':':<{width}} {value}" for name, value in cfg.roles.items()),
     ])
@@ -270,7 +285,8 @@ def cmd_config(argv):
         print(cfg.path)
         return 0
     if opts.get("--json"):
-        print(json.dumps(dict(cfg.as_dict(), conductor=conductor), ensure_ascii=False, indent=2))
+        print(json.dumps(dict(cfg.as_dict(), conductor=conductor, memory_vault_path=config.memory_vault_path(cfg)),
+                         ensure_ascii=False, indent=2))
         return 0
     print(t("Config file: {path}", path=cfg.path) if cfg.exists
           else t("No config file at {path}, defaults in use. Create one with `ah01 --init`.", path=cfg.path))
@@ -397,6 +413,9 @@ def main(argv=None):
         if first == "--board":
             from . import board
             return board.main(argv[1:])
+        if first == "--memory":
+            from . import memory
+            return memory.main(argv[1:])
         if first == "--init":
             return cmd_init(argv[1:], lang)
         if first == "--config":

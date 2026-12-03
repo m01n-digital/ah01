@@ -285,9 +285,25 @@ def conductor_card(bus_dir, board_file, quota, first, get_ready=False, launcher=
             f"6. Run `{launcher} --watch` after the batch. Check parked items and slots even on timeout. "
             "Handle routine questions yourself, ask the user about product decisions.",
         ]
+    vault = config.memory_vault_path(cfg)
+    if vault:
+        lines.append(memory_line(vault, launcher, lang))
     if get_ready:
         lines.append(start_prompt_line(lang))
     return "\n".join(lines)
+
+
+def memory_line(vault, launcher="ah01", lang=None):
+    """One line about the shared memory, only in the card of a conductor with memory_vault configured."""
+    if _lang(lang) == "de":
+        return (f"Gedächtnis: {vault}. Vor neuer Arbeit kurz `{launcher} --memory recent` bzw. `search <Begriff>` "
+                f"nachschlagen; echte Meilensteine, Entscheidungen und Stolperfallen sofort knapp per "
+                f"`{launcher} --memory log --title ... --project ... --kind ...` mit [[Wikilinks]] eintragen "
+                "(kein Rauschen, keine Geheimnisse).")
+    return (f"Memory: {vault}. Before new work, look things up with `{launcher} --memory recent` or "
+            f"`search <term>`; log real milestones, decisions and pitfalls right away, briefly, with "
+            f"`{launcher} --memory log --title ... --project ... --kind ...` and [[wikilinks]] "
+            "(no noise, never secrets).")
 
 
 def handover_addendum(handover_file, bus_dir, board_file, launcher="ah01", lang=None):

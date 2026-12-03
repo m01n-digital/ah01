@@ -697,7 +697,8 @@ def archive(run_dir, state, env=None, now=None):
     """Archives a run. The caller has checked that no process of the run is alive.
 
     Enforces the allow list (everything else moves to the work directory), marks the manifest as
-    archived, adds the index line and remembers the brief as the template of the project."""
+    archived, adds the index line, remembers the brief as the template of the project and, with a
+    memory vault configured, syncs the run into it (memory.safety_net)."""
     run_dir = check_run_dir(run_dir, state)
     manifest = read_manifest(run_dir)
     if manifest is None:
@@ -715,9 +716,16 @@ def archive(run_dir, state, env=None, now=None):
         pass
     template = remember_brief(state, run_dir, manifest.get("project_slug") or PROJECT_FALLBACK)
     indexed = index_add(state, manifest)
-    return {"run_id": manifest.get("run_id") or os.path.basename(run_dir), "bus_dir": run_dir,
-            "status": "archived", "archived_at": manifest.get("archived_at"), "kept": sorted(kept),
-            "moved": moved, "work_dir": target, "index": indexed, "brief_template": template}
+    result = {"run_id": manifest.get("run_id") or os.path.basename(run_dir), "bus_dir": run_dir,
+              "status": "archived", "archived_at": manifest.get("archived_at"), "kept": sorted(kept),
+              "moved": moved, "work_dir": target, "index": indexed, "brief_template": template}
+    # Safety net of the shared memory: new decisions and done items go into the diary. Best effort, a
+    # problem there never stops the archive.
+    from . import memory
+    synced = memory.safety_net(run_dir, "archive", env)
+    if synced is not None:
+        result["memory"] = synced
+    return result
 
 
 # ---------------------------------------------------------------------------

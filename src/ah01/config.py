@@ -100,6 +100,7 @@ class Config:
     warnings: tuple = ()
     max_workers_in_window: int = DEFAULT_MAX_WORKERS_IN_WINDOW
     conductor_prefix: str = DEFAULT_CONDUCTOR_PREFIX
+    memory_vault: str = ""                     # folder of the shared Obsidian memory, "" = off
 
     def is_enabled(self, kind):
         return kind in self.enabled_agents
@@ -123,7 +124,8 @@ class Config:
                 "worker_rotation_percent": self.worker_rotation_percent,
                 "agy_window_tokens": self.agy_window_tokens, "fetch_claude_usage": self.fetch_claude_usage,
                 "board_auto_open": self.board_auto_open, "board_editor_command": list(self.board_editor),
-                "board_viewer_command": list(self.board_viewer), "warnings": list(self.warnings)}
+                "board_viewer_command": list(self.board_viewer), "memory_vault": self.memory_vault,
+                "warnings": list(self.warnings)}
 
 
 # ---------------------------------------------------------------------------
@@ -508,12 +510,19 @@ def from_data(data, path, exists=True):
     editor = _command(board.get("editor_command"), "board.editor_command", '["code", "{file}"]', warnings)
     viewer = _command(board.get("viewer_command"), "board.viewer_command", '["glow", "{file}"]', warnings)
 
+    vault = data.get("memory_vault", "")
+    if not isinstance(vault, str) or any(unicodedata.category(ch) in {"Cc", "Cf", "Zl", "Zp"} for ch in vault):
+        warnings.append(f"memory_vault = {vault!r} is not a folder path, the memory stays off.")
+        vault = ""
+    vault = "" if vault.strip().lower() in _NO_LIMIT else vault.strip()
+
     return Config(path=path, exists=exists, language=language, enabled_agents=tuple(enabled),
                   conductor=conductor, quota_limits=limits, session_limits=session_limits, roles=roles,
                   handover_percent=handover,
                   worker_rotation_percent=rotation, agy_window_tokens=window, fetch_claude_usage=fetch,
                   board_auto_open=auto_open, board_editor=editor, board_viewer=viewer,
-                  conductor_prefix=prefix, warnings=tuple(warnings), max_workers_in_window=workers)
+                  conductor_prefix=prefix, warnings=tuple(warnings), max_workers_in_window=workers,
+                  memory_vault=vault)
 
 
 _cache = {}
@@ -541,6 +550,33 @@ def load(env=None):
                          warnings=(f"{path} could not be read ({exc}). Defaults are in use.",))
     _cache[path] = (stamp, cfg)
     return cfg
+
+
+def memory_vault_path(cfg=None, env=None):
+    """The folder of the shared memory (`ah01 --memory`), absolute and with ~ expanded, or "" when it is
+    off. $AH01_MEMORY_VAULT overrides memory_vault of config.toml ("none" or "off" turns it off)."""
+    env = os.environ if env is None else env
+    raw = env.get("AH01_MEMORY_VAULT")
+    if raw is None or not raw.strip():
+        raw = (load(env) if cfg is None else cfg).memory_vault
+    raw = (raw or "").strip()
+    if not raw or raw.lower() in _NO_LIMIT:
+        return ""
+    home = env.get("HOME")
+    if raw == "~" or raw.startswith("~/"):
+        raw = (home or os.path.expanduser("~")) + raw[1:]
+    return os.path.abspath(os.path.expanduser(raw))
+
+
+def clean_memory_vault(value):
+    """The value stored in config.toml for --memory-vault: "" for none or off, a path starting with ~
+    as it is, anything else as an absolute path."""
+    text = str(value or "").strip()
+    if not text or text.lower() in _NO_LIMIT:
+        return ""
+    if any(unicodedata.category(ch) in {"Cc", "Cf", "Zl", "Zp"} for ch in text):
+        raise ValueError(t("--memory-vault expects a folder path."))
+    return text if text == "~" or text.startswith("~/") else os.path.abspath(text)
 
 
 def default_conductor(cfg=None, env=None):
@@ -593,6 +629,10 @@ def render(cfg):
         "# agy, claude, codex. Recommended conductors are agy and claude. Codex is a strong worker and",
         "# reviewer but not recommended as a native conductor.",
         f"default_conductor = {_toml_string(cfg.conductor)}",
+        "",
+        "# Folder of the shared memory, an Obsidian compatible Markdown vault (`ah01 --memory`). Empty = off.",
+        "# Create it with `ah01 --memory init PATH`, for example ~/Documents/ah01-Vault.",
+        f"memory_vault = {_toml_string(cfg.memory_vault)}",
         "",
         "# Weekly usage in percent above which an agent is spared for workers. \"none\" = no limit.",
         "[quota_limits]",
@@ -648,7 +688,7 @@ def render(cfg):
 
 def init(env=None, language=None, enabled=None, conductor=None, quota_limits=None, handover=None,
          rotation=None, session_limits=None, max_workers_in_window=None, conductor_prefix=None,
-         agy_window_tokens=None):
+         agy_window_tokens=None, memory_vault=None):
     """Creates or updates config.toml without asking anything.
 
     Values that are not passed keep what the existing file says (or the default). The [roles] list is
@@ -723,7 +763,8 @@ def init(env=None, language=None, enabled=None, conductor=None, quota_limits=Non
                  worker_rotation_percent=current.worker_rotation_percent if rotation is None else int(rotation),
                  agy_window_tokens=agy_window_tokens, fetch_claude_usage=current.fetch_claude_usage,
                  board_auto_open=current.board_auto_open, board_editor=current.board_editor,
-                 board_viewer=current.board_viewer)
+                 board_viewer=current.board_viewer,
+                 memory_vault=current.memory_vault if memory_vault is None else clean_memory_vault(memory_vault))
     data = render(new).encode("utf-8")
     old = None
     if os.path.lexists(path):
