@@ -1623,5 +1623,86 @@ class ReviewHygieneTest(MemoryCase):
         self.assertEqual(diary[0], "Later manual note")
 
 
+class ReReviewHygieneTest(MemoryCase):
+    """The two edges left by the re-review of the v0.2.4 hygiene."""
+
+    def test_a1_plain_fallback_keeps_brackets_inside_code(self):
+        from ah01 import memory
+        limit, cut = memory.MAX_SYNC_ITEM_CHARS, memory.CUT
+        code = " + ".join(f"rows[{n}]" for n in range(35))
+        short = memory._shorten(f"``{code}``", limit)
+        self.assertTrue(short.startswith("rows[0] + rows[1] + rows[2] + "), short[:40])
+        self.assertTrue(code.startswith(short[:-len(cut)]), "the content stays as it was, only shorter")
+        self.assertTrue(short.endswith(cut))
+        self.assertLessEqual(len(short), limit)
+        self.assertNotIn("`", short)
+        self.assertEqual(memory._plain("`` a[1] `` and [[Note|the [x] alias]]"), "a[1] and the [x] alias")
+        self.assertEqual(memory._plain("``a ` b`` [[Projects/Shop]]"), "a ` b Projects/Shop")
+        self.init()
+        result = memory.sync_run(self.make_bus(f"- ``{code}``\n", ""), vault=self.vault, lang="en")
+        self.assertIn("\n- rows[0] + rows[1] + rows[2] + ", self.read(result["file"]))
+
+    def test_a2_an_escaped_backtick_or_bracket_opens_nothing(self):
+        from ah01 import memory
+        spans = memory._markup_spans
+        self.assertEqual(spans(r"\`a` b"), [(0, 2, "escape")], r"\` opens no code span")
+        self.assertEqual(spans(r"\\`a`"), [(0, 2, "escape"), (2, 5, "code")], r"\\ is one backslash")
+        self.assertEqual(spans(r"\[[x]]"), [(0, 2, "escape")], r"\[ opens no link")
+        self.assertEqual(spans(r"`a\`"), [(0, 4, "code")], "inside code a backslash is literal")
+        limit, cut = memory.MAX_SYNC_ITEM_CHARS, memory.CUT
+        text = "Literal \\`; " + "see " * 37 + "use `exampleMethod(argumentName)` now"
+        self.assertEqual(memory._shorten(text, limit), "Literal \\`; " + "see " * 37 + "use" + cut)
+        text = "Root " + "x " * 78 + "\\\\`" + "c" * 40 + "` end"
+        short = memory._shorten(text, limit)
+        self.assertEqual(short, "Root " + "x " * 78 + "\\\\" + cut)
+        self.assertNotIn("`", short)
+        text = "y" * 175 + "\\`z and more text after the escaped backtick"
+        self.assertEqual(memory._shorten(text, limit), "y" * 175 + cut, "an escape is never split")
+        self.init()
+        bus = self.make_bus("- Literal \\`; " + "see " * 37 + "use `exampleMethod(argumentName)` now\n", "")
+        daily = self.read(memory.sync_run(bus, vault=self.vault, lang="en")["file"])
+        line = next(line for line in daily.splitlines() if line.startswith("- Literal"))
+        self.assertTrue(line.endswith("see use" + cut), line[-30:])
+
+    @unittest.skipIf(os.geteuid() == 0, "root ignores folder permissions")
+    def test_b_a_late_repair_ranks_only_entries_of_its_own_hub(self):
+        from ah01 import memory
+        self.init()
+        today = datetime.date.today().isoformat()
+        with mock.patch.object(memory, "_when", lambda date, clock: (date or today, clock or "12:00")):
+            self.log("Update", project="Other", date=today, clock="12:00")
+            self.log("Seed", project="Example", date=today, clock="12:00")
+            bus = self.make_bus(DECISIONS, BOARD, project="Example")
+            projects = os.path.join(self.vault, "Projects")
+            os.chmod(projects, 0o500)
+            try:
+                with self.assertRaises(OSError):
+                    memory.sync_run(bus, vault=self.vault, lang="en")
+            finally:
+                os.chmod(projects, 0o755)
+            self.log("Update", project="Example", date=today, clock="12:00")
+            self.assertEqual(memory.sync_run(bus, vault=self.vault, lang="en")["repaired"], 1)
+        hub = self.read("Projects", "Example.md").split("## Entries", 1)[1].split("## Related")[0]
+        listed = [line for line in hub.splitlines() if line.startswith("- ")]
+        self.assertEqual([line.split("): ", 1)[1].split(" · ")[0] for line in listed],
+                         ["Update", "Release", "Seed"], listed)
+        self.assertIn("Run sync", listed[1])
+
+    def test_b_the_rank_follows_project_topic_and_inline_links_of_one_hub(self):
+        from ah01 import memory
+        self.init()
+        self.log("Update", project="Other", clock="12:00")
+        self.log("Update", topics=["Ads"], clock="12:00")
+        self.log("Note", project="Other", clock="12:00")
+        self.log("Update", summary="About [[Ads]] inline.", clock="12:00")
+        root = os.path.realpath(self.vault)
+        line = "- [[2026-12-03]] (12:00): Update"
+        other = memory._diary_rank(root, os.path.join(root, "Projects", "Other.md"))
+        ads = memory._diary_rank(root, os.path.join(root, "Topics", "Ads.md"))
+        self.assertEqual(other(line), ("2026-12-03", "12:00", 0))
+        self.assertEqual(ads(line), ("2026-12-03", "12:00", 3), "the newer of the two Ads entries")
+        self.assertEqual(ads("- [[2026-12-03]] (12:00): Note"), ("2026-12-03", "12:00", -1), "not an Ads entry")
+
+
 if __name__ == "__main__":
     unittest.main()

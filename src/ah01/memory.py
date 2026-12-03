@@ -939,11 +939,28 @@ def _valid_date(text):
         return False
 
 
-def _diary_rank(root):
-    """Back link line of a hub -> (date, time, place in the day file) of its entry, or None. A back link
-    whose entry is not found ranks by date and time only, before the entries of the same minute."""
-    places = {f"- [[{e['date']}]] ({e['time']}): {e['title']}": (e["date"], e["time"], e["order"])
-              for e in entries(root)}
+def _links_hub(root, entry, path):
+    """True if the diary entry links to the hub at `path`: by its project or topics field or inline, with
+    the folder ([[Projects/Shop|Shop]]) or by the bare name, as log_entry and _heal link hubs."""
+    rel = os.path.relpath(path, root)[:-3].replace(os.sep, "/")
+    folder, _, stem = rel.rpartition("/")
+    for target in link_paths(entry["body"]):
+        place, _, name = target.rpartition("/")
+        if name.casefold() == stem.casefold() and (not place or place.casefold() == folder.casefold()):
+            return True
+    return False
+
+
+def _diary_rank(root, path, all_entries=None):
+    """Back link line of the hub at `path` -> (date, time, place in the day file) of its entry, or None.
+    Only entries that link to this hub count, so an entry of the same minute and title in another
+    project never takes the place of the one of this hub; of two such entries in one hub the newer
+    counts. A back link whose entry is not found ranks by date and time only, before the entries of the
+    same minute."""
+    places = {}
+    for e in all_entries if all_entries is not None else entries(root):  # newest first
+        if _links_hub(root, e, path):
+            places.setdefault(f"- [[{e['date']}]] ({e['time']}): {e['title']}", (e["date"], e["time"], e["order"]))
 
     def rank(line):
         line = line.rstrip()
@@ -964,9 +981,10 @@ def _finish_entry(root, lang, date, clock, kind, title, hub_paths, place=None):
     label = KIND_LABELS[kind][1 if lang == "de" else 0]
     back = f"- [[{date}]] ({clock}): {title}"
     suffix = "" if kind == "note" else f" · {label}"
-    rank = _diary_rank(root) if place is not None else None
+    diary = entries(root) if place is not None else None
     for path in hub_paths:
         text = _read(path)
+        rank = _diary_rank(root, path, diary) if place is not None else None
         new, _ = add_to_section(text, SECTION_NAMES["entries"], words["entries"], back + suffix,
                                 lambda existing: existing.rstrip() == back or existing.startswith(back + " · "),
                                 top=True, rank=rank, key=place)
@@ -1216,15 +1234,21 @@ def _heal(root, lang, entry):
 
 
 def _markup_spans(text):
-    """(start, end) of every [[wikilink]] and `code` span of one line, which a cut must never split. A
-    code span opens with a run of backticks and closes with the next run of the same length, as in
-    Markdown (`a`, ``a ` b``); a run without such a partner is plain text."""
+    """(start, end, kind) of every part of one line that a cut must never split: a [[wikilink]] ("link"),
+    a `code` span ("code") and a backslash escape like \` or \[ ("escape"). As in Markdown, a code span
+    opens with a run of backticks and closes with the next run of the same length (`a`, ``a ` b``), a
+    run without such a partner is plain text, and outside a code span a backslash escapes the next
+    character (\` opens no code span, \[ no link, \\ is one backslash); inside a code span it is literal."""
     spans, i = [], 0
     while i < len(text):
+        if text[i] == "\\" and i + 1 < len(text):
+            spans.append((i, i + 2, "escape"))
+            i += 2
+            continue
         if text.startswith("[[", i):
             end = text.find("]]", i + 2)
             if end >= 0:
-                spans.append((i, end + 2))
+                spans.append((i, end + 2, "link"))
                 i = end + 2
                 continue
             i += 2
@@ -1245,7 +1269,7 @@ def _markup_spans(text):
                     close = m
                 k = m
             if close is not None:
-                spans.append((i, close))
+                spans.append((i, close, "code"))
                 i = close
             else:
                 i = j
@@ -1255,30 +1279,52 @@ def _markup_spans(text):
 
 
 def _plain(text):
-    """The line without link and code marks: [[Note|Alias]] -> Alias, `code` -> code."""
-    text = WIKILINK.sub(lambda match: match.group(1).split("|", 1)[-1].strip(), text)
-    return " ".join(re.sub(r"[\[\]`]+", " ", text).split())
+    """The line without link and code marks, for a link or code span that alone is too long: only the
+    outer marks go, the content stays as it is. [[Note|Alias]] -> Alias, [[Note]] -> Note, ``rows[0]``
+    -> rows[0] (one space just inside both backtick runs is part of the marks, as in Markdown)."""
+    out, at = [], 0
+    for start, end, kind in _markup_spans(text):
+        out.append(text[at:start])
+        part = text[start:end]
+        if kind == "link":
+            part = part[2:-2].split("|", 1)[-1].strip()
+        elif kind == "code":
+            run = len(part) - len(part.lstrip("`"))
+            part = part[run:-run]
+            if len(part) > 1 and part.startswith(" ") and part.endswith(" ") and part.strip():
+                part = part[1:-1]
+        out.append(part)
+        at = end
+    out.append(text[at:])
+    return " ".join("".join(out).split())
+
+
+def _cut(text, room):
+    """Where to cut `text` to keep at most `room` characters: before a link, code span or escape that
+    the cut would split, and never so that a lone '[' ends the kept text."""
+    cut = room
+    for start, end, _ in _markup_spans(text):
+        if start < cut < end:
+            cut = start
+            break
+    return len(text[:cut].rstrip().rstrip("[").rstrip())
 
 
 def _shorten(text, limit):
-    """One line of at most `limit` characters; a cut is marked with CUT. It never splits a [[wikilink]]
-    or a `code` span (of any number of backticks) and leaves no lone '[' behind. When a link or code
-    span at the start alone is too long, the line is shortened as plain text, so it keeps content."""
+    """One line of at most `limit` characters; a cut is marked with CUT. It never splits a [[wikilink]],
+    a `code` span (of any number of backticks) or a backslash escape, and leaves no lone '[' behind.
+    When a link or code span at the start alone is too long, the line is shortened as plain text
+    (see _plain), so it keeps its content."""
     text = _clean_line(text, MAX_NOTE_BYTES)
     if len(text) <= limit:
         return text
     room = max(limit - len(CUT), 0)
-    cut = room
-    for start, end in _markup_spans(text):
-        if start < cut < end:
-            cut = start
-            break
-    head = text[:cut].rstrip().rstrip("[").rstrip()
+    head = text[:_cut(text, room)]
     if not head:
         plain = _plain(text)
         if len(plain) <= limit:
             return plain
-        head = plain[:room].rstrip()
+        head = plain[:_cut(plain, room)] or plain[:room].rstrip()
     return head + CUT
 
 
