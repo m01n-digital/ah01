@@ -92,12 +92,15 @@ class SecretTest(MemoryCase):
         "ghp_" + "a1B2" * 9, "gho_" + "Z9y8" * 9, "github_pat_" + "11ABC" * 10,
         "sk-" + "proj" * 10, "sk-ant-" + "api03" * 8, "xoxb-" + "1234567890-abcdef",
         "AIza" + "Sy" * 18, "Authorization: Bearer " + "eyJhbGciOi" * 4,
-        "password=hunter2go", "api_key = 'abcdef123456'", "token=abc123def", "API-KEY=zzzyyyxxx",
+        "password=hunter2go", "api_key = 'abcdef123456'", "token=abc123def", "API-KEY=zz9yyyxxx",
+        'secret = "abc"', "token=abcdefghijklmnopqr", "password=sommer",
     )
     HARMLESS = (
         "task-builder and risk-free skipped", "token count 512000 tokens", "password=<from the manager>",
         "token=$GITHUB_TOKEN", "api_key={value}", "Bearer short", "ghp_ is the prefix of GitHub tokens",
         "sk-learn is a library", "Use the password manager", "AIza is how Google keys start",
+        "token = next(iterator)", "secret = load_key()", "token = self.token", "password = None",
+        "token = iterator", "for token in tokens: total = token",
     )
 
     def test_obvious_secrets_are_found(self):
@@ -832,6 +835,280 @@ class CliTest(MemoryCase):
             self.assertIn("--memory init|log|recent|search|links|status|sync", result.stdout)
             self.assertIn(word, result.stdout)
             self.assertIn("--memory-vault", result.stdout)
+
+
+# ---------------------------------------------------------------------------
+# Regressions of the cross-model review (one test per finding)
+# ---------------------------------------------------------------------------
+
+def _run_with_timeout(test, function, seconds=5.0):
+    """Runs `function` in a thread and fails the test if it does not return within `seconds`."""
+    box = {}
+
+    def target():
+        try:
+            box["value"] = function()
+        except BaseException as exc:  # handed to the test thread
+            box["error"] = exc
+    thread = threading.Thread(target=target, daemon=True)
+    thread.start()
+    thread.join(seconds)
+    test.assertFalse(thread.is_alive(), "blocked")
+    if "error" in box:
+        raise box["error"]
+    return box.get("value")
+
+
+class ReviewRegressionTest(MemoryCase):
+    def test_1_existing_note_with_upper_case_extension_is_never_overwritten(self):
+        from ah01 import memory
+        self.init()
+        own = os.path.join(self.vault, "Projects", "Handbuch.MD")
+        self.write(own, "# Handbuch\n\nMy own paragraph.\n")
+        result = self.log("Neu", project="Handbuch", clock="10:00")
+        self.assertEqual(os.listdir(os.path.join(self.vault, "Projects")), ["Handbuch.MD"])
+        with open(own, encoding="utf-8") as handle:
+            text = handle.read()
+        self.assertTrue(text.startswith("# Handbuch\n\nMy own paragraph.\n"), text)
+        self.assertIn("- [[2026-12-03]] (10:00): Neu", text)
+        self.assertEqual(result["created"], [])
+        self.assertEqual(result["hubs"], [os.path.join("Projects", "Handbuch.MD")])
+        self.assertEqual(memory._hub_names(os.path.realpath(self.vault), "projects"), ["Handbuch"])
+        # _create itself refuses any name the file system already answers to
+        target = os.path.join(self.vault, "Topics", "Seo.md")
+        self.write(os.path.join(self.vault, "Topics", "SEO.Md"), "mine\n")
+        self.assertFalse(memory._create(target, "template\n"))
+        self.assertEqual(self.read("Topics", "SEO.Md"), "mine\n")
+        self.log("Topic", topics=["seo"], clock="11:00")
+        self.assertEqual(sorted(os.listdir(os.path.join(self.vault, "Topics"))), ["SEO.Md"])
+        self.assertTrue(self.read("Topics", "SEO.Md").startswith("mine\n"))
+        self.write(os.path.join(self.vault, "Daily", "2026-12-04.MD"), "# old day\n")
+        self.log("Day", date="2026-12-04", clock="09:00")
+        self.assertEqual([n for n in os.listdir(os.path.join(self.vault, "Daily")) if "12-04" in n], ["2026-12-04.MD"])
+        self.assertEqual([e["title"] for e in memory.recent(self.vault, limit=1)["entries"]], ["Day"])
+
+    def test_2_sync_counts_only_items_written_in_full(self):
+        from ah01 import memory
+        self.init()
+        decisions = "".join(f"- Beschluss {n:02d} " + "Redaktion " * 56 + f"Ende{n:02d}\n" for n in range(40))
+        bus = self.make_bus(decisions, "")
+        first = memory.sync_run(bus, vault=self.vault, lang="en")
+        daily_path = os.path.join(self.vault, first["file"])
+        with open(daily_path, encoding="utf-8") as handle:
+            daily = handle.read()
+        written = [n for n in range(40) if f"Ende{n:02d}" in daily]
+        self.assertTrue(first["synced"])
+        self.assertTrue(first["pending"])
+        self.assertEqual(first["decisions"], len(written))
+        self.assertLess(len(written), 40)
+        self.assertEqual(written, list(range(len(written))), "in order, nothing in between dropped")
+        for n in written:
+            self.assertIn(f"Beschluss {n:02d} " + "Redaktion " * 56 + f"Ende{n:02d}", daily)
+        state = json.loads(self.read(".ah01-sync.json"))["runs"]["20261203-1300-demo-abcd"]["items"]
+        self.assertEqual(len([key for key in state if key.startswith("d:")]), len(written))
+        second = memory.sync_run(bus, vault=self.vault, lang="en")
+        self.assertTrue(second["synced"])
+        self.assertEqual(first["decisions"] + second["decisions"], 40)
+        with open(daily_path, encoding="utf-8") as handle:
+            daily = handle.read()
+        for n in range(40):
+            self.assertEqual(daily.count(f"Ende{n:02d}"), 1, n)
+        self.assertFalse(memory.sync_run(bus, vault=self.vault, lang="en")["synced"])
+        # one item longer than an item may be: shortened and marked, never silently
+        long_bus = self.make_bus("- " + "x" * 900 + "\n", "", run_id="run-long")
+        memory.sync_run(long_bus, vault=self.vault, lang="en")
+        with open(daily_path, encoding="utf-8") as handle:
+            text = handle.read()
+        self.assertIn("- " + "x" * (memory.MAX_SYNC_ITEM - len(memory.CUT)) + memory.CUT + "\n", text)
+        self.assertNotIn("x" * (memory.MAX_SYNC_ITEM - len(memory.CUT) + 1), text)
+
+    def test_3a_damaged_or_lost_sync_state_never_duplicates(self):
+        from ah01 import memory
+        self.init()
+        bus = self.make_bus(DECISIONS, BOARD)
+        first = memory.sync_run(bus, vault=self.vault, lang="en")
+        self.assertTrue(first["synced"])
+        before = self.read(first["file"])
+        self.write(os.path.join(self.vault, ".ah01-sync.json"), "{")
+        with self.assertRaises(memory.VaultError) as caught:
+            memory.sync_run(bus, vault=self.vault, lang="en")
+        self.assertIn(".ah01-sync.json", str(caught.exception))
+        self.assertEqual(self.read(first["file"]), before)
+        os.unlink(os.path.join(self.vault, ".ah01-sync.json"))
+        again = memory.sync_run(bus, vault=self.vault, lang="en")
+        self.assertFalse(again["synced"])
+        self.assertEqual(self.read(first["file"]), before)
+        self.assertEqual(self.read(first["file"]).count("Previews only on request."), 1)
+        self.assertEqual(len(json.loads(self.read(".ah01-sync.json"))["runs"]["20261203-1300-demo-abcd"]["items"]), 4)
+        result = self.cli("--memory", "sync", "--bus", bus, env={"AH01_MEMORY_VAULT": self.vault})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.write(os.path.join(self.vault, ".ah01-sync.json"), "[]")
+        result = self.cli("--memory", "sync", "--bus", bus, env={"AH01_MEMORY_VAULT": self.vault})
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("damaged", result.stderr)
+
+    @unittest.skipIf(os.geteuid() == 0, "root ignores folder permissions")
+    def test_3b_a_failed_write_after_the_day_file_never_duplicates_on_retry(self):
+        from ah01 import memory
+        self.init()
+        self.log("Seed", project="Demo", clock="08:00")
+        bus = self.make_bus(DECISIONS, BOARD)
+        projects = os.path.join(self.vault, "Projects")
+        os.chmod(projects, 0o500)
+        try:
+            with self.assertRaises(OSError):
+                memory.sync_run(bus, vault=self.vault, lang="en")
+        finally:
+            os.chmod(projects, 0o755)
+        retry = memory.sync_run(bus, vault=self.vault, lang="en")
+        self.assertFalse(retry["synced"])
+        daily = self.read("Daily", datetime.date.today().isoformat() + ".md")
+        self.assertEqual(daily.count("Previews only on request."), 1)
+        self.assertEqual(daily.count("ah01:sync run=20261203-1300-demo-abcd"), 1)
+
+    def test_4_links_with_folders_resolve_to_exactly_that_note(self):
+        from ah01 import memory
+        self.init()
+        self.write(os.path.join(self.vault, "Handbuch.md"), "# Root manual\n")
+        self.write(os.path.join(self.vault, "Eigen", "Handbuch.md"), "# Own manual\n")
+        self.write(os.path.join(self.vault, "Verweis.md"), "Unique word quokka. See [[Eigen/Handbuch#Kapitel|Original]].\n")
+        out = memory.links(self.vault, "Verweis")["outgoing"]
+        self.assertEqual(out, [{"name": "Eigen/Handbuch", "path": os.path.join("Eigen", "Handbuch.md"), "exists": True}])
+        own = memory.links(self.vault, "Eigen/Handbuch")
+        self.assertEqual(own["path"], os.path.join("Eigen", "Handbuch.md"))
+        self.assertEqual([link["name"] for link in own["backlinks"]], ["Verweis"])
+        self.assertEqual(memory.links(self.vault, "Handbuch")["backlinks"], [])
+        related = memory.search(self.vault, "quokka")["related"]
+        self.assertEqual([item["path"] for item in related], [os.path.join("Eigen", "Handbuch.md")])
+        cli = self.cli("--memory", "links", "Verweis", "--json", env={"AH01_MEMORY_VAULT": self.vault})
+        self.assertEqual(json.loads(cli.stdout)["outgoing"][0]["path"], os.path.join("Eigen", "Handbuch.md"))
+
+    def test_5_a_topic_never_blocks_a_project_of_the_same_name(self):
+        from ah01 import memory
+        self.init()
+        self.log("Thema", topics=["Archiv"], clock="09:00")
+        result = self.log("Projektstart", project="Archiv", clock="10:00")
+        self.assertIn(os.path.join("Projects", "Archiv.md"), result["created"])
+        self.assertEqual(result["hubs"], [os.path.join("Projects", "Archiv.md")])
+        self.assertIn("- Project: [[Projects/Archiv]]", self.read("Daily", "2026-12-03.md"))
+        self.assertIn("(10:00): Projektstart", self.read("Projects", "Archiv.md"))
+        self.assertNotIn("Projektstart", self.read("Topics", "Archiv.md"))
+        self.assertEqual(memory._hub_names(os.path.realpath(self.vault), "projects"), ["Archiv"])
+        start = self.read(memory.START_FILE)
+        self.assertIn("[[Projects/Archiv]]", start.split("## Projects", 1)[1].split("## Topics", 1)[0])
+        self.assertIn("[[Topics/Archiv]]", start.split("## Topics", 1)[1])
+        both = self.log("Beides", project="Archiv", topics=["Archiv 2"], clock="11:00")
+        self.assertEqual(both["hubs"][0], os.path.join("Projects", "Archiv.md"))
+        self.assertEqual(memory.links(self.vault, "Projects/Archiv")["path"], os.path.join("Projects", "Archiv.md"))
+        # a topic that already is a project hub uses that hub
+        self.log("Shop", project="Shop", clock="12:00")
+        self.assertEqual(self.log("Shop topic", topics=["shop"], clock="12:30")["hubs"], [os.path.join("Projects", "Shop.md")])
+
+    def test_6_safety_net_skips_a_busy_vault_at_once(self):
+        from ah01 import memory, runs
+        self.init()
+        os.environ["AH01_MEMORY_VAULT"] = self.vault
+        bus = self.make_bus(DECISIONS, BOARD)
+        fd = os.open(os.path.join(self.vault, memory.LOCK_FILE), os.O_RDWR)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            started = time.monotonic()
+            with contextlib.redirect_stderr(io.StringIO()):
+                result = memory.safety_net(bus, "archive")
+                self.assertLess(time.monotonic() - started, 0.5)
+                self.assertFalse(result["synced"])
+                run_id, run_dir = runs.create_run(self.state, "demo")
+                runs.write_manifest(run_dir, runs.new_manifest(run_id, "Demo", "demo", None, {}, self.tmp, "claude",
+                                                               time.time()))
+                started = time.monotonic()
+                archived = runs.archive(run_dir, self.state)
+                self.assertLess(time.monotonic() - started, 0.5)
+            self.assertEqual(archived["status"], "archived")
+        finally:
+            os.close(fd)
+
+    def test_7_line_endings_and_own_paragraphs_in_hubs_stay(self):
+        from ah01 import memory
+        self.init()
+        own = b"# Shop\r\n\r\nMy paragraph,\r\nsecond line.\r\n\r\n\r\n"
+        path = os.path.join(self.vault, "Projects", "Shop.md")
+        with open(path, "wb") as handle:
+            handle.write(own)
+        self.log("One", project="Shop", topics=["Ads"], clock="09:00")
+        with open(path, "rb") as handle:
+            after = handle.read()
+        self.assertTrue(after.startswith(own), after)
+        self.assertNotIn(b"\n", after.replace(b"\r\n", b""), "only CRLF line endings")
+        self.log("Two", project="Shop", clock="10:00")
+        with open(path, "rb") as handle:
+            again = handle.read()
+        self.assertTrue(again.startswith(own))
+        self.assertIn(b"- [[2026-12-03]] (09:00): One\r\n- [[2026-12-03]] (10:00): Two\r\n", again)
+        self.assertNotIn(b"\n", again.replace(b"\r\n", b""))
+        start = os.path.join(self.vault, memory.START_FILE)
+        with open(start, "rb") as handle:
+            text = handle.read().replace(b"\n", b"\r\n")
+        text = b"Mine on top\r\n\r\n\r\n" + text + b"\r\nMine below\r\n\r\n"
+        with open(start, "wb") as handle:
+            handle.write(text)
+        self.log("Three", clock="11:00")
+        with open(start, "rb") as handle:
+            new = handle.read()
+        self.assertTrue(new.startswith(b"Mine on top\r\n\r\n\r\n"))
+        self.assertTrue(new.endswith(b"\r\nMine below\r\n\r\n"))
+        self.assertNotIn(b"\n", new.replace(b"\r\n", b""))
+
+    def test_8_new_files_follow_the_umask_and_old_files_keep_their_mode(self):
+        old = os.umask(0o077)
+        try:
+            self.init()
+            self.log("Private", project="Shop", clock="09:00")
+            for parts in (("_Start.md",), ("Projects", "Shop.md"), ("Daily", "2026-12-03.md"), (".obsidian", "app.json")):
+                self.assertEqual(os.stat(os.path.join(self.vault, *parts)).st_mode & 0o777, 0o600, parts)
+            os.umask(0o022)
+            os.chmod(os.path.join(self.vault, "Projects", "Shop.md"), 0o640)
+            self.log("Shared", project="Shop", topics=["Ads"], clock="10:00")
+            self.assertEqual(os.stat(os.path.join(self.vault, "Projects", "Shop.md")).st_mode & 0o777, 0o640)
+            self.assertEqual(os.stat(os.path.join(self.vault, "Topics", "Ads.md")).st_mode & 0o777, 0o644)
+        finally:
+            os.umask(old)
+
+    def test_9_later_entry_of_the_same_minute_comes_first(self):
+        from ah01 import memory
+        self.init()
+        self.log("Erste Meldung", clock="14:00")
+        self.log("Zweite Meldung", clock="14:00")
+        self.assertEqual([e["title"] for e in memory.recent(self.vault)["entries"]], ["Zweite Meldung", "Erste Meldung"])
+        block = self.read(memory.START_FILE)
+        self.assertLess(block.index("Zweite Meldung"), block.index("Erste Meldung"))
+
+    def test_10_code_in_a_summary_is_no_secret(self):
+        self.init()
+        result = self.cli("--memory", "log", "--title", "Iterator", "--summary", "token = next(iterator)",
+                          "--date", "2026-12-03", env={"AH01_MEMORY_VAULT": self.vault})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        refused = self.cli("--memory", "log", "--title", "Leak", "--summary", "token = 'abc123secret'",
+                           env={"AH01_MEMORY_VAULT": self.vault})
+        self.assertEqual(refused.returncode, 1)
+        self.assertNotIn("abc123secret", refused.stderr + refused.stdout)
+
+    def test_11_fifos_never_block_reading_or_sync(self):
+        from ah01 import memory
+        self.init()
+        self.log("Real", project="Shop", clock="09:00")
+        os.mkfifo(os.path.join(self.vault, "pipe.md"))
+        os.mkfifo(os.path.join(self.vault, "Daily", "2026-12-05.md"))
+        bus = self.make_bus("", BOARD)
+        os.unlink(os.path.join(bus, "decisions.md"))
+        os.mkfifo(os.path.join(bus, "decisions.md"))
+        os.mkfifo(os.path.join(bus, "brief.md.fifo"))
+        self.assertEqual(_run_with_timeout(self, lambda: [e["title"] for e in memory.recent(self.vault)["entries"]]),
+                         ["Real"])
+        self.assertTrue(_run_with_timeout(self, lambda: memory.search(self.vault, "real")["hits"]))
+        self.assertEqual(_run_with_timeout(self, lambda: memory.status(self.vault)["projects"]), 1)
+        self.assertTrue(_run_with_timeout(self, lambda: memory.links(self.vault, "Shop")["exists"]))
+        result = _run_with_timeout(self, lambda: memory.sync_run(bus, vault=self.vault, lang="en"))
+        self.assertEqual((result["decisions"], result["done"]), (0, 1))
 
 
 if __name__ == "__main__":

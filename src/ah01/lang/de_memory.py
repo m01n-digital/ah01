@@ -163,6 +163,10 @@ einen Eintrag mit Projekt- und Datums-Links ins Tagebuch. Wiederholt schreibt es
     "No run: pass --bus PATH or run this inside an ah01 run ($BUS_DIR).":
         "Kein Lauf: --bus PFAD angeben oder innerhalb eines ah01-Laufs ($BUS_DIR) aufrufen.",
     "{path} is not a run directory.": "{path} ist kein Lauf-Ordner.",
+    "{path} is damaged (no valid sync state). Nothing was synced. Repair or delete it: entries already in the "
+    "diary are recognised either way.":
+        "{path} ist beschädigt (kein gültiger Sync-Stand). Nichts wurde übernommen. Repariere oder lösche die "
+        "Datei: Einträge, die schon im Tagebuch stehen, werden in jedem Fall erkannt.",
     "Note: the memory sync was skipped ({error}).": "Hinweis: Der Gedächtnis-Sync wurde übersprungen ({error}).",
     "search expects a query.": "search erwartet einen Suchbegriff.",
     "links expects the name of a note.": "links erwartet den Namen einer Notiz.",

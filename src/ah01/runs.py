@@ -137,9 +137,9 @@ def write_atomic(path, text, mode=0o600):
 
 def read_regular(path, max_bytes):
     """Content of a regular file without following a symlink, or None (missing, symlink, too large,
-    unreadable)."""
+    unreadable, or a FIFO or device: opened without blocking and checked before anything is read)."""
     try:
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | getattr(os, "O_CLOEXEC", 0))
     except OSError:
         return None
     try:

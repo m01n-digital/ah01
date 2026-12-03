@@ -29,11 +29,11 @@ import hashlib
 import json
 import os
 import re
+import secrets
 import shutil
 import stat
 import subprocess
 import sys
-import tempfile
 import time
 import unicodedata
 
@@ -81,8 +81,11 @@ MAX_NAME = 100
 MAX_TITLE = 200
 MAX_TEXT = 20000
 MAX_SYNC_ITEMS = 40
+MAX_SYNC_ITEM = 600       # characters of one decision or done item in the diary
+CUT = " […]"              # marks text that was shortened
+SYNC_MARK = re.compile(r"<!-- ah01:sync run=(\S+) items=([^ ]*) -->")
 LOCK_TIMEOUT_S = 10.0
-SAFETY_NET_LOCK_TIMEOUT_S = 3.0
+SAFETY_NET_LOCK_TIMEOUT_S = 0   # a busy vault is skipped at once, never waited for
 
 DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 TIME = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
@@ -103,10 +106,13 @@ SECRETS = (
     ("Slack token", re.compile(r"\bxox[baprs]-[A-Za-z0-9-]{10,}")),
     ("Google API key", re.compile(r"\bAIza[0-9A-Za-z_-]{20,}")),
     ("bearer token", re.compile(r"\b[Bb]earer [A-Za-z0-9._~+/-]{20,}")),
-    ("password or key in plain text", re.compile(
-        r"(?i)\b(?:password|passwd|passwort|pwd|api[_-]?key|apikey|secret|token|access[_-]?key|client[_-]?secret)"
-        r"\s*=\s*[\"']?(?![<${*\s])[^\s\"']{3,}")),
 )
+# `name = value` with a secret-like name. Whether the value is a secret is decided in _plain_secret: a
+# quoted literal or a bare value is, code (a call, an attribute, None) and placeholders are not.
+ASSIGNMENT = re.compile(
+    r"(?i)\b(password|passwd|passwort|pwd|api[_-]?key|apikey|secret|token|access[_-]?key|client[_-]?secret)"
+    r"\s*=\s*(\"[^\"\n]*\"|'[^'\n]*'|[^\s,;)\]}]+)")
+_CODE_WORDS = {"none", "null", "nil", "true", "false", "undefined", "self", "this"}
 
 
 class VaultError(Exception):
@@ -164,6 +170,28 @@ def link_target(raw):
     return text
 
 
+def link_path(raw):
+    """The target of a wikilink with its folders kept: [[Own/Manual.md#Part|Alias]] -> Own/Manual."""
+    text = str(raw or "").split("|", 1)[0].split("#", 1)[0].split("^", 1)[0].strip()
+    text = text.replace("\\", "/").strip().lstrip("/")
+    while text.startswith("./"):
+        text = text[2:]
+    if text.lower().endswith(".md"):
+        text = text[:-3]
+    return "/".join(part.strip() for part in text.split("/") if part.strip())
+
+
+def link_paths(text):
+    """The targets of all [[wikilinks]], folders kept, in order, without duplicates (compared without case)."""
+    seen, out = set(), []
+    for match in WIKILINK.finditer(text or ""):
+        target = link_path(match.group(1))
+        if target and target.casefold() not in seen:
+            seen.add(target.casefold())
+            out.append(target)
+    return out
+
+
 def wikilinks(text):
     """The targets of all [[wikilinks]] in the text, in order, without duplicates (compared without case)."""
     seen, out = set(), []
@@ -188,12 +216,36 @@ def split_list(values):
     return out
 
 
+def _plain_secret(name, value):
+    """True if `value`, assigned to a secret-like `name`, looks like the secret itself."""
+    if value[:1] in "\"'":
+        inner = value[1:-1].strip()
+        return len(inner) >= 3 and inner[:1] not in "<${*" and not inner.startswith("%(")
+    if value[:1] in "<${*%" or value.casefold() in _CODE_WORDS:
+        return False
+    if re.match(r"^[A-Za-z_][\w.]*\(", value):
+        return False  # a call: token = next(iterator), secret = load_key()
+    if re.fullmatch(r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+", value):
+        return False  # an attribute: token = self.token, key = os.environ
+    if len(value) < 3:
+        return False
+    if name.casefold().startswith(("pass", "pwd")):
+        return True
+    # token, secret, keys: a value with a digit or a long one; a plain word (token = iterator) is code.
+    return bool(re.search(r"\d", value)) or len(value) >= 16
+
+
 def find_secret(*texts):
     """The kind of the first obvious secret in the texts, or None. The secret itself is never returned."""
     for text in texts:
+        if not text:
+            continue
         for kind, pattern in SECRETS:
-            if text and pattern.search(text):
+            if pattern.search(text):
                 return kind
+        for match in ASSIGNMENT.finditer(text):
+            if _plain_secret(match.group(1), match.group(2)):
+                return "password or key in plain text"
     return None
 
 
@@ -292,38 +344,111 @@ def _read(path):
     return data.decode("utf-8", errors="replace")
 
 
-def _write(path, text):
-    """Replaces the file atomically through a temp file in the same folder; the file keeps its permission
-    bits, a new one is readable for the user's other tools (0644)."""
+def _temp(path, text):
+    """A temp file next to `path` with the text. It is created with 0666 minus the process umask, the
+    same bits a new file of any other tool gets."""
     folder = os.path.dirname(path)
-    if os.path.islink(path):
-        raise VaultError(t("{path} is a symlink. ah01 never follows symlinks inside the vault.", path=path))
-    try:
-        mode = stat.S_IMODE(os.lstat(path).st_mode)
-    except OSError:
-        mode = 0o644
-    fd, tmp = tempfile.mkstemp(dir=folder, prefix="." + os.path.basename(path) + ".", suffix=".tmp")
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
+    for _ in range(100):
+        tmp = os.path.join(folder, f".{os.path.basename(path)}.{os.getpid()}.{secrets.token_hex(4)}.tmp")
+        try:
+            fd = os.open(tmp, flags, 0o666)
+            break
+        except FileExistsError:
+            continue
+    else:
+        raise VaultError(t("{path} cannot be checked ({error}).", path=path, error="temp file"))
     try:
         with os.fdopen(fd, "w", encoding="utf-8", newline="") as handle:
             handle.write(text)
             handle.flush()
             os.fsync(handle.fileno())
-        os.chmod(tmp, mode)
+    except BaseException:
+        _unlink(tmp)
+        raise
+    return tmp
+
+
+def _unlink(path):
+    try:
+        os.unlink(path)
+    except OSError:
+        pass
+
+
+def _write(path, text):
+    """Replaces the file atomically through a temp file in the same folder. An existing file keeps its
+    permission bits, a new one gets 0666 minus the umask."""
+    if os.path.islink(path):
+        raise VaultError(t("{path} is a symlink. ah01 never follows symlinks inside the vault.", path=path))
+    try:
+        mode = stat.S_IMODE(os.lstat(path).st_mode)
+    except OSError:
+        mode = None
+    tmp = _temp(path, text)
+    try:
+        if mode is not None:
+            os.chmod(tmp, mode)
         os.replace(tmp, path)
     except BaseException:
-        try:
-            os.unlink(tmp)
-        except OSError:
-            pass
+        _unlink(tmp)
         raise
 
 
 def _create(path, text):
-    """Writes a new file only if there is none: an existing file of the user is never replaced."""
-    if os.path.lexists(path):
+    """Writes a new file only if there is none, also on a case-insensitive file system and against a
+    writer at the same moment: the complete temp file is hard linked to the name, which fails when any
+    file already answers to it. An existing file of the user is never replaced. True if created."""
+    if os.path.lexists(path) or _actual_name(os.path.dirname(path), os.path.basename(path)):
         return False
-    _write(path, text)
+    tmp = _temp(path, text)
+    try:
+        os.link(tmp, path)
+    except FileExistsError:
+        return False
+    except OSError:  # a file system without hard links: exclusive create, then the text
+        try:
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o666)
+        except FileExistsError:
+            return False
+        with os.fdopen(fd, "w", encoding="utf-8", newline="") as handle:
+            handle.write(text)
+    finally:
+        _unlink(tmp)
     return True
+
+
+def _is_md(name):
+    """A Markdown note: .md in any case (.md, .MD, .Md), not hidden."""
+    return name.lower().endswith(".md") and not name.startswith(".")
+
+
+def _actual_name(folder, name):
+    """The entry of `folder` that is the same file name as `name` without regard to case (and Unicode
+    normalisation), or None. On macOS Note.MD and Note.md are one file."""
+    wanted = unicodedata.normalize("NFC", name).casefold()
+    try:
+        names = os.listdir(folder)
+    except OSError:
+        return None
+    for entry in sorted(names):
+        if unicodedata.normalize("NFC", entry).casefold() == wanted:
+            return entry
+    return None
+
+
+def _note_file(root, folder, stem):
+    """The path of the note `stem` in `folder` of the vault: an existing file with any case of name or
+    extension wins, otherwise <stem>.md."""
+    existing = None
+    base = os.path.join(root, folder)
+    if os.path.isdir(base) and not os.path.islink(base):
+        for entry in sorted(os.listdir(base)):
+            if _is_md(entry) and unicodedata.normalize("NFC", entry[:-3]).casefold() == \
+                    unicodedata.normalize("NFC", stem).casefold():
+                existing = entry
+                break
+    return _target(root, folder, existing or stem + ".md")
 
 
 @contextlib.contextmanager
@@ -391,22 +516,23 @@ def notes(root):
     for folder, dirs, files in os.walk(root):
         dirs[:] = sorted(d for d in dirs if not d.startswith(".") and not os.path.islink(os.path.join(folder, d)))
         for name in sorted(files):
-            if not name.lower().endswith(".md") or name.startswith("."):
+            if not _is_md(name):
                 continue
             path = os.path.join(folder, name)
             data = runs.read_regular(path, MAX_NOTE_BYTES)
             if data is None:
                 continue
             text = data.decode("utf-8", errors="replace")
-            if folder == root and name == START_FILE:
+            if folder == root and name.casefold() == START_FILE.casefold():
                 # The auto block only mirrors the vault: it is neither a hit nor a link of its own.
                 text, _ = _replace_auto_block(text, "")
             try:
                 mtime = os.lstat(path).st_mtime
             except OSError:
                 continue
-            found.append({"name": name[:-3], "rel": os.path.relpath(path, root), "path": path, "text": text,
-                          "mtime": mtime, "links": wikilinks(text),
+            rel = os.path.relpath(path, root)
+            found.append({"name": name[:-3], "rel": rel, "key": rel[:-3].replace(os.sep, "/").casefold(),
+                          "path": path, "text": text, "mtime": mtime, "links": link_paths(text),
                           "tags": sorted({tag.casefold() for tag in TAG.findall(text) + _frontmatter_tags(text)})})
             if len(found) >= MAX_NOTES:
                 return found
@@ -421,16 +547,54 @@ def _index(all_notes):
     return index
 
 
+class Graph:
+    """Resolves wikilinks to notes as Obsidian does: a link with folders ([[Own/Manual]]) names exactly
+    that note (also as the end of a longer path), a bare name the note with the shortest path."""
+
+    def __init__(self, all_notes):
+        self.notes = all_notes
+        self.by_name = _index(all_notes)
+        self.by_key = {note["key"]: note for note in all_notes}
+        self.backlinks = {}
+        for note in all_notes:
+            for link in note["links"]:
+                target = self.resolve(link)
+                key = target["rel"] if target else "?" + link_target(link).casefold()
+                self.backlinks.setdefault(key, [])
+                if note not in self.backlinks[key]:
+                    self.backlinks[key].append(note)
+
+    def resolve(self, link):
+        path = link_path(link)
+        if not path:
+            return None
+        key = path.casefold()
+        if "/" in key:
+            if key in self.by_key:
+                return self.by_key[key]
+            ends = sorted((note for note in self.notes if note["key"].endswith("/" + key)),
+                          key=lambda n: (n["rel"].count(os.sep), n["rel"]))
+            return ends[0] if ends else None
+        return self.by_name.get(key)
+
+    def linking_to(self, note=None, link=""):
+        """The notes that link to `note`, or to the missing note named by `link`."""
+        if note is not None:
+            return self.backlinks.get(note["rel"], [])
+        return self.backlinks.get("?" + link_target(link).casefold(), [])
+
+
 def _entries_of(text, date, rel):
     out, current = [], None
     for line in text.splitlines():
+        line = line.rstrip("\r")
         head = ENTRY_HEAD.match(line)
         if head:
             label = head.group(2).strip()
             kind = next((key for key, forms in KIND_LABELS.items()
                          if label.casefold() in (form.casefold() for form in forms)), "note")
             current = {"date": date, "time": head.group(1), "kind": kind, "title": head.group(3).strip(),
-                       "project": "", "links": [], "file": rel}
+                       "project": "", "project_link": "", "links": [], "file": rel, "order": len(out)}
             out.append(current)
             continue
         if current is None:
@@ -440,8 +604,9 @@ def _entries_of(text, date, rel):
             continue
         field = FIELD.match(line)
         if field and field.group(1) in ("Project", "Projekt") and not current["project"]:
-            found = wikilinks(field.group(2))
-            current["project"] = found[0] if found else field.group(2).strip()
+            found = link_paths(field.group(2))
+            current["project_link"] = found[0] if found else field.group(2).strip()
+            current["project"] = link_target(current["project_link"])
         for target in wikilinks(line):
             if target.casefold() not in (link.casefold() for link in current["links"]):
                 current["links"].append(target)
@@ -456,46 +621,87 @@ def entries(root):
         if not os.path.isdir(folder) or os.path.islink(folder):
             continue
         for name in os.listdir(folder):
-            if not (name.endswith(".md") and DATE.match(name[:-3])):
+            if not (_is_md(name) and DATE.match(name[:-3])):
                 continue
             data = runs.read_regular(os.path.join(folder, name), MAX_NOTE_BYTES)
             if data is not None:
                 out += _entries_of(data.decode("utf-8", errors="replace"), name[:-3], os.path.join(names, name))
-    out.sort(key=lambda e: (e["date"], e["time"]), reverse=True)
+    # Newest first; within one minute the entry further down in the day file is the later one.
+    out.sort(key=lambda e: (e["date"], e["time"], e["order"]), reverse=True)
     return out
 
 
-def _hub_names(root, key):
-    names = []
+def _hub_files(root, key):
+    """(folder, file name) of every hub of one kind, in both language folders."""
+    out = []
     for lang in ("de", "en"):
-        folder = os.path.join(root, FOLDERS[key][lang])
-        if os.path.isdir(folder) and not os.path.islink(folder):
-            names += [name[:-3] for name in os.listdir(folder) if name.endswith(".md") and not name.startswith(".")]
-    return sorted(set(names), key=str.casefold)
+        folder = FOLDERS[key][lang]
+        path = os.path.join(root, folder)
+        if os.path.isdir(path) and not os.path.islink(path):
+            out += [(folder, name) for name in os.listdir(path) if _is_md(name)]
+    return sorted(out, key=lambda pair: (pair[1].casefold(), pair[0]))
 
 
-def _hub_path(root, name):
-    """(path, kind) of an existing project or topic hub with this name, or (None, None)."""
-    for key in ("projects", "topics"):
-        for lang in ("de", "en"):
-            folder = os.path.join(root, FOLDERS[key][lang])
-            if not os.path.isdir(folder) or os.path.islink(folder):
-                continue
-            for entry in os.listdir(folder):
-                if entry.endswith(".md") and entry[:-3].casefold() == name.casefold():
-                    return _target(root, FOLDERS[key][lang], entry), key
+def _hub_names(root, key):
+    return sorted({name[:-3] for _, name in _hub_files(root, key)}, key=str.casefold)
+
+
+def _hub_path(root, name, keys=("projects", "topics")):
+    """(path, kind) of an existing hub with this name (any case of name and extension) among the kinds
+    in `keys`, or (None, None)."""
+    wanted = unicodedata.normalize("NFC", name).casefold()
+    for key in keys:
+        for folder, entry in _hub_files(root, key):
+            if unicodedata.normalize("NFC", entry[:-3]).casefold() == wanted:
+                return _target(root, folder, entry), key
     return None, None
+
+
+def _name_count(root, stem):
+    """How many notes in the vault carry this name (any folder, any case)."""
+    wanted, count = stem.casefold(), 0
+    for folder, dirs, files in os.walk(root):
+        dirs[:] = [d for d in dirs if not d.startswith(".") and not os.path.islink(os.path.join(folder, d))]
+        count += sum(1 for name in files if _is_md(name) and name[:-3].casefold() == wanted)
+    return count
+
+
+def _link(root, path, counts=None):
+    """The wikilink for a note: [[Name]], or [[Folder/Name]] when another note has the same name."""
+    stem = os.path.basename(path)[:-3]
+    count = _name_count(root, stem) if counts is None else counts.setdefault(stem.casefold(), _name_count(root, stem))
+    if count > 1:
+        return "[[" + os.path.relpath(path, root)[:-3].replace(os.sep, "/") + "]]"
+    return f"[[{stem}]]"
 
 
 # ---------------------------------------------------------------------------
 # Changing notes without touching the user's text
 # ---------------------------------------------------------------------------
 
+def _newline(text):
+    """The line ending a note already uses: CRLF or LF."""
+    return "\r\n" if "\r\n" in text else "\n"
+
+
+def _append(text, block):
+    """`text` with `block` (lines joined by LF) appended after one blank line. Nothing of `text` changes:
+    no trailing blank line is removed, and the block takes the line ending of the note."""
+    nl = _newline(text)
+    if text and not text.endswith(("\n", "\r")):
+        text += nl
+    if text.strip() and not text.endswith(nl + nl) and not text.endswith("\n\n"):
+        text += nl
+    return text + block.replace("\n", nl) + nl
+
+
 def _section_bounds(lines, titles):
-    """(heading index, end index) of the first `## <title>` with one of the titles, or None."""
+    """(heading index, end index) of the first `## <title>` with one of the titles, or None. `lines` keep
+    their line endings."""
     wanted = {title.casefold() for title in titles}
     for index, line in enumerate(lines):
-        if line.startswith("## ") and line[3:].strip().casefold() in wanted:
+        bare = line.rstrip("\r\n")
+        if bare.startswith("## ") and bare[3:].strip().casefold() in wanted:
             end = index + 1
             while end < len(lines) and not re.match(r"^#{1,2} ", lines[end]):
                 end += 1
@@ -506,34 +712,35 @@ def _section_bounds(lines, titles):
 def add_to_section(text, titles, title, line, seen):
     """Adds `line` to the list under `## <title>` unless `seen(existing line)` is true for a line there.
     The list is the run of bullets in the section; the line goes after its last bullet. A missing section
-    is appended at the end of the note. Nothing else in the note changes."""
-    lines = text.splitlines()
+    is appended at the end of the note. Every other byte of the note stays as it is, line endings
+    included."""
+    nl = _newline(text)
+    lines = text.splitlines(keepends=True)
     bounds = _section_bounds(lines, titles)
     if bounds is None:
-        while lines and not lines[-1].strip():
-            lines.pop()
-        lines += ["", f"## {title}", line]
-        return "\n".join(lines) + "\n", True
+        return _append(text, f"## {title}\n{line}"), True
     head, end = bounds
-    section = lines[head + 1:end]
+    section = [existing.rstrip("\r\n") for existing in lines[head + 1:end]]
     if any(seen(existing) for existing in section):
         return text, False
     bullets = [head + 1 + offset for offset, existing in enumerate(section) if existing.startswith("- ")]
     at = bullets[-1] + 1 if bullets else head + 1
-    lines.insert(at, line)
-    tail = "\n" if text.endswith("\n") or not text else ""
-    return "\n".join(lines) + tail, True
+    if not lines[at - 1].endswith(("\n", "\r")):
+        lines[at - 1] += nl
+    lines.insert(at, line + nl)
+    return "".join(lines), True
 
 
 def _replace_auto_block(text, block):
     """The text with the part between the auto markers replaced. Without markers the block is appended.
-    Broken markers (start without end, wrong order) leave the text unchanged: (text, False)."""
+    Broken markers (start without end, wrong order) leave the text unchanged: (text, False). The text
+    outside the markers keeps every byte."""
     start, end = text.find(AUTO_START), text.find(AUTO_END)
     if start < 0 and end < 0:
-        return text.rstrip("\n") + ("\n\n" if text.strip() else "") + block + "\n", True
+        return _append(text, block), True
     if start < 0 or end < 0 or end < start or text.count(AUTO_START) != 1 or text.count(AUTO_END) != 1:
         return text, False
-    return text[:start] + block + text[end + len(AUTO_END):], True
+    return text[:start] + block.replace("\n", _newline(text)) + text[end + len(AUTO_END):], True
 
 
 def _auto_block(root, lang):
@@ -542,13 +749,14 @@ def _auto_block(root, lang):
     lines = [AUTO_START, f"## {words['recent']}"]
     for entry in recent:
         label = KIND_LABELS[entry["kind"]][1 if lang == "de" else 0]
-        project = f" ([[{entry['project']}]])" if entry["project"] else ""
+        project = f" ([[{entry['project_link']}]])" if entry["project_link"] else ""
         lines.append(f"- [[{entry['date']}]] {entry['time']} · {label} · {entry['title']}{project}")
     if not recent:
         lines.append(f"- {words['none']}")
+    counts = {}
     for key, title in (("projects", words["projects"]), ("topics", words["all_topics"])):
-        names = _hub_names(root, key)
-        lines += ["", f"## {title}", " · ".join(f"[[{name}]]" for name in names) if names else words["none"]]
+        hubs = [_link(root, os.path.join(root, folder, name), counts) for folder, name in _hub_files(root, key)]
+        lines += ["", f"## {title}", " · ".join(dict.fromkeys(hubs)) if hubs else words["none"]]
     lines.append(AUTO_END)
     return "\n".join(lines)
 
@@ -561,10 +769,13 @@ def _start_text(root, lang):
 
 def _update_start(root, lang):
     """Rewrites the auto block of _Start.md (creates the page if missing). True if it changed."""
-    path = _target(root, START_FILE)
+    path = _target(root, _actual_name(root, START_FILE) or START_FILE)
     old = _read(path)
     if not old:
-        _write(path, _start_text(root, lang))
+        if not os.path.lexists(path):
+            _create(path, _start_text(root, lang))
+            return True
+        _write(path, _start_text(root, lang))  # an empty start page of ours
         return True
     new, ok = _replace_auto_block(old, _auto_block(root, lang))
     if ok and new != old:
@@ -636,7 +847,8 @@ def _clean_block(text):
     lines = [line.rstrip() for line in str(text or "").replace("\r\n", "\n").replace("\r", "\n").split("\n")]
     lines = ["\\" + line if line.lstrip().startswith("#") and re.match(r"^\s*#+\s", line) else line
              for line in lines]
-    return "\n".join(lines).strip()[:MAX_TEXT]
+    text = "\n".join(lines).strip()
+    return text if len(text) <= MAX_TEXT else text[:MAX_TEXT - len(CUT)].rstrip() + CUT
 
 
 def _tag(raw):
@@ -662,10 +874,13 @@ def _valid_date(text):
 
 
 def log_entry(vault, title, project=None, summary="", decision="", links=(), topics=(), tags=(), kind="note",
-              run="", date=None, clock=None, lang=None, timeout=None, _root_locked=None):
+              run="", date=None, clock=None, lang=None, timeout=None, marker="", _root_locked=None):
     """Appends an entry to the daily file and links it both ways with its project and topic hubs.
 
-    Returns a dict with the daily file, the hubs touched and the links of the entry."""
+    A hub that is missing is created; a note that already answers to its name (any case of name or
+    extension) is taken over as it is and only added to. `marker` is a line ah01 keeps at the end of the
+    entry (the fingerprint of a sync). Returns a dict with the daily file, the hubs touched and the
+    links of the entry."""
     title = _clean_line(title, MAX_TITLE)
     if not title:
         raise MemoryUsage(t("--title is required and must not be empty."))
@@ -689,54 +904,61 @@ def log_entry(vault, title, project=None, summary="", decision="", links=(), top
 
     def work(root):
         daily_dir = _folder(root, "daily", lang, create=True)
-        projects_dir = _folder(root, "projects", lang, create=bool(project_name))
         words = _words(lang)
         # Hubs: the project, every explicit topic, every --links name that is no note yet. Existing hubs
         # named in the text are linked back as well; other notes of the user are only linked to.
-        hubs, created = [], []
-
-        def hub(name, key):
-            path, found_key = _hub_path(root, name)
-            if path is None:
-                if key == "topics" and name.casefold() in notes_index():
-                    return  # a note of the user with this name: linked to, never turned into a hub
-                folder = projects_dir if key == "projects" else _folder(root, "topics", lang, create=True)
-                path = _target(root, folder, name + ".md")
-                _write(path, _hub_text(name, key, lang))
-                created.append(os.path.relpath(path, root))
-                found_key = key
-            if all(path != existing[0] for existing in hubs):
-                hubs.append((path, found_key, os.path.basename(path)[:-3]))
-
-        cache = {}
+        hubs, created, cache = [], [], {}
 
         def notes_index():
             if "index" not in cache:
                 cache["index"] = _index(notes(root))
             return cache["index"]
 
-        if project_name:
-            hub(project_name, "projects")
-        for name in topic_names + [name for name in link_names if name.casefold() not in
-                                   (topic.casefold() for topic in topic_names)]:
-            if project_name and name.casefold() == project_name.casefold():
+        def add(path, key):
+            if all(path != existing[0] for existing in hubs):
+                hubs.append((path, key))
+
+        def hub(name, key):
+            # A project has its own hub even when a topic of the same name exists. A topic that already
+            # is a project hub uses that one.
+            path, found = _hub_path(root, name, ("projects",) if key == "projects" else ("topics", "projects"))
+            if path is None:
+                if key == "topics" and name.casefold() in notes_index():
+                    return None  # a note of the user with this name: linked to, never turned into a hub
+                folder = _folder(root, key, lang, create=True)
+                path, found = _note_file(root, folder, name), key
+                if _create(path, _hub_text(name, key, lang)):
+                    created.append(os.path.relpath(path, root))
+                path = _note_file(root, folder, name)  # whatever file answers to the name now
+            add(path, found)
+            return path
+
+        project_path = hub(project_name, "projects") if project_name else None
+        topic_paths, seen_topics = [], {project_name.casefold()} if project_name else set()
+        for name in topic_names + link_names:
+            if name.casefold() in seen_topics:
                 continue
-            hub(name, "topics")
+            seen_topics.add(name.casefold())
+            topic_paths.append((name, hub(name, "topics")))
         for name in inline:
             if DATE.match(name):
                 continue
             path, key = _hub_path(root, name)
-            if path is not None and all(path != existing[0] for existing in hubs):
-                hubs.append((path, key, os.path.basename(path)[:-3]))
+            if path is not None:
+                add(path, key)
+
+        counts = {}
+
+        def link(name, path):
+            return _link(root, path, counts) if path else f"[[{name}]]"
 
         label = KIND_LABELS[kind][1 if lang == "de" else 0]
         body = [f"## {clock} · {label} · {title}"]
         if project_name:
-            body.append(f"- {words['project']}: [[{project_name}]]")
-        shown_topics = [name for name in dict.fromkeys(topic_names + link_names)
-                        if not project_name or name.casefold() != project_name.casefold()]
-        if shown_topics:
-            body.append(f"- {words['topics']}: " + ", ".join(f"[[{name}]]" for name in shown_topics))
+            body.append(f"- {words['project']}: {link(project_name, project_path)}")
+        shown_topics = [name for name, _ in topic_paths]
+        if topic_paths:
+            body.append(f"- {words['topics']}: " + ", ".join(link(name, path) for name, path in topic_paths))
         if date_links:
             body.append(f"- {words['links']}: " + ", ".join(f"[[{name}]]" for name in dict.fromkeys(date_links)))
         if tag_names:
@@ -747,30 +969,34 @@ def log_entry(vault, title, project=None, summary="", decision="", links=(), top
             body += ["", summary]
         if decision:
             body += ["", f"**{words['decision']}:** {decision}"]
+        if marker:
+            body += ["", marker]
 
-        daily = _target(root, daily_dir, date + ".md")
+        daily = _note_file(root, daily_dir, date)
         old = _read(daily)
         if not old.strip():
             old = f"---\ndate: {date}\ntype: daily\n---\n\n# {date}\n"
-        _write(daily, old.rstrip("\n") + "\n\n" + "\n".join(body) + "\n")
+        _write(daily, _append(old, "\n".join(body)))
 
         back = f"- [[{date}]] ({clock}): {title}"
         suffix = "" if kind == "note" else f" · {label}"
-        for path, key, name in hubs:
+        for path, _ in hubs:
             text = _read(path)
             text, _ = add_to_section(text, SECTION_NAMES["entries"], words["entries"], back + suffix,
                                      lambda existing: existing.rstrip() == back or existing.startswith(back + " · "))
-            for other_path, _, other in hubs:
+            for other_path, _ in hubs:
                 if other_path != path:
+                    other_link = _link(root, other_path, counts)
+                    target = link_path(other_link[2:-2]).casefold()
                     text, _ = add_to_section(
-                        text, SECTION_NAMES["related"], words["related"], f"- [[{other}]]",
-                        lambda existing, other=other: other.casefold() in (link.casefold() for link in wikilinks(existing)))
+                        text, SECTION_NAMES["related"], words["related"], f"- {other_link}",
+                        lambda existing, target=target: target in (link.casefold() for link in link_paths(existing)))
             _write(path, text)
         _update_start(root, lang)
         return {"vault": root, "file": os.path.relpath(daily, root), "date": date, "time": clock, "kind": kind,
                 "title": title, "project": project_name, "topics": shown_topics, "date_links": date_links,
                 "inline_links": inline, "tags": tag_names,
-                "hubs": [os.path.relpath(path, root) for path, _, _ in hubs], "created": created}
+                "hubs": [os.path.relpath(path, root) for path, _ in hubs], "created": created}
 
     if _root_locked is not None:
         return work(_root_locked)
@@ -813,21 +1039,61 @@ def _with_date_links(text):
 
 
 def _read_sync_state(root):
+    """The sync state of the vault. A missing file is an empty state; a damaged one is an error, never
+    silently a fresh start (that would write everything a second time)."""
     path = _target(root, SYNC_FILE)
+    raw = _read(path)
+    if not raw.strip():
+        return path, {"version": 1, "runs": {}}
     try:
-        data = json.loads(_read(path) or "{}")
+        data = json.loads(raw)
     except ValueError:
-        data = {}
-    if not isinstance(data, dict) or not isinstance(data.get("runs"), dict):
-        data = {"version": 1, "runs": {}}
+        data = None
+    if not isinstance(data, dict) or not isinstance(data.get("runs", {}), dict):
+        raise VaultError(t("{path} is damaged (no valid sync state). Nothing was synced. Repair or delete it: "
+                           "entries already in the diary are recognised either way.", path=path))
+    data.setdefault("version", 1)
+    data.setdefault("runs", {})
     return path, data
+
+
+def _sync_marker(run_id, keys):
+    return f"<!-- ah01:sync run={run_id} items={','.join(keys)} -->"
+
+
+def _synced_in_diary(root, run_id):
+    """The item keys of a run that sync markers in the day files already name. They count as synced even
+    when the sync state was lost or a sync stopped after writing the day file."""
+    keys = set()
+    for names in (FOLDERS["daily"]["de"], FOLDERS["daily"]["en"]):
+        folder = os.path.join(root, names)
+        if not os.path.isdir(folder) or os.path.islink(folder):
+            continue
+        for name in os.listdir(folder):
+            if not (_is_md(name) and DATE.match(name[:-3])):
+                continue
+            data = runs.read_regular(os.path.join(folder, name), MAX_NOTE_BYTES)
+            if data is None or b"ah01:sync" not in data:
+                continue
+            for match in SYNC_MARK.finditer(data.decode("utf-8", errors="replace")):
+                if match.group(1) == run_id:
+                    keys.update(key for key in match.group(2).split(",") if key)
+    return keys
+
+
+def _shorten(text, limit):
+    text = _clean_line(text, 10 * limit)
+    return text if len(text) <= limit else text[:limit - len(CUT)].rstrip() + CUT
 
 
 def sync_run(bus_dir, vault=None, reason="manual", project=None, lang=None, timeout=None, env=None):
     """Writes new decisions and done board items of a run as one entry into the diary, exactly once.
 
-    What was written is remembered per run in .ah01-sync.json: a second call with nothing new writes
-    nothing and returns synced False. An item that looks like a secret is skipped and only counted."""
+    Only items written in full are counted as synced: what does not fit into one entry stays open for
+    the next sync. The entry carries a fingerprint of its items, and the remembered state is
+    .ah01-sync.json: a second call with nothing new writes nothing and returns synced False, also
+    after the state was lost or a sync stopped half way. An item that looks like a secret is skipped
+    and only counted."""
     if reason not in ("handover", "archive", "manual"):
         raise MemoryUsage(t("--reason expects handover, archive or manual, not {value!r}.", value=reason))
     if not bus_dir:
@@ -839,7 +1105,7 @@ def sync_run(bus_dir, vault=None, reason="manual", project=None, lang=None, time
     lang = lang or _language(env)
     words = _words(lang)
     manifest = runs.read_manifest(bus_dir) or {}
-    run_id = str(manifest.get("run_id") or os.path.basename(bus_dir.rstrip(os.sep)))
+    run_id = re.sub(r"[^\w.-]+", "_", str(manifest.get("run_id") or os.path.basename(bus_dir.rstrip(os.sep))))[:80]
     brief = ""
     for name in (protocol.BRIEF_FILE, *protocol.BRIEF_ALIASES):
         brief = _bus_text(bus_dir, name)
@@ -855,50 +1121,58 @@ def sync_run(bus_dir, vault=None, reason="manual", project=None, lang=None, time
     if not project:
         name = str(manifest.get("project") or "").strip()
         project = name if name and name != runs.PROJECT_FALLBACK else (heading.split("(")[0].strip() or None)
-    decisions = [_with_date_links(_clean_line(item, 600)) for item in _decisions(_bus_text(bus_dir, protocol.DECISIONS_FILE))]
-    done = [_clean_line(found[2], 400) for _, _, found in protocol.scan_board(board_text)
-            if found is not None and found[1] == "x"]
+    # (key, text in the diary); the key is the hash of the whole item, also when the text is shortened.
+    decisions = [("d:" + _hash(item), _with_date_links(_shorten(item, MAX_SYNC_ITEM)))
+                 for item in _decisions(_bus_text(bus_dir, protocol.DECISIONS_FILE))]
+    done = [("x:" + _hash(found[2]), _shorten(found[2], MAX_SYNC_ITEM))
+            for _, _, found in protocol.scan_board(board_text) if found is not None and found[1] == "x"]
 
     with locked(root, timeout):
         state_path, state = _read_sync_state(root)
         seen = state["runs"].setdefault(run_id, {})
-        known = set(seen.get("items") or [])
-        new_decisions, new_done, skipped, marks = [], [], 0, []
-        brief_line = ""
-        if heading and "brief:" + _hash(heading) not in known and not find_secret(heading):
-            brief_line = heading
-            marks.append("brief:" + _hash(heading))
-        for bucket, items, prefix in ((new_decisions, decisions, "d:"), (new_done, done, "x:")):
-            for item in items:
-                key = prefix + _hash(item)
-                if key in known or key in marks:
+        if not isinstance(seen, dict):
+            seen = state["runs"][run_id] = {}
+        stored = set(seen.get("items") or [])
+        known = stored | _synced_in_diary(root, run_id)
+        brief_key = "brief:" + _hash(heading) if heading else ""
+        brief_line = heading if brief_key and brief_key not in known and not find_secret(heading) else ""
+        parts = [f"{words['brief']}: {_shorten(brief_line, MAX_SYNC_ITEM)}"] if brief_line else []
+        written = {"d:": [], "x:": []}
+        skipped, full = 0, False
+        budget = MAX_TEXT
+        for items, prefix, header in ((decisions, "d:", words["new_decisions"]), (done, "x:", words["done_items"])):
+            for key, text in items:
+                if key in known or key in written[prefix]:
                     continue
-                if find_secret(item):
+                if find_secret(text):
                     skipped += 1
                     continue
-                if len(new_decisions) + len(new_done) >= MAX_SYNC_ITEMS:
-                    break
-                bucket.append(item)
-                marks.append(key)
+                if full:
+                    continue
+                lines = ([] if written[prefix] else ["", f"**{header}:**"]) + [f"- {text}"]
+                if (sum(len(w) for w in written.values()) >= MAX_SYNC_ITEMS
+                        or len("\n".join(parts + lines).strip()) > budget):
+                    full = True  # stays open for the next sync, never counted as synced
+                    continue
+                parts += lines
+                written[prefix].append(key)
+        new_keys = written["d:"] + written["x:"]
         result = {"synced": False, "run_id": run_id, "vault": root, "reason": reason,
-                  "decisions": len(new_decisions), "done": len(new_done), "secrets_skipped": skipped}
-        if not new_decisions and not new_done:
-            if marks:  # only the brief is new: remember it, but an entry needs real content
-                seen["items"] = sorted(known | set(marks))
+                  "decisions": len(written["d:"]), "done": len(written["x:"]), "secrets_skipped": skipped,
+                  "pending": full}
+        if not new_keys:
+            remember = known | ({brief_key} if brief_line else set())
+            if remember != stored:  # only the brief is new, or the diary knows more than the state
+                seen["items"] = sorted(remember)
                 _write(state_path, json.dumps(state, ensure_ascii=False, indent=2, sort_keys=True) + "\n")
             return result
-        parts = []
-        if brief_line:
-            parts.append(f"{words['brief']}: {brief_line}")
-        if new_decisions:
-            parts += ["", f"**{words['new_decisions']}:**", *(f"- {item}" for item in new_decisions)]
-        if new_done:
-            parts += ["", f"**{words['done_items']}:**", *(f"- {item}" for item in new_done)]
+        keys = new_keys + ([brief_key] if brief_line else [])
         topic = runs.topic_of(bus_dir) or heading or run_id
         kind = {"handover": "handover", "archive": "milestone"}.get(reason, "note")
         entry = log_entry(root, f"{_clean_line(topic, 80)} · {words['sync_title'][reason]}", project=project,
-                          summary="\n".join(parts).strip(), kind=kind, run=run_id, lang=lang, _root_locked=root)
-        seen["items"] = sorted(known | set(marks))
+                          summary="\n".join(parts).strip(), kind=kind, run=run_id, lang=lang,
+                          marker=_sync_marker(run_id, keys), _root_locked=root)
+        seen["items"] = sorted(known | set(keys))
         seen["last"] = runs.iso(time.time())
         _write(state_path, json.dumps(state, ensure_ascii=False, indent=2, sort_keys=True) + "\n")
         result.update(synced=True, file=entry["file"], title=entry["title"], project=entry["project"])
@@ -942,7 +1216,7 @@ def recent(vault, days=None, limit=10, project=None):
 def _snippet(text, terms):
     for line in text.splitlines():
         folded = line.casefold()
-        if line.strip() and not line.startswith("---") and any(term in folded for term in terms):
+        if line.strip() and not line.startswith(("---", "<!--")) and any(term in folded for term in terms):
             return _clean_line(line, 160)
     return ""
 
@@ -955,7 +1229,7 @@ def search(vault, query, depth=1, limit=20):
     if not terms:
         raise MemoryUsage(t("search expects a query."))
     all_notes = notes(root)
-    index = _index(all_notes)
+    graph = Graph(all_notes)
     hits = []
     for note in all_notes:
         haystack = " ".join((note["name"], note["text"], " ".join("#" + tag for tag in note["tags"]))).casefold()
@@ -967,17 +1241,13 @@ def search(vault, query, depth=1, limit=20):
     hits = [note for _, note in hits[:max(limit, 1)]]
     direct = [{"name": note["name"], "path": note["rel"], "snippet": _snippet(note["text"], terms)} for note in hits]
 
-    backlinks = {}
-    for note in all_notes:
-        for target in note["links"]:
-            backlinks.setdefault(target.casefold(), []).append(note)
     known = {note["rel"] for note in hits}
     related, frontier = {}, hits
     for hop in range(1, max(0, min(int(depth), 3)) + 1):
         following = []
         for source in frontier:
-            neighbours = [(index.get(target.casefold()), "out") for target in source["links"]]
-            neighbours += [(other, "in") for other in backlinks.get(source["name"].casefold(), [])]
+            neighbours = [(graph.resolve(target), "out") for target in source["links"]]
+            neighbours += [(other, "in") for other in graph.linking_to(source)]
             for other, direction in neighbours:
                 if other is None or other["rel"] in known or other["rel"] == source["rel"]:
                     continue
@@ -998,18 +1268,17 @@ def search(vault, query, depth=1, limit=20):
 def links(vault, name):
     """Outgoing [[wikilinks]] of a note and the notes that link to it."""
     root = _root(vault)
-    target = link_target(name.strip().strip("[]")) or name
-    all_notes = notes(root)
-    index = _index(all_notes)
-    note = index.get(target.casefold())
+    target = link_path(name.strip().strip("[]")) or name.strip()
+    graph = Graph(notes(root))
+    note = graph.resolve(target)
     outgoing = []
     if note is not None:
         for link in note["links"]:
-            found = index.get(link.casefold())
+            found = graph.resolve(link)
             outgoing.append({"name": link, "path": found["rel"] if found else None, "exists": found is not None})
-    incoming = [{"name": other["name"], "path": other["rel"]} for other in all_notes
-                if other is not note and target.casefold() in (link.casefold() for link in other["links"])]
-    return {"vault": root, "name": note["name"] if note else target, "path": note["rel"] if note else None,
+    incoming = [{"name": other["name"], "path": other["rel"]} for other in graph.linking_to(note, target)
+                if other is not note]
+    return {"vault": root, "name": note["name"] if note else link_target(target), "path": note["rel"] if note else None,
             "exists": note is not None, "outgoing": outgoing, "backlinks": incoming}
 
 
