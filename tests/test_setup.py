@@ -1234,6 +1234,84 @@ class SkillTest(IsolatedCase):
                 self.assertEqual(os.listdir(folder), ["SYSTEM_AND_OPS.md"])
                 os.unlink(guide)
 
+    RELEASE_V021 = {      # the files of v0.2.1 (ba956a1), before the public release copy rule
+        ("DESIGN_AND_CONTENT.md", "en"): "88d6d43c2350bda85fde2d0f70295bb7c2a7552dc02b0554ec4be8220d747c56",
+        ("DESIGN_AND_CONTENT.md", "de"): "86df41e6b71679d610cb6d5970175b9dfe6a91fd7703268e911009de07849ec2",
+        ("REVIEW_PROFILES.md", "en"): "9fc11f3b9fd07fa8aa797da7a7f96a5e421de83629335ee86f5503de47e3b7c2",
+        ("REVIEW_PROFILES.md", "de"): "163f0a81806e1bcb514d4c0e9c3cb07ad4a474a6600a198b071ab4bb469a665c",
+    }
+
+    def _files_of_v021(self, lang):
+        """The four unmodified skill files of v0.2.1 (ba956a1) from the git history, or None without it."""
+        repo = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        suffix = ".de.md" if lang == "de" else ".md"
+        files = {}
+        for name in installer.INSTALLED_FILES:
+            proc = subprocess.run(["git", "-C", repo, "show", f"ba956a1:src/ah01/skills/{name[:-3]}{suffix}"],
+                                  capture_output=True, check=False)
+            if proc.returncode != 0 or not proc.stdout:
+                return None             # no history available (for example an unpacked sdist)
+            files[name] = proc.stdout
+        return files
+
+    def test_ba956a1_design_guide_and_review_profiles_of_v021_are_known_packaged_versions(self):
+        """DESIGN_AND_CONTENT and REVIEW_PROFILES of v0.2.1 stay recognised after the public release copy rule."""
+        for (name, lang), digest in self.RELEASE_V021.items():
+            with self.subTest(name=name, lang=lang):
+                self.assertIn(digest, installer._PREVIOUS_PACKAGED_SHA256[name])
+                self.assertNotEqual(hashlib.sha256(self.packaged(name, lang=lang)).hexdigest(), digest,
+                                    "the packaged file changed, so the old one must be a known previous version")
+                files = self._files_of_v021(lang)
+                if files is not None:
+                    self.assertEqual(hashlib.sha256(files[name]).hexdigest(), digest)
+
+    def test_upgrade_from_v021_keeps_user_backups_and_uninstall_skill_removes_it_cleanly(self):
+        """A v0.2.1 folder whose <name>.bak copies hold the user's own texts: --install-skill replaces the
+        old guide and profiles without touching those copies or adding new ones; --uninstall-skill takes
+        an untouched v0.2.1 folder completely and keeps a file the user changed."""
+        mine = {name: f"my own {name}\n".encode("utf-8") for name in installer.INSTALLED_FILES}
+        for lang, kind in (("en", "claude"), ("de", "codex")):
+            files = self._files_of_v021(lang)
+            if files is None:
+                self.skipTest("no git history with ba956a1")
+            with self.subTest(lang=lang):
+                folder = os.path.join(self.tmp, f"from-v021-{lang}")
+                for name, data in files.items():
+                    self.raw(os.path.join(folder, name), data)
+                    self.raw(os.path.join(folder, name + ".bak"), mine[name])
+                expected = [name for name in installer.INSTALLED_FILES if files[name] != self.packaged(name, lang=lang)]
+                self.assertIn("DESIGN_AND_CONTENT.md", expected)
+                self.assertIn("REVIEW_PROFILES.md", expected)
+                updated = installer.install_skill_to(folder, lang=lang)
+                self.assertEqual((updated["status"], updated["files"], updated["backups"]), ("updated", expected, {}))
+                for name in installer.INSTALLED_FILES:
+                    self.assertEqual(self.raw(os.path.join(folder, name)), self.packaged(name, lang=lang))
+                    self.assertEqual(self.raw(os.path.join(folder, name + ".bak")), mine[name],
+                                     "the user's own backup is never replaced by a file ah01 shipped")
+                self.assertEqual(sorted(os.listdir(folder)),
+                                 sorted(list(installer.INSTALLED_FILES) + [n + ".bak" for n in installer.INSTALLED_FILES]))
+                # An untouched v0.2.1 folder goes completely on --uninstall-skill.
+                old = installer.skill_dir(kind)
+                for name, data in files.items():
+                    self.raw(os.path.join(old, name), data)
+                self.assertEqual(installer.skill_status(kind)["status"], "differs")
+                result = self.cli("--uninstall-skill", "--target", kind, "--json")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                removed = json.loads(result.stdout)["skills"][kind]
+                self.assertEqual((removed["status"], removed["files"], removed["kept"]),
+                                 ("removed", list(installer.INSTALLED_FILES), []))
+                self.assertFalse(os.path.exists(old))
+                # One changed byte makes the old profiles the user's own: they stay.
+                for name, data in files.items():
+                    self.raw(os.path.join(old, name), data + (b" " if name == "REVIEW_PROFILES.md" else b""))
+                partial = json.loads(self.cli("--uninstall-skill", "--target", kind, "--json").stdout)["skills"][kind]
+                self.assertEqual((partial["files"], partial["kept"]),
+                                 ([n for n in installer.INSTALLED_FILES if n != "REVIEW_PROFILES.md"],
+                                  ["REVIEW_PROFILES.md"]))
+                self.assertEqual(os.listdir(old), ["REVIEW_PROFILES.md"])
+                os.unlink(os.path.join(old, "REVIEW_PROFILES.md"))
+                os.rmdir(old)
+
     def test_upgrade_from_1f52652_keeps_user_backups_and_uninstalls_cleanly(self):
         mine = {name: f"my own {name}\n".encode("utf-8") for name in installer.INSTALLED_FILES}
         for lang in ("en", "de"):

@@ -10,7 +10,7 @@ A review always has two real questions at its centre: (1) Does the finished resu
 
 **Evidence before claims and recommendations (all profiles):** never claim from gut feel or from a generic scanner hint alone that a service, port, account or feature is "unused", "dead", "safe" or "can be blocked/disabled/deleted" without real measured evidence from the live system. Never over-generalize partial measurements (for example, do not generalize 0 SSH logins to web traffic) and state measurement gaps openly (for example, an insufficient log level or unchecked hosts and clients). Recommend blocking, disabling or deleting only with real usage evidence; otherwise inspect read-only first or mark the item explicitly as unverified (never recommend on a guess). Web search and documentation never prove the state of a specific device or image. An acceptance (`STATUS: APPROVED`) always names the checked subject and the open measurement gaps; a dry run or syntax check never proves write, live or error paths. Changes to device, deletion, flash or permission safety checks always belong in Track 2, never in Track 1.
 
-**Tech review vs. design and content review:** for `web-ui`, design, layouts, images and editorial copy, a pure technical check (HTTP 200, links, build, `scrollWidth`, JSON-LD, security) is never enough. Alongside tech and security (for example `codex`), a design- and copy-strong reviewer (per `[roles]` `design_and_copy`, typically `agy`) explicitly reviews visual craft, UX sense, navigation, images and text quality.
+**Tech review vs. design and content review:** for `web-ui`, design, layouts, images and editorial copy, a pure technical check (HTTP 200, links, build, `scrollWidth`, JSON-LD, security) is never enough. Alongside tech and security (for example `codex`), a design- and copy-strong reviewer (per `[roles]` `design_and_copy`, typically `agy`) explicitly reviews visual craft, UX sense, navigation, images and text quality. Public release notes, changelogs, README intros and install guides are product copy, not a technical side task: before new features or changed handbooks ship, this reviewer checks them under profile `text`, and the conductor shows the release notes to the user before publishing.
 
 **Real material and topical fit (hard gate):** every image, quote and reference project must genuinely fit the topic of the page or text. When real material is missing (for example real project photos, references or sources for a new service or topic page), write `QUESTION` to the user immediately: never silently pad from a thin prototype pool, unrelated industries or mismatched examples.
 
@@ -33,6 +33,7 @@ A review always has two real questions at its centre: (1) Does the finished resu
 - Make sure no debug artefacts, unchecked placeholders, dead code paths or foreign file changes remain.
 - For scripts, hooks and CLI tools also verify executable permissions, exit codes and real command line calls.
 - Compare the behaviour with the acceptance criteria of the task and document the commands you ran in the report.
+- A release worker under `code` never publishes public release notes, changelogs or README intros unchecked on the side: they go through profile `text` (`design_and_copy`) and are shown to the user before publishing.
 
 ## Profile: text
 - Read the whole text word by word as a critical editor, including headings, subheadings, lists, captions and meta texts.
@@ -40,6 +41,7 @@ A review always has two real questions at its centre: (1) Does the finished resu
 - Remove dictation errors, spoken stage directions and internal bracketed remarks from the text.
 - Aim for natural, confident language without filler phrases and without stiff official or advertising tone.
 - Check that tone, form of address, structure and length fit the purpose exactly (documentation, creative writing, editorial article, research report, concept, everyday document or mail).
+- For public release notes, changelogs, README intros and install guides, review from the user's point of view: are new features clearly explained (what they do, how to set them up)? Are setup and update commands complete and copy-ready (including `--install-skill` when handbooks changed)? A new feature missing from the README overview or the install guide is `STATUS: REVISION NEEDED`.
 - If the deliverable includes generated images, diagrams or other visual assets, inspect them directly with your own image or read tool (no `open`/`xdg-open`, no `ah01 --show` on your own) instead of judging them from file names or prompts.
 - Enforce the material and critical-review gates from the preamble: missing quotes, references or sources trigger `QUESTION` (never generic padding); lifeless walls of text or topical mismatches trigger `STATUS: REVISION NEEDED`.
 - Never rely on regex, hash or string searches alone: technical script checks do not replace a complete editorial read.

@@ -543,6 +543,69 @@ class SkillBudgetTest(unittest.TestCase):
         for name in ("SKILL.md", "SKILL.de.md"):
             self.assertLessEqual(os.path.getsize(os.path.join(SKILLS_DIR, name)), MAX_HANDBOOK_BYTES, name)
 
+    def test_public_release_copy_and_entry_points_rule_in_design_guide_and_profiles(self):
+        """Release notes, README intro and install guide are product copy: checked under `text`, entry
+        points and complete update commands (with --install-skill) included, shown to the user first."""
+        guides = {
+            "DESIGN_AND_CONTENT.md": (
+                "**Public product copy:**", "release notes", "README intros", "install guides",
+                "never a side task of a code release worker", "For new features or handbook changes",
+                "check the entry points too", "README overview", "complete setup and update commands",
+                "`--install-skill`", "`text` / `design_and_copy`", "show them to the user before publishing"),
+            "DESIGN_AND_CONTENT.de.md": (
+                "**Öffentliche Produkttexte:**", "Release Notes", "README-Einstieg", "Installationsanleitung",
+                "nie Nebenaufgabe eines Code-Release-Workers", "Bei neuen Funktionen oder Handbuch-Änderungen",
+                "Einstiegsflächen mitprüfen", "README-Überblick", "vollständige Setup- und Update-Befehle",
+                "`--install-skill`", "`text` / `design_and_copy`", "dem Nutzer vorlegen"),
+        }
+        for name, phrases in guides.items():
+            text = read_skill(name)
+            self.assertLessEqual(os.path.getsize(os.path.join(SKILLS_DIR, name)), 5000, name)
+            section = text[text.index("## 6."):text.index("## 7.")]
+            for phrase in phrases:
+                with self.subTest(file=name, phrase=phrase):
+                    self.assertIn(phrase, section)
+
+        profiles = {
+            "REVIEW_PROFILES.md": (
+                "\n## Profile", "**Tech review vs. design and content review:**",
+                ("Public release notes, changelogs, README intros and install guides are product copy",
+                 "not a technical side task", "this reviewer checks them under profile `text`",
+                 "shows the release notes to the user before publishing"),
+                ("For public release notes, changelogs, README intros and install guides",
+                 "from the user's point of view", "new features clearly explained",
+                 "setup and update commands complete", "`--install-skill` when handbooks changed",
+                 "missing from the README overview or the install guide", "`STATUS: REVISION NEEDED`"),
+                ("A release worker under `code` never publishes public release notes",
+                 "unchecked on the side", "profile `text`", "shown to the user before publishing"),
+            ),
+            "REVIEW_PROFILES.de.md": (
+                "\n## Profil", "**Technik-Review vs. Gestaltungs- und Inhalts-Review:**",
+                ("Öffentliche Release Notes, Changelogs, README-Einstiege und Installationsanleitungen sind Produkttexte",
+                 "keine Technik-Nebenaufgabe", "prüft dieser Reviewer sie nach Profil `text`",
+                 "legt die Release Notes dem Nutzer vor"),
+                ("Prüfe öffentliche Release Notes, Changelogs, README-Einstieg und Installationsanleitungen",
+                 "aus Nutzersicht", "neue Funktionen klar erklärt", "Update-Befehle vollständig",
+                 "bei geänderten Handbüchern einschließlich `--install-skill`",
+                 "im README-Überblick oder in der Installationsanleitung", "`STATUS: NACHBESSERUNG NÖTIG`"),
+                ("Ein Release-Worker unter `code` veröffentlicht öffentliche Release Notes",
+                 "nie ungeprüft nebenbei", "Profil `text`", "dem Nutzer vor dem Veröffentlichen vorgelegt"),
+            ),
+        }
+        for name, (split, lead, pre_needs, text_needs, code_needs) in profiles.items():
+            text = read_skill(name)
+            preamble = text[:text.index(split)]
+            paragraphs = [p for p in preamble.split("\n\n") if p.startswith(lead)]
+            self.assertEqual(len(paragraphs), 1, name)
+            heading = split.strip()
+            for part, needs, body in (
+                    ("preamble", pre_needs, paragraphs[0]),
+                    ("text", text_needs, text[text.index(f"{heading}: text\n"):].split("\n## ")[0]),
+                    ("code", code_needs, text[text.index(f"{heading}: code\n"):].split("\n## ")[0])):
+                for phrase in needs:
+                    with self.subTest(file=name, part=part, phrase=phrase):
+                        self.assertIn(phrase, body)
+
     def test_template_and_fan_out_gate_in_handbooks_and_design_guide(self):
         handbooks = {
             "SKILL.md": (

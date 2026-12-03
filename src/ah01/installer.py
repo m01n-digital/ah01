@@ -39,7 +39,7 @@ from .i18n import t
 SKILL_NAME = "ah01"
 INSTALLED_FILES = ("SKILL.md", "DESIGN_AND_CONTENT.md", "REVIEW_PROFILES.md", "SYSTEM_AND_OPS.md")
 # SHA-256 digests of unmodified previous packaged skill files (cf11691, 1113b14, 33a950c, 750e5c3, 1f52652, 04c2689,
-# a659868, 9901a72, 51f2d3f, 0b7c028; EN & DE), so upgrades preserve existing user backups and --uninstall-skill removes clean legacy installs.
+# a659868, 9901a72, 51f2d3f, 0b7c028, ba956a1; EN & DE), so upgrades preserve existing user backups and --uninstall-skill removes clean legacy installs.
 _PREVIOUS_PACKAGED_SHA256 = {
     "SKILL.md": frozenset({
         "c67cadf3a1293a6f3b40a58d6c71500f26e087d408574a064a99d11abd273e55",  # cf11691 EN
@@ -56,6 +56,8 @@ _PREVIOUS_PACKAGED_SHA256 = {
         "c94e0a61edfe5056c086ead7dde8ddceda0ade900071a369a0e36af407dbc69e",  # 1f52652 DE
         "7ab2759efe0cae9533ac2a0250b2d1a4d69d63390f4c3a17a925af1a2996db55",  # a659868 EN
         "608f4f6f26f90f5ce9f5c25d64bc4b28a7a8ccf6e360853d8e4618ec80cb373d",  # a659868 DE
+        "88d6d43c2350bda85fde2d0f70295bb7c2a7552dc02b0554ec4be8220d747c56",  # ba956a1 EN (v0.2.1)
+        "86df41e6b71679d610cb6d5970175b9dfe6a91fd7703268e911009de07849ec2",  # ba956a1 DE (v0.2.1)
     }),
     "REVIEW_PROFILES.md": frozenset({
         "d5f1f6a92b028f1d29b4bdd083d5bb3677e1d422e6436370f52248e4610e47a7",  # cf11691 EN
@@ -74,6 +76,8 @@ _PREVIOUS_PACKAGED_SHA256 = {
         "27335f091dee7059bfb615bafa453f9d680f4e2f8560d3c30612ce02a7400f10",  # 51f2d3f DE
         "e652081c20b73e5a2cccf006ef59002d954c2032c1bcb22a29ca860298e915f9",  # 0b7c028 EN (v0.2.0)
         "09f9c9a4ff92688cac386d9f0f373bbdfbaa140f9f974fa181d69904950f0b84",  # 0b7c028 DE (v0.2.0)
+        "9fc11f3b9fd07fa8aa797da7a7f96a5e421de83629335ee86f5503de47e3b7c2",  # ba956a1 EN (v0.2.1)
+        "163f0a81806e1bcb514d4c0e9c3cb07ad4a474a6600a198b071ab4bb469a665c",  # ba956a1 DE (v0.2.1)
     }),
 }
 RECEIPT_NAME = "installed-skills.json"   # in the state directory: the skill folders --install-skill wrote to
