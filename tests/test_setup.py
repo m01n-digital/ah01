@@ -1241,16 +1241,27 @@ class SkillTest(IsolatedCase):
         ("REVIEW_PROFILES.md", "de"): "163f0a81806e1bcb514d4c0e9c3cb07ad4a474a6600a198b071ab4bb469a665c",
     }
 
+    V021_FILES = ("SKILL.md", "DESIGN_AND_CONTENT.md", "REVIEW_PROFILES.md", "SYSTEM_AND_OPS.md")
+
     def _files_of_v021(self, lang):
-        """The four unmodified skill files of v0.2.1 (ba956a1) from the git history, or None without it."""
+        """The four unmodified skill files of v0.2.1 (ba956a1) from the git history, or None only when that
+        commit is missing (for example an unpacked sdist). The list is fixed: a handbook added later is
+        simply not part of v0.2.1 and never turns this into a silent skip."""
         repo = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        try:
+            known = subprocess.run(["git", "-C", repo, "cat-file", "-e", "ba956a1^{commit}"],
+                                   capture_output=True, check=False).returncode == 0
+        except OSError:
+            known = False               # no git at all
+        if not known:
+            return None
         suffix = ".de.md" if lang == "de" else ".md"
         files = {}
-        for name in installer.INSTALLED_FILES:
+        for name in self.V021_FILES:
             proc = subprocess.run(["git", "-C", repo, "show", f"ba956a1:src/ah01/skills/{name[:-3]}{suffix}"],
                                   capture_output=True, check=False)
-            if proc.returncode != 0 or not proc.stdout:
-                return None             # no history available (for example an unpacked sdist)
+            self.assertEqual(proc.returncode, 0, proc.stderr.decode("utf-8", "replace"))
+            self.assertTrue(proc.stdout, name)
             files[name] = proc.stdout
         return files
 
@@ -1269,27 +1280,30 @@ class SkillTest(IsolatedCase):
         """A v0.2.1 folder whose <name>.bak copies hold the user's own texts: --install-skill replaces the
         old guide and profiles without touching those copies or adding new ones; --uninstall-skill takes
         an untouched v0.2.1 folder completely and keeps a file the user changed."""
-        mine = {name: f"my own {name}\n".encode("utf-8") for name in installer.INSTALLED_FILES}
+        mine = {name: f"my own {name}\n".encode("utf-8") for name in self.V021_FILES}
         for lang, kind in (("en", "claude"), ("de", "codex")):
             files = self._files_of_v021(lang)
             if files is None:
                 self.skipTest("no git history with ba956a1")
+            shipped = [name for name in installer.INSTALLED_FILES if name in files]
             with self.subTest(lang=lang):
                 folder = os.path.join(self.tmp, f"from-v021-{lang}")
                 for name, data in files.items():
                     self.raw(os.path.join(folder, name), data)
                     self.raw(os.path.join(folder, name + ".bak"), mine[name])
-                expected = [name for name in installer.INSTALLED_FILES if files[name] != self.packaged(name, lang=lang)]
+                expected = [name for name in installer.INSTALLED_FILES
+                            if files.get(name) != self.packaged(name, lang=lang)]
                 self.assertIn("DESIGN_AND_CONTENT.md", expected)
                 self.assertIn("REVIEW_PROFILES.md", expected)
                 updated = installer.install_skill_to(folder, lang=lang)
                 self.assertEqual((updated["status"], updated["files"], updated["backups"]), ("updated", expected, {}))
                 for name in installer.INSTALLED_FILES:
                     self.assertEqual(self.raw(os.path.join(folder, name)), self.packaged(name, lang=lang))
-                    self.assertEqual(self.raw(os.path.join(folder, name + ".bak")), mine[name],
-                                     "the user's own backup is never replaced by a file ah01 shipped")
+                    if name in files:       # a handbook added after v0.2.1 is installed, nothing to keep
+                        self.assertEqual(self.raw(os.path.join(folder, name + ".bak")), mine[name],
+                                         "the user's own backup is never replaced by a file ah01 shipped")
                 self.assertEqual(sorted(os.listdir(folder)),
-                                 sorted(list(installer.INSTALLED_FILES) + [n + ".bak" for n in installer.INSTALLED_FILES]))
+                                 sorted(list(installer.INSTALLED_FILES) + [n + ".bak" for n in files]))
                 # An untouched v0.2.1 folder goes completely on --uninstall-skill.
                 old = installer.skill_dir(kind)
                 for name, data in files.items():
@@ -1299,15 +1313,14 @@ class SkillTest(IsolatedCase):
                 self.assertEqual(result.returncode, 0, result.stderr)
                 removed = json.loads(result.stdout)["skills"][kind]
                 self.assertEqual((removed["status"], removed["files"], removed["kept"]),
-                                 ("removed", list(installer.INSTALLED_FILES), []))
+                                 ("removed", shipped, []))
                 self.assertFalse(os.path.exists(old))
                 # One changed byte makes the old profiles the user's own: they stay.
                 for name, data in files.items():
                     self.raw(os.path.join(old, name), data + (b" " if name == "REVIEW_PROFILES.md" else b""))
                 partial = json.loads(self.cli("--uninstall-skill", "--target", kind, "--json").stdout)["skills"][kind]
                 self.assertEqual((partial["files"], partial["kept"]),
-                                 ([n for n in installer.INSTALLED_FILES if n != "REVIEW_PROFILES.md"],
-                                  ["REVIEW_PROFILES.md"]))
+                                 ([n for n in shipped if n != "REVIEW_PROFILES.md"], ["REVIEW_PROFILES.md"]))
                 self.assertEqual(os.listdir(old), ["REVIEW_PROFILES.md"])
                 os.unlink(os.path.join(old, "REVIEW_PROFILES.md"))
                 os.rmdir(old)

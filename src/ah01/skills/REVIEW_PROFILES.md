@@ -33,7 +33,7 @@ A review always has two real questions at its centre: (1) Does the finished resu
 - Make sure no debug artefacts, unchecked placeholders, dead code paths or foreign file changes remain.
 - For scripts, hooks and CLI tools also verify executable permissions, exit codes and real command line calls.
 - Compare the behaviour with the acceptance criteria of the task and document the commands you ran in the report.
-- A release worker under `code` never publishes public release notes, changelogs or README intros unchecked on the side: they go through profile `text` (`design_and_copy`) and are shown to the user before publishing.
+- A release worker under `code` never publishes public release notes, changelogs, README intros or install guides unchecked on the side: they go through profile `text` (`design_and_copy`) and are shown to the user before publishing.
 
 ## Profile: text
 - Read the whole text word by word as a critical editor, including headings, subheadings, lists, captions and meta texts.

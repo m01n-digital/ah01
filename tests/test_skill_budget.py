@@ -638,7 +638,8 @@ class SkillBudgetTest(unittest.TestCase):
         guides = {
             "DESIGN_AND_CONTENT.md": (
                 ("or a parallel variant fan-out", "**Capture templates in full first:**",
-                 "read the relevant core files completely", "never guess from file heads", "read-only scout",
+                 "for existing user work or templates, read the relevant core files completely",
+                 "never guess from file heads", "read-only scout",
                  "view or render visual, running or animated templates",
                  "**No parallel fan-out on an unchecked reading:**",
                  "even when several proposals or variants are requested",
@@ -651,7 +652,8 @@ class SkillBudgetTest(unittest.TestCase):
             ),
             "DESIGN_AND_CONTENT.de.md": (
                 ("oder parallelem Varianten-Fan-out", "**Vorlagen zuerst ganz erfassen:**",
-                 "lies die relevanten Kern-Dateien vollständig", "nie aus Dateiköpfen raten", "Read-Only-Scout",
+                 "Lies bei bestehenden Nutzerarbeiten oder Vorlagen die relevanten Kern-Dateien vollständig",
+                 "nie aus Dateiköpfen raten", "Read-Only-Scout",
                  "visuelle, laufende oder animierte Vorlagen echt an oder rendere sie",
                  "**Kein paralleler Fan-out auf ungeprüfter Auslegung:**",
                  "Auch wenn mehrere Vorschläge oder Varianten gefragt sind",
@@ -670,6 +672,31 @@ class SkillBudgetTest(unittest.TestCase):
                 for phrase in phrases:
                     with self.subTest(file=name, section=number, phrase=phrase):
                         self.assertIn(phrase, section)
+
+    def test_design_guide_stops_on_missing_material_or_blocked_runs_and_allows_detail_crops(self):
+        """Missing material and a blocked real run halt the work until the user answers; full desktop and
+        mobile views are required, extra detail crops stay allowed."""
+        guides = {
+            "DESIGN_AND_CONTENT.md": {
+                3: ("Real material missing", "stop and raise `QUESTION` immediately"),
+                4: ("Real capture or run blocked", "stop and raise `QUESTION` immediately"),
+                6: ("full desktop and mobile, not just partial crops",),
+            },
+            "DESIGN_AND_CONTENT.de.md": {
+                3: ("Fehlt echtes Material", "stoppe sofort und stelle eine `RÜCKFRAGE`"),
+                4: ("Echte Aufnahme oder Lauf blockiert", "stoppe sofort und stelle eine `RÜCKFRAGE`"),
+                6: ("Desktop und Mobil, nicht nur Teil-Screenshots",),
+            },
+        }
+        for name, sections in guides.items():
+            text = read_skill(name)
+            for number, phrases in sections.items():
+                section = text[text.index(f"## {number}."):text.index(f"## {number + 1}.")]
+                lines = [line for line in section.splitlines() if phrases[0] in line]
+                self.assertEqual(len(lines), 1, (name, number))
+                for phrase in phrases:
+                    with self.subTest(file=name, section=number, phrase=phrase):
+                        self.assertIn(phrase, lines[0])
 
     def test_status_line_markers_are_recognized_by_protocol_parser(self):
         expected_markers = {

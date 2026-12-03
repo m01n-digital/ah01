@@ -33,7 +33,7 @@ Im Review stehen immer zwei echte Fragen im Zentrum: (1) Erfüllt das fertige Er
 - Stelle sicher, dass keine Debug-Artefakte, ungeprüften Platzhalter, toten Codepfade oder fremden Dateiänderungen zurückbleiben.
 - Verifiziere bei Skripten, Hooks und CLI-Werkzeugen zusätzlich die ausführbaren Berechtigungen, Exit-Codes und echte Kommandozeilen-Aufrufe.
 - Vergleiche das Verhalten mit den Abnahmekriterien im Auftrag und dokumentiere die ausgeführten Prüfkommandos im Bericht.
-- Ein Release-Worker unter `code` veröffentlicht öffentliche Release Notes, Changelogs oder README-Einstiege nie ungeprüft nebenbei: Sie laufen durch Profil `text` (`design_and_copy`) und werden dem Nutzer vor dem Veröffentlichen vorgelegt.
+- Ein Release-Worker unter `code` veröffentlicht öffentliche Release Notes, Changelogs, README-Einstiege oder Installationsanleitungen nie ungeprüft nebenbei: Sie laufen durch Profil `text` (`design_and_copy`) und werden dem Nutzer vor dem Veröffentlichen vorgelegt.
 
 ## Profil: text
 - Lies den gesamten Text Wort für Wort als kritischer Redakteur, einschließlich Überschriften, Unterzeilen, Listen, Bildunterschriften und Metatexten.
