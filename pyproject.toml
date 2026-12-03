@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ah01"
-version = "0.2.2"
+version = "0.2.3"
 description = "ah01 (pronounced 'ahoy'), a visible-pane multi-agent conductor for the Rex terminal workspace: Claude Code, Codex and Antigravity on one file bus, with a built-in live checklist board."
 readme = "README.md"
 requires-python = ">=3.10"
