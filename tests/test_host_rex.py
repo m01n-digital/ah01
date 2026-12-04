@@ -1050,6 +1050,154 @@ class ScreenTest(unittest.TestCase):
         self.assertEqual(len(pending), 1)
         self.assertIn("queued: do the other thing", pending[0])
 
+    AGY_FRAME = "─" * 80
+    AGY_FOOTER = "? for shortcuts                                    auto · Gemini 4 Neon · xhigh"
+    AGY_MODES = (
+        "Auto mode: edits & safe commands auto-approved (shift+tab to cycle)",
+        "Plan mode: research & plan only (shift+tab to cycle)",
+        "Accept-edits mode: file edits auto-approved (shift+tab to cycle)",
+        "Best-of-N mode: parallel arms, /model to pick models (shift+tab to cycle)",
+    )
+
+    def agy_screen(self, *input_lines):
+        first, rest = (input_lines[0], list(input_lines[1:])) if input_lines else ("", [])
+        return ["Done.", self.AGY_FRAME, "> " + first] + rest + [self.AGY_FRAME, self.AGY_FOOTER]
+
+    def test_agy_mode_placeholders_are_an_empty_composer(self):
+        for placeholder in self.AGY_MODES:
+            with self.subTest(placeholder=placeholder):
+                self.assertEqual(host_rex.composer_input(self.agy_screen(placeholder)), [])
+        for old in ("Ask Codex to do anything", "Type your message", "Type your message...", "Try \"fix lint errors\""):
+            with self.subTest(old=old):
+                self.assertEqual(host_rex.composer_input(self.agy_screen(old)), [])
+        self.assertEqual(host_rex.composer_input(self.agy_screen("Review mode: read only, no edits (shift+tab to cycle)")), [])
+        self.assertEqual(host_rex.composer_input(["│ > " + self.AGY_MODES[1] + " │", "  " + self.AGY_FOOTER]), [])
+
+    def test_agy_mode_placeholder_wrapped_in_a_narrow_terminal(self):
+        wrapped = (
+            ["Auto mode: edits & safe commands auto-approved", "(shift+tab to cycle)"],
+            ["Auto mode: edits & safe commands auto-approved (", "shift+tab to cycle)"],
+            ["Auto mode: edits & safe commands auto-approved (shift+tab", "to cycle)"],
+            ["Auto mode: edits & safe commands auto-appr", "oved (shift+tab to cycle)"],
+            ["Auto mode: edits & safe commands auto-approved (shift+tab to", "cycle)"],
+            ["Auto mode: edits &", "safe commands auto-", "approved (shift+tab", "to cycle)"],
+            ["Plan mode: research & plan only (", "shift+tab to cycle)"],
+            ["Best-of-N mode: parallel arms, /model to pick", "models (", "shift+tab to cycle)"],
+            ["Accept-edits mode: file edits auto-appro", "ved (shift+", "tab to cycle)"],
+            ["Auto mode: edits & safe commands auto-approved (", "  shift+tab to cycle)"],
+            ["Auto mode: edits & safe commands auto-approved (", "shift+tab to cycle)  "],
+        )
+        for lines in wrapped:
+            with self.subTest(lines=lines):
+                self.assertEqual(host_rex.composer_input(self.agy_screen(*lines)), [])
+                self.assertEqual(host_rex.composer_input(self.agy_screen(*lines)[:-1] + ["│ " + self.AGY_FOOTER]), [])
+
+    def test_agy_mode_placeholder_cut_off_on_the_right(self):
+        for cut in ("Auto mode: edits & safe commands auto-approved (shift+tab to cy…",
+                    "Auto mode: edits & safe commands auto-appr...",
+                    "Auto mode: edits & safe co…", "Plan mode: research & plan only (shi...",
+                    "Best-of-N mode: parallel arms, /model to p…", "Accept-edits mode: file ed…"):
+            with self.subTest(cut=cut):
+                self.assertEqual(host_rex.composer_input(self.agy_screen(cut)), [])
+        self.assertEqual(host_rex.composer_input(self.agy_screen("Auto mode: edits & safe commands auto-approved",
+                                                                 "(shift+tab to cy…")), [])
+
+    def test_agy_generic_mode_placeholder(self):
+        for placeholder in ("Review mode: read only, no edits (shift+tab to cycle)",
+                            "Ask-first mode: confirm every step (shift+tab to cycle)"):
+            with self.subTest(placeholder=placeholder):
+                self.assertEqual(host_rex.composer_input(self.agy_screen(placeholder)), [])
+                self.assertEqual(host_rex.composer_input(self.agy_screen(placeholder[:30], placeholder[30:])), [])
+
+    def test_agy_placeholder_keeps_the_visible_queue(self):
+        queue = ["▸ queued: do the other thing", "Press up to edit queued messages"]
+        for lines in (self.AGY_MODES[0:1], ["Auto mode: edits & safe commands auto-approved (", "shift+tab to cycle)"]):
+            with self.subTest(lines=lines):
+                screen = [queue[0], self.AGY_FRAME, "> " + lines[0]] + list(lines[1:]) + [self.AGY_FRAME, queue[1],
+                                                                                          self.AGY_FOOTER]
+                pending = host_rex.composer_input(screen)
+                self.assertEqual(len(pending), 1)
+                self.assertIn("queued: do the other thing", pending[0])
+                self.assertIn("Press up to edit queued messages", pending[0])
+                self.assertNotIn("Auto mode", pending[0])
+
+    def test_agy_placeholder_lookalikes_stay_unsent_input(self):
+        for real in (["Auto mode: bitte prüfen"], ["Auto mode: bitte fixen"], ["Plan mode?"], ["Plan mode"], ["Auto"],
+                     ["Auto mode:"], ["Auto mode: ..."], ["Auto mode: …"], ["Auto mode: edits..."],
+                     ["Auto mode: edits &…"], ["Ask Codex to do anything about this bug"],
+                     ["Type your message here"], ["Auto mode: edits & safe commands auto-approved"],
+                     ["Auto mode: edits & safe commands auto-approved (shift+tab)"],
+                     ["Auto mode: edits & safe commands auto-approved (shift+tab to cycle) please"],
+                     ["please Auto mode: edits & safe commands auto-approved (shift+tab to cycle)"],
+                     ["auto mode: edits & safe commands auto-approved (shift+tab to cycle)"],
+                     ["Plan mode: research & plan only (shift+tab to cycle)", "noch was"],
+                     ["Auto mode: edits & safe commands auto-approved (shift+tab to cycle)", "noch was"],
+                     ["Auto mode: edits & safe commands auto-approved (", "shift+tab to cycle)", "noch was"],
+                     ["Auto mode: edits & safe commands auto-approved (shift+tab to cycle)", "",
+                      "Second paragraph"],
+                     ["Auto mode: edits & safe commands auto-approved (", "shift+tab to cycle) und mehr"],
+                     ["Fix the thing", "(shift+tab to cycle)"],
+                     ["Fix the bug mode: edits & safe commands auto-approved (shift+tab to cycle)"]):
+            with self.subTest(real=real):
+                pending = host_rex.composer_input(self.agy_screen(*real))
+                self.assertEqual(len(pending), 1)
+                self.assertIn(real[0].strip(), pending[0])
+                if len(real) > 1:
+                    self.assertIn(real[-1].strip(), pending[0])
+        # A real footer with shift+tab still ends the input, as before.
+        self.assertEqual(host_rex.composer_input(["> hello", "  shift+tab to cycle", "x"]), ["hello"])
+        # Unclear after an open "(": rather keep the lines as input than lose text.
+        self.assertIn("hello (", host_rex.composer_input(["> hello (", "  shift+tab to cycle", "x"])[0])
+
+    def test_agy_framed_draft_keeps_every_line(self):
+        shift = ["> " + self.AGY_MODES[0], "  shift+tab funktioniert bei mir nicht"]
+        quote = ["> Bitte prüfe diese Anzeige:", "> " + self.AGY_MODES[0]]
+        for lines, expected in ((shift, [self.AGY_MODES[0] + "\n  shift+tab funktioniert bei mir nicht"]),
+                                (quote, ["Bitte prüfe diese Anzeige:\n> " + self.AGY_MODES[0]])):
+            screen = ["Done.", self.AGY_FRAME] + lines + [self.AGY_FRAME, self.AGY_FOOTER]
+            with self.subTest(lines=lines):
+                self.assertEqual(host_rex.composer_input(screen), expected)
+                boxed = ["Done.", "╭" + "─" * 40 + "╮"] + ["│ " + line + " │" for line in lines] + ["╰" + "─" * 40 + "╯"]
+                self.assertEqual(len(host_rex.composer_input(boxed)), 1)
+        # Older prompts in the scrollback never join the current composer.
+        old = ["> alte Frage", "Antwort", self.AGY_FRAME, "> neue Eingabe", self.AGY_FRAME, self.AGY_FOOTER]
+        self.assertEqual(host_rex.composer_input(old), ["neue Eingabe"])
+        old = ["> alte Frage", "Antwort", self.AGY_FRAME, "> " + self.AGY_MODES[1], self.AGY_FRAME, self.AGY_FOOTER]
+        self.assertEqual(host_rex.composer_input(old), [])
+        self.assertEqual(host_rex.composer_input(["> alte Frage", "Antwort", "> "]), [])
+        self.assertEqual(host_rex.composer_input(["> alte Frage", self.AGY_FRAME, "Antwort", self.AGY_FRAME, "> ",
+                                                  self.AGY_FRAME]), [])
+
+    def test_agy_hint_wrapped_over_several_lines_or_cut_off(self):
+        auto = self.AGY_MODES[0]
+        head = auto[:auto.index("shift")]
+        for lines in ([head, "shift+tab to", "cycle)"], [head, "shift+tab to cy…"], [head, "shift+tab to cy..."],
+                      [head, "shift+tab", "to cycle)"], [head, "shift+", "tab to cycle)"], [head, "shi…"]):
+            with self.subTest(lines=lines):
+                self.assertEqual(host_rex.composer_input(self.agy_screen(*lines)), [])
+                unframed = ["Done.", "> " + lines[0]] + ["  " + line for line in lines[1:]] + [self.AGY_FOOTER]
+                self.assertEqual(host_rex.composer_input(unframed), [])
+        self.assertEqual(len(host_rex.composer_input(self.agy_screen(head, "shift+tab to", "cycle) mehr"))), 1)
+
+    def test_agy_wrap_never_changes_blanks_within_a_line(self):
+        for placeholder in (["Review mo", "de: read only (shift+tab to cycle)"],
+                            ["Review mode: read only (shift+tab to cy", "cle)"],
+                            ["Ask Codex to do", "anything"], ["Ask Codex to d", "o anything"], ["Type your", "message"],
+                            ["Type your mess", "age..."], ["Ask Codex to do anythin…"], ["Ask Codex to do", "anythin…"],
+                            ["Try \"fix lint", "errors\""]):
+            with self.subTest(placeholder=placeholder):
+                self.assertEqual(host_rex.composer_input(self.agy_screen(*placeholder)), [])
+        for real in (["Review mode: bitte prüfe (shift+tabto cycle)"],
+                     ["Review mode: bitte prüfe (shift+tab to  cycle)"],
+                     ["Review mode: bitte prüfe (shift+tab to cycle)x"],
+                     ["Review mo", "de: bitte prüfe (shift+tabto cycle)"],
+                     ["Reviewmode: read only (shift+tab to cycle)"],
+                     ["Review mode:read only (shift+tab to cycle)"],
+                     ["Ask Codex to do", "anything else"], ["Ask Codex to do anythin…x"], ["Ask Codex to…"],
+                     ["Ask  Codex to do anything"]):
+            with self.subTest(real=real):
+                self.assertEqual(len(host_rex.composer_input(self.agy_screen(*real))), 1)
+
     def test_working_indicators(self):
         self.assertTrue(host_rex.tail_working(["• Working (14s • esc to interrupt)"]))
         self.assertFalse(host_rex.tail_working(["> "]))

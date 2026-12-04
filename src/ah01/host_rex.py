@@ -9,6 +9,7 @@ empty result and never as "idle".
 """
 import contextlib
 import hashlib
+import itertools
 import json
 import os
 import re
@@ -152,6 +153,56 @@ def working_visible(tail, echo=""):
     return tail_working(lines) or any(AGY_WORKING.match(line) for line in lines[-4:])
 
 
+COMPOSER_PLACEHOLDERS = ("Ask Codex to do anything", "Type your message", "Type your message...",
+                         "Try \"fix lint errors\"")
+# agy (Antigravity CLI 1.5.x) shows the mode as grey placeholder text in an empty input field.
+AGY_MODE_PLACEHOLDERS = (
+    "Auto mode: edits & safe commands auto-approved (shift+tab to cycle)",
+    "Plan mode: research & plan only (shift+tab to cycle)",
+    "Accept-edits mode: file edits auto-approved (shift+tab to cycle)",
+    "Best-of-N mode: parallel arms, /model to pick models (shift+tab to cycle)",
+)
+AGY_MODE_GENERIC = re.compile(r"[A-Z][A-Za-z0-9]*(?:-[A-Za-z0-9]+)* mode: [^()]{3,80} \(shift\+tab to cycle\)")
+AGY_HINT_REST = "shift+tab to cycle)"
+FRAME_LINE = re.compile(r"^[─━╭╮┌┐┬╰╯└┘┴]+$")
+# A cut-off placeholder ("...") only counts from this many characters: "Auto mode: ..." stays input.
+PLACEHOLDER_MIN_PREFIX = 20
+PLACEHOLDER_MAX_LINES = 6
+
+
+def _frame_line(line):
+    return FRAME_LINE.match(line.strip().strip("│┃║╎").strip()) is not None
+
+
+def _unwrapped(lines):
+    """Every text a terminal may have wrapped into these lines: a line break splits a word ("") or sits
+    on a word boundary (" "), but never changes the blanks within a visible line."""
+    for seps in itertools.product(("", " "), repeat=len(lines) - 1):
+        yield "".join(line + sep for line, sep in zip(lines, seps)) + lines[-1]
+
+
+def empty_placeholder(value):
+    """True if the input text is exactly a known placeholder of an empty field, never real input.
+
+    A narrow terminal wraps placeholders softly (even in the middle of a word) or cuts them off on the
+    right with an ellipsis. Anything else (extra lines, other text, a missing blank) counts as typed input."""
+    if value in COMPOSER_PLACEHOLDERS:
+        return True
+    lines = [line.strip() for line in value.split("\n")]
+    if not 1 <= len(lines) <= PLACEHOLDER_MAX_LINES or not all(lines):
+        return False
+    known = COMPOSER_PLACEHOLDERS + AGY_MODE_PLACEHOLDERS
+    for text in _unwrapped(lines):
+        if text in known or AGY_MODE_GENERIC.fullmatch(text):
+            return True
+        for mark in ("…", "..."):
+            if text.endswith(mark):
+                prefix = text[:-len(mark)]
+                if len(prefix) >= PLACEHOLDER_MIN_PREFIX and any(item.startswith(prefix) for item in known):
+                    return True
+    return False
+
+
 def composer_input(tail):
     """The last composer including multi-line text and the visible queue. None means: no composer found."""
     prompt = re.compile(r"^[\s│┃|║╎]*[›❯>](?!\s*\d+[.)]\s)\s?(.*?)[│┃║╎]*$")
@@ -159,22 +210,38 @@ def composer_input(tail):
     if not indices:
         return None
     i = indices[-1]
-    text = [prompt.match(tail[i]).group(1).rstrip()]
-    for line in tail[i + 1:]:
+    # A framed composer (frame line, input, frame line) holds everything up to its closing frame as input,
+    # even further lines starting with ">" or mentioning "shift+tab". Start at its first prompt line.
+    frames = [n for n in range(i) if _frame_line(tail[n])]
+    framed = bool(frames) and any(_frame_line(line) for line in tail[i + 1:])
+    start = i
+    if framed:
+        first = next((n for n in indices if n > frames[-1]), i)
+        if first == frames[-1] + 1:
+            start = first
+        else:
+            framed = False
+    text = [prompt.match(tail[start]).group(1).rstrip()]
+    for line in tail[start + 1:]:
         clean = line.strip().strip("│┃║╎").strip()
-        if (re.match(r"^[─━╰╯└┘─┴]+$", clean)
-                or re.match(r"(?:\d+\s*%\s+context (?:left|used)|\? for shortcuts|shift\+tab|esc to |ctrl\+|Ctx Used:\s*\d)",
-                            clean, re.I)
-                or clean.startswith("Press up to edit queued messages")
-                or re.match(r"(?:gpt-\d|claude-|Gemini \d)", clean)):
+        if _frame_line(line) or clean.startswith("Press up to edit queued messages"):
             break
+        if not framed:
+            # A narrow terminal can wrap agy's "(shift+tab to cycle)" right behind the "(" and over several
+            # lines, or cut it off with an ellipsis: that is still the placeholder, no footer.
+            core = clean.rstrip("…").removesuffix("...") if text[-1].rstrip().endswith("(") else ""
+            hint = bool(core) and (AGY_HINT_REST.startswith(core) or core.startswith(AGY_HINT_REST))
+            if not hint and (re.match(r"(?:\d+\s*%\s+context (?:left|used)|\? for shortcuts|shift\+tab|esc to |ctrl\+"
+                                      r"|Ctx Used:\s*\d)", clean, re.I)
+                             or re.match(r"(?:gpt-\d|claude-|Gemini \d)", clean)):
+                break
         text.append(line.rstrip().strip("│┃║╎"))
     value = "\n".join(text).strip()
     # Known empty input field of Codex, Claude Code or agy; any other text counts as unsent.
-    if value in ("Ask Codex to do anything", "Type your message", "Type your message...", "Try \"fix lint errors\""):
+    if empty_placeholder(value):
         value = ""
     queue = []
-    region = tail[max(0, i - 12):i]
+    region = tail[max(0, start - 12):start]
     for n, line in enumerate(region):
         marker = re.search(r"alt\+m to send immediately|\b(?:queued|pending message|eingereiht|warteschlange)\b",
                            line, re.I)
@@ -187,7 +254,7 @@ def composer_input(tail):
             start = n if bullet else max(0, n - 1)
             queue.extend(region[start:])
             break
-    for line in tail[i + 1:]:
+    for line in tail[start + 1:]:
         if line.strip().startswith("Press up to edit queued messages"):
             queue.append(line)
             break
