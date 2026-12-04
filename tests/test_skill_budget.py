@@ -288,6 +288,31 @@ class SkillBudgetTest(unittest.TestCase):
                     with self.subTest(file=name, phrase=phrase):
                         self.assertIn(phrase, paragraphs[0])
 
+    def test_review_profiles_critical_review_checks_the_whole_picture_against_the_real_product(self):
+        for name, needs in (
+                ("REVIEW_PROFILES.md",
+                 ("**Critical review, not blind box-ticking:**",
+                  "First check whether the overall picture and the basic facts match the real product/system, "
+                  "including against the builder task itself",
+                  "individually correct figures are not enough when the example or story as a whole contradicts real use",
+                  "check directly against the user's goal, `brief.md`, `decisions.md` and the real product/repo "
+                  "instead of only ticking off a checklist from the builder task")),
+                ("REVIEW_PROFILES.de.md",
+                 ("**Kritisches Review statt blindem Auftrags-Abhaken:**",
+                  "Prüfe zuerst, ob das dargestellte Gesamtbild und die Grundfakten zum echten Produkt/System passen, "
+                  "auch gegen den Builder-Auftrag selbst",
+                  "isoliert korrekte Einzelzahlen reichen nicht, wenn das Beispiel oder die Geschichte als Ganzes "
+                  "der realen Nutzung widerspricht",
+                  "direkt gegen Nutzerziel, `brief.md`, `decisions.md` und das echte Produkt/Repo, "
+                  "statt nur eine Checkliste aus dem Builder-Auftrag abzuhaken"))):
+            text = read_skill(name)
+            paragraphs = [p for p in text.split("\n\n") if p.startswith(needs[0])]
+            with self.subTest(file=name):
+                self.assertEqual(len(paragraphs), 1, "one standalone paragraph")
+                for phrase in needs:
+                    with self.subTest(file=name, phrase=phrase):
+                        self.assertIn(phrase, paragraphs[0])
+
     def test_review_profiles_preamble_limits_acceptance_and_routes_safety_checks_to_track_2(self):
         for name, split, needs in (
                 ("REVIEW_PROFILES.md", "\n## Profile",

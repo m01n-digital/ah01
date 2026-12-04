@@ -262,3 +262,26 @@ class TurnCardTest(IsolatedCase):
         self.assertTrue(cards.ops_guide_file("de").endswith(os.path.join("skills", "SYSTEM_AND_OPS.de.md")))
         os.environ["AH01_LANG"] = "de"
         self.assertEqual(cards.ops_guide_file(), cards.ops_guide_file("de"))
+
+
+class HandoverRealityCheckTest(IsolatedCase):
+    """The premise check lives only in the handover addendum, never in the everyday conductor cards."""
+    SENTENCES = {
+        "de": "Prüfe laufende Aufträge und Ergebnisse zuerst auf sachliche Grundfakten gegen das echte "
+              "Produkt/System, statt Vorgänger-Prämissen blind weiterzuschieben.",
+        "en": "Check running tasks and deliverables first against real product/system facts instead of "
+              "blindly carrying forward a predecessor's premise.",
+    }
+
+    def test_handover_addendum_carries_the_premise_check_once(self):
+        for lang, sentence in self.SENTENCES.items():
+            with self.subTest(lang=lang):
+                addendum = cards.handover_addendum("handover.md", BUS, os.path.join(BUS, "board.md"), lang=lang)
+                self.assertEqual(addendum.count(sentence), 1)
+
+    def test_everyday_cards_stay_free_of_the_premise_check(self):
+        for lang, sentence in self.SENTENCES.items():
+            with self.subTest(lang=lang):
+                for card in (start_card(lang), turn_card(lang)):
+                    self.assertNotIn(sentence, card)
+                    self.assertNotIn(sentence[:30], card)
