@@ -16,6 +16,10 @@ SKILL_PATH_BUDGET = 95          # the handbook path is measured as if it were th
 BUS = "/home/user/.local/state/ah01/runs/20261130-2044-project-f35b"
 QUOTA = "claude 37% (limit 70) · codex 40% (limit 85) · agy 12% (limit 85)"
 VAULT = "/home/user/Documents/ah01-Vault"
+# A regular run of a project with the longest slug runs.slug keeps (12 characters) under a long state
+# directory: the bus path in the header is 98 characters long.
+LONG_SLUG = runs.slug("review-tools")
+LONG_BUS = "/home/" + "u" * 37 + "/.local/state/ah01/runs/20261130-2044-" + LONG_SLUG + "-f35b"
 
 
 def start_card(lang, cfg=None, **options):
@@ -94,6 +98,18 @@ class QuotaWarningTest(IsolatedCase):
                 self.assertIn(quota, card.splitlines()[0])
                 self.assertLessEqual(measured(card, lang), START_CARD_MAX)
 
+    def test_ready_start_card_of_a_long_run_path_with_quota_warnings_stays_within_budget(self):
+        self.assertEqual((len(LONG_SLUG), len(LONG_BUS)), (12, 98))
+        for lang in ("en", "de"):
+            with self.subTest(lang=lang):
+                quota = self.warned_quota(lang)
+                card = cards.conductor_card(LONG_BUS, os.path.join(LONG_BUS, "board.md"), quota, True,
+                                            get_ready=True, cfg=config.Config(path=""), lang=lang)
+                self.assertIn(f"Bus: {LONG_BUS} |", card.splitlines()[0])
+                self.assertIn(quota, card.splitlines()[0])
+                self.assertEqual(card.splitlines()[-1], cards.start_prompt_line(lang))
+                self.assertLessEqual(measured(card, lang), START_CARD_MAX)
+
     def test_turn_card_with_quota_warnings_stays_within_budget(self):
         for lang in ("en", "de"):
             with self.subTest(lang=lang):
@@ -117,47 +133,47 @@ class StartCardTest(IsolatedCase):
             ("You are the conductor.", "Always reply in English.", "Read it once in full."),
             ("1. Brief (brief.md) first", "real build/check/preview path in every task",
              "instructions/corrections in decisions.md at once"),
-            ("2. Unclear? Ask (QUESTION).", "Evidence before any claim or advice", "never guess",
+            ("2. Unclear? Ask (QUESTION).", "Evidence before claims or advice", "never guess",
              "web search/docs ≠ real state", "nothing \"unused\", \"dead\", \"safe\" without measured evidence",
              "never generalize partial measurements", "name measurement gaps", "block/delete only with usage evidence",
-             "Once refuted, stop guessing.", "No user tests on guesses: verify, fix yourself first."),
+             "never guess, not even once refuted", "No user tests on guesses: verify, fix yourself first."),
             ("3. Delegate code, builds, deploys, images (task-<name>.md)", "unless asked to build",
              "Capture templates in full", "get a go before a variant fan-out", "Fill free slots (max 6) now in parallel",
              "git worktree under $WORK_DIR", "never queue behind workers"),
             ("4. Pick from", "by [roles] and quota", "no images with claude."),
-            ("5. Never overwrite user work unasked.", "Track 1 only for harmless routine/mini fixes",
-             "SELF-CHECK: on target", "logic, layout, device or security risk -> Track 2",
-             "STATUS: APPROVED only for the scope checked", "dry run ≠ live/error path",
+            ("5. Never overwrite user work unasked.", "Track 1 only harmless routine/mini fixes",
+             "SELF-CHECK: on target", "logic/layout/device/security risk -> Track 2",
+             "STATUS: APPROVED only for checked scope", "dry run ≠ live/error path",
              "Live only after checking the real target", "no localhost for servers",
              "Images only via `ah01 --show`", "`--show --replace`", "`--gallery list --json`",
              "`open`/`xdg-open` only on explicit request"),
             ("6. Run `ah01 --watch` after the batch", "parked items and free slots even on timeout",
-             "at the very bottom", "self-contained `Bottom line:` line that never points back up",
-             "1 to 2 sentences of status with URL", "open decisions numbered in plain language",
-             "recommendation only with evidence", "no duplicates", "no file/flag/commit clutter"),
+             "at the bottom", "self-contained `Bottom line:` line that never points back up",
+             "1-2 status sentences with URL", "open decisions numbered in plain language",
+             "advice only with evidence", "no duplicates", "no file/flag/commit clutter"),
         ),
         "de": (
             ("Du bist der Dirigent.", "Antworte immer auf Deutsch.", "Lies es einmal ganz."),
             ("1. Erst Steckbrief (brief.md)", "echter Build-/Prüf-/Vorschauweg in jeden Auftrag",
              "Vorgaben/Korrekturen sofort in decisions.md"),
-            ("2. Unklar? RÜCKFRAGE.", "Belegpflicht vor Behauptung und Empfehlung", "nie raten",
+            ("2. Unklar? RÜCKFRAGE.", "Belegpflicht vor Behauptung/Empfehlung", "nie raten",
              "Web-Suche/Doku ≠ realer Zustand", "nichts „ungenutzt“, „tot“, „sicher“ ohne Messbeleg",
              "Teil-Messungen nicht verallgemeinern", "Messlücken offen nennen",
-             "Sperren/Löschen nur mit Nutzungs-Nachweis", "Nach Widerlegung nicht weiter raten.",
+             "Sperren/Löschen nur mit Nutzungsbeleg", "nie raten, auch nicht nach Widerlegung",
              "Kein Nutzer-Test auf Verdacht: selbst belegen, fixen."),
             ("3. Code, Builds, Deploys, Bilder delegieren (task-<name>.md)", "außer auf Zuruf",
              "Vorlagen ganz erfassen", "vor Varianten-Fan-out Go holen",
              "Freie Plätze (max. 6) sofort parallel", "git worktree unter $WORK_DIR",
              "nie hinter laufende Worker"),
             ("4. ", "nach [roles] und Quota wählen", "keine Bilder mit claude."),
-            ("5. Nutzerarbeit nie ungefragt überschreiben.", "Spur 1 nur für harmlose Routine/Mini-Fixes",
-             "SELBST-CHECK: am Ziel", "Logik-, Layout-, Geräte- oder Sicherheitsrisiko -> Spur 2",
-             "STATUS: ABGENOMMEN nur für wirklich Geprüftes", "Dry-Run ≠ Live-/Fehlerpfad",
+            ("5. Nutzerarbeit nie ungefragt überschreiben.", "Spur 1 nur harmlose Routine/Mini-Fixes",
+             "SELBST-CHECK: am Ziel", "Logik-/Layout-/Geräte-/Sicherheitsrisiko -> Spur 2",
+             "STATUS: ABGENOMMEN nur für Geprüftes", "Dry-Run ≠ Live-/Fehlerpfad",
              "Live erst nach Prüfung am echten Ziel", "kein localhost für Server",
              "Bilder nur via `ah01 --show`", "`--show --replace`", "`--gallery list --json`",
              "`open`/`xdg-open` nur auf ausdrücklichen Wunsch"),
             ("6. Nach dem Batch `ah01 --watch`", "auch bei Timeout Geparktes und freie Plätze prüfen",
-             "ganz unten mit eigener Zeile `Fazit:`", "eigenständig ohne Rückverweis", "1 bis 2 Sätze Stand inkl. URL",
+             "ganz unten mit eigener Zeile `Fazit:`", "eigenständig ohne Rückverweis", "1-2 Sätze Stand inkl. URL",
              "offene Entscheidungen nummeriert im Klartext", "Vorschlag nur belegt", "nichts doppeln",
              "kein Datei-/Flag-/Commit-Salat"),
         ),

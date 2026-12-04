@@ -2759,6 +2759,52 @@ class Spawn(CoreCase):
                 os.chmod(work, 0o700)
         self.assertEqual(self.spawned_cwd(), work, "a usable folder is taken again")
 
+    def test_dry_run_shows_the_fallback_the_real_start_would_take(self):
+        os.chdir(self.home)
+        home = os.path.realpath(self.home)
+        os.environ["AH01_DRY_RUN"] = "1"
+        root = os.path.join(self.tmp, "work-root")
+        os.environ["AH01_WORK_ROOT"] = root
+        work = runs.work_dir(self.bus)
+        self.assertEqual(self.spawned_cwd(), work, "a creatable folder is planned")
+        self.assertFalse(os.path.exists(root), "and nothing is created")
+        # The work root is a regular file: the folder below it can never be created.
+        self.write(root, "not a folder\n")
+        self.assertEqual(os.path.realpath(self.spawned_cwd()), home)
+        os.unlink(root)
+        if os.geteuid() != 0:
+            # The nearest existing ancestor cannot be written to.
+            os.makedirs(root, mode=0o500)
+            try:
+                self.assertEqual(os.path.realpath(self.spawned_cwd()), home)
+            finally:
+                os.chmod(root, 0o700)
+            self.assertEqual(self.spawned_cwd(), work)
+            # The folder exists but cannot be entered.
+            os.makedirs(work, mode=0o600)
+            try:
+                self.assertEqual(os.path.realpath(self.spawned_cwd()), home)
+            finally:
+                os.chmod(work, 0o700)
+        self.assertEqual(self.spawned_cwd(), work)
+
+    def test_relative_work_root_gives_spawn_and_worker_the_same_folder(self):
+        # The case of the review: AH01_WORK_ROOT=work, spawn from home, the worker starts in its folder.
+        os.environ["AH01_WORK_ROOT"] = "work"
+        os.chdir(self.home)
+        cwd = self.spawned_cwd()
+        self.assertEqual(cwd, os.path.join(self.home, "work", os.path.basename(self.bus)))
+        self.assertTrue(os.path.isdir(cwd))
+        os.chdir(cwd)
+        self.configure('[quota]\nfetch_claude_usage = false\n')
+        self.write(os.path.join(self.bus, "task-builder.md"), "# Build\n")
+        kind, opts = core.parse_start(["--worker", "builder", "--kind", "claude", "--bus", self.bus, "--", "▶ go"],
+                                      "ah01")
+        with mock.patch("os.execv", side_effect=SystemExit(0)):
+            self.assertEqual(self.run_json(core.start, self.adapter, "ah01", opts)[0], 0)
+        self.assertEqual(os.environ["WORK_DIR"], cwd)
+        self.assertEqual(os.listdir(cwd), [], "no nested work/<run> inside the work folder")
+
     def test_list_reports_context_and_query_errors(self):
         self.adapter.workers = [worker("builder", status="idle")]
         code, out, _ = self.run_json(core.cmd_list, self.adapter)
@@ -2958,11 +3004,26 @@ class Start(CoreCase):
         self.write(os.path.join(bus, "task-scout.md"), "# Look around\n")
         code, out, _ = self.start("--worker", "scout", "--kind", "claude", "--bus", bus, "--", "▶ go")
         self.assertEqual((code, out["claude_auto_memory_off"]), (0, "1"))
-        self.assertEqual(os.environ["CLAUDE_CODE_DISABLE_AUTO_MEMORY"], "1", "the agent inherits os.environ")
+        self.assertNotIn("CLAUDE_CODE_DISABLE_AUTO_MEMORY", os.environ, "a dry run changes no environment")
         # A value the caller set is kept.
         os.environ["CLAUDE_CODE_DISABLE_AUTO_MEMORY"] = "0"
         code, out, _ = self.start("--worker", "scout", "--kind", "claude", "--bus", bus, "--", "▶ go")
         self.assertEqual((out["claude_auto_memory_off"], os.environ["CLAUDE_CODE_DISABLE_AUTO_MEMORY"]), ("0", "0"))
+
+    def test_dry_runs_in_one_process_do_not_leak_the_switch(self):
+        # The counter-check of the review: three dry starts in a row in the same process.
+        bus = os.path.join(self.tmp, "bus")
+        for name in ("review", "scout"):
+            self.write(os.path.join(bus, f"task-{name}.md"), "# Task\n")
+        seen = []
+        for argv in (("--worker", "review", "--kind", "claude", "--bus", bus, "--", "▶ go"),
+                     ("--claude", "--continue", "--bus", bus),
+                     ("--worker", "scout", "--kind", "codex", "--bus", bus, "--", "▶ go")):
+            code, out, _ = self.start(*argv)
+            self.assertEqual(code, 0, argv)
+            seen.append(out["claude_auto_memory_off"])
+            self.assertNotIn("CLAUDE_CODE_DISABLE_AUTO_MEMORY", os.environ, argv)
+        self.assertEqual(seen, ["1", None, None])
 
     def test_conductors_and_other_clients_keep_auto_memory(self):
         bus = os.path.join(self.tmp, "bus")

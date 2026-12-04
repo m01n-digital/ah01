@@ -80,9 +80,17 @@ def runs_dir(state):
 
 
 def work_dir(bus_dir, env=None):
-    """$WORK_DIR of a run: <work root>/<run-id>, for builds, clones and other heavy scratch material."""
+    """$WORK_DIR of a run: <work root>/<run-id>, for builds, clones and other heavy scratch material.
+
+    Always absolute. A relative $AH01_WORK_ROOT (or one starting with ~) counts from the home
+    directory, never from the current folder: the conductor that spawns a worker and the worker that
+    already runs inside its work folder have to arrive at the same path."""
     env = os.environ if env is None else env
     root = env.get("AH01_WORK_ROOT") or WORK_ROOT
+    home = env.get("HOME") or os.path.expanduser("~")
+    if root == "~" or root.startswith("~/"):
+        root = home + root[1:]
+    root = os.path.normpath(os.path.join(home, root))   # an absolute root stays as it is
     return os.path.join(root, os.path.basename(os.path.normpath(bus_dir)) or "default")
 
 

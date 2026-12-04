@@ -25,6 +25,20 @@ class PlacesTest(IsolatedCase):
         self.assertEqual(runs.work_dir(bus), os.path.join(self.tmp, "work", "20260101-0900-demo-abcd"))
         self.assertEqual(runs.runtime_path(bus, "workers.json"), os.path.join(bus, ".runtime", "workers.json"))
 
+    def test_relative_work_root_counts_from_home_not_from_the_current_folder(self):
+        bus = os.path.join(runs.runs_dir(self.state), "20260101-0900-demo-abcd")
+        expected = os.path.join(self.home, "work", "20260101-0900-demo-abcd")
+        for root in ("work", "./work", "~/work", "work/"):
+            os.environ["AH01_WORK_ROOT"] = root
+            for folder in (self.home, self.tmp, os.path.join(self.tmp, "bin")):
+                os.chdir(folder)
+                with self.subTest(root=root, folder=folder):
+                    self.assertEqual(runs.work_dir(bus), expected)
+        os.environ["AH01_WORK_ROOT"] = "~"
+        self.assertEqual(runs.work_dir(bus), os.path.join(self.home, "20260101-0900-demo-abcd"))
+        del os.environ["AH01_WORK_ROOT"]
+        self.assertEqual(runs.work_dir(bus), os.path.join(runs.WORK_ROOT, "20260101-0900-demo-abcd"))
+
     def test_dry_run_flag(self):
         self.assertFalse(runs.dry_run())
         os.environ["AH01_DRY_RUN"] = "1"

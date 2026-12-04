@@ -2170,10 +2170,16 @@ def implicit_worker_cwd(cwd, bus_dir, env=None):
     try:
         if os.path.realpath(cwd) != os.path.realpath(os.path.expanduser("~")):
             return cwd
-        work = os.path.abspath(runs.work_dir(bus_dir, env))
+        work = runs.work_dir(bus_dir, env)
         if dry_run(env):
-            # Nothing is created in a dry run: a folder that does not exist yet is the planned one.
-            return work if not os.path.lexists(work) or os.path.isdir(work) else cwd
+            # Nothing is created in a dry run. It still shows what the real start would decide: an
+            # existing folder must be enterable, a missing one creatable below its nearest ancestor.
+            if os.path.lexists(work):
+                return work if os.path.isdir(work) and os.access(work, os.R_OK | os.X_OK) else cwd
+            parent = os.path.dirname(work)
+            while not os.path.lexists(parent) and os.path.dirname(parent) != parent:
+                parent = os.path.dirname(parent)
+            return work if os.path.isdir(parent) and os.access(parent, os.W_OK | os.X_OK) else cwd
         os.makedirs(work, mode=0o700, exist_ok=True)
         if os.path.isdir(work) and os.access(work, os.R_OK | os.X_OK):
             return work
@@ -3386,10 +3392,11 @@ def start(adapter, prog, opts):
     env["AH01_BOARD_FILE"] = board
     env["WORK_DIR"] = runs.work_dir(bus_dir, env)
     adapter.start_environment(ctx, launcher, worker)
-    if worker and kind == "claude":
-        # Claude Code's auto memory would load the notes of whatever folder the worker runs in. A worker
-        # works from its task file. The caller's own setting wins; a conductor is never touched.
-        env.setdefault("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1")
+    # Claude Code's auto memory would load the notes of whatever folder the worker runs in. A worker
+    # works from its task file. The caller's own setting wins; a conductor is never touched. Set only on
+    # the real start below, so a dry run leaves the environment of its process as it was.
+    auto_memory_off = "1" if worker and kind == "claude" else None
+    auto_memory = env.get("CLAUDE_CODE_DISABLE_AUTO_MEMORY", auto_memory_off)
     handover_file = ""
     if worker:
         initial_prompt = " ".join(opts["prompt"])
@@ -3438,7 +3445,7 @@ def start(adapter, prog, opts):
                          ("AH01_ENV", "AH01_CONDUCTOR", "AH01_WORKER", "AH01_AGENT", "AH01_EXECUTABLE",
                           "AH01_HANDOVER_FILE", "AH01_LANG")},
             "board_file": env.get("AH01_BOARD_FILE"), "work_dir": env.get("WORK_DIR"), "run_id": run_id,
-            "claude_auto_memory_off": env.get("CLAUDE_CODE_DISABLE_AUTO_MEMORY"),
+            "claude_auto_memory_off": auto_memory,
             "new_run": new, "continue": bool(opts.get("continue")), "template": bool(template),
             "previous_run": (template or {}).get("previous_run"),
             "model": opts["model"], "effort": opts["effort"],
@@ -3447,6 +3454,8 @@ def start(adapter, prog, opts):
         }, ensure_ascii=False))
         return 0
 
+    if auto_memory_off:
+        env.setdefault("CLAUDE_CODE_DISABLE_AUTO_MEMORY", auto_memory_off)  # inherited by execv and the PTY child
     os.makedirs(bus_dir, exist_ok=True)
     try:
         os.makedirs(env["WORK_DIR"], mode=0o700, exist_ok=True)

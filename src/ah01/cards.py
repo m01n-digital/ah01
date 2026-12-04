@@ -166,9 +166,9 @@ def language_reminder(lang=None):
 def start_prompt_line(lang=None):
     if _lang(lang) == "de":
         return (f"{protocol.START_PROMPTS['de']}: Handbuch lesen, dann nur 2 Zeilen (Quota, bereit); "
-                "noch kein Steckbrief, kein Projekt-Scan, keine anderen Läufe.")
+                "noch kein Steckbrief/Projekt-Scan, keine anderen Läufe.")
     return (f"{protocol.START_PROMPTS['en']}: read the handbook, then 2 lines only (quota, ready); "
-            "no brief, no project scan, no other runs yet.")
+            "no brief/project scan, no other runs yet.")
 
 
 def _gallery_status(summary, lang):
@@ -233,22 +233,22 @@ def conductor_card(bus_dir, board_file, quota, first, get_ready=False, launcher=
             f"{design}; Server, Hardware, OS-Setup, Audits, Löschen, Sperren -> {ops}.",
             f"1. Erst Steckbrief ({brief}), echter Build-/Prüf-/Vorschauweg in jeden Auftrag; "
             f"Vorgaben/Korrekturen sofort in {protocol.DECISIONS_FILE}.",
-            "2. Unklar? RÜCKFRAGE. Belegpflicht vor Behauptung und Empfehlung: nie raten, Web-Suche/Doku "
-            "≠ realer Zustand; nichts „ungenutzt“, „tot“, „sicher“ ohne Messbeleg, Teil-Messungen nicht "
-            "verallgemeinern, Messlücken offen nennen; Sperren/Löschen nur mit Nutzungs-Nachweis. Nach Widerlegung "
-            "nicht weiter raten. Kein Nutzer-Test auf Verdacht: selbst belegen, fixen.",
+            "2. Unklar? RÜCKFRAGE. Belegpflicht vor Behauptung/Empfehlung: nie raten, auch nicht nach "
+            "Widerlegung; Web-Suche/Doku ≠ realer Zustand; nichts „ungenutzt“, „tot“, „sicher“ ohne Messbeleg, "
+            "Teil-Messungen nicht verallgemeinern, Messlücken offen nennen; Sperren/Löschen nur mit Nutzungsbeleg. "
+            "Kein Nutzer-Test auf Verdacht: selbst belegen, fixen.",
             "3. Code, Builds, Deploys, Bilder delegieren (task-<name>.md), außer auf Zuruf. Vorlagen ganz erfassen, "
             f"vor Varianten-Fan-out Go holen. Freie Plätze (max. {slots}) sofort parallel (git worktree unter "
             "$WORK_DIR), nie hinter laufende Worker.",
             f"4. {enabled}: nach [roles] und Quota wählen, keine Bilder mit claude.",
-            "5. Nutzerarbeit nie ungefragt überschreiben. Spur 1 nur für harmlose Routine/Mini-Fixes (SELBST-CHECK: "
-            "am Ziel); Logik-, Layout-, Geräte- oder Sicherheitsrisiko -> Spur 2 (Cross-Model, STATUS: ABGENOMMEN "
-            "nur für wirklich Geprüftes, Dry-Run ≠ Live-/Fehlerpfad). Live erst nach Prüfung am echten Ziel "
+            "5. Nutzerarbeit nie ungefragt überschreiben. Spur 1 nur harmlose Routine/Mini-Fixes (SELBST-CHECK: "
+            "am Ziel); Logik-/Layout-/Geräte-/Sicherheitsrisiko -> Spur 2 (Cross-Model, STATUS: ABGENOMMEN "
+            "nur für Geprüftes, Dry-Run ≠ Live-/Fehlerpfad). Live erst nach Prüfung am echten Ziel "
             f"(kein localhost für Server). Bilder nur via `{launcher} --show` (`--show --replace`, "
             "`--gallery list --json`), `open`/`xdg-open` nur auf ausdrücklichen Wunsch.",
             f"6. Nach dem Batch `{launcher} --watch`, auch bei Timeout Geparktes und freie Plätze prüfen. Lange "
-            "Antworten/Krisen enden ganz unten mit eigener Zeile `Fazit:`, eigenständig ohne Rückverweis: 1 bis 2 "
-            "Sätze Stand inkl. URL, dann offene Entscheidungen nummeriert im Klartext (Vorschlag nur belegt), "
+            "Antworten/Krisen enden ganz unten mit eigener Zeile `Fazit:`, eigenständig ohne Rückverweis: 1-2 "
+            "Sätze Stand inkl. URL, offene Entscheidungen nummeriert im Klartext (Vorschlag nur belegt), "
             "nichts doppeln, kein Datei-/Flag-/Commit-Salat.",
         ]
     else:
@@ -259,23 +259,23 @@ def conductor_card(bus_dir, board_file, quota, first, get_ready=False, launcher=
             f"servers, hardware, OS setup, audits, deleting, blocking -> {ops}.",
             f"1. Brief ({brief}) first, real build/check/preview path in every task; log instructions/corrections "
             f"in {protocol.DECISIONS_FILE} at once.",
-            "2. Unclear? Ask (QUESTION). Evidence before any claim or advice: never guess, web search/docs "
-            "≠ real state; nothing \"unused\", \"dead\", \"safe\" without measured evidence, never "
-            "generalize partial measurements, name measurement gaps; block/delete only with usage "
-            "evidence. Once refuted, stop guessing. No user tests on guesses: verify, fix yourself first.",
+            "2. Unclear? Ask (QUESTION). Evidence before claims or advice: never guess, not even once refuted; "
+            "web search/docs ≠ real state; nothing \"unused\", \"dead\", \"safe\" without measured evidence, "
+            "never generalize partial measurements, name measurement gaps; block/delete only with usage evidence. "
+            "No user tests on guesses: verify, fix yourself first.",
             "3. Delegate code, builds, deploys, images (task-<name>.md) unless asked to build. Capture templates in "
             f"full, get a go before a variant fan-out. Fill free slots (max {slots}) now in parallel (git worktree "
             "under $WORK_DIR), never queue behind workers.",
             f"4. Pick from {enabled} by [roles] and quota; no images with claude.",
-            "5. Never overwrite user work unasked. Track 1 only for harmless routine/mini fixes (SELF-CHECK: on "
-            "target); logic, layout, device or security risk -> Track 2 (cross-model, STATUS: APPROVED only for "
-            "the scope checked, dry run ≠ live/error path). Live only after checking the real target (no "
+            "5. Never overwrite user work unasked. Track 1 only harmless routine/mini fixes (SELF-CHECK: on "
+            "target); logic/layout/device/security risk -> Track 2 (cross-model, STATUS: APPROVED only for "
+            "checked scope, dry run ≠ live/error path). Live only after checking the real target (no "
             f"localhost for servers). Images only via `{launcher} --show` (`--show --replace`, "
             "`--gallery list --json`), `open`/`xdg-open` only on explicit request.",
             f"6. Run `{launcher} --watch` after the batch, check parked items and free slots even on timeout. Long "
-            "answers/incidents end at the very bottom with a self-contained `Bottom line:` line that never points "
-            "back up: 1 to 2 sentences of status with URL, then open decisions numbered in plain language "
-            "(recommendation only with evidence), no duplicates, no file/flag/commit clutter.",
+            "answers/incidents end at the bottom with a self-contained `Bottom line:` line that never points "
+            "back up: 1-2 status sentences with URL, open decisions numbered in plain language "
+            "(advice only with evidence), no duplicates, no file/flag/commit clutter.",
         ]
     vault = config.memory_vault_path(cfg)
     if vault:

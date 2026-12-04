@@ -173,11 +173,11 @@ class ClientRoleTests(HookCase):
     def test_conductor_card_asks_for_summary_at_the_bottom(self):
         for lang, marker, phrases, turn_phrases in (
                 ("de", "Fazit:", ("ganz unten", "eigener Zeile `Fazit:`", "eigenständig ohne Rückverweis",
-                                  "1 bis 2 Sätze Stand inkl. URL", "offene Entscheidungen nummeriert im Klartext",
+                                  "1-2 Sätze Stand inkl. URL", "offene Entscheidungen nummeriert im Klartext",
                                   "nichts doppeln", "kein Datei-/Flag-/Commit-Salat"),
                  ("lange Antwort/Krise: unten eigenständiges `Fazit:`",)),
-                ("en", "Bottom line:", ("very bottom", "self-contained `Bottom line:` line", "never points back up",
-                                        "1 to 2 sentences of status with URL", "open decisions numbered in plain language",
+                ("en", "Bottom line:", ("at the bottom", "self-contained `Bottom line:` line", "never points back up",
+                                        "1-2 status sentences with URL", "open decisions numbered in plain language",
                                         "no duplicates", "no file/flag/commit clutter"),
                  ("long answer/incident: self-contained `Bottom line:` at the bottom",))):
             with self.subTest(lang=lang):
@@ -214,9 +214,9 @@ class ClientRoleTests(HookCase):
     def test_start_prompt_after_session_start_delivers_only_the_rule_once(self):
         self.conductor()
         for lang, rule in (("de", "Handbuch lesen, dann nur 2 Zeilen (Quota, bereit); "
-                                  "noch kein Steckbrief, kein Projekt-Scan, keine anderen Läufe."),
+                                  "noch kein Steckbrief/Projekt-Scan, keine anderen Läufe."),
                            ("en", "read the handbook, then 2 lines only (quota, ready); "
-                                  "no brief, no project scan, no other runs yet.")):
+                                  "no brief/project scan, no other runs yet.")):
             with self.subTest(lang=lang):
                 os.environ["AH01_LANG"] = lang
                 prompt = protocol.START_PROMPTS[lang]
@@ -289,18 +289,18 @@ class ClientRoleTests(HookCase):
 
     def test_conductor_card_requires_evidence_before_claims_and_recommendations(self):
         for lang, bottom, rule_needs in (
-                ("en", "recommendation only with evidence",
-                 ("Unclear? Ask (QUESTION).", "Evidence before any claim or advice", "never guess",
+                ("en", "advice only with evidence",
+                 ("Unclear? Ask (QUESTION).", "Evidence before claims or advice", "never guess",
                   "web search/docs ≠ real state",
                   "nothing \"unused\", \"dead\", \"safe\" without measured evidence",
                   "never generalize partial measurements", "name measurement gaps",
-                  "block/delete only with usage evidence", "Once refuted, stop guessing.")),
+                  "block/delete only with usage evidence", "never guess, not even once refuted")),
                 ("de", "Vorschlag nur belegt",
-                 ("Unklar? RÜCKFRAGE.", "Belegpflicht vor Behauptung und Empfehlung", "nie raten",
+                 ("Unklar? RÜCKFRAGE.", "Belegpflicht vor Behauptung/Empfehlung", "nie raten",
                   "Web-Suche/Doku ≠ realer Zustand",
                   "nichts „ungenutzt“, „tot“, „sicher“ ohne Messbeleg",
                   "Teil-Messungen nicht verallgemeinern", "Messlücken offen nennen",
-                  "Sperren/Löschen nur mit Nutzungs-Nachweis", "Nach Widerlegung nicht weiter raten."))):
+                  "Sperren/Löschen nur mit Nutzungsbeleg", "nie raten, auch nicht nach Widerlegung"))):
             card = cards.conductor_card(self.bus, "board.md", "q", True, lang=lang)
             lines = card.split("\n")
             rule = [line for line in lines if line.startswith("2. ")]
