@@ -295,13 +295,23 @@ class SkillBudgetTest(unittest.TestCase):
                   "An acceptance (`STATUS: APPROVED`) always names the checked subject and the open measurement gaps",
                   "a dry run or syntax check never proves write, live or error paths",
                   "Changes to device, deletion, flash or permission safety checks always belong in Track 2, "
-                  "never in Track 1.")),
+                  "never in Track 1.",
+                  "Static code guesses without runtime evidence must never be presented as a confirmed root cause "
+                  "or pushed onto the user to test manually.",
+                  "For reproducible defects, agents prove, fix and verify the cause themselves first using code, "
+                  "logs or runtime traces; ask the user to test only after your own verification or when a real "
+                  "technical barrier (hardware, login, external app UI) prevents testing it yourself.")),
                 ("REVIEW_PROFILES.de.md", "\n## Profil",
                  ("Web-Suche und Doku belegen keinen konkreten Geräte- oder Image-Zustand.",
                   "Eine Abnahme (`STATUS: ABGENOMMEN`) benennt immer klar den geprüften Gegenstand und offene Messlücken",
                   "ein Dry-Run oder Syntax-Check belegt niemals Schreib-, Live- oder Fehlerpfade",
                   "Änderungen an Geräte-, Lösch-, Flash- oder Berechtigungs-Schutzprüfungen gehören zwingend in "
-                  "Spur 2, nicht in Spur 1."))):
+                  "Spur 2, nicht in Spur 1.",
+                  "Statische Code-Vermutungen ohne Laufzeitbeleg dürfen niemals als bestätigte Ursache verkauft "
+                  "oder als manuelles Ausprobieren an den Nutzer delegiert werden.",
+                  "Bei reproduzierbaren Fehlern belegen, beheben und verifizieren Agenten die Ursache zuerst selbst "
+                  "über Code, Logs oder Laufzeit-Traces; der Nutzer testet erst nach eigenem Nachweis oder wenn eine "
+                  "echte technische Sperre (Hardware, Login, fremde App-Steuerung) eigene Prüfung verhindert."))):
             text = read_skill(name)
             preamble = text[:text.index(split)]
             evidence = [p for p in preamble.split("\n\n") if p.startswith("**Evidence before" if name == "REVIEW_PROFILES.md"

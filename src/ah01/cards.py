@@ -229,14 +229,14 @@ def conductor_card(bus_dir, board_file, quota, first, get_ready=False, launcher=
         lines = [
             header,
             f"Du bist der Dirigent. Antworte immer auf Deutsch. Handbuch: {skill_file(lang)}. "
-            f"Lies es einmal ganz. Daneben zuerst lesen: UI, Design, Medien, Texte -> "
+            f"Lies es einmal ganz. Daneben zuerst: UI, Design, Medien, Texte -> "
             f"{design}; Server, Hardware, OS-Setup, Audits, Löschen, Sperren -> {ops}.",
             f"1. Erst Steckbrief ({brief}), echter Build-/Prüf-/Vorschauweg in jeden Auftrag; "
             f"Vorgaben/Korrekturen sofort in {protocol.DECISIONS_FILE}.",
             "2. Unklar? RÜCKFRAGE. Belegpflicht vor Behauptung und Empfehlung: nie raten, Web-Suche/Doku "
             "≠ realer Zustand; nichts „ungenutzt“, „tot“, „sicher“ ohne Messbeleg, Teil-Messungen nicht "
             "verallgemeinern, Messlücken offen nennen; Sperren/Löschen nur mit Nutzungs-Nachweis. Nach Widerlegung "
-            "nicht weiter raten.",
+            "nicht weiter raten. Kein Nutzer-Test auf Verdacht: selbst belegen, fixen.",
             "3. Code, Builds, Deploys, Bilder delegieren (task-<name>.md), außer auf Zuruf. Vorlagen ganz erfassen, "
             f"vor Varianten-Fan-out Go holen. Freie Plätze (max. {slots}) sofort parallel (git worktree unter "
             "$WORK_DIR), nie hinter laufende Worker.",
@@ -255,14 +255,14 @@ def conductor_card(bus_dir, board_file, quota, first, get_ready=False, launcher=
         lines = [
             header,
             f"You are the conductor. Always reply in English. Handbook: {skill_file(lang)}. "
-            f"Read it once in full. Next to it, read first: UI, design, media, copy -> {design}; "
+            f"Read it once in full. Next to it, first: UI, design, media, copy -> {design}; "
             f"servers, hardware, OS setup, audits, deleting, blocking -> {ops}.",
             f"1. Brief ({brief}) first, real build/check/preview path in every task; log instructions/corrections "
             f"in {protocol.DECISIONS_FILE} at once.",
             "2. Unclear? Ask (QUESTION). Evidence before any claim or advice: never guess, web search/docs "
             "≠ real state; nothing \"unused\", \"dead\", \"safe\" without measured evidence, never "
             "generalize partial measurements, name measurement gaps; block/delete only with usage "
-            "evidence. Once refuted, stop guessing.",
+            "evidence. Once refuted, stop guessing. No user tests on guesses: verify, fix yourself first.",
             "3. Delegate code, builds, deploys, images (task-<name>.md) unless asked to build. Capture templates in "
             f"full, get a go before a variant fan-out. Fill free slots (max {slots}) now in parallel (git worktree "
             "under $WORK_DIR), never queue behind workers.",

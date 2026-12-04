@@ -39,7 +39,7 @@ from .i18n import t
 SKILL_NAME = "ah01"
 INSTALLED_FILES = ("SKILL.md", "DESIGN_AND_CONTENT.md", "REVIEW_PROFILES.md", "SYSTEM_AND_OPS.md")
 # SHA-256 digests of unmodified previous packaged skill files (cf11691, 1113b14, 33a950c, 750e5c3, 1f52652, 04c2689,
-# a659868, 9901a72, 51f2d3f, 0b7c028, ba956a1; EN & DE), so upgrades preserve existing user backups and --uninstall-skill removes clean legacy installs.
+# a659868, 9901a72, 51f2d3f, 0b7c028, ba956a1, 4bf74e5; EN & DE), so upgrades preserve existing user backups and --uninstall-skill removes clean legacy installs.
 _PREVIOUS_PACKAGED_SHA256 = {
     "SKILL.md": frozenset({
         "c67cadf3a1293a6f3b40a58d6c71500f26e087d408574a064a99d11abd273e55",  # cf11691 EN
@@ -78,6 +78,8 @@ _PREVIOUS_PACKAGED_SHA256 = {
         "09f9c9a4ff92688cac386d9f0f373bbdfbaa140f9f974fa181d69904950f0b84",  # 0b7c028 DE (v0.2.0)
         "9fc11f3b9fd07fa8aa797da7a7f96a5e421de83629335ee86f5503de47e3b7c2",  # ba956a1 EN (v0.2.1)
         "163f0a81806e1bcb514d4c0e9c3cb07ad4a474a6600a198b071ab4bb469a665c",  # ba956a1 DE (v0.2.1)
+        "354c26ee77f1fc48ec44cfd9dc1a1ac5f1ec54a45204554257d3132eeb8d2776",  # 4bf74e5 EN (v0.2.2-v0.2.5)
+        "b2b7cfe49ac0a7f1e0da2f40857895f8224a7f73cbdc1ab700d2514f780bb2da",  # 4bf74e5 DE (v0.2.2-v0.2.5)
     }),
 }
 RECEIPT_NAME = "installed-skills.json"   # in the state directory: the skill folders --install-skill wrote to

@@ -2162,8 +2162,29 @@ def is_option(arg, *names):
     return arg in names or any(arg.startswith(n + "=") for n in names if n.startswith("--"))
 
 
+def implicit_worker_cwd(cwd, bus_dir, env=None):
+    """Folder of a worker started without --cwd. A spawn called from the home directory hands the worker
+    the run's $WORK_DIR instead, so it does not work in (and load the context of) the whole home
+    directory. Any other folder stays as it is, and so does home whenever $WORK_DIR cannot be used."""
+    env = os.environ if env is None else env
+    try:
+        if os.path.realpath(cwd) != os.path.realpath(os.path.expanduser("~")):
+            return cwd
+        work = os.path.abspath(runs.work_dir(bus_dir, env))
+        if dry_run(env):
+            # Nothing is created in a dry run: a folder that does not exist yet is the planned one.
+            return work if not os.path.lexists(work) or os.path.isdir(work) else cwd
+        os.makedirs(work, mode=0o700, exist_ok=True)
+        if os.path.isdir(work) and os.access(work, os.R_OK | os.X_OK):
+            return work
+    except (OSError, ValueError):
+        pass
+    return cwd
+
+
 def cmd_spawn(adapter, prog, argv):
     name, kind, direction, anchor, cwd, prompt, model, effort = "", None, "", "", os.getcwd(), "", None, None
+    explicit_cwd = False
     i = 0
     while i < len(argv):
         a = argv[i]
@@ -2179,6 +2200,7 @@ def cmd_spawn(adapter, prog, argv):
             anchor, i = option_value(argv, i, a)
         elif a in ("--cwd", "-c"):
             cwd, i = option_value(argv, i, a)
+            explicit_cwd = True
         elif is_option(a, "--prompt"):
             prompt, i = option_value(argv, i, "--prompt")
         elif is_option(a, "--model"):
@@ -2212,6 +2234,8 @@ def cmd_spawn(adapter, prog, argv):
                           "`{prog}` as conductor first or pass the bus through the environment.", prog=prog))
     if not dry_run():
         require_installed(kind)
+    if not explicit_cwd:
+        cwd = implicit_worker_cwd(cwd, bus_dir)
     with spawn_lock(bus_dir):
         res = adapter.spawn(ctx, name=name, kind=kind, direction=direction, anchor=anchor, cwd=cwd, prompt=prompt,
                             model=model, effort=effort, launcher=launcher_path(), dry=dry_run())
@@ -3362,6 +3386,10 @@ def start(adapter, prog, opts):
     env["AH01_BOARD_FILE"] = board
     env["WORK_DIR"] = runs.work_dir(bus_dir, env)
     adapter.start_environment(ctx, launcher, worker)
+    if worker and kind == "claude":
+        # Claude Code's auto memory would load the notes of whatever folder the worker runs in. A worker
+        # works from its task file. The caller's own setting wins; a conductor is never touched.
+        env.setdefault("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1")
     handover_file = ""
     if worker:
         initial_prompt = " ".join(opts["prompt"])
@@ -3410,6 +3438,7 @@ def start(adapter, prog, opts):
                          ("AH01_ENV", "AH01_CONDUCTOR", "AH01_WORKER", "AH01_AGENT", "AH01_EXECUTABLE",
                           "AH01_HANDOVER_FILE", "AH01_LANG")},
             "board_file": env.get("AH01_BOARD_FILE"), "work_dir": env.get("WORK_DIR"), "run_id": run_id,
+            "claude_auto_memory_off": env.get("CLAUDE_CODE_DISABLE_AUTO_MEMORY"),
             "new_run": new, "continue": bool(opts.get("continue")), "template": bool(template),
             "previous_run": (template or {}).get("previous_run"),
             "model": opts["model"], "effort": opts["effort"],

@@ -2689,6 +2689,76 @@ class Spawn(CoreCase):
         with self.assertRaises(core.HostError):
             core.cmd_spawn(FakeAdapter(None), "ah01", ["scout", "--kind", "claude"])
 
+    def spawned_cwd(self, *argv):
+        """Spawns a claude worker and returns the folder the host was asked to start it in."""
+        self.fake_bin("claude")
+        self.adapter.spawned.clear()
+        code, _, _ = self.run_json(core.cmd_spawn, self.adapter, "ah01", ["builder", "--claude", *argv])
+        self.assertEqual(code, 0)
+        return self.adapter.spawned[0]["cwd"]
+
+    def test_implicit_home_start_moves_the_worker_into_the_work_dir(self):
+        work = runs.work_dir(self.bus)
+        os.chdir(self.home)
+        os.environ["AH01_DRY_RUN"] = "1"
+        self.assertEqual(self.spawned_cwd(), work, "the dry run shows the planned folder")
+        self.assertFalse(os.path.exists(work), "a dry run creates nothing")
+        del os.environ["AH01_DRY_RUN"]
+        self.assertEqual(self.spawned_cwd(), work)
+        self.assertTrue(os.path.isdir(work))
+        self.assertEqual(os.stat(work).st_mode & 0o777, 0o700)
+        # Home reached through a symlink is still home.
+        link = os.path.join(self.tmp, "home-link")
+        os.symlink(self.home, link)
+        os.chdir(link)
+        self.assertEqual(self.spawned_cwd(), work)
+
+    def test_explicit_cwd_and_project_folders_stay_as_they_are(self):
+        os.chdir(self.home)
+        self.assertEqual(self.spawned_cwd("--cwd", self.home), self.home, "an explicit --cwd home is respected")
+        self.assertEqual(self.spawned_cwd("-c", self.home), self.home)
+        project = os.path.join(self.home, "Projects", "foo")
+        sub = os.path.join(project, "src")
+        os.makedirs(sub)
+        self.assertEqual(self.spawned_cwd("--cwd", project), project)
+        for folder in (project, sub, self.tmp):
+            os.chdir(folder)
+            self.assertEqual(os.path.realpath(self.spawned_cwd()), os.path.realpath(folder), folder)
+        self.assertFalse(os.path.exists(runs.work_dir(self.bus)), "no work folder for a start outside home")
+
+    def test_unusable_work_dir_falls_back_to_home_without_crashing(self):
+        os.chdir(self.home)
+        home = os.path.realpath(self.home)
+        root = os.path.join(self.tmp, "work-root")
+        os.environ["AH01_WORK_ROOT"] = root
+        work = runs.work_dir(self.bus)
+        # The work folder is a regular file, in a dry run and in a real one.
+        self.write(work, "not a folder\n")
+        os.environ["AH01_DRY_RUN"] = "1"
+        self.assertEqual(os.path.realpath(self.spawned_cwd()), home)
+        del os.environ["AH01_DRY_RUN"]
+        self.assertEqual(os.path.realpath(self.spawned_cwd()), home)
+        # The work root is a regular file.
+        os.environ["AH01_WORK_ROOT"] = work
+        self.assertEqual(os.path.realpath(self.spawned_cwd()), home)
+        os.environ["AH01_WORK_ROOT"] = root
+        os.unlink(work)
+        if os.geteuid() != 0:
+            # The work root cannot be written to, and an existing work folder cannot be entered.
+            os.chmod(root, 0o500)
+            try:
+                self.assertEqual(os.path.realpath(self.spawned_cwd()), home)
+                self.assertFalse(os.path.exists(work))
+            finally:
+                os.chmod(root, 0o700)
+            os.makedirs(work)
+            os.chmod(work, 0o600)
+            try:
+                self.assertEqual(os.path.realpath(self.spawned_cwd()), home)
+            finally:
+                os.chmod(work, 0o700)
+        self.assertEqual(self.spawned_cwd(), work, "a usable folder is taken again")
+
     def test_list_reports_context_and_query_errors(self):
         self.adapter.workers = [worker("builder", status="idle")]
         code, out, _ = self.run_json(core.cmd_list, self.adapter)
@@ -2882,6 +2952,48 @@ class Start(CoreCase):
         code, out, _ = self.start("--worker", "check", "--kind", "claude", "--bus", bus, "--", "▶ prüfen")
         self.assertIn("[REVIEW-MODUS]", out["agent_argv"][-3])
         self.assertEqual(out["initial_prompt"], "▶ prüfen")
+
+    def test_claude_workers_start_without_auto_memory(self):
+        bus = os.path.join(self.tmp, "bus")
+        self.write(os.path.join(bus, "task-scout.md"), "# Look around\n")
+        code, out, _ = self.start("--worker", "scout", "--kind", "claude", "--bus", bus, "--", "▶ go")
+        self.assertEqual((code, out["claude_auto_memory_off"]), (0, "1"))
+        self.assertEqual(os.environ["CLAUDE_CODE_DISABLE_AUTO_MEMORY"], "1", "the agent inherits os.environ")
+        # A value the caller set is kept.
+        os.environ["CLAUDE_CODE_DISABLE_AUTO_MEMORY"] = "0"
+        code, out, _ = self.start("--worker", "scout", "--kind", "claude", "--bus", bus, "--", "▶ go")
+        self.assertEqual((out["claude_auto_memory_off"], os.environ["CLAUDE_CODE_DISABLE_AUTO_MEMORY"]), ("0", "0"))
+
+    def test_conductors_and_other_clients_keep_auto_memory(self):
+        bus = os.path.join(self.tmp, "bus")
+        self.write(os.path.join(bus, "task-scout.md"), "# Look around\n")
+        for kind in ("codex", "agy"):
+            code, out, _ = self.start("--worker", "scout", "--kind", kind, "--bus", bus, "--", "▶ go")
+            self.assertEqual(code, 0, kind)
+            self.assertIsNone(out["claude_auto_memory_off"], kind)
+        for kind in ("claude", "codex", "agy"):
+            code, out, _ = self.start(f"--{kind}", "Coordinate the release")
+            self.assertEqual(code, 0, kind)
+            self.assertIsNone(out["claude_auto_memory_off"], kind)
+        self.assertNotIn("CLAUDE_CODE_DISABLE_AUTO_MEMORY", os.environ)
+
+    def test_real_claude_worker_hands_the_switch_to_the_agent_process(self):
+        del os.environ["AH01_DRY_RUN"]
+        self.fake_bin("claude")
+        self.configure('[quota]\nfetch_claude_usage = false\n')
+        _, bus = runs.create_run(self.state, "demo")
+        self.write(os.path.join(bus, "task-scout.md"), "# Look around\n")
+        seen = []
+
+        def execv(path, argv):
+            seen.append((argv[0], os.environ.get("CLAUDE_CODE_DISABLE_AUTO_MEMORY")))
+            raise SystemExit(0)
+
+        with mock.patch("os.execv", side_effect=execv):
+            self.assertEqual(self.start("--worker", "scout", "--kind", "claude", "--bus", bus, "--", "▶ go")[0], 0)
+            os.environ.pop("CLAUDE_CODE_DISABLE_AUTO_MEMORY")
+            self.assertEqual(self.start("--claude", "--continue")[0], 0)
+        self.assertEqual(seen, [("claude", "1"), ("claude", None)])
 
     def test_card_delivery_of_all_three_clients_with_and_without_a_hook(self):
         expected = {"claude": "system_prompt", "agy": "inlined", "codex": "inlined"}

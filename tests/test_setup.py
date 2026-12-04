@@ -1325,6 +1325,39 @@ class SkillTest(IsolatedCase):
                 os.unlink(os.path.join(old, "REVIEW_PROFILES.md"))
                 os.rmdir(old)
 
+    def test_4bf74e5_review_profiles_of_v022_to_v025_are_known_packaged_versions(self):
+        """The REVIEW_PROFILES shipped from v0.2.2 to v0.2.5 stay recognised after the no-guess-tests rule:
+        an upgrade replaces the untouched copy and leaves the user's own backup alone, one changed byte
+        makes the copy the user's own, and it is kept next to it."""
+        repo = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        for lang, suffix, digest in (
+                ("en", ".md", "354c26ee77f1fc48ec44cfd9dc1a1ac5f1ec54a45204554257d3132eeb8d2776"),
+                ("de", ".de.md", "b2b7cfe49ac0a7f1e0da2f40857895f8224a7f73cbdc1ab700d2514f780bb2da")):
+            with self.subTest(lang=lang):
+                self.assertIn(digest, installer._PREVIOUS_PACKAGED_SHA256["REVIEW_PROFILES.md"])
+                self.assertNotEqual(hashlib.sha256(self.packaged("REVIEW_PROFILES.md", lang=lang)).hexdigest(), digest)
+                proc = subprocess.run(["git", "-C", repo, "show", f"40dfa44:src/ah01/skills/REVIEW_PROFILES{suffix}"],
+                                      capture_output=True, check=False)
+                if proc.returncode != 0 or not proc.stdout:    # no history in an unpacked sdist
+                    continue
+                self.assertEqual(hashlib.sha256(proc.stdout).hexdigest(), digest)
+                folder = os.path.join(self.tmp, f"from-v025-{lang}")
+                for name in installer.INSTALLED_FILES:
+                    self.raw(os.path.join(folder, name), self.packaged(name, lang=lang))
+                target = os.path.join(folder, "REVIEW_PROFILES.md")
+                self.raw(target, proc.stdout)
+                self.raw(target + ".bak", b"my own profiles\n")
+                updated = installer.install_skill_to(folder, lang=lang)
+                self.assertEqual((updated["status"], updated["files"], updated["backups"]),
+                                 ("updated", ["REVIEW_PROFILES.md"], {}))
+                self.assertEqual(self.raw(target), self.packaged("REVIEW_PROFILES.md", lang=lang))
+                self.assertEqual(self.raw(target + ".bak"), b"my own profiles\n")
+                self.raw(target, proc.stdout + b" ")
+                kept = installer.install_skill_to(folder, lang=lang)
+                self.assertEqual(kept["backups"], {"REVIEW_PROFILES.md": target + ".bak.1"})
+                self.assertEqual(self.raw(target + ".bak.1"), proc.stdout + b" ")
+                self.assertEqual(self.raw(target + ".bak"), b"my own profiles\n")
+
     def test_upgrade_from_1f52652_keeps_user_backups_and_uninstalls_cleanly(self):
         mine = {name: f"my own {name}\n".encode("utf-8") for name in installer.INSTALLED_FILES}
         for lang in ("en", "de"):
