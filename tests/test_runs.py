@@ -1003,6 +1003,149 @@ class Fix2Test(LinkCase):
         self.assertEqual(runs.usable_name("Blockchain Audit"), "Blockchain Audit")
 
 
+class Fix3Test(LinkCase):
+    """Final re-review: a runs/ that cannot be judged keeps every link, nothing is read by path a second time,
+    a long name is put back visibly and a hidden leftover is not forgotten."""
+
+    def text(self, path):
+        with open(path, encoding="utf-8") as handle:
+            return handle.read()
+
+    @unittest.skipIf(os.geteuid() == 0, "root reads everything")
+    def test_a_runs_folder_without_search_permission_keeps_every_link(self):
+        first = self.make("Alt", self.at(day=1), hex4="aaaa", brief="# Altes Projekt\n")
+        second = self.make("Neu", self.at(day=2), hex4="bbbb", brief="# Neues Projekt\n")
+        runs.sync_all_project_links(self.state)
+        before = self.links()
+        self.assertEqual(len(before), 2)
+        marker = os.path.join(self.state, runs.SYNC_MARK)
+        os.unlink(marker)
+        runs_folder = runs.runs_dir(self.state)
+        os.chmod(runs_folder, 0o400)   # listable, but no lstat of the entries: EACCES
+        try:
+            self.assertEqual(runs.all_runs(self.state), [])
+            self.assertFalse(runs._sync_all(self.state)[0])
+            self.assertFalse(runs.refresh_project_links(self.state, None))
+            self.assertEqual(self.links(), before, "an unknown state is no orphan")
+            self.assertFalse(os.path.exists(marker))
+        finally:
+            os.chmod(runs_folder, 0o700)
+        self.assertTrue(runs.refresh_project_links(self.state, None))
+        self.assertEqual(self.links(), before)
+        self.assertTrue(os.path.exists(marker))
+        self.assertEqual(sorted(self.links().values()), sorted(f"../runs/{r[0]}" for r in (first, second)))
+
+    def _foreign_state(self, run_id, title):
+        outside = os.path.join(self.tmp, "outside-runs")
+        foreign = os.path.join(outside, run_id)
+        os.makedirs(foreign)
+        runs.write_manifest(foreign, runs.new_manifest(run_id, "Fremd", "fremd", None, CTX, self.tmp, "claude",
+                                                       self.at()))
+        self.write(os.path.join(foreign, "brief.md"), f"# {title}\n")
+        return outside
+
+    def _swap_before_reading(self, what, run_id, run_dir, outside):
+        """Wraps _open_run: right before the run is opened and read, runs/ (or the run) becomes a symlink."""
+        real = runs._open_run
+        state = {"done": False}
+
+        def swap(runs_fd, name):
+            if not state["done"]:
+                state["done"] = True
+                if what == "runs":
+                    os.rename(runs.runs_dir(self.state), os.path.join(self.tmp, "moved-runs"))
+                    os.symlink(outside, runs.runs_dir(self.state))
+                else:
+                    os.rename(run_dir, os.path.join(self.tmp, "moved-run"))
+                    os.symlink(os.path.join(outside, run_id), run_dir)
+            return real(runs_fd, name)
+
+        return state, swap
+
+    def test_a_runs_folder_swapped_right_before_the_read_shows_no_foreign_title(self):
+        from unittest import mock
+        for mode, full in (("runs", True), ("runs", False), ("run", True), ("run", False)):
+            with self.subTest(swapped=mode, full_sync=full):
+                self.tmp_state_reset()
+                run_id, run_dir = self.make("Shop", brief="# Echter Titel\n")
+                outside = self._foreign_state(run_id, "Fremder Titel")
+                state, swap = self._swap_before_reading(mode, run_id, run_dir, outside)
+                before = len(os.listdir("/dev/fd")) if os.path.isdir("/dev/fd") else None
+                with mock.patch.object(runs, "_open_run", side_effect=swap):
+                    if full:
+                        runs._sync_all(self.state)
+                    else:
+                        runs.sync_project_link(self.state, run_dir)
+                self.assertTrue(state["done"])
+                self.assertFalse([n for n in self.links() if "Fremd" in n], "no foreign title, no foreign link")
+                if mode == "run":
+                    self.assertEqual(self.links(), {}, "a run swapped for a symlink is no run")
+                else:
+                    self.assertEqual(list(self.links()), ["Echter Titel (2026-12-05)"], "read from what was checked")
+                if before is not None:
+                    self.assertEqual(len(os.listdir("/dev/fd")), before, "no descriptor is left open")
+
+    def tmp_state_reset(self):
+        """A clean state directory and clean helper folders for the next sub-test."""
+        for path in (self.state, os.path.join(self.tmp, "outside-runs"), os.path.join(self.tmp, "moved-runs"),
+                     os.path.join(self.tmp, "moved-run")):
+            if os.path.islink(path):
+                os.unlink(path)
+            elif os.path.isdir(path):
+                shutil.rmtree(path)
+
+    def test_a_250_character_name_is_put_back_visibly_and_a_leftover_is_not_forgotten(self):
+        from unittest import mock
+        run_id, run_dir = self.make("Shop", project="Shop")
+        runs.sync_project_link(self.state, run_dir)
+        folder = runs.projects_dir(self.state)
+        long_name = "L" * 250
+        os.rename(os.path.join(folder, "Shop (2026-12-05)"), os.path.join(folder, long_name))
+        self.write(os.path.join(run_dir, "brief.md"), "# Neuer Titel\n")
+        real_rename = os.rename
+        state = {"done": False}
+
+        def rename(src, dst, *args, **kwargs):
+            if not state["done"] and src == long_name and dst.startswith(".removing-"):
+                state["done"] = True
+                os.unlink(os.path.join(folder, long_name))
+                self.write(os.path.join(folder, long_name), "first file\n")
+                real_rename(src, dst, *args, **kwargs)
+                os.mkdir(os.path.join(folder, long_name))    # a folder takes the name meanwhile
+                return None
+            return real_rename(src, dst, *args, **kwargs)
+
+        with mock.patch("os.rename", side_effect=rename):
+            self.assertFalse(runs.refresh_project_links(self.state, run_dir))
+        self.assertTrue(state["done"])
+        self.assertEqual([n for n in os.listdir(folder) if n.startswith(".removing-")], [])
+        self.assertTrue(os.path.isdir(os.path.join(folder, long_name)))
+        restored = [n for n in os.listdir(folder) if n.endswith("(restored)")]
+        self.assertEqual(len(restored), 1)
+        self.assertLessEqual(len(restored[0].encode("utf-8")), 255)
+        self.assertEqual(self.text(os.path.join(folder, restored[0])), "first file\n")
+        # A name that cannot be extended at all still has a short visible place.
+        names = runs._restore_names("é" * 127)
+        self.assertTrue(all(len(n.encode("utf-8")) <= 255 for n in names))
+        self.assertEqual(names[0], "é" * 127)
+
+        # What a crash left behind: a hidden file of the user and a hidden own link.
+        self.write(os.path.join(folder, ".removing-0123456789abcdef"), "precious\n")
+        os.symlink("../runs/20250101-0900-gone-abcd", os.path.join(folder, ".removing-fedcba9876543210"))
+        marker = os.path.join(self.state, runs.SYNC_MARK)
+        if os.path.exists(marker):
+            os.unlink(marker)
+        os.rmdir(os.path.join(folder, long_name))
+        with mock.patch("os.link", side_effect=PermissionError):
+            self.assertFalse(runs._sync_all(self.state)[0], "it stays hidden: no silent success")
+        self.assertFalse(os.path.exists(marker))
+        self.assertTrue(os.path.exists(os.path.join(folder, ".removing-0123456789abcdef")))
+        self.assertTrue(runs.refresh_project_links(self.state, None))
+        self.assertEqual([n for n in os.listdir(folder) if n.startswith(".removing-")], [])
+        self.assertEqual(self.text(os.path.join(folder, "restored")), "precious\n")
+        self.assertTrue(os.path.exists(marker))
+
+
 class FindingsTest(LinkCase):
     def test_a_template_stored_under_the_old_12_character_key_is_still_found(self):
         repo = os.path.join(self.home, "code", "review-tools-and-more")

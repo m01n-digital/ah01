@@ -82,17 +82,28 @@ def is_handover_prompt(text):
     return any(prompt.lstrip("▶ ") in (text or "") for prompt in HANDOVER_PROMPTS.values())
 
 
-def bus_file(bus_dir, name):
+def bus_file(bus_dir, name, dir_fd=None):
     """Path of brief.md or board.md in a bus directory. If only the German-named file exists
-    (steckbrief.md, offen.md), that one is returned, so an existing run keeps its files."""
+    (steckbrief.md, offen.md), that one is returned, so an existing run keeps its files. With `dir_fd`
+    (the bus directory as an open descriptor) the answer is the bare file name, to be opened relative to
+    it, so that no path is resolved a second time."""
     aliases = {BRIEF_FILE: BRIEF_ALIASES, BOARD_FILE: BOARD_ALIASES}.get(name, ())
-    primary = os.path.join(bus_dir, name)
-    if not os.path.lexists(primary):
+
+    def exists(candidate):
+        if dir_fd is None:
+            return os.path.lexists(os.path.join(bus_dir, candidate))
+        try:
+            os.lstat(candidate, dir_fd=dir_fd)
+            return True
+        except OSError:
+            return False
+
+    place = (lambda n: n) if dir_fd is not None else (lambda n: os.path.join(bus_dir, n))
+    if not exists(name):
         for alias in aliases:
-            candidate = os.path.join(bus_dir, alias)
-            if os.path.lexists(candidate):
-                return candidate
-    return primary
+            if exists(alias):
+                return place(alias)
+    return place(name)
 
 
 COMMENT = re.compile(r"<!--.*?-->", re.S)
