@@ -60,6 +60,7 @@ PROJECTS = "projects"           # <state>/projects/: human readable symlinks to 
 SYNC_MARK = ".projects.synced"   # <state>/: the first full sync of projects/ went through
 LOCK_TRIES = 4                 # a busy projects/ lock is tried this often, LOCK_PAUSE_S apart, then skipped
 LOCK_PAUSE_S = 0.02
+LEFTOVER = re.compile(r"\.removing-[0-9a-f]{16}")   # exactly the temporary names _remove_own_link makes
 LINK_TARGET = re.compile(r"\.\./runs/([^/\\\x00]+)")
 INDEX_HEADER = "# ah01 runs\n\n| Date | Project | Topic | Path |\n|---|---|---|---|\n"
 
@@ -451,13 +452,18 @@ def template_path(state, project_slug):
     return os.path.join(state, "briefs", f"{project_slug}.md")
 
 
+def _open_runs_in(state_fd):
+    """runs/ below an open state directory as a directory descriptor, opened without following a symlink
+    (ELOOP if runs/ is one). FileNotFoundError if runs/ does not exist yet. The caller closes it."""
+    return os.open("runs", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0),
+                   dir_fd=state_fd)
+
+
 def _open_runs(state):
-    """runs/ as a directory descriptor, opened without following a symlink (ELOOP if runs/ is one). The
-    caller closes it. FileNotFoundError if runs/ does not exist yet."""
+    """runs/ of a state directory (see _open_runs_in)."""
     state_fd = os.open(state, os.O_RDONLY | os.O_DIRECTORY)
     try:
-        return os.open("runs", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0),
-                       dir_fd=state_fd)
+        return _open_runs_in(state_fd)
     finally:
         os.close(state_fd)
 
@@ -469,6 +475,16 @@ def _open_runs_or_none(state):
         return _open_runs(state)
     except FileNotFoundError:
         return None
+
+
+def _same_dir(parent_fd, name, fd):
+    """True if parent/<name> still is a real directory (lstat, never followed) and the very one that `fd` is
+    open on (same device and inode). False once it was swapped for a symlink or another folder."""
+    try:
+        now, opened = os.lstat(name, dir_fd=parent_fd), os.fstat(fd)
+    except OSError:
+        return False
+    return stat.S_ISDIR(now.st_mode) and (now.st_dev, now.st_ino) == (opened.st_dev, opened.st_ino)
 
 
 def _run_kind(runs_fd, name):
@@ -491,23 +507,31 @@ def _open_run(runs_fd, run_id):
 
 def all_runs(state):
     """(run_dir, manifest) of all runs with a readable manifest. Read only. A runs/ that is a symlink or
-    cannot be read has no runs here, a run that cannot be judged is left out."""
+    cannot be read has no runs here, a run that cannot be judged is left out. Every manifest is read
+    through the open runs/ and the run opened relative to it: no path is resolved a second time."""
+    out = []
     try:
         runs_fd = _open_runs_or_none(state)
         if runs_fd is None:
             return []
         try:
-            names = [name for name in sorted(os.listdir(runs_fd)) if _run_kind(runs_fd, name)]
+            for name in sorted(os.listdir(runs_fd)):
+                if not _run_kind(runs_fd, name):
+                    continue
+                try:
+                    run_fd = _open_run(runs_fd, name)
+                except OSError:
+                    continue
+                try:
+                    manifest = read_manifest(None, run_fd)
+                finally:
+                    os.close(run_fd)
+                if manifest is not None:
+                    out.append((os.path.join(runs_dir(state), name), manifest))
         finally:
             os.close(runs_fd)
     except OSError:
         return []
-    out = []
-    for name in names:
-        run_dir = os.path.join(runs_dir(state), name)
-        manifest = read_manifest(run_dir)
-        if manifest is not None:
-            out.append((run_dir, manifest))
     return out
 
 
@@ -909,12 +933,22 @@ def _remove_own_link(folder_fd, entry, run_id):
 
 
 @contextlib.contextmanager
-def _projects_locked(state):
-    """projects/ (created 0o700) under its own lock file. Yields the open folder (a directory descriptor;
-    every access goes through it), or None if the lock is busy: the caller tries again at the next
-    occasion, nobody ever waits. Neither the lock file nor the folder is followed if it is a symlink."""
+def _state_open(state):
+    """The state directory (created 0o700) as an open directory descriptor, closed afterwards."""
     os.makedirs(state, mode=0o700, exist_ok=True)
-    state_fd = os.open(state, os.O_RDONLY | os.O_DIRECTORY)
+    state_fd = os.open(state, os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_CLOEXEC", 0))
+    try:
+        yield state_fd
+    finally:
+        os.close(state_fd)
+
+
+@contextlib.contextmanager
+def _projects_locked(state_fd):
+    """projects/ (created 0o700) under its own lock file, both below the open state directory. Yields the
+    open folder (a directory descriptor; every access goes through it), or None if the lock is busy: the
+    caller tries again at the next occasion, nobody ever waits. Neither the lock file nor the folder is
+    followed if it is a symlink."""
     lock = folder_fd = None
     try:
         lock = os.open(".projects.lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0),
@@ -934,21 +968,28 @@ def _projects_locked(state):
             os.mkdir(PROJECTS, 0o700, dir_fd=state_fd)
         except FileExistsError:
             pass
-        folder_fd = os.open(PROJECTS, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=state_fd)
+        folder_fd = os.open(PROJECTS, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0),
+                            dir_fd=state_fd)
         yield folder_fd
     finally:
-        for fd in (folder_fd, lock, state_fd):
+        for fd in (folder_fd, lock):
             if fd is not None:
                 os.close(fd)
 
 
-def _set_link(folder_fd, run_id, names, entries, own):
+def _set_link(folder_fd, run_id, names, entries, own, verify=None):
     """Makes exactly one own link point at runs/<run_id>, with the best name of `names` that no foreign
     entry or other run holds. A name the run already has is kept (links do not jump around). The new link
     stands before an old one goes, and an old one never goes without a new one: if no name is free, the run
     keeps what it has. After the three planned names comes the full run id, then a counter, so that no run
     stays invisible. Returns (name or None, clean): clean is False if an old link of the run could not be
-    removed, so that the caller does not report the run as up to date."""
+    removed, so that the caller does not report the run as up to date.
+
+    `verify()` says whether the runs/ and the run that the names were read from still are the same folders
+    (see _same_dir). It is asked before the sync touches anything, before every new link and once more
+    right after it: if it fails, no new link stays and the result is (None, False)."""
+    if verify is not None and not verify():
+        return None, False
     mine = [n for n, rid in own.items() if rid == run_id]
     spare = [f"{names[-1]} {run_id}"] + [f"{names[-1]} {run_id} {n}" for n in range(2, 10)]
     keep = next((n for cand in names + spare for n in mine if _fold(n) == _fold(cand)), None)
@@ -957,10 +998,15 @@ def _set_link(folder_fd, run_id, names, entries, own):
     for cand in () if keep else names + spare:
         if _fold(cand) in entries:
             continue
+        if verify is not None and not verify():
+            return None, False
         try:
             os.symlink(target, cand, dir_fd=folder_fd)
         except FileExistsError:
             continue
+        if verify is not None and not verify():
+            _remove_own_link(folder_fd, cand, run_id)   # swapped in this very moment: the link goes again
+            return None, False
         chosen = cand
         entries[_fold(cand)] = cand
         own[cand] = run_id
@@ -982,48 +1028,55 @@ def _folder_state(folder_fd):
     return {_fold(n): n for n in os.listdir(folder_fd)}, _own_links(folder_fd)
 
 
-def _run_link_names(runs_fd, run_id, manifest=None, need_manifest=False):
-    """The names a run may take in projects/, read through descriptors only: runs/ is open (`runs_fd`, not a
-    symlink), the run is opened relative to it without following a symlink, and manifest, brief and board
-    are read relative to that. Nothing is resolved by path a second time, so a runs/ or a run folder that is
-    swapped for a symlink meanwhile cannot show a foreign title. A `manifest` given is the caller's own.
-    None if need_manifest and the run has no readable manifest."""
-    run_fd = _open_run(runs_fd, run_id)
-    try:
+def _names_in(run_fd, run_id, manifest=None, need_manifest=False):
+    """The names a run may take in projects/, read through descriptors only: `run_fd` is the run opened
+    relative to the open runs/ (neither followed if it is a symlink), and manifest, brief and board are read
+    relative to it. Nothing is resolved by path a second time. A `manifest` given is the caller's own. None
+    if need_manifest and the run has no readable manifest."""
+    if manifest is None:
+        manifest = read_manifest(None, run_fd)
         if manifest is None:
-            manifest = read_manifest(None, run_fd)
-            if manifest is None:
-                if need_manifest:
-                    return None
-                manifest = {}
-        return link_names(run_id, manifest, display_name_of(None, manifest, run_fd))
-    finally:
-        os.close(run_fd)
+            if need_manifest:
+                return None
+            manifest = {}
+    return link_names(run_id, manifest, display_name_of(None, manifest, run_fd))
 
 
 def _sync_one(state, run_dir, manifest=None):
     """(done, link path): done is False if the link could not be brought up to date (lock busy, file
-    system trouble) and True otherwise, also when the run has no name and so gets no link."""
+    system trouble, runs/ or the run swapped while it was read) and True otherwise, also when the run has
+    no name and so gets no link."""
     if dry_run():
         return True, None
     try:
         run_dir = check_run_dir(run_dir, state)
         run_id = os.path.basename(run_dir)
-        runs_fd = _open_runs_or_none(state)
-        if runs_fd is None:
-            return False, None
-        try:
-            names = _run_link_names(runs_fd, run_id, manifest)
-        finally:
-            os.close(runs_fd)
-        if not names:
-            return True, None
-        with _projects_locked(state) as folder_fd:
-            if folder_fd is None:
+        with _state_open(state) as state_fd:
+            try:
+                runs_fd = _open_runs_in(state_fd)
+            except FileNotFoundError:
                 return False, None
-            entries, own = _folder_state(folder_fd)
-            chosen, clean = _set_link(folder_fd, run_id, names, entries, own)
-            return chosen is not None and clean, (os.path.join(projects_dir(state), chosen) if chosen else None)
+            run_fd = None
+            try:
+                run_fd = _open_run(runs_fd, run_id)
+                names = _names_in(run_fd, run_id, manifest)
+                if not names:
+                    return True, None
+
+                def verify():
+                    return _same_dir(state_fd, "runs", runs_fd) and _same_dir(runs_fd, run_id, run_fd)
+
+                with _projects_locked(state_fd) as folder_fd:
+                    if folder_fd is None:
+                        return False, None
+                    entries, own = _folder_state(folder_fd)
+                    chosen, clean = _set_link(folder_fd, run_id, names, entries, own, verify)
+                    return chosen is not None and clean, (
+                        os.path.join(projects_dir(state), chosen) if chosen else None)
+            finally:
+                if run_fd is not None:
+                    os.close(run_fd)
+                os.close(runs_fd)
     except (OSError, RunError, UnicodeError, ValueError):
         return False, None
 
@@ -1039,19 +1092,20 @@ def sync_project_link(state, run_dir, manifest=None):
 
 
 def _clear_leftovers(folder_fd):
-    """Entries ".removing-…" that a crash left in projects/. Our own link there is removed (it only was the
+    """Entries ".removing-<16 hex>" (exactly the names _remove_own_link makes; ".removing-notes" and the like
+    are somebody's files and stay as they are) that a crash left in projects/. Our own link there is removed (it only was the
     old name of a link, the live link is made again below). Anything else is a file of the user that was moved
     aside: it is made visible again, never deleted. Returns False if something stays hidden or cannot be
     judged."""
     clean = True
-    for entry in sorted(n for n in os.listdir(folder_fd) if n.startswith(".removing-")):
+    for entry in sorted(n for n in os.listdir(folder_fd) if LEFTOVER.fullmatch(n)):
         run_id = _own_target(folder_fd, entry)
         if run_id:
             if not _remove_own_link(folder_fd, entry, run_id):
                 clean = False
         elif _put_back(folder_fd, entry, "restored") is None:
             clean = False
-    return clean and not [n for n in os.listdir(folder_fd) if n.startswith(".removing-")]
+    return clean and not [n for n in os.listdir(folder_fd) if LEFTOVER.fullmatch(n)]
 
 
 def _sync_all(state):
@@ -1059,7 +1113,7 @@ def _sync_all(state):
         return True, {}
     done = {}
     try:
-        with _projects_locked(state) as folder_fd:
+        with _state_open(state) as state_fd, _projects_locked(state_fd) as folder_fd:
             if folder_fd is None:
                 return False, done
             complete = _clear_leftovers(folder_fd)
@@ -1067,8 +1121,13 @@ def _sync_all(state):
             # runs/ stays open for the whole sync and every run is read through it. A runs/ that cannot be
             # read (no permission, a symlink) raises: a failure, not an empty list, or the marker would say
             # "done" and the old runs stay unlinked. A run that cannot be judged (permission, I/O) is
-            # neither linked nor is its link removed, and the sync is not complete.
-            runs_fd = _open_runs_or_none(state)
+            # neither linked nor is its link removed, and the sync is not complete. Before a link is made
+            # and before the marker is written, runs/ and the run must still be the folders that were
+            # opened (not swapped for a symlink meanwhile).
+            try:
+                runs_fd = _open_runs_in(state_fd)
+            except FileNotFoundError:
+                runs_fd = None
             try:
                 for run_id in sorted(os.listdir(runs_fd)) if runs_fd is not None else ():
                     kind = _run_kind(runs_fd, run_id)
@@ -1077,26 +1136,38 @@ def _sync_all(state):
                     if not kind:
                         continue
                     try:
-                        names = _run_link_names(runs_fd, run_id, need_manifest=True)
+                        run_fd = _open_run(runs_fd, run_id)
                     except (FileNotFoundError, NotADirectoryError):
                         continue   # gone meanwhile
                     except OSError as exc:
                         if exc.errno != errno.ELOOP:   # swapped for a symlink: no run
                             complete = False
                         continue
-                    if not names:
-                        continue
-                    chosen, clean = _set_link(folder_fd, run_id, names, entries, own)
+                    try:
+                        names = _names_in(run_fd, run_id, need_manifest=True)
+                        if not names:
+                            continue
+
+                        def verify(run_id=run_id, run_fd=run_fd):
+                            return _same_dir(state_fd, "runs", runs_fd) and _same_dir(runs_fd, run_id, run_fd)
+
+                        chosen, clean = _set_link(folder_fd, run_id, names, entries, own, verify)
+                    finally:
+                        os.close(run_fd)
                     if chosen:
                         done[run_id] = chosen
                     if not chosen or not clean:
                         complete = False
+                if runs_fd is not None and not _same_dir(state_fd, "runs", runs_fd):
+                    return False, done   # swapped: no orphan is judged, no marker is written
                 for entry, run_id in sorted(own.items()):
                     kind = _run_kind(runs_fd, run_id) if runs_fd is not None else False
                     if kind is None:
                         complete = False   # unknown is not an orphan: the link stays
                     elif not kind and not _remove_own_link(folder_fd, entry, run_id):
                         complete = False
+                if complete and runs_fd is not None and not _same_dir(state_fd, "runs", runs_fd):
+                    complete = False
             finally:
                 if runs_fd is not None:
                     os.close(runs_fd)

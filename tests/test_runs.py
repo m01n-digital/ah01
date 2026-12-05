@@ -1078,10 +1078,7 @@ class Fix3Test(LinkCase):
                         runs.sync_project_link(self.state, run_dir)
                 self.assertTrue(state["done"])
                 self.assertFalse([n for n in self.links() if "Fremd" in n], "no foreign title, no foreign link")
-                if mode == "run":
-                    self.assertEqual(self.links(), {}, "a run swapped for a symlink is no run")
-                else:
-                    self.assertEqual(list(self.links()), ["Echter Titel (2026-12-05)"], "read from what was checked")
+                self.assertEqual(self.links(), {}, "a swapped folder gets no link at all")
                 if before is not None:
                     self.assertEqual(len(os.listdir("/dev/fd")), before, "no descriptor is left open")
 
@@ -1144,6 +1141,136 @@ class Fix3Test(LinkCase):
         self.assertEqual([n for n in os.listdir(folder) if n.startswith(".removing-")], [])
         self.assertEqual(self.text(os.path.join(folder, "restored")), "precious\n")
         self.assertTrue(os.path.exists(marker))
+
+
+class Fix4Test(LinkCase):
+    """Acceptance: only our own temporary names are touched, no new link after runs/ or a run was swapped, no
+    manifest read by path in all_runs."""
+
+    text = Fix3Test.text
+    _foreign_state = Fix3Test._foreign_state
+    tmp_state_reset = Fix3Test.tmp_state_reset
+
+    def test_a_foreign_hidden_file_that_only_looks_similar_is_left_alone(self):
+        folder = runs.projects_dir(self.state)
+        os.makedirs(folder)
+        for name in (".removing-notes", ".removing-0123456789abcde", ".removing-0123456789abcdeff",
+                     ".removing-"):
+            self.write(os.path.join(folder, name), f"mine: {name}\n")
+        run_id, _ = self.make("Shop", brief="# Shop\n")
+        done, links = runs._sync_all(self.state)
+        self.assertTrue(done, "somebody's file is no leftover of ours")
+        self.assertEqual(links, {run_id: "Shop (2026-12-05)"})
+        self.assertNotIn("restored", os.listdir(folder))
+        for name in (".removing-notes", ".removing-0123456789abcde", ".removing-0123456789abcdeff",
+                     ".removing-"):
+            self.assertEqual(self.text(os.path.join(folder, name)), f"mine: {name}\n")
+        # ... while exactly our own format still is picked up.
+        self.write(os.path.join(folder, ".removing-0123456789abcdef"), "precious\n")
+        self.assertTrue(runs._sync_all(self.state)[0])
+        self.assertEqual(self.text(os.path.join(folder, "restored")), "precious\n")
+        self.assertNotIn(".removing-0123456789abcdef", os.listdir(folder))
+
+    def _swapper(self, when, what, run_id, run_dir, outside):
+        """Swaps runs/ or the run for a symlink to `outside` at one moment: "read" (after both are open, before
+        the names are read), "named" (after they are read, before the link is made) or "made" (right after the
+        link was made). Returns (state, patches)."""
+        from unittest import mock
+        state = {"done": False}
+
+        def swap():
+            if state["done"]:
+                return
+            state["done"] = True
+            if what == "runs":
+                os.rename(runs.runs_dir(self.state), os.path.join(self.tmp, "moved-runs"))
+                os.symlink(outside, runs.runs_dir(self.state))
+            else:
+                os.rename(run_dir, os.path.join(self.tmp, "moved-run"))
+                os.symlink(os.path.join(outside, run_id), run_dir)
+
+        real_names, real_symlink = runs._names_in, os.symlink
+
+        def names(*args, **kwargs):
+            if when == "read":
+                swap()
+            found = real_names(*args, **kwargs)
+            if when == "named":
+                swap()
+            return found
+
+        def symlink(*args, **kwargs):
+            result = real_symlink(*args, **kwargs)
+            if when == "made" and kwargs.get("dir_fd") is not None and args[1].startswith("Echter"):
+                swap()
+            return result
+
+        return state, [mock.patch.object(runs, "_names_in", side_effect=names),
+                       mock.patch("os.symlink", side_effect=symlink)]
+
+    def test_no_link_is_made_once_runs_or_the_run_was_swapped(self):
+        for when in ("read", "named", "made"):
+            for what in ("runs", "run"):
+                for full in (True, False):
+                    with self.subTest(when=when, swapped=what, full_sync=full):
+                        self.tmp_state_reset()
+                        run_id, run_dir = self.make("Shop", brief="# Echter Titel\n")
+                        outside = self._foreign_state(run_id, "Fremder Titel")
+                        state, patches = self._swapper(when, what, run_id, run_dir, outside)
+                        before = len(os.listdir("/dev/fd")) if os.path.isdir("/dev/fd") else None
+                        with patches[0], patches[1]:
+                            result = runs._sync_all(self.state)[0] if full else runs._sync_one(self.state, run_dir)[0]
+                        self.assertTrue(state["done"])
+                        self.assertFalse(result, "a swapped folder is a failure")
+                        folder = runs.projects_dir(self.state)
+                        self.assertEqual(os.listdir(folder) if os.path.isdir(folder) else [], [],
+                                         "no link, neither to the swapped folder nor anywhere")
+                        self.assertFalse(os.path.exists(os.path.join(self.state, runs.SYNC_MARK)))
+                        if before is not None:
+                            self.assertEqual(len(os.listdir("/dev/fd")), before, "no descriptor is left open")
+
+    def test_the_marker_is_not_written_when_runs_was_swapped_after_the_last_link(self):
+        run_id, run_dir = self.make("Shop", brief="# Echter Titel\n")
+        outside = self._foreign_state(run_id, "Fremder Titel")
+        real = runs._remove_own_link
+        done = {}
+
+        def late(*args, **kwargs):
+            if not done:
+                done["x"] = True
+                os.rename(runs.runs_dir(self.state), os.path.join(self.tmp, "moved-runs"))
+                os.symlink(outside, runs.runs_dir(self.state))
+            return real(*args, **kwargs)
+
+        from unittest import mock
+        folder = runs.projects_dir(self.state)
+        os.makedirs(folder)
+        os.symlink("../runs/20250101-0900-gone-abcd", os.path.join(folder, "Gone (2025-01-01)"))
+        with mock.patch.object(runs, "_remove_own_link", side_effect=late):
+            self.assertFalse(runs._sync_all(self.state)[0])
+        self.assertFalse(os.path.exists(os.path.join(self.state, runs.SYNC_MARK)))
+
+    def test_all_runs_reads_no_manifest_of_a_runs_folder_swapped_after_listing(self):
+        from unittest import mock
+        run_id, run_dir = self.make("Shop", project="Echt", brief="# Echt\n")
+        outside = self._foreign_state(run_id, "Fremder Titel")
+        real, state = runs._open_run, {"done": False}
+
+        def swap(runs_fd, name):
+            if not state["done"]:
+                state["done"] = True
+                os.rename(runs.runs_dir(self.state), os.path.join(self.tmp, "moved-runs"))
+                os.symlink(outside, runs.runs_dir(self.state))
+            return real(runs_fd, name)
+
+        before = len(os.listdir("/dev/fd")) if os.path.isdir("/dev/fd") else None
+        with mock.patch.object(runs, "_open_run", side_effect=swap):
+            found = runs.all_runs(self.state)
+        self.assertTrue(state["done"])
+        self.assertEqual([m.get("project") for _, m in found], ["Echt"], "the manifest of what was listed")
+        if before is not None:
+            self.assertEqual(len(os.listdir("/dev/fd")), before)
+        self.assertEqual(runs.all_runs(self.state), [], "and a runs/ that is a symlink has no runs")
 
 
 class FindingsTest(LinkCase):
