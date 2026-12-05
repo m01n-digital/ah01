@@ -1234,6 +1234,42 @@ class LiveRefreshTest(BoardCase):
         self.assertTrue(board.refresh_live(ui, box, LIVE_NOW + 4))
         self.assertTrue(ui["dirty"])
 
+    def test_what_a_narrow_column_leaves_out_causes_no_repaint_but_a_name_in_live_does(self):
+        path = self.run_folder([self.worker()])
+        ui, box = board.new_ui(path), {}
+        narrow, wide = (24, 10), (120, 10)       # 22 and 118 columns: the tool count only fits in the wide one
+        for size, repaint in ((narrow, False), (wide, True)):
+            box.clear()
+            ui.update(live_sig=None, dirty=False)
+            with mock.patch.object(progress.WorkerTracker, "poll",
+                                   side_effect=[[live_view(tools=3)], [live_view(tools=4)]]):
+                self.assertTrue(board.refresh_live(ui, box, LIVE_NOW, size=size))
+                ui["dirty"] = False
+                self.assertEqual(board.refresh_live(ui, box, LIVE_NOW, size=size), repaint, size)
+                self.assertEqual(ui["dirty"], repaint, size)
+        both = [live_view("alpha"), live_view("beta")]                  # no 1:1 pairing: both go to LIVE
+        box.clear()
+        ui.update(live_sig=None, dirty=False)
+        with mock.patch.object(progress.WorkerTracker, "poll",
+                               side_effect=[both, both, [live_view("alpha"), live_view("gamma")]]):
+            board.refresh_live(ui, box, LIVE_NOW, size=wide)
+            ui["dirty"] = False
+            self.assertFalse(board.refresh_live(ui, box, LIVE_NOW, size=wide))
+            self.assertTrue(board.refresh_live(ui, box, LIVE_NOW, size=wide))      # beta is gamma now
+            self.assertTrue(ui["dirty"])
+
+    def test_the_signature_is_the_drawn_lines_and_their_place(self):
+        ui = board.new_ui(self.board("## A\n- [ ] ⟳ Build it (builder)\n- [ ] ⟳ Fix it (fixer)\n"))
+        sig = board.live_signature(ui, [live_view("builder"), live_view("fixer")], LIVE_NOW, (120, 10))
+        self.assertEqual([entry[2] for entry in sig], [0, 1])                   # the item each line belongs to
+        swapped = board.live_signature(ui, [live_view("fixer", activity=("text", "Run the tests")),
+                                            live_view("builder", activity=("text", "Run the tests"))],
+                                       LIVE_NOW, (120, 10))
+        self.assertEqual(swapped, sig)                                           # the same lines, in the same places
+        self.assertNotEqual(board.live_signature(ui, [live_view("builder", activity=("read", "a.py")),
+                                                      live_view("fixer")], LIVE_NOW, (120, 10)), sig)
+        self.assertEqual(board.live_signature(ui, [], LIVE_NOW, (120, 10)), ())
+
     def test_the_last_worker_going_away_clears_the_live_part(self):
         path = self.run_folder([self.worker()])
         ui, box = board.new_ui(path), {}

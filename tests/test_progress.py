@@ -3,6 +3,7 @@ the assignment to the items of the board and the one-line display.
 
 Every transcript here is built in the private test directory; nothing reads a real session.
 """
+import builtins
 import datetime
 import json
 import os
@@ -72,6 +73,12 @@ def codex_exec(at, code):
 def codex_call(at, name, arguments):
     return line({"timestamp": iso(at), "type": "response_item",
                  "payload": {"type": "function_call", "name": name, "arguments": json.dumps(arguments)}})
+
+
+def codex_tokens(at, used, limit):
+    return line({"timestamp": iso(at), "type": "event_msg", "payload": {"type": "token_count", "info": {
+        "last_token_usage": {"total_tokens": used}, "total_token_usage": {"total_tokens": 9999},
+        "model_context_window": limit}}})
 
 
 def feed_lines(agent, *lines):
@@ -166,11 +173,28 @@ class RunFolderTest(ProgressCase):
 class CleanTest(unittest.TestCase):
     def test_escape_sequences_and_control_characters_are_gone(self):
         dirty = "\x1b[31mred\x1b[0m \x1b]0;title\x07 tab\there\r\nnext\x00line \x7f \x9b31m ‮ done \x1b"
-        self.assertEqual(progress.clean(dirty), "red tab here next line 31m done")
+        self.assertEqual(progress.clean(dirty), "red tab here next line done")
         self.assertEqual(progress.clean(None), "")
         self.assertEqual(progress.clean(12), "")
         self.assertEqual(progress.clean("a   b\n\n c"), "a b c")
         self.assertEqual(len(progress.clean("x" * 500)), progress.TEXT_MAX)
+
+    def test_a_sequence_goes_whole_with_its_parameters_in_every_form(self):
+        cases = [("vor \x9b31mrot\x9b0m nach", "vor rot nach"),                          # C1 CSI
+                 ("vor \x9b?25l\x9b1;2H nach", "vor nach"),
+                 ("vor \x9d0;Titel\x9c nach", "vor nach"),                               # C1 OSC: ST, BEL, ESC \
+                 ("vor \x9d0;Titel\x07 nach", "vor nach"), ("vor \x9d0;Titel\x1b\\ nach", "vor nach"),
+                 ("vor \x9d0;Titel ohne Ende", "vor"),                                    # never ended: to the end
+                 ("vor \x90q#data\x9c a \x98sos\x9c b \x9epm\x9c c \x9fapc\x9c nach", "vor a b c nach"),
+                 ("vor \x1bPdata\x1b\\ a \x1bXsos\x1b\\ b \x1b^pm\x1b\\ c \x1b_apc\x1b\\ nach", "vor a b c nach"),
+                 ("vor \x1b(0Text\x1b(B nach", "vor Text nach"),                         # character sets
+                 ("a \x1b)0b\x1b*Bc\x1b+Ad\x1b-Be\x1b.Af\x1b/Bg", "a bcdefg"),
+                 ("vor \x1b7x\x1b8 \x1bc nach", "vor x nach"),                          # ESC 7, ESC 8, ESC c
+                 ("vor \x1b[38;2;1;2;3mfarbig\x1b[0m \x1b[2J nach", "vor farbig nach")]  # 7 bit CSI as before
+        for dirty, expected in cases:
+            self.assertEqual(progress.clean(dirty), expected, repr(dirty))
+            for part in ("31m", "0;Titel", "(0", "(B", "[0m"):
+                self.assertNotIn(part, progress.clean(dirty), repr(dirty))
 
     def test_what_a_transcript_says_never_reaches_the_screen_with_a_control_code(self):
         turn = feed_lines("agy", agy_call(0, ("run_command", {"toolSummary": "\x1b[2J\x1b[Hevil \x07text"})))
@@ -335,6 +359,15 @@ class CodexTest(unittest.TestCase):
     def test_a_new_turn_starts_the_count_again(self):
         turn = feed_lines("codex", codex_exec(1, 'tools.exec_command({cmd:"ls"})'), codex_started(60))
         self.assertEqual((turn["tools"], turn["activity"], turn["start"]), (0, None, NOW + 60))
+
+    def test_the_context_percent_comes_from_the_last_token_count_and_survives_a_new_prompt(self):
+        turn = feed_lines("codex", codex_started(0), codex_tokens(1, 100, 1000), codex_tokens(2, 250, 1000))
+        self.assertEqual(turn["context"], 25.0)
+        self.assertEqual(turn["tools"], 0)                                 # a measurement is no step
+        self.assertEqual(feed_lines("codex", codex_tokens(1, 250, 1000), codex_started(60))["context"], 25.0)
+        for bad in (line({"timestamp": iso(1), "type": "event_msg", "payload": {"type": "token_count", "info": None}}),
+                    codex_tokens(1, 5, 0), codex_tokens(1, None, 1000)):
+            self.assertIsNone(feed_lines("codex", bad)["context"])
 
     def test_results_and_reasoning_are_skipped_without_parsing(self):
         output = line({"timestamp": iso(1), "type": "response_item", "payload": {
@@ -535,6 +568,64 @@ class WorkersTest(ProgressCase):
         self.flush(age=60)
         self.assertEqual(self.poll()[0]["context_percent"], 30.0)
 
+    def test_the_fallback_opens_a_codex_rollout_once_and_only_through_the_safe_reader(self):
+        path = self.transcript("r.jsonl", codex_started(-60), codex_tokens(-8, 300, 1000),
+                               codex_exec(-7, 'tools.exec_command({cmd:"make"})'))
+        self.add_worker("x", "codex", path, prompt=NOW - 60)
+        self.flush(age=60)                                          # the snapshot is too old
+        opened = []
+        real_open, real_os_open = builtins.open, os.open
+
+        def spy_open(file, *args, **kwargs):
+            opened.append(("open", file, 0))
+            return real_open(file, *args, **kwargs)
+
+        def spy_os_open(file, flags, *args, **kwargs):
+            opened.append(("os.open", file, flags))
+            return real_os_open(file, flags, *args, **kwargs)
+
+        tracker = progress.WorkerTracker()
+        with mock.patch("builtins.open", spy_open), mock.patch("os.open", spy_os_open):
+            view = self.poll(tracker)[0]
+            self.assertEqual((view["context_percent"], view["tools"]), (30.0, 1))
+            self.poll(tracker)                                      # unchanged file: no access at all
+        rollout = [entry for entry in opened if entry[1] == path]
+        self.assertEqual([entry[0] for entry in rollout], ["os.open"], rollout)
+        self.assertTrue(rollout[0][2] & os.O_NONBLOCK and rollout[0][2] & getattr(os, "O_CLOEXEC", 0), rollout)
+
+    def test_a_pipe_in_place_of_the_rollout_is_never_waited_for_in_the_fallback(self):
+        fifo = os.path.join(self.tmp, "rollout.pipe")
+        os.mkfifo(fifo)
+        self.add_worker("x", "codex", fifo, prompt=NOW - 60)
+        self.write(os.path.join(self.bus, ".runtime", ".ctx", "x.json"), json.dumps(
+            {"agent": "codex", "role": "worker", "name": "x", "block_id": "block:x", "rollout_path": fifo,
+             "status": "ok", "percent_used": 12.5}))
+        self.flush(age=60)
+        signal.alarm(10)                                            # a plain open() of a pipe would hang here
+        try:
+            view = self.poll()[0]
+        finally:
+            signal.alarm(0)
+        self.assertEqual((view["status"], view["context_percent"], view["tools"]), ("working", 12.5, 0))
+
+    def test_a_relative_rollout_path_is_not_opened_at_all_and_the_stored_value_stays(self):
+        self.add_worker("x", "codex", "rel/rollout.jsonl", prompt=NOW - 60)
+        self.write(os.path.join(self.bus, ".runtime", ".ctx", "x.json"), json.dumps(
+            {"agent": "codex", "role": "worker", "name": "x", "block_id": "block:x",
+             "rollout_path": "rel/rollout.jsonl", "status": "ok", "percent_used": 7.0}))
+        self.flush(age=60)
+        with mock.patch.object(progress, "_read_range") as reader:
+            self.assertEqual(self.poll()[0]["context_percent"], 7.0)
+        reader.assert_not_called()
+
+    def test_a_stored_value_of_another_block_is_never_taken_over(self):
+        self.add_worker("x", "claude", None, prompt=NOW - 60)
+        self.write(os.path.join(self.bus, ".runtime", ".ctx", "x.json"), json.dumps(
+            {"agent": "claude", "role": "worker", "name": "x", "block_id": "block:old", "status": "ok",
+             "percent_used": 77.0}))
+        self.flush(age=60)
+        self.assertIsNone(self.poll()[0]["context_percent"])
+
     def test_a_snapshot_entry_without_a_usable_id_or_name_is_skipped(self):
         self.snapshot += [{"block_id": ["x"], "name": "a"}, {"block_id": "block:n", "name": ""}, "text", {"name": "b"}]
         self.flush()
@@ -576,6 +667,35 @@ class FollowTest(ProgressCase):
         self.append(path, agy_prompt(-19), agy_call(-18, ("edit_file", {"Path": "/x/new.md"})))
         view = self.poll()[0]
         self.assertEqual((view["activity"], view["tools"], view["steps"]), (("edit", "new.md"), 1, None))
+
+    def test_a_quick_follow_up_prompt_shows_nothing_of_the_task_before(self):
+        path = self.transcript("t.jsonl", agy_prompt(-40), agy_call(-11, ("read_file", {"Path": "old.md"})),
+                               agy_call(-11, ("update_steps", {"steps": [{"title": "Old", "status": "done"}]})))
+        self.add_worker("builder", "agy", path, prompt=NOW - 10)   # one second after the last event of the old task
+        view = self.poll()[0]
+        self.assertEqual((view["activity"], view["tools"], view["steps"]), (None, 0, None))
+        self.append(path, agy_prompt(-9.5), agy_call(-9, ("edit_file", {"Path": "/x/new.md"})))
+        view = self.poll()[0]
+        self.assertEqual((view["activity"], view["tools"]), (("edit", "new.md"), 1))
+
+    def test_the_last_message_of_the_client_before_the_prompt_is_not_current_either(self):
+        self.add_worker("c", "claude", None, prompt=NOW - 10, program_msg="Old task", updated_at=iso(-11))
+        self.assertIsNone(self.poll()[0]["activity"])
+        self.snapshot[0]["updated_at"] = iso(-9)
+        self.flush()
+        self.assertEqual(self.poll()[0]["activity"], ("text", "Old task"))
+
+    def test_a_long_valid_name_keeps_its_transcript_its_context_and_its_match(self):
+        for name in ("board-live-builder-" + "x" * 80, "n" * 120):
+            path = self.transcript(name[:20] + ".jsonl", agy_prompt(-9), agy_call(-8, ("read_file", {"Path": "a.py"})))
+            self.add_worker(name, "agy", path, ctx_percent=33.0)
+            view = next(item for item in self.poll() if item["name"] == name)
+            self.assertEqual((view["tools"], view["activity"], view["context_percent"]), (1, ("read", "a.py"), 33.0))
+            by_item, loose = progress.match_workers([{"id": 0, "text": f"⟳ {name} is building"}], [view])
+            self.assertEqual((by_item, loose), ({0: [view]}, []))
+            shown = plain(progress.format_progress_line(view, 40, NOW, loose=True))
+            self.assertLessEqual(board.width(shown), 40)
+            self.assertTrue(shown.startswith(name[:5]) and "…: " in shown, shown)   # shortened only when shown
 
     def test_the_activity_line_of_claude_wins_while_it_is_newer(self):
         path = self.transcript("t.jsonl", claude_tool(-30, "Read", file_path="/a/x.py"))

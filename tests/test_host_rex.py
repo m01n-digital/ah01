@@ -586,6 +586,19 @@ class EvaluateTest(HostCase):
         title = self.evaluate({"records": [{"state": "idle", "title": "A title"}]}, proc)
         self.assertEqual(title["program_msg"], "A title")
 
+    def test_the_whole_control_sequences_leave_the_message_not_only_their_control_characters(self):
+        proc = {"foreground": {"pid": 7, "name": "claude"}}
+        for dirty, clean in (("a \x9b31mred\x9b0m b", "a red b"),                       # C1 CSI
+                             ("a \x9d0;Title\x9c b", "a b"), ("a \x9d0;Title\x07 b", "a b"),  # C1 OSC
+                             ("a \x1b]0;Title\x1b\\ b", "a b"),
+                             ("a \x90qdata\x9c b \x98sos\x9c \x9epm\x9c \x9fapc\x9c c", "a b c"),  # DCS SOS PM APC
+                             ("a \x1bPdata\x1b\\ b \x1b_apc\x1b\\ c", "a b c"),
+                             ("vor \x1b(0Text\x1b(B nach", "vor Text nach"), ("x \x1b7y\x1bcz", "x yz")):
+            info = self.evaluate({"records": [{"state": "working", "updated_at": "2026-01-01T10:00:00Z",
+                                               "msg": dirty, "owner": {"pid": os.getpid()}}]}, proc,
+                                 {"name": "b", "agent": "claude"})
+            self.assertEqual(info["program_msg"], clean, repr(dirty))
+
     def test_without_a_message_or_times_there_are_no_such_fields(self):
         proc = {"foreground": {"pid": 7, "name": "claude"}}
         for record in ({"state": "idle"}, {"state": "idle", "msg": ""}, {"state": "idle", "msg": "\x1b[0m \x07"},

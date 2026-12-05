@@ -34,7 +34,8 @@ FIRST_TAIL_BYTES = 2 * 1024 * 1024   # a file that is bigger when first opened i
 TAIL_BYTES = core.ROLLOUT_READ_LIMIT  # ... the last 8 MB, from the first line break on
 MAX_PARSE_BYTES = 1024 * 1024    # longer lines (api blobs, tool output) are never parsed
 TEXT_MAX = 160
-CLOCK_SLACK_S = 5                # a transcript event this much before the prompt still belongs to it
+CLOCK_SLACK_S = 5                # a snapshot written this much "in the future" still counts as fresh
+NAME_MAX = 120                   # as long as a name that --spawn accepts and runs.ctx_key keeps apart
 BAR_CELLS = 6
 BAR_MIN_COLUMNS = 36             # narrower columns show "2/4" without the bar
 TEXT_MIN_COLUMNS = 16            # the text of a line keeps this much before time, tools and context stay
@@ -56,7 +57,7 @@ def clean(value, limit=TEXT_MAX):
     """One line of plain text: no escape sequences, no control or format characters, single spaces."""
     if not isinstance(value, str):
         return ""
-    text = CONTROLS.sub(" ", core.ANSI.sub("", value))
+    text = CONTROLS.sub(" ", core.TERMINAL_SEQUENCES.sub("", value))
     text = "".join(ch for ch in text if unicodedata.category(ch) != "Cf")
     return " ".join(text.split())[:limit]
 
@@ -131,14 +132,15 @@ def _steps(raw, title_key, status_key):
 
 def _new_turn(keep=None):
     turn = {"start": None, "last_ts": None, "tools": 0, "activity": None, "act_ts": None, "steps": None,
-            "tasks": {}, "task_seq": 0, "full": False}
+            "tasks": {}, "task_seq": 0, "full": False, "context": None}
     turn.update(keep or {})
     return turn
 
 
 def _reset(turn, ts):
     """A new prompt: everything counts from here (what was read of the file as a whole stays)."""
-    turn.update(_new_turn({"task_seq": turn["task_seq"], "full": turn["full"]}), start=ts, last_ts=ts)
+    turn.update(_new_turn({"task_seq": turn["task_seq"], "full": turn["full"], "context": turn["context"]}),
+                start=ts, last_ts=ts)
 
 
 def _touch(turn, ts):
@@ -312,9 +314,23 @@ CODEX_STAMP = re.compile(rb'"timestamp"\s*:\s*"([^"]+)"')
 CODEX_QUIET_CALLS = ("wait", "write_stdin")      # waiting for another command is no step of its own
 
 
+def _codex_context(line, turn):
+    """The context percent of a token_count line (the last request against the window), kept across
+    prompts: the one place the fallback gets this number from, so the rollout is opened only once."""
+    try:
+        state = core._token_line(line)
+    except RecursionError:
+        return
+    if state and state["used"] is not None and state["used"] >= 0 and state["limit"]:
+        turn["context"] = round(state["used"] / state["limit"] * 100, 1)
+
+
 def _codex(line, turn):
     if CODEX_PROMPT.search(line, 0, 600):
         _reset(turn, _stamp(CODEX_STAMP.search(line, 0, 200)))
+        return
+    if b'"token_count"' in line and len(line) <= MAX_PARSE_BYTES:
+        _codex_context(line, turn)
         return
     if len(line) > MAX_PARSE_BYTES or not (b'"custom_tool_call"' in line or b'"function_call"' in line
                                             or b'"commentary"' in line):
@@ -455,7 +471,7 @@ def _fresh_snapshot(bus_dir, now):
     return workers
 
 
-def load_workers(bus_dir, now, ctx_cache=None):
+def load_workers(bus_dir, now):
     """The living workers of the run as dicts: the fresh snapshot, enriched from workers.json, otherwise
     workers.json alone with the workers whose process still runs (their status comes from the transcript)."""
     registry = runs.read_registry(bus_dir)
@@ -470,7 +486,7 @@ def load_workers(bus_dir, now, ctx_cache=None):
         if not isinstance(bid, str):
             continue
         reg = registry.get(bid) if isinstance(registry.get(bid), dict) else {}
-        name = clean(entry.get("name") or reg.get("name") or entry.get("label") or "", 60)
+        name = clean(entry.get("name") or reg.get("name") or entry.get("label") or "", NAME_MAX)
         if not name:
             continue
         stamps = [_number(src.get(key)) for src in (reg, entry) for key in ("last_prompt_at", "created_at")]
@@ -480,12 +496,20 @@ def load_workers(bus_dir, now, ctx_cache=None):
                   "blocked_kind": clean(entry.get("blocked_kind"), 24), "updated_ts": core.timestamp(entry.get("updated_at")),
                   "prompt_ts": max([ts for ts in stamps if ts is not None], default=None),
                   "program_msg": clean(entry.get("program_msg")), "context_percent": None}
-        percent = entry.get("context_percent") if source == "snapshot" else None
-        if percent is None and source == "registry":
-            percent = core.context_fields(bus_dir, worker, ctx_cache)["context_percent"]
-        worker["context_percent"] = _number(percent)
+        worker["context_percent"] = _number(entry.get("context_percent")) if source == "snapshot" \
+            else _stored_percent(bus_dir, worker)
         found.append(worker)
     return found
+
+
+def _stored_percent(bus_dir, worker):
+    """The context percent a hook stored for this very block, or None. Only the small .ctx file is read:
+    core.context_fields would open the rollout of a codex worker, which this module reads on its own and
+    only as a regular file (see _advance)."""
+    entry = runs.read_ctx(bus_dir, runs.ctx_key("worker", worker["name"], worker["block_id"]))
+    if not entry or entry.get("block_id") != worker["block_id"] or entry.get("status") != "ok":
+        return None
+    return _number(entry.get("percent_used"))
 
 
 class WorkerTracker:
@@ -494,7 +518,6 @@ class WorkerTracker:
 
     def __init__(self):
         self.feeds = {}
-        self.ctx_cache = {}
 
     def _follow(self, bus_dir, worker):
         bid = worker["block_id"]
@@ -518,24 +541,32 @@ class WorkerTracker:
     def poll(self, bus_dir, now=None):
         """One view per living worker (see _view), in the order of the collector."""
         now = time.time() if now is None else now
-        workers = load_workers(bus_dir, now, self.ctx_cache)
+        workers = load_workers(bus_dir, now)
         views = [_view(worker, self._follow(bus_dir, worker), now) for worker in workers]
         for gone in set(self.feeds) - {worker["block_id"] for worker in workers}:
             del self.feeds[gone]
         return views
 
 
+def _context(worker, feed):
+    """The context percent: the collector's own value from a snapshot. Without one (workers.json alone) a
+    codex rollout that was followed gives the newest measurement, otherwise what a hook stored."""
+    measured = feed["turn"]["context"] if feed and worker["source"] == "registry" else None
+    return measured if measured is not None else worker["context_percent"]
+
+
 def _view(worker, feed, now):
     """What the board needs to know about one worker, as plain values."""
     prompt_ts = worker["prompt_ts"]
     turn = feed["turn"] if feed else None
-    # A turn that ends before the current prompt is the previous task: its data does not belong here.
-    if turn and (turn["last_ts"] is None or (prompt_ts is not None and turn["last_ts"] < prompt_ts - CLOCK_SLACK_S)):
+    # A turn that ends before the current prompt is the previous task: its data does not belong here, however
+    # shortly before the prompt it ended. Nothing of it shows until an event after the prompt arrives.
+    if turn and (turn["last_ts"] is None or (prompt_ts is not None and turn["last_ts"] < prompt_ts)):
         turn = None
     activity = turn["activity"] if turn else None
     msg = worker["program_msg"]
     updated = worker["updated_ts"]
-    current = msg and (prompt_ts is None or (updated or 0) >= prompt_ts - CLOCK_SLACK_S)   # not from an earlier task
+    current = msg and (prompt_ts is None or (updated or 0) >= prompt_ts)   # not from an earlier task
     if current and (activity is None or (worker["agent"] == "claude" and updated is not None
                                           and updated >= (turn["act_ts"] or 0))):
         activity = ("text", msg)
@@ -546,7 +577,7 @@ def _view(worker, feed, now):
     return {"block_id": worker["block_id"], "name": worker["name"], "agent": worker["agent"], "status": status,
             "blocked_kind": worker["blocked_kind"], "started": prompt_ts or (turn["start"] if turn else None),
             "quiet_s": quiet, "activity": activity, "tools": turn["tools"] if turn else 0,
-            "steps": turn["steps"] if turn else None, "context_percent": worker["context_percent"]}
+            "steps": turn["steps"] if turn else None, "context_percent": _context(worker, feed)}
 
 
 # ---------------------------------------------------------------------------
@@ -691,7 +722,8 @@ def _assemble(b, lead, head, body, tails, colw):
     return out if b.width(plain) <= colw else b.DIM + b.fit(plain, colw) + b.RESET
 
 
-def live_sig(views, now):
-    """A value that only changes when the display of some worker changes (its formatted values, not the
-    clock), so the board draws again exactly then."""
-    return tuple((view["block_id"], format_progress_line(view, 10 ** 4, now)) for view in views)
+def live_sig(views, now, colw=10 ** 4):
+    """A value that only changes when the lines of the workers change as drawn at colw columns (their
+    formatted values, not the clock). Wide, it covers every part a line can show. The board itself uses
+    board.live_signature, which takes the lines as the screen really draws them."""
+    return tuple((view["block_id"], format_progress_line(view, colw, now)) for view in views)

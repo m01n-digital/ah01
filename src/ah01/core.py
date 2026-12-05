@@ -1106,6 +1106,14 @@ CLAUDE_ALIASES = ("fable", "opus", "sonnet", "haiku")
 MODELS_CACHE_TTL_S = 600
 AGY_MODELS_TIMEOUT_S = 4
 ANSI = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\r")
+# Every terminal control sequence of a foreign text, whole and with its parameters, in the 7 bit form (ESC)
+# and the 8 bit form (C1). A control string (OSC, DCS, SOS, PM, APC) runs to ST or BEL, or to the end of the
+# text. Without a match the parameters stay behind as visible text ("31m", "0;title", "(B").
+TERMINAL_SEQUENCES = re.compile(
+    r"(?:\x1b[\]PX^_]|[\x90\x98\x9d-\x9f]).*?(?:\x9c|\x07|\x1b\\|\Z)"   # OSC, DCS, SOS, PM, APC
+    r"|(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]"                                 # CSI
+    r"|\x1b[ -/]*[0-~]",                                                 # ESC (charset (0 (B), ESC 7, ESC c
+    re.S)
 
 
 def normalize_effort(effort):

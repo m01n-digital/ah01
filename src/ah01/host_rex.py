@@ -677,7 +677,7 @@ class RexHost:
         msg = rec.get("msg") or rec.get("title")
         if isinstance(msg, str):
             # What the client says it does right now (Claude keeps it current): one clean line for the board.
-            msg = " ".join(re.sub(r"[\x00-\x1f\x7f-\x9f]", " ", core.ANSI.sub("", msg)).split())[:160]
+            msg = " ".join(re.sub(r"[\x00-\x1f\x7f-\x9f]", " ", core.TERMINAL_SEQUENCES.sub("", msg)).split())[:160]
             if msg:
                 info["program_msg"] = msg
         for key in ("created_at", "last_prompt_at"):

@@ -1101,12 +1101,24 @@ def new_ui(path, handover=None):
             "flash_until": 0.0, "dirty": True, "handover": handover, "live": None, "live_sig": None}
 
 
-def refresh_live(ui, box, now=None):
+def live_signature(ui, views, now, size=None):
+    """What the live lines look like on this screen: every line of a worker as the layout draws it, with
+    its place. It changes exactly when the picture of a worker line would, so a part that a narrow column
+    leaves out (the tool count) never causes a repaint and a changed name in the LIVE section always does."""
+    cols, rows = size or shutil.get_terminal_size((80, 24))
+    entries = parse(ui["path"], show_done=ui["show_done"])[0]
+    layout = compute_layout(entries, cols, rows, live={"workers": views, "now": now})
+    return tuple((ci, row, line[2], line[1]) for ci, column in enumerate(layout["columns"])
+                 for row, line in enumerate(column) if line[0] == "progress")
+
+
+def refresh_live(ui, box, now=None, size=None):
     """Looks at the workers of the run this board file belongs to and keeps them in ui["live"]. A board
     outside of a run does nothing. The view is only marked dirty when what it shows changed. A run folder
     that cannot be read never breaks the board: it shows no live lines then.
 
-    box holds the tracker between calls, {} at the start. Returns True if the display changed."""
+    box holds the tracker between calls, {} at the start. size is the screen (columns, rows), by default
+    the terminal. Returns True if the display changed."""
     now = time.time() if now is None else now
     bus_dir = progress.bus_dir_for_board(ui["path"])
     if bus_dir != box.get("dir"):
@@ -1117,7 +1129,12 @@ def refresh_live(ui, box, now=None):
             views = box["tracker"].poll(bus_dir, now)
         except Exception:
             views = []
-    sig = progress.live_sig(views, now) if views else None
+    sig = None
+    if views:
+        try:
+            sig = live_signature(ui, views, now, size)
+        except Exception:   # a board file that cannot be laid out: the wide signature still tells changes
+            sig = progress.live_sig(views, now)
     changed = sig != ui["live_sig"]
     ui.update(live={"workers": views, "now": now} if views else None, live_sig=sig)
     if changed:
