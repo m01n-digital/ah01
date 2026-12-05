@@ -371,7 +371,8 @@ class UsableNameTest(IsolatedCase):
 
     def test_shells_defaults_and_catch_all_names_are_no_names(self):
         for raw in ("", "   ", None, "zsh", "bash", "fish", "sh", "Terminal", "default", "project", "Projects",
-                    "conductor", "window", "Window 1", "window 7", "window 0a1b2c3d", "tab 2", "Shell",
+                    "conductor", "window", "Window 1", "window 7", "window 0a1b2c3d", "tab 2", "Shell", "window:", "block:",
+                    "block:0a1b2c3d", "Window: x",
                     "Board", "todo", "ah01", "ah01 ·"):
             with self.subTest(raw=raw):
                 self.assertEqual(runs.usable_name(raw), "")
@@ -820,6 +821,186 @@ class ProjectLinkSafetyTest(LinkCase):
         self.assertEqual(len(set(done.values())), 4)
         self.assertEqual(sorted(self.links().values()), sorted(f"../runs/{i}" for i in ids))
         self.assertEqual(runs.sync_all_project_links(self.state), done, "and none of them jumps")
+
+
+class Fix2Test(LinkCase):
+    """Re-review 2: a linked runs/, a put-back that never overwrites, an unreadable runs/ is no success."""
+
+    def folder(self):
+        folder = runs.projects_dir(self.state)
+        os.makedirs(folder, exist_ok=True)
+        return folder
+
+    def text(self, path):
+        with open(path, encoding="utf-8") as handle:
+            return handle.read()
+
+    def test_a_symlinked_runs_folder_is_never_read_linked_or_trusted(self):
+        outside = os.path.join(self.tmp, "outside-state")
+        foreign_id = "20250101-0900-foreign-abcd"
+        foreign = os.path.join(outside, foreign_id)
+        os.makedirs(foreign)
+        runs.write_manifest(foreign, runs.new_manifest(foreign_id, "Fremd", "fremd", None, CTX, self.tmp,
+                                                       "claude", self.at()))
+        self.write(os.path.join(foreign, "brief.md"), "# Fremd\n")
+        os.makedirs(self.state, exist_ok=True)
+        os.symlink(outside, runs.runs_dir(self.state))
+        self.assertEqual(runs.all_runs(self.state), [])
+        self.assertEqual(runs.sync_all_project_links(self.state), {})
+        self.assertFalse(runs.refresh_project_links(self.state, None))
+        self.assertFalse(runs.refresh_project_links(self.state, foreign))
+        self.assertIsNone(runs.sync_project_link(self.state, foreign))
+        with self.assertRaises(runs.RunError):
+            runs.check_run_dir(foreign, self.state)
+        self.assertEqual(self.links(), {})
+        self.assertFalse(os.path.exists(os.path.join(self.state, runs.SYNC_MARK)))
+        self.assertEqual(os.listdir(outside), [foreign_id])
+
+    def test_an_own_link_is_not_removed_as_orphan_when_runs_is_a_symlink(self):
+        run_id, run_dir = self.make("Shop", brief="# Shop\n")
+        runs.sync_all_project_links(self.state)
+        moved = os.path.join(self.tmp, "moved-runs")
+        os.rename(runs.runs_dir(self.state), moved)
+        os.symlink(moved, runs.runs_dir(self.state))
+        self.assertFalse(runs._sync_all(self.state)[0])
+        self.assertEqual(list(self.links()), ["Shop (2026-12-05)"], "a failed read removes nothing")
+
+    def test_the_run_descriptors_are_closed_on_every_path(self):
+        if not os.path.isdir("/dev/fd"):
+            self.skipTest("no /dev/fd")
+        _, run_dir = self.make("Shop", brief="# Shop\n")
+        runs.sync_all_project_links(self.state)
+        before = len(os.listdir("/dev/fd"))
+        for _ in range(10):
+            runs.sync_all_project_links(self.state)
+            runs.sync_project_link(self.state, run_dir)
+            runs.all_runs(self.state)
+            runs.check_run_dir(run_dir, self.state)
+            with self.assertRaises(runs.RunError):
+                runs.check_run_dir(os.path.join(self.tmp, "nowhere"), self.state)
+        moved = os.path.join(self.tmp, "moved-runs")
+        os.rename(runs.runs_dir(self.state), moved)
+        os.symlink(moved, runs.runs_dir(self.state))
+        for _ in range(10):
+            runs.sync_all_project_links(self.state)
+            runs.all_runs(self.state)
+            with self.assertRaises(runs.RunError):
+                runs.check_run_dir(run_dir, self.state)
+        self.assertEqual(len(os.listdir("/dev/fd")), before)
+
+    def _swap_then_second_entry(self, second_is_dir):
+        """An old own link is replaced by a file of the user right before it is moved aside; while it is aside
+        a second entry appears under the old name."""
+        from unittest import mock
+        run_id, run_dir = self.make("Shop", project="Shop")
+        runs.sync_project_link(self.state, run_dir)
+        folder = runs.projects_dir(self.state)
+        old = os.path.join(folder, "Shop (2026-12-05)")
+        self.write(os.path.join(run_dir, "brief.md"), "# Neuer Titel\n")
+        real_rename = os.rename
+        state = {"done": False}
+
+        def rename(src, dst, *args, **kwargs):
+            if not state["done"] and src == "Shop (2026-12-05)" and dst.startswith(".removing-"):
+                state["done"] = True
+                os.unlink(old)
+                self.write(old, "first file\n")        # swapped for a file of the user
+                real_rename(src, dst, *args, **kwargs)  # ... which is moved aside
+                if second_is_dir:
+                    os.mkdir(old)
+                    self.write(os.path.join(old, "inside.txt"), "second\n")
+                else:
+                    self.write(old, "second file\n")    # ... and a second one appears in its place
+                return None
+            return real_rename(src, dst, *args, **kwargs)
+
+        with mock.patch("os.rename", side_effect=rename):
+            result = runs.refresh_project_links(self.state, run_dir)
+        self.assertTrue(state["done"])
+        self.assertFalse(result, "a link that could not be removed is no success")
+        self.assertFalse(os.path.exists(os.path.join(self.state, runs.SYNC_MARK)))
+        return folder, old
+
+    def test_a_put_back_never_overwrites_a_second_file(self):
+        folder, old = self._swap_then_second_entry(second_is_dir=False)
+        self.assertEqual(self.text(old), "second file\n")
+        self.assertEqual(self.text(old + " (restored)"), "first file\n")
+        self.assertFalse([n for n in os.listdir(folder) if n.startswith(".removing-")], "nothing stays hidden")
+        self.assertIn("Neuer Titel (2026-12-05)", self.links())
+
+    def test_a_put_back_never_replaces_a_new_folder(self):
+        folder, old = self._swap_then_second_entry(second_is_dir=True)
+        self.assertEqual(self.text(os.path.join(old, "inside.txt")), "second\n")
+        self.assertEqual(self.text(old + " (restored)"), "first file\n")
+        self.assertFalse([n for n in os.listdir(folder) if n.startswith(".removing-")], "nothing stays hidden")
+
+    def test_put_back_takes_the_next_free_visible_name_and_keeps_symlinks_and_folders(self):
+        folder = self.folder()
+        fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY)
+        self.addCleanup(os.close, fd)
+        self.write(os.path.join(folder, "X"), "taken\n")
+        self.write(os.path.join(folder, "X (restored)"), "taken too\n")
+        os.symlink("../elsewhere", os.path.join(folder, ".removing-a"))
+        self.assertEqual(runs._put_back(fd, ".removing-a", "X"), "X (restored 2)")
+        self.assertEqual(os.readlink(os.path.join(folder, "X (restored 2)")), "../elsewhere")
+        os.mkdir(os.path.join(folder, ".removing-b"))
+        self.assertEqual(runs._put_back(fd, ".removing-b", "Y"), "Y")
+        os.mkdir(os.path.join(folder, ".removing-c"))
+        self.assertEqual(runs._put_back(fd, ".removing-c", "Y"), "Y (restored)")
+        self.assertEqual(self.text(os.path.join(folder, "X")), "taken\n")
+        self.assertFalse([n for n in os.listdir(folder) if n.startswith(".removing-")])
+
+    def test_a_foreign_entry_is_not_even_moved_aside(self):
+        from unittest import mock
+        folder = self.folder()
+        self.write(os.path.join(folder, "Old (2026-12-05)"), "a file of the user\n")
+        fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY)
+        self.addCleanup(os.close, fd)
+        with mock.patch("os.rename", side_effect=AssertionError("must not be touched")):
+            self.assertFalse(runs._remove_own_link(fd, "Old (2026-12-05)", "20261205-0930-x-abcd"))
+        self.assertTrue(runs._remove_own_link(fd, "Gone (2026-12-05)", "20261205-0930-x-abcd"),
+                        "nothing there, nothing to remove")
+
+    def test_a_failed_removal_of_an_orphan_is_no_success(self):
+        from unittest import mock
+        folder = self.folder()
+        os.symlink("../runs/20250101-0900-gone-abcd", os.path.join(folder, "Gone (2025-01-01)"))
+        run_id, _ = self.make("Shop", brief="# Shop\n")
+        with mock.patch("os.rename", side_effect=PermissionError):
+            done, links = runs._sync_all(self.state)
+        self.assertFalse(done)
+        self.assertEqual(list(links), [run_id])
+        self.assertFalse(os.path.exists(os.path.join(self.state, runs.SYNC_MARK)))
+        self.assertTrue(runs.refresh_project_links(self.state, None), "the next try cleans up")
+        self.assertEqual(list(self.links()), ["Shop (2026-12-05)"])
+
+    @unittest.skipIf(os.geteuid() == 0, "root reads everything")
+    def test_an_unreadable_runs_folder_is_no_success_and_is_caught_up_later(self):
+        old = self.make("Alt", self.at(day=1), hex4="aaaa", brief="# Altes Projekt\n")
+        runs_folder = runs.runs_dir(self.state)
+        os.chmod(runs_folder, 0)
+        try:
+            self.assertFalse(runs.refresh_project_links(self.state, None))
+            self.assertEqual(runs.sync_all_project_links(self.state), {})
+        finally:
+            os.chmod(runs_folder, 0o700)
+        self.assertFalse(os.path.exists(os.path.join(self.state, runs.SYNC_MARK)))
+        new = self.make("Neu", self.at(day=2), hex4="bbbb", brief="# Neues Projekt\n")
+        self.assertTrue(runs.refresh_project_links(self.state, new[1]))
+        self.assertEqual(set(self.links()), {"Altes Projekt (2026-12-01)", "Neues Projekt (2026-12-02)"})
+        self.assertEqual(self.links()["Altes Projekt (2026-12-01)"], f"../runs/{old[0]}")
+
+    def test_a_missing_runs_folder_is_an_empty_list_and_a_success(self):
+        os.makedirs(self.state, exist_ok=True)
+        self.assertTrue(runs.refresh_project_links(self.state, None))
+        self.assertTrue(os.path.exists(os.path.join(self.state, runs.SYNC_MARK)))
+
+    def test_window_and_block_are_generic_with_and_without_an_id(self):
+        for raw in ("window:", "block:", "Window:", "block:", "window: 3", "block:01a24612-cbcc", "window:abc"):
+            with self.subTest(raw=raw):
+                self.assertEqual(runs.usable_name(raw), "")
+        self.assertEqual(runs.usable_name("Windows Server Umzug"), "Windows Server Umzug")
+        self.assertEqual(runs.usable_name("Blockchain Audit"), "Blockchain Audit")
 
 
 class FindingsTest(LinkCase):

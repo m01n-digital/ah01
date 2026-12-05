@@ -52,7 +52,8 @@ GENERIC_TOPICS = {"ah01", "board", "brief", "tasks", "open items", "todo", "todo
 GENERIC_NAMES = {"zsh", "bash", "fish", "sh", "dash", "ksh", "terminal", "default", "project", "projects",
                  "projekt", "projekte", "conductor", "dirigent", "home", "main", "window", "shell"}
 GENERIC_NAME_PATTERN = re.compile(
-    r"(?:window|fenster|tab|session|block|shell|terminal)(?:[\s:_-]*(?:\d+|[0-9a-f][0-9a-f-]{7,}))?", re.I)
+    r"(?:(?:window|block):.*|(?:window|fenster|tab|session|block|shell|terminal)"
+    r"(?:[\s:_-]*(?:\d+|[0-9a-f][0-9a-f-]{7,}))?)", re.I)
 SLUG_LENGTH = 28
 LEGACY_SLUG_LENGTH = 12         # slug length of ah01 up to 0.2.6; its brief templates are filed under it
 PROJECTS = "projects"           # <state>/projects/: human readable symlinks to runs/<run-id>
@@ -445,24 +446,51 @@ def template_path(state, project_slug):
     return os.path.join(state, "briefs", f"{project_slug}.md")
 
 
-def all_runs(state):
-    """(run_dir, manifest) of all runs with a readable manifest. Read only."""
+def _open_runs(state):
+    """runs/ as a directory descriptor, opened without following a symlink (ELOOP if runs/ is one). The
+    caller closes it. FileNotFoundError if runs/ does not exist yet."""
+    state_fd = os.open(state, os.O_RDONLY | os.O_DIRECTORY)
     try:
-        names = sorted(os.listdir(runs_dir(state)))
-    except OSError:
+        return os.open("runs", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0),
+                       dir_fd=state_fd)
+    finally:
+        os.close(state_fd)
+
+
+def _listed_runs(state):
+    """(run_dir, manifest) of all runs with a readable manifest. Raises OSError if runs/ cannot be read
+    (a symlink, no permission); a runs/ that does not exist yet is just empty."""
+    try:
+        runs_fd = _open_runs(state)
+    except FileNotFoundError:
         return []
-    out = []
-    for name in names:
-        run_dir = os.path.join(runs_dir(state), name)
-        try:
-            if not stat.S_ISDIR(os.lstat(run_dir).st_mode):
+    try:
+        names = sorted(os.listdir(runs_fd))
+        real = []
+        for name in names:
+            try:
+                if stat.S_ISDIR(os.lstat(name, dir_fd=runs_fd).st_mode):
+                    real.append(name)
+            except OSError:
                 continue
-        except OSError:
-            continue
+    finally:
+        os.close(runs_fd)
+    out = []
+    for name in real:
+        run_dir = os.path.join(runs_dir(state), name)
         manifest = read_manifest(run_dir)
         if manifest is not None:
             out.append((run_dir, manifest))
     return out
+
+
+def all_runs(state):
+    """(run_dir, manifest) of all runs with a readable manifest. Read only. A runs/ that is a symlink or
+    cannot be read has no runs here."""
+    try:
+        return _listed_runs(state)
+    except OSError:
+        return []
 
 
 def _without_template_header(text):
@@ -774,21 +802,74 @@ def _own_links(folder_fd):
     return own
 
 
-def _real_run(state, run_id):
-    """True if runs/<run-id> is a real directory. A symlink there is no run (lstat, never followed)."""
+def _real_run(runs_fd, run_id):
+    """True if runs/<run-id> is a real directory. A symlink there is no run (lstat, never followed).
+    `runs_fd` is runs/ opened without following a symlink, or None if runs/ does not exist."""
+    if runs_fd is None:
+        return False
     try:
-        return stat.S_ISDIR(os.lstat(os.path.join(runs_dir(state), run_id)).st_mode)
+        return stat.S_ISDIR(os.lstat(run_id, dir_fd=runs_fd).st_mode)
     except OSError:
         return False
 
 
+def _put_back(folder_fd, aside, entry):
+    """Puts a moved-aside entry back without ever replacing anything: under its old name if that is free,
+    otherwise under a free visible name "<entry> (restored)", "(restored 2)", ... Non-directories are hard
+    linked (link fails with FileExistsError instead of overwriting) and only then is `aside` unlinked.
+    Returns the name it has now, or None if it stays under the hidden name."""
+    try:
+        kind = os.lstat(aside, dir_fd=folder_fd).st_mode
+    except OSError:
+        return None
+    for cand in [entry, f"{entry} (restored)"] + [f"{entry} (restored {n})" for n in range(2, 50)]:
+        try:
+            if stat.S_ISDIR(kind):
+                # A directory cannot be linked. Look first, then rename: the one gap that is left is a
+                # folder that appears in exactly this moment, and rename may only replace an empty one.
+                try:
+                    os.lstat(cand, dir_fd=folder_fd)
+                    continue
+                except FileNotFoundError:
+                    pass
+                os.rename(aside, cand, src_dir_fd=folder_fd, dst_dir_fd=folder_fd)
+            else:
+                os.link(aside, cand, src_dir_fd=folder_fd, dst_dir_fd=folder_fd, follow_symlinks=False)
+                try:
+                    os.unlink(aside, dir_fd=folder_fd)
+                except OSError:
+                    pass   # both names stay, nothing is lost
+            return cand
+        except FileExistsError:
+            continue
+        except OSError:
+            return None
+    return None
+
+
 def _remove_own_link(folder_fd, entry, run_id):
-    """Removes projects/<entry> if, and only if, it still is our link to runs/<run_id>. The entry is first
-    moved aside under a name nobody knows and checked there: if it was swapped for something else since the
-    scan (a file of the user, another link), it is put back and nothing is deleted. Returns True if removed."""
+    """Removes projects/<entry> if, and only if, it still is our link to runs/<run_id>. Anything else is not
+    touched at all. The entry is moved aside under a name nobody knows and checked there: if it was swapped
+    for something else since the check (a file of the user, another link), it is put back without replacing
+    anything (see _put_back) and the result is False. True if our link is gone (removed or not there any
+    more); False if something else stands there now, it was swapped, or the file system said no.
+
+    Limit: POSIX has no unlink of a checked descriptor. Between the last check of the hidden name and the
+    unlink a process that guesses the 64-bit random name could still swap it; nothing else can."""
+    own = _own_target(folder_fd, entry)
+    if own != run_id:
+        try:
+            os.lstat(entry, dir_fd=folder_fd)
+        except FileNotFoundError:
+            return True
+        except OSError:
+            return False
+        return False   # there, but not our link to this run any more: left alone, the caller tries again
     aside = f".removing-{secrets.token_hex(8)}"
     try:
         os.rename(entry, aside, src_dir_fd=folder_fd, dst_dir_fd=folder_fd)
+    except FileNotFoundError:
+        return True
     except OSError:
         return False
     if _own_target(folder_fd, aside) == run_id:
@@ -797,10 +878,7 @@ def _remove_own_link(folder_fd, entry, run_id):
             return True
         except OSError:
             pass
-    try:
-        os.rename(aside, entry, src_dir_fd=folder_fd, dst_dir_fd=folder_fd)
-    except OSError:
-        pass   # stays under the hidden name, never lost
+    _put_back(folder_fd, aside, entry)
     return False
 
 
@@ -843,7 +921,8 @@ def _set_link(folder_fd, run_id, names, entries, own):
     entry or other run holds. A name the run already has is kept (links do not jump around). The new link
     stands before an old one goes, and an old one never goes without a new one: if no name is free, the run
     keeps what it has. After the three planned names comes the full run id, then a counter, so that no run
-    stays invisible. Returns the name or None."""
+    stays invisible. Returns (name or None, clean): clean is False if an old link of the run could not be
+    removed, so that the caller does not report the run as up to date."""
     mine = [n for n, rid in own.items() if rid == run_id]
     spare = [f"{names[-1]} {run_id}"] + [f"{names[-1]} {run_id} {n}" for n in range(2, 10)]
     keep = next((n for cand in names + spare for n in mine if _fold(n) == _fold(cand)), None)
@@ -860,12 +939,17 @@ def _set_link(folder_fd, run_id, names, entries, own):
         entries[_fold(cand)] = cand
         own[cand] = run_id
         break
+    clean = True
     if chosen:
         for old in mine:
-            if old != chosen and _remove_own_link(folder_fd, old, run_id):
+            if old == chosen:
+                continue
+            if _remove_own_link(folder_fd, old, run_id):
                 entries.pop(_fold(old), None)
                 own.pop(old, None)
-    return chosen
+            else:
+                clean = False
+    return chosen, clean
 
 
 def _folder_state(folder_fd):
@@ -888,8 +972,8 @@ def _sync_one(state, run_dir, manifest=None):
             if folder_fd is None:
                 return False, None
             entries, own = _folder_state(folder_fd)
-            chosen = _set_link(folder_fd, run_id, names, entries, own)
-            return chosen is not None, (os.path.join(projects_dir(state), chosen) if chosen else None)
+            chosen, clean = _set_link(folder_fd, run_id, names, entries, own)
+            return chosen is not None and clean, (os.path.join(projects_dir(state), chosen) if chosen else None)
     except (OSError, RunError, UnicodeError, ValueError):
         return False, None
 
@@ -912,21 +996,32 @@ def _sync_all(state):
         with _projects_locked(state) as folder_fd:
             if folder_fd is None:
                 return False, done
+            # runs/ must be read for real: a runs/ that cannot be read (no permission, a symlink) is a
+            # failure, not an empty list, or the marker would say "done" and the old runs stay unlinked.
+            listed = _listed_runs(state)
             entries, own = _folder_state(folder_fd)
             complete = True
-            for run_dir, manifest in all_runs(state):
+            for run_dir, manifest in listed:
                 run_id = os.path.basename(run_dir)
                 names = link_names(run_id, manifest, display_name_of(run_dir, manifest))
                 if not names:
                     continue
-                chosen = _set_link(folder_fd, run_id, names, entries, own)
+                chosen, clean = _set_link(folder_fd, run_id, names, entries, own)
                 if chosen:
                     done[run_id] = chosen
-                else:
+                if not chosen or not clean:
                     complete = False
-            for entry, run_id in sorted(own.items()):
-                if not _real_run(state, run_id):
-                    _remove_own_link(folder_fd, entry, run_id)
+            try:
+                runs_fd = _open_runs(state)
+            except FileNotFoundError:
+                runs_fd = None
+            try:
+                for entry, run_id in sorted(own.items()):
+                    if not _real_run(runs_fd, run_id) and not _remove_own_link(folder_fd, entry, run_id):
+                        complete = False
+            finally:
+                if runs_fd is not None:
+                    os.close(runs_fd)
             if complete:
                 _mark_synced(state)
             return complete, done
@@ -1041,6 +1136,13 @@ def check_run_dir(run_dir, state):
     anything. The directory itself is checked with lstat: a symlink under runs/ is never followed."""
     run_dir = os.path.normpath(os.path.abspath(run_dir))
     root = os.path.realpath(runs_dir(state))
+    try:
+        os.close(_open_runs(state))   # runs/ itself must be a real folder, not a link to somewhere else
+    except FileNotFoundError:
+        pass   # the lstat below says "not a run"
+    except OSError:
+        raise RunError(t("{path} is not a run: {root} is a symlink or cannot be read. Symlinks under the state "
+                         "directory are never followed.", path=run_dir, root=runs_dir(state)))
     try:
         st = os.lstat(run_dir)
     except OSError as exc:

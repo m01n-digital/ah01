@@ -3742,8 +3742,8 @@ Context handover:
                              characters). Without it a start at home or in a folder of several projects uses
                              the name of the Rex tab, unless that is a shell or window default, and then the
                              folder name. <state>/projects/ holds readable links to the runs for the file
-                             manager, named after the heading of brief.md; a run with no name or topic at all
-                             gets no link.
+                             manager, named after the heading of brief.md (which wins), else the project name,
+                             the heading of board.md or the topic; a run with none of these gets no link.
 
 Sessions and runs:
   --park                     Before shutting down: saves all Rex sessions, windows, blocks, directories and

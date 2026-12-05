@@ -307,8 +307,8 @@ Context handover:
                              characters). Without it a start at home or in a folder of several projects uses
                              the name of the Rex tab, unless that is a shell or window default, and then the
                              folder name. <state>/projects/ holds readable links to the runs for the file
-                             manager, named after the heading of brief.md; a run with no name or topic at all
-                             gets no link.
+                             manager, named after the heading of brief.md (which wins), else the project name,
+                             the heading of board.md or the topic; a run with none of these gets no link.
 
 Sessions and runs:
   --park                     Before shutting down: saves all Rex sessions, windows, blocks, directories and
@@ -480,8 +480,9 @@ Kontext-Handover:
                              (bis 28 Zeichen). Ohne ihn nimmt ein Start im Home-Ordner oder in einem Ordner mit
                              mehreren Projekten den Namen des Rex-Tabs, außer er ist eine Shell oder ein
                              Fenster-Standardname, dann den Ordnernamen. <Ablage>/projects/ enthält lesbare Links
-                             auf die Läufe für den Dateimanager, benannt nach der Überschrift der brief.md; ein
-                             Lauf ganz ohne Namen oder Thema bekommt keinen Link.
+                             auf die Läufe für den Dateimanager, benannt nach der Überschrift der brief.md (hat
+                             Vorrang), sonst nach Projektname, Board-Überschrift oder Thema; ein Lauf ohne
+                             all das bekommt keinen Link.
 
 Sessions und Läufe:
   --park                     Vor dem Herunterfahren: sichert alle Rex-Sessions, Fenster, Blöcke, Ordner und
