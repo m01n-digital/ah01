@@ -105,7 +105,7 @@ Do not start a conductor and do not run `ah01 --park`. Ask me before anything th
 | Handbook as a skill for the enabled agents | `--install-skill` | not installed |
 | Hook entries for the enabled agents | `--install-hooks` | not installed |
 
-The live board needs no setup: it opens at the top right of the window when a conductor starts. To switch that off, or to name the Markdown editor behind its key `e`, edit `[board]` in the config file (`auto_open`, `editor_command`, `viewer_command`); the README describes the three settings.
+The live board needs no setup: it opens at the top right of the window when a conductor starts, and it shows live worker progress by itself. To stop it from opening, or to name the Markdown editor behind its key `e`, edit `[board]` in the config file (`auto_open`, `editor_command`, `viewer_command`); the README describes the three settings.
 
 `ah01 --init` never asks a question and can be repeated: values you do not pass keep what the config file says, and a changed file is kept as `config.toml.bak`. The rewritten file keeps the permission bits of your config and the backup is readable by you only (at most mode 0600), so a private file stays private under any umask. `--json` prints the result as JSON.
 
