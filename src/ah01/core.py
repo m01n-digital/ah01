@@ -3072,7 +3072,8 @@ def parse_start(argv, prog):
         elif is_option(a, "--name"):
             value, i = option_value(argv, i, "--name")
             opts["name"] = runs.usable_name(value, allow=("ah01",))
-            if not opts["name"]:
+            if not opts["name"] or runs.slug(opts["name"]) == runs.PROJECT_FALLBACK:   # no letter a run id can carry
+                opts["name"] = None
                 raise UsageError(t("Error: --name needs a real name, not {value!r}.", value=value), 1)
         elif a == "--":
             opts["prompt"] += argv[i + 1:]
@@ -3322,7 +3323,7 @@ def run_name(adapter, ctx, opts, name, project_slug, root):
             tab = runs.usable_name(hint(ctx) if hint else "", allow=("ah01",))
         except Exception:  # a host that cannot tell its tab name never prevents the start
             tab = ""
-        if tab:
+        if tab and runs.slug(tab) != runs.PROJECT_FALLBACK:
             return tab, runs.slug(tab)
     return name, project_slug
 
@@ -3737,10 +3738,12 @@ Context handover:
                              conversation in the same run instead. Alias: --weiter.
   --resume-session <ID>      Resumes exactly this conversation (agy --conversation, claude --resume,
                              codex resume). Without PROMPT nothing is sent.
-  --name <TEXT>              Names a new run (conductor start only). The name goes into the run id and into
-                             <state>/projects/, the folder with readable links to all runs for the file
-                             manager. Without it a start at home or in a folder of several projects uses the
-                             name of the Rex tab, otherwise the folder name.
+  --name <TEXT>              Names a new run (conductor start only). The name goes into the run id (up to 28
+                             characters). Without it a start at home or in a folder of several projects uses
+                             the name of the Rex tab, unless that is a shell or window default, and then the
+                             folder name. <state>/projects/ holds readable links to the runs for the file
+                             manager, named after the heading of brief.md; a run with no name or topic at all
+                             gets no link.
 
 Sessions and runs:
   --park                     Before shutting down: saves all Rex sessions, windows, blocks, directories and

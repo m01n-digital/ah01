@@ -116,7 +116,7 @@ class ConductorStartTest(FlowCase):
     def test_name_names_the_run_and_the_dry_run_still_writes_nothing(self):
         for argv, slug in ((("--name", "Mein Finder-Projekt"), "mein-finder-projekt"),
                            (("--name=Umzug Mailserver",), "umzug-mailserver"),
-                           (("--name", "Ein sehr langer Projektname für den Finder",), "ein-sehr-langer-projektname-fur")):
+                           (("--name", "Ein sehr langer Projektname für den Finder",), "ein-sehr-langer-projektname")):
             with self.subTest(argv=argv):
                 self.assertRegex(self.plan_run_id(*argv), rf"^\d{{8}}-\d{{4}}-{slug}-[0-9a-f]{{4}}$")
         self.assertFalse(os.path.exists(self.state))

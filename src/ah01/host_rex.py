@@ -1456,7 +1456,8 @@ class RexStatus:
         self.stop = self.collector.stop
         self.last_label = None
         self.last_topic = None
-        self._link_sig = None        # (heading, brief mtime) the projects/ link was last brought up to date for
+        self._link_sig = None        # mtimes of brief, board and manifest the projects/ link is up to date for
+        self._link_retry = 0.0       # earliest next attempt after a failed one
         self._rename_blocked = {}    # window_id -> earliest next attempt after a failure
         self._thread = None
 
@@ -1496,10 +1497,13 @@ class RexStatus:
         # updates with the manifest change, so an in-flight poll finishes before the successor starts.
         bus = self.ctx.get("bus_dir")
         with runs.locked_run(bus) if bus else contextlib.nullcontext():
-            if not self._superseded():
+            current = not self._superseded()
+            if current:
                 self._sync_labels()
-                return
-        self._retire()
+        if current:
+            self._sync_project_link()   # after the run lock is let go: a busy projects/ lock never holds a handover
+        else:
+            self._retire()
 
     def _sync_labels(self):
         marks = {"working": "●", "blocked": "!", "idle": "·", "done": "✓"}
@@ -1510,31 +1514,40 @@ class RexStatus:
                 text += f" {int(round(worker['context_percent']))}%"
             labels.append(text)
         suffix = " · " + ", ".join(labels) if labels else ""
-        heading = self.topic(self.ctx.get("bus_dir"))
-        topic = self._rename("conductor", self.ctx.get("window_id"), heading)
+        topic = self._rename("conductor", self.ctx.get("window_id"), self.topic(self.ctx.get("bus_dir")))
         self.last_topic = topic
-        self._sync_project_link(heading)
         new_label = core.conductor_label(topic, suffix, env=self.host.env)
         if new_label != self.last_label and self.host.label(self.ctx, self.ctx["block_id"], new_label):
             self.last_label = new_label
         self._rename("worker", self.collector.worker_window(), f"{topic[:120]} workers")
 
-    def _sync_project_link(self, heading):
-        """Keeps the readable link in <state>/projects/ in step with the run: at the first beat (which also
-        creates projects/ for all runs of an older state directory) and whenever the heading or the brief
-        changed. Unchanged beats cost two stat calls at most. Best effort: never disturbs the label."""
+    def _sync_project_link(self):
+        """Keeps the readable link in <state>/projects/ in step with the run. The signal is the change time
+        of brief.md, board.md and the manifest (three stat calls per beat, no reading, no scanning of
+        projects/), never a shortened title. It counts as seen only after the sync went through: a failed
+        or busy attempt is made again 30 seconds later, and the first one also brings projects/ up for all
+        runs of an older state directory. Best effort: never disturbs the label."""
         bus_dir = self.ctx.get("bus_dir")
         state = runs.state_of(bus_dir)
-        if not state:
+        now = self.host._now()
+        if not state or now < self._link_retry:
             return
-        try:
-            brief = os.stat(protocol.bus_file(bus_dir, protocol.BRIEF_FILE)).st_mtime_ns
-        except OSError:
-            brief = None
-        signature = (heading, brief)
-        if signature != self._link_sig:
+
+        def stamp(path):
+            try:
+                return os.stat(path).st_mtime_ns
+            except OSError:
+                return None
+
+        signature = tuple(stamp(path) for path in (
+            protocol.bus_file(bus_dir, protocol.BRIEF_FILE), protocol.bus_file(bus_dir, protocol.BOARD_FILE),
+            os.path.join(bus_dir, runs.MANIFEST)))
+        if signature == self._link_sig:
+            return
+        if runs.refresh_project_links(state, bus_dir):
             self._link_sig = signature
-            runs.refresh_project_links(state, bus_dir)
+        else:
+            self._link_retry = now + 30.0
 
     def _rename(self, role, window_id, desired):
         desired = desired[:128]

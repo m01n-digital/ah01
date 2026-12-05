@@ -303,10 +303,12 @@ Context handover:
                              conversation in the same run instead. Alias: --weiter.
   --resume-session <ID>      Resumes exactly this conversation (agy --conversation, claude --resume,
                              codex resume). Without PROMPT nothing is sent.
-  --name <TEXT>              Names a new run (conductor start only). The name goes into the run id and into
-                             <state>/projects/, the folder with readable links to all runs for the file
-                             manager. Without it a start at home or in a folder of several projects uses the
-                             name of the Rex tab, otherwise the folder name.
+  --name <TEXT>              Names a new run (conductor start only). The name goes into the run id (up to 28
+                             characters). Without it a start at home or in a folder of several projects uses
+                             the name of the Rex tab, unless that is a shell or window default, and then the
+                             folder name. <state>/projects/ holds readable links to the runs for the file
+                             manager, named after the heading of brief.md; a run with no name or topic at all
+                             gets no link.
 
 Sessions and runs:
   --park                     Before shutting down: saves all Rex sessions, windows, blocks, directories and
@@ -475,9 +477,11 @@ Kontext-Handover:
   --resume-session <ID>      Nimmt genau dieses Gespräch wieder auf (agy --conversation, claude --resume,
                              codex resume). Ohne PROMPT wird nichts gesendet.
   --name <TEXT>              Benennt einen neuen Lauf (nur beim Dirigenten-Start). Der Name steckt in der Lauf-ID
-                             und in <Ablage>/projects/, dem Ordner mit lesbaren Links auf alle Läufe für den
-                             Dateimanager. Ohne ihn nimmt ein Start im Home-Ordner oder in einem Ordner mit
-                             mehreren Projekten den Namen des Rex-Tabs, sonst den Ordnernamen.
+                             (bis 28 Zeichen). Ohne ihn nimmt ein Start im Home-Ordner oder in einem Ordner mit
+                             mehreren Projekten den Namen des Rex-Tabs, außer er ist eine Shell oder ein
+                             Fenster-Standardname, dann den Ordnernamen. <Ablage>/projects/ enthält lesbare Links
+                             auf die Läufe für den Dateimanager, benannt nach der Überschrift der brief.md; ein
+                             Lauf ganz ohne Namen oder Thema bekommt keinen Link.
 
 Sessions und Läufe:
   --park                     Vor dem Herunterfahren: sichert alle Rex-Sessions, Fenster, Blöcke, Ordner und

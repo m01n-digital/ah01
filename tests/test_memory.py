@@ -1092,7 +1092,7 @@ class ReviewRegressionTest(MemoryCase):
         self.init()
         self.log("Real", project="Shop", clock="09:00")
         os.mkfifo(os.path.join(self.vault, "pipe.md"))
-        os.mkfifo(os.path.join(self.vault, "Daily", "2026-12-05.md"))
+        os.mkfifo(os.path.join(self.vault, "Daily", "2020-01-05.md"))
         bus = self.make_bus("", BOARD)
         os.unlink(os.path.join(bus, "decisions.md"))
         os.mkfifo(os.path.join(bus, "decisions.md"))

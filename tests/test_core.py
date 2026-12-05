@@ -520,7 +520,8 @@ class Parsing(CoreCase):
         self.assertEqual(core.parse_start(["--name=Umzug: Mail/Server", "Go"], "ah01")[1]["name"],
                          "Umzug: Mail/Server")
         self.assertEqual(core.parse_start(["--name", "Shop", "--", "--name"], "ah01")[1]["prompt"], ["--name"])
-        for bad in ("", "  ", "zsh", "projects", "Terminal"):
+        for bad in ("", "  ", "zsh", "projects", "Terminal", "...", "---", "日本語", "window:01a245ed-ebac-7ec5",
+                    "window:abc12345"):
             with self.subTest(bad=bad), self.assertRaises(core.UsageError):
                 core.parse_start(["--name", bad], "ah01")
         with self.assertRaises(core.UsageError):
@@ -2965,6 +2966,8 @@ class Start(CoreCase):
             fallback = "project" if folder == self.home else "projects"
             for tab, expected in (("Server / Backup Plan", "server-backup-plan"), ("zsh", fallback),
                                   ("Terminal", fallback), ("default", fallback), ("Window 3", fallback),
+                                  ("window:01a245ed-ebac-7ec5-b5a3-09f03cca31a6", fallback), ("...", fallback),
+                                  ("日本語", fallback),
                                   ("projects", fallback), ("", fallback), ("ah01 · Umzug", "umzug")):
                 with self.subTest(folder=os.path.basename(folder), tab=tab):
                     self.adapter.tab = tab

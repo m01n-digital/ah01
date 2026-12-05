@@ -1459,6 +1459,93 @@ class StatusTest(HostCase):
                           ("whoami",): {}})
         self.assertEqual(gone.tab_name(self.ctx()), "")
 
+    def link_state(self, board="# Release 2.0\n"):
+        """A run and an older one in this state, a board, and a status that has not run yet."""
+        self.write(os.path.join(self.bus, ".session.json"), json.dumps(
+            {"run_id": os.path.basename(self.bus), "project": "projects", "created_at": "2026-01-01T12:00:00+01:00"}))
+        old = os.path.join(self.state, "runs", "20251201-0900-alt-aaaa")
+        self.write(os.path.join(old, ".session.json"), json.dumps(
+            {"run_id": os.path.basename(old), "project": "Altes Projekt", "created_at": "2025-12-01T09:00:00+01:00"}))
+        self.write(os.path.join(self.bus, "board.md"), board)
+        return self.host(self.answers(), popen=self.no_stream).status_sync(False)
+
+    def links(self):
+        folder = runs.projects_dir(self.state)
+        return sorted(os.listdir(folder)) if os.path.isdir(folder) else []
+
+    def test_a_long_title_change_beyond_48_characters_still_moves_the_link(self):
+        status = self.link_state("# " + "x" * 60 + "A\n")
+        status.sync_once()
+        first = [n for n in self.links() if n.startswith("xxxx")]
+        self.assertEqual(len(first), 1)
+        self.write(os.path.join(self.bus, "board.md"), "# " + "x" * 60 + "B\n")
+        self.clock[0] += 1.0
+        status.sync_once()
+        second = [n for n in self.links() if n.startswith("xxxx")]
+        self.assertEqual(len(second), 1)
+        self.assertNotEqual(first, second)
+        status.close()
+
+    def test_a_failed_first_attempt_is_made_again_and_then_links_all_runs(self):
+        status = self.link_state()
+        folder = runs.projects_dir(self.state)
+        self.write(folder, "a file where the folder should be\n")
+        status.sync_once()
+        self.assertTrue(os.path.isfile(folder))
+        os.unlink(folder)
+        self.clock[0] += 1.0
+        status.sync_once()      # too early: the failed attempt is not repeated every beat
+        self.assertEqual(self.links(), [])
+        self.clock[0] += 31.0
+        status.sync_once()
+        self.assertEqual(self.links(), ["Altes Projekt (2025-12-01)", "Release 2.0 (2026-01-01)"])
+        status.close()
+
+    def test_an_empty_projects_folder_does_not_count_as_the_first_sync(self):
+        status = self.link_state()
+        os.makedirs(runs.projects_dir(self.state))
+        status.sync_once()
+        self.assertEqual(self.links(), ["Altes Projekt (2025-12-01)", "Release 2.0 (2026-01-01)"])
+        status.close()
+
+    def test_a_busy_projects_lock_is_not_cached_as_done(self):
+        import fcntl
+        status = self.link_state()
+        os.makedirs(self.state, exist_ok=True)
+        fd = os.open(os.path.join(self.state, ".projects.lock"), os.O_RDWR | os.O_CREAT, 0o600)
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        try:
+            status.sync_once()
+            self.assertEqual(self.links(), [])
+        finally:
+            os.close(fd)
+        self.clock[0] += 31.0
+        status.sync_once()
+        self.assertEqual(len(self.links()), 2)
+        status.close()
+
+    def test_the_link_sync_never_holds_the_run_lock(self):
+        import fcntl
+        from unittest import mock
+        status = self.link_state()
+        free = []
+
+        def probe(state, bus_dir):
+            fd = os.open(bus_dir, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                free.append(True)
+            except BlockingIOError:
+                free.append(False)
+            finally:
+                os.close(fd)
+            return True
+
+        with mock.patch.object(runs, "refresh_project_links", side_effect=probe):
+            status.sync_once()
+        self.assertEqual(free, [True])
+        status.close()
+
     def test_successor_marks_predecessor_and_excludes_it_even_with_stale_label(self):
         prefix = "\ue0a0"
         self.write(self.config_file, f'[layout]\nconductor_prefix = "{prefix}"')

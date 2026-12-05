@@ -16,10 +16,10 @@ SKILL_PATH_BUDGET = 95          # the handbook path is measured as if it were th
 BUS = "/home/user/.local/state/ah01/runs/20261130-2044-project-f35b"
 QUOTA = "claude 37% (limit 70) · codex 40% (limit 85) · agy 12% (limit 85)"
 VAULT = "/home/user/Documents/ah01-Vault"
-# A regular run of a project with the longest slug runs.slug keeps (32 characters) under a long state
-# directory: the bus path in the header is 98 characters long.
+# A regular run of a project with the longest slug runs.slug keeps (28 characters) under a long state
+# directory: the bus path in the header is 114 characters long.
 LONG_SLUG = runs.slug("reviewtools-and-release-checks-for-everyone")
-LONG_BUS = "/home/" + "u" * 17 + "/.local/state/ah01/runs/20261130-2044-" + LONG_SLUG + "-f35b"
+LONG_BUS = "/home/" + "u" * 37 + "/.local/state/ah01/runs/20261130-2044-" + LONG_SLUG + "-f35b"
 
 
 def start_card(lang, cfg=None, **options):
@@ -99,7 +99,7 @@ class QuotaWarningTest(IsolatedCase):
                 self.assertLessEqual(measured(card, lang), START_CARD_MAX)
 
     def test_ready_start_card_of_a_long_run_path_with_quota_warnings_stays_within_budget(self):
-        self.assertEqual((len(LONG_SLUG), len(LONG_BUS)), (32, 98))
+        self.assertEqual((len(LONG_SLUG), len(LONG_BUS)), (28, 114))
         for lang in ("en", "de"):
             with self.subTest(lang=lang):
                 quota = self.warned_quota(lang)

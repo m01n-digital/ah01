@@ -51,10 +51,14 @@ GENERIC_TOPICS = {"ah01", "board", "brief", "tasks", "open items", "todo", "todo
 # become a run name or a name in projects/.
 GENERIC_NAMES = {"zsh", "bash", "fish", "sh", "dash", "ksh", "terminal", "default", "project", "projects",
                  "projekt", "projekte", "conductor", "dirigent", "home", "main", "window", "shell"}
-GENERIC_NAME_PATTERN = re.compile(r"(?:window|fenster|tab|shell|terminal)(?:[\s:_-]*(?:\d+|[0-9a-f]{8}))?",
-                                  re.I)
-SLUG_LENGTH = 32
+GENERIC_NAME_PATTERN = re.compile(
+    r"(?:window|fenster|tab|session|block|shell|terminal)(?:[\s:_-]*(?:\d+|[0-9a-f][0-9a-f-]{7,}))?", re.I)
+SLUG_LENGTH = 28
+LEGACY_SLUG_LENGTH = 12         # slug length of ah01 up to 0.2.6; its brief templates are filed under it
 PROJECTS = "projects"           # <state>/projects/: human readable symlinks to runs/<run-id>
+SYNC_MARK = ".projects.synced"   # <state>/: the first full sync of projects/ went through
+LOCK_TRIES = 4                 # a busy projects/ lock is tried this often, LOCK_PAUSE_S apart, then skipped
+LOCK_PAUSE_S = 0.02
 LINK_TARGET = re.compile(r"\.\./runs/([^/\\\x00]+)")
 INDEX_HEADER = "# ah01 runs\n\n| Date | Project | Topic | Path |\n|---|---|---|---|\n"
 
@@ -276,7 +280,7 @@ def write_ctx(bus_dir, key, entry):
 # ---------------------------------------------------------------------------
 
 def slug(name, length=SLUG_LENGTH):
-    """Readable name from [a-z0-9-], at most `length` characters (32), no dashes at the ends.
+    """Readable name from [a-z0-9-], at most `length` characters (28), no dashes at the ends.
     Empty -> 'project'."""
     text = unicodedata.normalize("NFKD", (name or "").replace("ß", "ss"))
     text = text.encode("ascii", "ignore").decode("ascii").lower()
@@ -312,9 +316,9 @@ def usable_name(raw, allow=()):
     text = " ".join(clean_topic(str(raw or "")).replace("|", "/").split())
     low = text.casefold()
     if not text or (low in GENERIC_TOPICS and low not in allow) or low in GENERIC_NAMES \
-            or GENERIC_NAME_PATTERN.fullmatch(text):
+            or GENERIC_NAME_PATTERN.fullmatch(text) or not re.search(r"[^\W_]", text):
         return ""
-    return text[:80].rstrip()
+    return text[:80].rstrip() if safe_link_name(text[:80]) else ""
 
 
 def is_container_root(root):
@@ -497,12 +501,7 @@ def _is_workspace_container(root):
     return False
 
 
-def template_for(state, project_slug, root=None):
-    """Brief template of the project as dict(text, previous_run, date), or None. Read only.
-
-    A template that came from a different project directory with the same slug does not count."""
-    if _is_workspace_container(root):
-        return None
+def _template_in(state, project_slug, root):
     path = template_path(state, project_slug)
     data = read_regular(path, 512 * 1024)
     if data is None:
@@ -522,6 +521,21 @@ def template_for(state, project_slug, root=None):
         date = time.strftime("%Y-%m-%d")
     return {"text": _without_template_header(data.decode("utf-8", errors="replace")), "previous_run": previous,
             "date": date}
+
+
+def template_for(state, project_slug, root=None):
+    """Brief template of the project as dict(text, previous_run, date), or None. Read only.
+
+    A template that came from a different project directory with the same slug does not count. Slugs were
+    12 characters long before they became longer: a project whose name is longer than that also finds the
+    template stored under the old short key, with the same check of the project directory."""
+    if _is_workspace_container(root):
+        return None
+    keys = [project_slug]
+    legacy = project_slug[:LEGACY_SLUG_LENGTH].strip("-")
+    if legacy and legacy != project_slug:
+        keys.append(legacy)
+    return next((found for key in keys if (found := _template_in(state, key, root))), None)
 
 
 def write_template(run_dir, template):
@@ -579,26 +593,30 @@ def clean_topic(raw):
     return re.sub(pattern, "", raw.strip(), flags=re.I)
 
 
-def _heading_of(run_dir, name, through_template=False):
-    """First meaningful heading of one protocol file of the run (cleaned, generic ones skipped), or "".
-    A brief that still starts with the template header is skipped, unless through_template says to read
-    on behind the header line."""
+def _headings(run_dir, name, through_template=False):
+    """The cleaned headings of one protocol file of the run, in order. A brief that still starts with the
+    template header gives none, unless through_template says to read on behind the header line."""
     data = read_regular(protocol.bus_file(run_dir, name), 512 * 1024)
     if data is None:
-        return ""
+        return
     lines = data.decode("utf-8", errors="replace").lstrip().splitlines()
     if name == protocol.BRIEF_FILE and lines and TEMPLATE_HEADER.fullmatch(lines[0]):
         if not through_template:
-            return ""
+            return
         lines = lines[1:]
     for line in lines:
-        if not line.lstrip().startswith("#"):
-            continue
-        raw = clean_topic(line.lstrip().lstrip("#"))
-        text = " ".join(raw.replace("|", "/").split())
-        if text and text.lower() not in GENERIC_TOPICS:
-            return text[:80]
-    return ""
+        if line.lstrip().startswith("#"):
+            text = " ".join(clean_topic(line.lstrip().lstrip("#")).replace("|", "/").split())
+            if text:
+                yield text[:80]
+
+
+def _heading_of(run_dir, name, through_template=False, accept=None):
+    """First meaningful heading of one protocol file of the run, or "". `accept` turns a heading into the
+    text to use, or "" to go on to the next one; the default skips the generic headings of a board."""
+    accept = accept or (lambda text: "" if text.lower() in GENERIC_TOPICS else text)
+    return next((found for heading in _headings(run_dir, name, through_template)
+                 if (found := accept(heading))), "")
 
 
 def topic_of(run_dir):
@@ -669,17 +687,17 @@ def index_remove(state, run_id):
 # ---------------------------------------------------------------------------
 
 def display_name_of(run_dir, manifest=None):
-    """The human name of a run, or "" if it has none (yet): the first real heading of brief.md, then the
-    project of the manifest (unless it is a catch-all like "projects"), then the heading of board.md, then
-    the topic of the manifest."""
+    """The human name of a run, or "" if it has none (yet): the first real heading of brief.md (a generic
+    one like "# Project" is passed over for the next), then the project of the manifest (unless it is a
+    catch-all like "projects"), then the first real heading of board.md, then the topic of the manifest."""
     manifest = manifest if manifest is not None else (read_manifest(run_dir) or {})
-    candidates = (lambda: _heading_of(run_dir, protocol.BRIEF_FILE, through_template=True),
-                  lambda: manifest.get("project"), lambda: topic_of(run_dir), lambda: manifest.get("topic"))
-    for number, candidate in enumerate(candidates):
-        raw = candidate()
-        if isinstance(raw, str) and (name := usable_name(raw, allow=("ah01",) if number == 1 else ())):
-            return name
-    return ""
+    project_name = manifest.get("project")
+    topic = manifest.get("topic")
+    candidates = (lambda: _heading_of(run_dir, protocol.BRIEF_FILE, True, usable_name),
+                  lambda: usable_name(project_name, allow=("ah01",)) if isinstance(project_name, str) else "",
+                  lambda: _heading_of(run_dir, protocol.BOARD_FILE, False, usable_name),
+                  lambda: usable_name(topic) if isinstance(topic, str) else "")
+    return next((name for candidate in candidates if (name := candidate())), "")
 
 
 def safe_link_name(text, max_len=64):
@@ -733,135 +751,220 @@ def _fold(name):
     return unicodedata.normalize("NFC", name).casefold()
 
 
-def _own_links(folder):
-    """{entry name: run id} of the entries in projects/ that this module manages: symlinks that point
-    exactly at ../runs/<one name>. Everything else (files, folders, other links) is not ours."""
-    own = {}
+def _own_target(folder_fd, entry):
+    """The run id an entry of projects/ points at, if it is one of our links, otherwise None. Our link is
+    a symlink (checked with lstat, never followed) whose target is exactly ../runs/<one name>."""
     try:
-        names = os.listdir(folder)
+        if not stat.S_ISLNK(os.lstat(entry, dir_fd=folder_fd).st_mode):
+            return None
+        match = LINK_TARGET.fullmatch(os.readlink(entry, dir_fd=folder_fd))
     except OSError:
-        return own
-    for entry in names:
-        path = os.path.join(folder, entry)
-        try:
-            target = os.readlink(path) if os.path.islink(path) else None
-        except OSError:
-            continue
-        match = LINK_TARGET.fullmatch(target) if target else None
-        if match and match.group(1) not in (".", ".."):
-            own[entry] = match.group(1)
+        return None
+    return match.group(1) if match and match.group(1) not in (".", "..") else None
+
+
+def _own_links(folder_fd):
+    """{entry name: run id} of the entries in projects/ that this module manages. Everything else (files,
+    folders, other links) is not ours."""
+    own = {}
+    for entry in os.listdir(folder_fd):
+        run_id = _own_target(folder_fd, entry)
+        if run_id:
+            own[entry] = run_id
     return own
+
+
+def _real_run(state, run_id):
+    """True if runs/<run-id> is a real directory. A symlink there is no run (lstat, never followed)."""
+    try:
+        return stat.S_ISDIR(os.lstat(os.path.join(runs_dir(state), run_id)).st_mode)
+    except OSError:
+        return False
+
+
+def _remove_own_link(folder_fd, entry, run_id):
+    """Removes projects/<entry> if, and only if, it still is our link to runs/<run_id>. The entry is first
+    moved aside under a name nobody knows and checked there: if it was swapped for something else since the
+    scan (a file of the user, another link), it is put back and nothing is deleted. Returns True if removed."""
+    aside = f".removing-{secrets.token_hex(8)}"
+    try:
+        os.rename(entry, aside, src_dir_fd=folder_fd, dst_dir_fd=folder_fd)
+    except OSError:
+        return False
+    if _own_target(folder_fd, aside) == run_id:
+        try:
+            os.unlink(aside, dir_fd=folder_fd)
+            return True
+        except OSError:
+            pass
+    try:
+        os.rename(aside, entry, src_dir_fd=folder_fd, dst_dir_fd=folder_fd)
+    except OSError:
+        pass   # stays under the hidden name, never lost
+    return False
 
 
 @contextlib.contextmanager
 def _projects_locked(state):
-    """projects/ (created 0o700) under its own lock file. Yields the folder."""
+    """projects/ (created 0o700) under its own lock file. Yields the open folder (a directory descriptor;
+    every access goes through it), or None if the lock is busy: the caller tries again at the next
+    occasion, nobody ever waits. Neither the lock file nor the folder is followed if it is a symlink."""
     os.makedirs(state, mode=0o700, exist_ok=True)
-    lock = os.open(os.path.join(state, ".projects.lock"), os.O_RDWR | os.O_CREAT, 0o600)
+    state_fd = os.open(state, os.O_RDONLY | os.O_DIRECTORY)
+    lock = folder_fd = None
     try:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        folder = projects_dir(state)
-        os.makedirs(folder, mode=0o700, exist_ok=True)
-        yield folder
+        lock = os.open(".projects.lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0),
+                       0o600, dir_fd=state_fd)
+        if not stat.S_ISREG(os.fstat(lock).st_mode):
+            raise OSError(errno.EINVAL, "lock file is not a regular file")
+        for attempt in range(LOCK_TRIES):
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if attempt == LOCK_TRIES - 1:
+                    yield None
+                    return
+                time.sleep(LOCK_PAUSE_S)
+        try:
+            os.mkdir(PROJECTS, 0o700, dir_fd=state_fd)
+        except FileExistsError:
+            pass
+        folder_fd = os.open(PROJECTS, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=state_fd)
+        yield folder_fd
     finally:
-        os.close(lock)
+        for fd in (folder_fd, lock, state_fd):
+            if fd is not None:
+                os.close(fd)
 
 
-def _set_link(folder, run_id, names, entries, own):
+def _set_link(folder_fd, run_id, names, entries, own):
     """Makes exactly one own link point at runs/<run_id>, with the best name of `names` that no foreign
     entry or other run holds. A name the run already has is kept (links do not jump around). The new link
-    is there before the old one goes. Returns the name or None."""
+    stands before an old one goes, and an old one never goes without a new one: if no name is free, the run
+    keeps what it has. After the three planned names comes the full run id, then a counter, so that no run
+    stays invisible. Returns the name or None."""
     mine = [n for n, rid in own.items() if rid == run_id]
-    keep = next((n for cand in names for n in mine if _fold(n) == _fold(cand)), None)
+    spare = [f"{names[-1]} {run_id}"] + [f"{names[-1]} {run_id} {n}" for n in range(2, 10)]
+    keep = next((n for cand in names + spare for n in mine if _fold(n) == _fold(cand)), None)
     chosen = keep
-    for cand in () if keep else names:
+    target = f"../runs/{run_id}"
+    for cand in () if keep else names + spare:
         if _fold(cand) in entries:
             continue
         try:
-            os.symlink(f"../runs/{run_id}", os.path.join(folder, cand))
+            os.symlink(target, cand, dir_fd=folder_fd)
         except FileExistsError:
             continue
         chosen = cand
         entries[_fold(cand)] = cand
         own[cand] = run_id
         break
-    for old in mine:
-        if old != chosen:
-            try:
-                os.unlink(os.path.join(folder, old))
-            except FileNotFoundError:
-                pass
-            entries.pop(_fold(old), None)
-            own.pop(old, None)
+    if chosen:
+        for old in mine:
+            if old != chosen and _remove_own_link(folder_fd, old, run_id):
+                entries.pop(_fold(old), None)
+                own.pop(old, None)
     return chosen
 
 
-def _folder_state(folder):
-    own = _own_links(folder)
-    return {_fold(n): n for n in os.listdir(folder)}, own
+def _folder_state(folder_fd):
+    return {_fold(n): n for n in os.listdir(folder_fd)}, _own_links(folder_fd)
 
 
-def sync_project_link(state, run_dir, manifest=None):
-    """Brings the link of one run in <state>/projects/ up to date: <Name> (<YYYY-MM-DD>) -> ../runs/<run-id>.
-    Returns the path of the link, or None (no name yet, dry run, not a run, or any file system problem:
-    the callers are background paths that must never fail because of this).
-
-    Only symlinks of exactly the form ../runs/<run-id> are ever replaced or removed. A run without a
-    name gets no link, an old link of a run stays until it has a better name."""
+def _sync_one(state, run_dir, manifest=None):
+    """(done, link path): done is False if the link could not be brought up to date (lock busy, file
+    system trouble) and True otherwise, also when the run has no name and so gets no link."""
     if dry_run():
-        return None
+        return True, None
     try:
         run_dir = check_run_dir(run_dir, state)
         run_id = os.path.basename(run_dir)
         manifest = manifest if manifest is not None else (read_manifest(run_dir) or {})
         names = link_names(run_id, manifest, display_name_of(run_dir, manifest))
         if not names:
-            return None
-        with _projects_locked(state) as folder:
-            entries, own = _folder_state(folder)
-            chosen = _set_link(folder, run_id, names, entries, own)
-            return os.path.join(folder, chosen) if chosen else None
+            return True, None
+        with _projects_locked(state) as folder_fd:
+            if folder_fd is None:
+                return False, None
+            entries, own = _folder_state(folder_fd)
+            chosen = _set_link(folder_fd, run_id, names, entries, own)
+            return chosen is not None, (os.path.join(projects_dir(state), chosen) if chosen else None)
     except (OSError, RunError, UnicodeError, ValueError):
-        return None
+        return False, None
+
+
+def sync_project_link(state, run_dir, manifest=None):
+    """Brings the link of one run in <state>/projects/ up to date: <Name> (<YYYY-MM-DD>) -> ../runs/<run-id>.
+    Returns the path of the link, or None (no name yet, dry run, not a run, lock busy, or any file system
+    problem: the callers are background paths that must never fail because of this).
+
+    Only symlinks of exactly the form ../runs/<run-id> are ever replaced or removed. A run without a
+    name gets no link, an old link of a run stays until it has a better name."""
+    return _sync_one(state, run_dir, manifest)[1]
+
+
+def _sync_all(state):
+    if dry_run():
+        return True, {}
+    done = {}
+    try:
+        with _projects_locked(state) as folder_fd:
+            if folder_fd is None:
+                return False, done
+            entries, own = _folder_state(folder_fd)
+            complete = True
+            for run_dir, manifest in all_runs(state):
+                run_id = os.path.basename(run_dir)
+                names = link_names(run_id, manifest, display_name_of(run_dir, manifest))
+                if not names:
+                    continue
+                chosen = _set_link(folder_fd, run_id, names, entries, own)
+                if chosen:
+                    done[run_id] = chosen
+                else:
+                    complete = False
+            for entry, run_id in sorted(own.items()):
+                if not _real_run(state, run_id):
+                    _remove_own_link(folder_fd, entry, run_id)
+            if complete:
+                _mark_synced(state)
+            return complete, done
+    except (OSError, UnicodeError, ValueError):
+        return False, done
 
 
 def sync_all_project_links(state):
     """Sets the links of all runs, oldest first (so a day's first run gets the plain name), and removes
-    own links whose run is gone. Returns {run-id: link name}; {} in a dry run or on a file system problem."""
-    if dry_run():
-        return {}
-    done = {}
+    own links whose run is gone or is no real directory (a symlink in runs/ is no run). Returns
+    {run-id: link name}; {} in a dry run or on a file system problem."""
+    return _sync_all(state)[1]
+
+
+def _mark_synced(state):
+    """Notes that the first full sync went through, so a folder that exists but is empty after a failed first
+    try does not count as done."""
+    write_atomic(os.path.join(state, SYNC_MARK), "1\n")
+
+
+def _synced(state):
     try:
-        with _projects_locked(state) as folder:
-            entries, own = _folder_state(folder)
-            for run_dir, manifest in all_runs(state):
-                run_id = os.path.basename(run_dir)
-                names = link_names(run_id, manifest, display_name_of(run_dir, manifest))
-                chosen = _set_link(folder, run_id, names, entries, own) if names else None
-                if chosen:
-                    done[run_id] = chosen
-            for entry, run_id in sorted(own.items()):
-                if not os.path.isdir(os.path.join(runs_dir(state), run_id)):
-                    try:
-                        os.unlink(os.path.join(folder, entry))
-                    except FileNotFoundError:
-                        pass
-    except (OSError, UnicodeError, ValueError):
-        pass
-    return done
+        return stat.S_ISREG(os.lstat(os.path.join(state, SYNC_MARK)).st_mode)
+    except OSError:
+        return False
 
 
 def refresh_project_links(state, run_dir=None):
-    """The one call for every trigger: without projects/ yet, all runs get their links (once, so a state
-    directory from before this feature shows up in the file manager at the first start); otherwise just the
-    link of `run_dir`. Returns nothing and never raises."""
+    """The one call for every trigger: as long as no full sync has gone through (a state directory from
+    before this feature, or a first try that failed), all runs get their links; afterwards just the link of
+    `run_dir`. Never waits for a lock and never raises. True if everything is up to date, False if the
+    caller should try again later."""
     try:
-        if not os.path.isdir(projects_dir(state)):
-            sync_all_project_links(state)
-        elif run_dir:
-            sync_project_link(state, run_dir)
+        if not _synced(state) and not dry_run():
+            return _sync_all(state)[0]
+        return _sync_one(state, run_dir)[0] if run_dir else True
     except Exception:
-        pass
+        return False
 
 
 def state_of(run_dir):
