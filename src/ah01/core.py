@@ -3022,7 +3022,7 @@ def launcher_path():
 def parse_start(argv, prog):
     """Options of a start. Returns ('start', opts), ('help', None), ('quota', None) or ('watch', rest)."""
     opts = {"kind": None, "handover": False, "handover_arg": "", "worker": "", "prompt": [], "model": None,
-            "effort": None, "bus": None, "continue": False, "resume": None, "fresh": False}
+            "effort": None, "bus": None, "continue": False, "resume": None, "fresh": False, "name": None}
     i = 0
     while i < len(argv):
         a = argv[i]
@@ -3069,6 +3069,11 @@ def parse_start(argv, prog):
             opts["effort"], i = option_value(argv, i, "--effort")
         elif is_option(a, "--bus"):
             opts["bus"], i = option_value(argv, i, "--bus")
+        elif is_option(a, "--name"):
+            value, i = option_value(argv, i, "--name")
+            opts["name"] = runs.usable_name(value, allow=("ah01",))
+            if not opts["name"]:
+                raise UsageError(t("Error: --name needs a real name, not {value!r}.", value=value), 1)
         elif a == "--":
             opts["prompt"] += argv[i + 1:]
             break
@@ -3079,6 +3084,8 @@ def parse_start(argv, prog):
             opts["prompt"].append(a)
             i += 1
     opts["effort"] = normalize_effort(opts["effort"])
+    if opts["name"] and opts["worker"]:
+        raise UsageError(t("Error: --name names a run, so it belongs to a conductor start, not to --worker."), 1)
     if opts["kind"] is None:
         opts["kind"] = default_kind()
     return "start", opts
@@ -3303,6 +3310,23 @@ def hook_active(kind):
         return False
 
 
+def run_name(adapter, ctx, opts, name, project_slug, root):
+    """(name, slug) of a new run. --name wins. Started at home or in a folder that holds several
+    projects, the folder says nothing: then the name of the Rex tab counts, if it is a real one (not a
+    shell, not "projects", not the board's own label). Otherwise the folder name stays, as before."""
+    if opts.get("name"):
+        return opts["name"], runs.slug(opts["name"])
+    if runs.is_container_root(root):
+        hint = getattr(adapter, "tab_name", None)
+        try:
+            tab = runs.usable_name(hint(ctx) if hint else "", allow=("ah01",))
+        except Exception:  # a host that cannot tell its tab name never prevents the start
+            tab = ""
+        if tab:
+            return tab, runs.slug(tab)
+    return name, project_slug
+
+
 def start(adapter, prog, opts):
     """Fixes the run, sets up environment and bus and starts the agent on the TTY."""
     env = os.environ
@@ -3333,6 +3357,7 @@ def start(adapter, prog, opts):
             except (OSError, RunError, ValueError) as exc:
                 print(t("{prog}: old run not archived ({error})", prog=prog, error=exc), file=sys.stderr)
         name, project_slug, root = runs.project(os.getcwd(), env.get("HOME"))
+        name, project_slug = run_name(adapter, ctx, opts, name, project_slug, root)
         template = runs.template_for(state, project_slug, root)
 
     # Resume a conversation: explicitly (--resume-session), through --continue or for a parked block.
@@ -3364,6 +3389,9 @@ def start(adapter, prog, opts):
                 run_id, name, project_slug, root, ctx, os.getcwd(), kind, time.time(), previous_run=previous_run,
                 model=opts["model"], effort=opts["effort"]))
             runs.write_binding(state, window, run_id, bus_dir, ctx.get("session_id"))
+    if opts.get("name") and not new:
+        print(t("{prog}: --name only names a new run, the existing run keeps its name.", prog=prog),
+              file=sys.stderr)
     if not dry and not worker and runs.read_manifest(bus_dir) is not None:
         fields = {"agent": kind, "model": opts["model"], "effort": opts["effort"],
                   "conductor_pid": os.getpid(), "conductor_block_id": ctx.get("block_id") or "",
@@ -3377,6 +3405,7 @@ def start(adapter, prog, opts):
         if not new:
             runs.write_binding(state, window, manifest.get("run_id") or os.path.basename(bus_dir), bus_dir,
                                ctx.get("session_id"))
+        runs.refresh_project_links(state, bus_dir)   # best effort: <state>/projects/<name> -> runs/<run-id>
 
     launcher = launcher_path()
     board = protocol.bus_file(bus_dir, protocol.BOARD_FILE)
@@ -3602,7 +3631,7 @@ VERBS = {
 
 def usage_text(prog):
     return t("""Usage: {prog} [AGENT] [--model M] [--effort E] [--handover [PATH] | --continue] [--fresh]
-            [--resume-session ID] [PROMPT...]
+            [--resume-session ID] [--name TEXT] [PROMPT...]
        {prog} --spawn <NAME> [--kind agy|claude|codex] [--model M] [--effort E]
             [--direction right|below|left|above] [--block BLOCK_ID] [--cwd DIR] [--prompt TEXT]
        {prog} --list | --workers
@@ -3708,6 +3737,10 @@ Context handover:
                              conversation in the same run instead. Alias: --weiter.
   --resume-session <ID>      Resumes exactly this conversation (agy --conversation, claude --resume,
                              codex resume). Without PROMPT nothing is sent.
+  --name <TEXT>              Names a new run (conductor start only). The name goes into the run id and into
+                             <state>/projects/, the folder with readable links to all runs for the file
+                             manager. Without it a start at home or in a folder of several projects uses the
+                             name of the Rex tab, otherwise the folder name.
 
 Sessions and runs:
   --park                     Before shutting down: saves all Rex sessions, windows, blocks, directories and

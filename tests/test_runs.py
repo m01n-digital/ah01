@@ -1,6 +1,7 @@
 """Run storage and the bus protocol: places, run ids, manifest, binding, context state, archive."""
 import json
 import os
+import shutil
 import stat
 import time
 import unittest
@@ -47,8 +48,19 @@ class PlacesTest(IsolatedCase):
 
 class ProjectTest(IsolatedCase):
     def test_slug(self):
-        self.assertEqual(runs.slug("Größe & Maß Website"), "grosse-mass")
+        self.assertEqual(runs.slug("Größe & Maß Website"), "grosse-mass-website")
         self.assertEqual(runs.slug(""), "project")
+
+    def test_slug_keeps_32_readable_characters_and_an_explicit_length_still_cuts(self):
+        self.assertEqual(runs.SLUG_LENGTH, 32)
+        long_name = "Umzug Mailserver und Domain-Transfer für die Kundenseite"
+        short = runs.slug(long_name)
+        self.assertEqual(short, "umzug-mailserver-und-domain-tran")
+        self.assertLessEqual(len(short), 32)
+        self.assertEqual(runs.slug("review-tools-for-everyone", length=12), "review-tools")
+        self.assertEqual(runs.slug("a" * 40), "a" * 32)
+        run_id, _ = runs.plan_run(self.state, short)
+        self.assertRegex(run_id, r"^\d{8}-\d{4}-[a-z0-9-]{1,32}-[0-9a-f]{4}$")
 
     def test_project_from_git_root(self):
         root = os.path.join(self.home, "code", "My Shop")
@@ -348,6 +360,341 @@ class ProtocolTest(IsolatedCase):
         self.write(os.path.join(bus, "board.md"), "# y\n")
         self.assertEqual(protocol.bus_file(bus, "board.md"), os.path.join(bus, "board.md"))
         self.assertEqual(protocol.bus_file(bus, "handover.md"), os.path.join(bus, "handover.md"))
+
+
+class UsableNameTest(IsolatedCase):
+    def test_real_names_survive_cleaned(self):
+        self.assertEqual(runs.usable_name("  Server /   Backup Plan "), "Server / Backup Plan")
+        self.assertEqual(runs.usable_name("ah01 · Umzug Mailserver"), "Umzug Mailserver")
+        self.assertEqual(runs.usable_name("Steckbrief: Shop"), "Shop")
+        self.assertEqual(len(runs.usable_name("x" * 200)), 80)
+
+    def test_shells_defaults_and_catch_all_names_are_no_names(self):
+        for raw in ("", "   ", None, "zsh", "bash", "fish", "sh", "Terminal", "default", "project", "Projects",
+                    "conductor", "window", "Window 1", "window 7", "window 0a1b2c3d", "tab 2", "Shell",
+                    "Board", "todo", "ah01", "ah01 ·"):
+            with self.subTest(raw=raw):
+                self.assertEqual(runs.usable_name(raw), "")
+
+    def test_the_conductor_prefix_is_removed_before_the_check(self):
+        self.write(self.config_file, '[layout]\nconductor_prefix = "Dirigent"\n')
+        os.environ["AH01_CONFIG"] = self.config_file
+        self.assertEqual(runs.usable_name("Dirigent · Projects"), "")
+        self.assertEqual(runs.usable_name("Dirigent · Website"), "Website")
+
+    def test_a_folder_may_be_called_ah01(self):
+        self.assertEqual(runs.usable_name("ah01", allow=("ah01",)), "ah01")
+        self.assertEqual(runs.usable_name("projects", allow=("ah01",)), "")
+
+    def test_container_roots(self):
+        self.assertTrue(runs.is_container_root(None))
+        projects = os.path.join(self.home, "Projects")
+        os.makedirs(os.path.join(projects, "one", ".git"))
+        self.assertTrue(runs.is_container_root(projects))
+        self.assertFalse(runs.is_container_root(os.path.join(projects, "one")))
+
+
+class LinkCase(IsolatedCase):
+    """Runs with chosen moments and names, and the folder projects/ next to runs/."""
+
+    def at(self, day=5, hour=9, minute=30, month=12):
+        return time.mktime((2026, month, day, hour, minute, 0, 0, 0, -1))
+
+    def make(self, name="demo", when=None, hex4="abcd", project=None, brief=None, board=None, **manifest):
+        when = self.at() if when is None else when
+        run_id, run_dir = runs.create_run(self.state, runs.slug(name), now=when, rand=lambda: hex4)
+        data = runs.new_manifest(run_id, project if project is not None else name, runs.slug(name), None, CTX,
+                                 self.tmp, "claude", when)
+        data.update(manifest)
+        runs.write_manifest(run_dir, data)
+        if brief is not None:
+            self.write(os.path.join(run_dir, "brief.md"), brief)
+        if board is not None:
+            self.write(os.path.join(run_dir, "board.md"), board)
+        return run_id, run_dir
+
+    def links(self):
+        folder = runs.projects_dir(self.state)
+        if not os.path.isdir(folder):
+            return {}
+        return {name: os.readlink(os.path.join(folder, name)) for name in sorted(os.listdir(folder))
+                if os.path.islink(os.path.join(folder, name))}
+
+
+class DisplayNameTest(LinkCase):
+    def test_brief_heading_wins_over_everything(self):
+        _, run_dir = self.make(project="Shop", brief="# Steckbrief: Mein Projekt\n", board="# Heute\n# Umzug\n",
+                               topic="Altes Thema")
+        self.assertEqual(runs.display_name_of(run_dir), "Mein Projekt")
+
+    def test_then_the_project_of_the_manifest(self):
+        _, run_dir = self.make(project="Shop", board="# Umzug\n")
+        self.assertEqual(runs.display_name_of(run_dir), "Shop")
+        self.assertEqual(runs.display_name_of(run_dir, {"project": "Other"}), "Other")
+
+    def test_a_catch_all_project_gives_way_to_the_board_and_then_to_the_manifest_topic(self):
+        _, run_dir = self.make(project="projects", board="# Board\n## Umzug Mailserver\n")
+        self.assertEqual(runs.display_name_of(run_dir), "Umzug Mailserver")
+        _, other = self.make(project="project", hex4="beef", topic="Archivthema")
+        self.assertEqual(runs.display_name_of(other), "Archivthema")
+
+    def test_a_template_header_is_not_a_name(self):
+        header = "<!-- Template from 2026-12-01, previous run: x. Check before use. -->\n"
+        _, run_dir = self.make(project="Shop", brief=header)
+        self.assertEqual(runs.display_name_of(run_dir), "Shop")
+        _, copied = self.make(project="Shop", hex4="beef", brief=header + "\n# Alter Titel\n")
+        self.assertEqual(runs.display_name_of(copied), "Alter Titel")
+
+    def test_generic_headings_are_skipped(self):
+        _, run_dir = self.make(project="projects", brief="# Brief\n# TODO\n# Echter Titel\n")
+        self.assertEqual(runs.display_name_of(run_dir), "Echter Titel")
+
+    def test_a_folder_called_ah01_is_a_name_but_a_heading_called_ah01_is_not(self):
+        _, run_dir = self.make(project="ah01", board="# ah01\n")
+        self.assertEqual(runs.display_name_of(run_dir), "ah01")
+
+    def test_a_run_without_any_name_has_none(self):
+        _, run_dir = self.make(project="project", board="# Board\n")
+        self.assertEqual(runs.display_name_of(run_dir), "")
+        self.assertEqual(runs.display_name_of(os.path.join(self.tmp, "nowhere")), "")
+
+
+class SafeLinkNameTest(IsolatedCase):
+    def test_path_separators_become_dashes(self):
+        self.assertEqual(runs.safe_link_name("Foo/Bar: Baz"), "Foo - Bar - Baz")
+        self.assertEqual(runs.safe_link_name("a\\b"), "a - b")
+        self.assertEqual(runs.safe_link_name("a / : / b"), "a - b")
+        self.assertEqual(runs.safe_link_name("Server / Backup Plan"), "Server - Backup Plan")
+
+    def test_control_characters_dots_and_edges(self):
+        self.assertEqual(runs.safe_link_name("a\x00b\x07c\td\ne"), "abc d e")
+        self.assertEqual(runs.safe_link_name("...hidden"), "hidden")
+        self.assertEqual(runs.safe_link_name(" .-. Name - "), "Name")
+        self.assertEqual(runs.safe_link_name("a   b \u00a0 c"), "a b c")
+        for nothing in ("", "...", " - ", "/", "\x00\x01", None):
+            self.assertEqual(runs.safe_link_name(nothing), "")
+
+    def test_overlong_names_are_cut_at_a_word_where_that_is_easy(self):
+        text = "Umzug Mailserver und Domain Transfer für die Kundenseite mit allen Postfächern"
+        short = runs.safe_link_name(text)
+        self.assertLessEqual(len(short), 64)
+        self.assertTrue(text.startswith(short))
+        self.assertTrue(text[len(short)] == " ", "cut at a word boundary: " + short)
+        self.assertEqual(len(runs.safe_link_name("x" * 100)), 64)
+        self.assertEqual(runs.safe_link_name("word " * 40, max_len=12), "word word")
+
+    def test_a_cut_name_does_not_end_in_a_half_bracket_or_punctuation(self):
+        self.assertEqual(runs.safe_link_name("Nordsee Hero (WebGL2 Echtzeit, Ghibli-Blumenkohl-Wolken + Sonne und Mond)"),
+                         "Nordsee Hero")
+        self.assertEqual(runs.safe_link_name("Kurz (ganz)"), "Kurz (ganz)")
+        cut = runs.safe_link_name("Museums-Quiz Ins Licht gerückt, Ostfriesische Landschaft und mehr dazu, +", 40)
+        self.assertEqual(cut, "Museums-Quiz Ins Licht gerückt")
+
+    def test_never_more_than_160_bytes(self):
+        self.assertLessEqual(len(runs.safe_link_name("😀" * 64).encode("utf-8")), 160)
+        self.assertLessEqual(len(runs.safe_link_name("日本語" * 30).encode("utf-8")), 160)
+
+    def test_composed_and_decomposed_letters_are_the_same_name(self):
+        self.assertEqual(runs.safe_link_name("Mu\u0308nchen"), runs.safe_link_name("M\u00fcnchen"))
+
+
+class ProjectLinkTest(LinkCase):
+    def test_a_link_is_relative_and_named_with_the_day(self):
+        run_id, run_dir = self.make("Shop", brief="# Mein Shop\n")
+        path = runs.sync_project_link(self.state, run_dir)
+        self.assertEqual(path, os.path.join(runs.projects_dir(self.state), "Mein Shop (2026-12-05)"))
+        self.assertEqual(os.readlink(path), f"../runs/{run_id}")
+        self.assertEqual(os.path.realpath(path), os.path.realpath(run_dir))
+        self.assertEqual(stat.S_IMODE(os.stat(runs.projects_dir(self.state)).st_mode), 0o700)
+        self.assertTrue(os.path.isfile(os.path.join(self.state, ".projects.lock")))
+        self.assertEqual(runs.sync_project_link(self.state, run_dir), path, "a second call changes nothing")
+        self.assertEqual(list(self.links()), ["Mein Shop (2026-12-05)"])
+        self.assertTrue(os.path.isdir(run_dir), "runs/ is never renamed")
+
+    def test_the_day_comes_from_the_manifest_or_else_from_the_run_id(self):
+        run_id, run_dir = self.make("Shop", created_at="2031-01-02T03:04:05+01:00")
+        self.assertEqual(list(self.links()), [])
+        runs.sync_project_link(self.state, run_dir)
+        self.assertEqual(list(self.links()), ["Shop (2031-01-02)"])
+        _, other = self.make("Other", hex4="beef", created_at="broken")
+        runs.sync_project_link(self.state, other)
+        self.assertIn("Other (2026-12-05)", self.links())
+
+    def test_a_run_without_a_name_gets_no_link_but_the_folder_may_exist(self):
+        _, run_dir = self.make(project="project")
+        self.assertIsNone(runs.sync_project_link(self.state, run_dir))
+        self.assertEqual(self.links(), {})
+        self.assertTrue(os.path.isdir(run_dir))
+
+    def test_unsafe_characters_never_reach_the_file_system(self):
+        _, run_dir = self.make("Foo", project="Foo/Bar: ..Baz")
+        runs.sync_project_link(self.state, run_dir)
+        self.assertEqual(list(self.links()), ["Foo - Bar - ..Baz (2026-12-05)"])
+
+    def test_same_name_same_day_takes_the_time_and_then_the_four_hex(self):
+        first = self.make("Shop", self.at(hour=9, minute=30), hex4="aaaa", brief="# Shop\n")
+        second = self.make("Shop", self.at(hour=10, minute=15), hex4="1111", brief="# Shop\n")
+        third = self.make("Shop", self.at(hour=10, minute=15), hex4="2222", brief="# Shop\n")
+        other_day = self.make("Shop", self.at(day=6), hex4="3333", brief="# Shop\n")
+        done = runs.sync_all_project_links(self.state)
+        self.assertEqual(done, {first[0]: "Shop (2026-12-05)", second[0]: "Shop (2026-12-05 10-15)",
+                                third[0]: "Shop (2026-12-05 10-15 2222)", other_day[0]: "Shop (2026-12-06)"})
+        self.assertEqual(self.links(), {name: f"../runs/{rid}" for rid, name in done.items()})
+
+    def test_links_do_not_jump_between_runs(self):
+        a = self.make("Shop", self.at(hour=9, minute=0), hex4="aaaa", brief="# Shop\n")
+        b = self.make("Shop", self.at(hour=10, minute=0), hex4="bbbb", brief="# Shop\n")
+        before = runs.sync_all_project_links(self.state)
+        self.assertEqual(runs.sync_all_project_links(self.state), before)
+        # The first run goes away: the second keeps the name it has, it does not move up.
+        shutil.rmtree(a[1])
+        after = runs.sync_all_project_links(self.state)
+        self.assertEqual(after, {b[0]: "Shop (2026-12-05 10-00)"})
+        self.assertEqual(list(self.links()), ["Shop (2026-12-05 10-00)"], "the orphan of the first run is gone")
+        self.assertEqual(runs.sync_project_link(self.state, b[1]),
+                         os.path.join(runs.projects_dir(self.state), "Shop (2026-12-05 10-00)"))
+
+    def test_a_single_sync_does_not_take_the_name_of_another_run(self):
+        a = self.make("Shop", self.at(hour=9, minute=0), hex4="aaaa", brief="# Shop\n")
+        b = self.make("Shop", self.at(hour=10, minute=0), hex4="bbbb", brief="# Shop\n")
+        runs.sync_project_link(self.state, a[1])
+        runs.sync_project_link(self.state, b[1])
+        self.assertEqual(self.links(), {"Shop (2026-12-05)": f"../runs/{a[0]}",
+                                        "Shop (2026-12-05 10-00)": f"../runs/{b[0]}"})
+
+    def test_names_that_differ_only_in_case_collide_like_on_macos(self):
+        a = self.make("Shop", self.at(hour=9, minute=0), hex4="aaaa", brief="# Shop\n")
+        b = self.make("shop", self.at(hour=10, minute=0), hex4="bbbb", brief="# shop\n")
+        done = runs.sync_all_project_links(self.state)
+        self.assertEqual(done, {a[0]: "Shop (2026-12-05)", b[0]: "shop (2026-12-05 10-00)"})
+
+    def test_the_link_follows_a_better_name_live(self):
+        run_id, run_dir = self.make("Shop", project="Shop")
+        runs.sync_project_link(self.state, run_dir)
+        self.assertEqual(self.links(), {"Shop (2026-12-05)": f"../runs/{run_id}"})
+        self.write(os.path.join(run_dir, "brief.md"), "# Relaunch des Webshops\n")
+        path = runs.sync_project_link(self.state, run_dir)
+        self.assertEqual(self.links(), {"Relaunch des Webshops (2026-12-05)": f"../runs/{run_id}"})
+        self.assertEqual(os.path.basename(path), "Relaunch des Webshops (2026-12-05)")
+
+    def test_a_run_that_loses_its_name_keeps_its_link(self):
+        run_id, run_dir = self.make("Shop", brief="# Echter Titel\n")
+        runs.sync_project_link(self.state, run_dir)
+        os.unlink(os.path.join(run_dir, "brief.md"))
+        runs.update_manifest(run_dir, project="project")
+        self.assertIsNone(runs.sync_project_link(self.state, run_dir))
+        self.assertEqual(self.links(), {"Echter Titel (2026-12-05)": f"../runs/{run_id}"})
+
+    def test_foreign_entries_are_never_touched(self):
+        folder = runs.projects_dir(self.state)
+        os.makedirs(folder)
+        outside = self.write(os.path.join(self.tmp, "outside.txt"), "mine\n")
+        os.symlink(outside, os.path.join(folder, "Elsewhere"))
+        os.symlink("../runs/../escape", os.path.join(folder, "Escape"))
+        os.symlink("../runs/a/b", os.path.join(folder, "Deep"))
+        os.symlink("../other/20260101-0900-x-abcd", os.path.join(folder, "Other target"))
+        os.symlink("/absolute/runs/x", os.path.join(folder, "Absolute"))
+        os.mkdir(os.path.join(folder, "Real folder"))
+        self.write(os.path.join(folder, "Real folder", "keep.txt"), "keep\n")
+        self.write(os.path.join(folder, "Notes.txt"), "notes\n")
+        # Foreign files stand exactly where the run wants to go.
+        self.write(os.path.join(folder, "Shop (2026-12-05)"), "a file of the user\n")
+        os.symlink(outside, os.path.join(folder, "Shop (2026-12-05 09-30)"))
+        run_id, run_dir = self.make("Shop", brief="# Shop\n")
+        before = {n: (os.path.islink(os.path.join(folder, n)) and os.readlink(os.path.join(folder, n)))
+                  for n in os.listdir(folder)}
+        done = runs.sync_all_project_links(self.state)
+        self.assertEqual(done, {run_id: "Shop (2026-12-05 09-30 abcd)"})
+        for name, target in before.items():
+            path = os.path.join(folder, name)
+            self.assertTrue(os.path.lexists(path), name)
+            if target:
+                self.assertEqual(os.readlink(path), target, name)
+        with open(os.path.join(folder, "Shop (2026-12-05)"), encoding="utf-8") as handle:
+            self.assertEqual(handle.read(), "a file of the user\n")
+        self.assertTrue(os.path.isfile(os.path.join(folder, "Real folder", "keep.txt")))
+        self.assertTrue(os.path.isfile(outside))
+        # And on a rename of the run, only its own link goes.
+        runs.update_manifest(run_dir, project="Neu")
+        os.unlink(os.path.join(run_dir, "brief.md"))
+        runs.sync_project_link(self.state, run_dir)
+        self.assertNotIn("Shop (2026-12-05 09-30 abcd)", os.listdir(folder))
+        self.assertIn("Neu (2026-12-05)", os.listdir(folder))
+        self.assertEqual(os.readlink(os.path.join(folder, "Elsewhere")), outside)
+
+    def test_orphaned_own_links_go_foreign_dangling_links_stay(self):
+        folder = runs.projects_dir(self.state)
+        os.makedirs(folder)
+        os.symlink("../runs/20250101-0900-gone-abcd", os.path.join(folder, "Gone (2025-01-01)"))
+        os.symlink("../elsewhere/gone", os.path.join(folder, "Foreign dangling"))
+        run_id, _ = self.make("Shop", brief="# Shop\n")
+        runs.sync_all_project_links(self.state)
+        self.assertEqual(sorted(os.listdir(folder)), ["Foreign dangling", "Shop (2026-12-05)"])
+        self.assertEqual(self.links()["Shop (2026-12-05)"], f"../runs/{run_id}")
+
+    def test_only_real_runs_directly_under_runs_are_linked(self):
+        _, run_dir = self.make("Shop", brief="# Shop\n")
+        elsewhere = os.path.join(self.tmp, "copy")
+        shutil.copytree(run_dir, elsewhere)
+        self.assertIsNone(runs.sync_project_link(self.state, elsewhere))
+        alias = os.path.join(runs.runs_dir(self.state), "20260101-0900-alias-abcd")
+        os.symlink(run_dir, alias)
+        self.assertIsNone(runs.sync_project_link(self.state, alias))
+        self.assertEqual(self.links(), {})
+        runs.sync_all_project_links(self.state)
+        self.assertEqual(list(self.links()), ["Shop (2026-12-05)"], "a symlink under runs/ is no run")
+
+    def test_a_dry_run_writes_nothing(self):
+        _, run_dir = self.make("Shop", brief="# Shop\n")
+        os.environ["AH01_DRY_RUN"] = "1"
+        self.assertIsNone(runs.sync_project_link(self.state, run_dir))
+        self.assertEqual(runs.sync_all_project_links(self.state), {})
+        self.assertIsNone(runs.refresh_project_links(self.state, run_dir))
+        self.assertFalse(os.path.exists(runs.projects_dir(self.state)))
+
+    def test_file_system_trouble_is_swallowed(self):
+        _, run_dir = self.make("Shop", brief="# Shop\n")
+        self.write(runs.projects_dir(self.state), "a file where the folder should be\n")
+        self.assertIsNone(runs.sync_project_link(self.state, run_dir))
+        self.assertEqual(runs.sync_all_project_links(self.state), {})
+        self.assertIsNone(runs.refresh_project_links(self.state, run_dir))
+        os.unlink(runs.projects_dir(self.state))
+        if os.geteuid() != 0:
+            runs.sync_project_link(self.state, run_dir)
+            folder = runs.projects_dir(self.state)
+            os.chmod(folder, 0o500)
+            try:
+                _, other = self.make("Other", hex4="beef", brief="# Other\n")
+                self.assertIsNone(runs.sync_project_link(self.state, other))
+                self.assertEqual(list(self.links()), ["Shop (2026-12-05)"])
+            finally:
+                os.chmod(folder, 0o700)
+
+    def test_refresh_creates_everything_once_and_then_only_the_given_run(self):
+        old = self.make("Alt", self.at(day=1), hex4="aaaa", brief="# Altes Projekt\n")
+        self.assertFalse(os.path.exists(runs.projects_dir(self.state)))
+        runs.refresh_project_links(self.state, None)
+        self.assertEqual(self.links(), {"Altes Projekt (2026-12-01)": f"../runs/{old[0]}"})
+        newer = self.make("Neu", self.at(day=2), hex4="bbbb", brief="# Neues Projekt\n")
+        runs.refresh_project_links(self.state, newer[1])
+        self.assertEqual(set(self.links()), {"Altes Projekt (2026-12-01)", "Neues Projekt (2026-12-02)"})
+        third = self.make("Drei", self.at(day=3), hex4="cccc", brief="# Drittes Projekt\n")
+        runs.refresh_project_links(self.state, None)
+        self.assertNotIn("Drittes Projekt (2026-12-03)", self.links(), "the folder exists: no scan, no run, no link")
+        self.assertTrue(os.path.isdir(third[1]))
+
+    def test_the_state_of_a_run_directory(self):
+        _, run_dir = self.make("Shop")
+        self.assertEqual(runs.state_of(run_dir), self.state)
+        self.assertEqual(runs.state_of(run_dir + "/"), self.state)
+        for other in (None, "", "/tmp/elsewhere/bus", self.state):
+            self.assertIsNone(runs.state_of(other))
+
+    def test_archiving_sets_the_link_with_the_stored_topic(self):
+        run_id, run_dir = self.make("Shop", project="projects", board="# Board\n## Umzug Mailserver\n")
+        runs.archive(run_dir, self.state)
+        self.assertEqual(self.links(), {"Umzug Mailserver (2026-12-05)": f"../runs/{run_id}"})
+        self.assertEqual(runs.read_manifest(run_dir)["status"], "archived")
 
 
 if __name__ == "__main__":

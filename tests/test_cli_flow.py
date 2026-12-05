@@ -57,10 +57,10 @@ class FlowCase(IsolatedCase):
         place = {"session_id": session_id, "window_id": window_id, "block_id": block_id} if block_id else {}
         self.write(os.path.join(self.fake, "whoami.json"), json.dumps(dict(place, rex_version="test")))
 
-    def set_blocks(self, blocks, tree):
+    def set_blocks(self, blocks, tree, label="demo"):
         self.write(os.path.join(self.fake, "inspect.json"), json.dumps({
             "session_id": SESSION, "active_window_id": WINDOW,
-            "windows": [{"window_id": WINDOW, "label": "demo", "focused_block_id": CONDUCTOR,
+            "windows": [{"window_id": WINDOW, "label": label, "focused_block_id": CONDUCTOR,
                          "layers": [{"blocks": blocks, "layout": tree}]}]}))
 
     def rex_env(self, **extra):
@@ -106,6 +106,56 @@ class ConductorStartTest(FlowCase):
         self.assertTrue(card.startswith("[AH01 | Bus: " + plan["bus_dir"]))
         self.assertIn("You are the conductor", card)
         self.assertFalse(os.path.exists(self.state))
+
+    def plan_run_id(self, *args, cwd=None, label="demo"):
+        self.set_blocks([{"block_id": CONDUCTOR, "label": "ah01 · demo"}], layout(CONDUCTOR, [0, 0, 1, 1]), label)
+        result = self.cli("--claude", *args, env=self.rex_env(AH01_DRY_RUN="1"), cwd=cwd)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return json.loads(result.stdout)["run_id"]
+
+    def test_name_names_the_run_and_the_dry_run_still_writes_nothing(self):
+        for argv, slug in ((("--name", "Mein Finder-Projekt"), "mein-finder-projekt"),
+                           (("--name=Umzug Mailserver",), "umzug-mailserver"),
+                           (("--name", "Ein sehr langer Projektname für den Finder",), "ein-sehr-langer-projektname-fur")):
+            with self.subTest(argv=argv):
+                self.assertRegex(self.plan_run_id(*argv), rf"^\d{{8}}-\d{{4}}-{slug}-[0-9a-f]{{4}}$")
+        self.assertFalse(os.path.exists(self.state))
+
+    def test_name_needs_a_real_name_and_belongs_to_the_conductor(self):
+        for argv in (("--name", "zsh"), ("--name", ""), ("--name",), ("--worker", "builder", "--name", "Shop")):
+            with self.subTest(argv=argv):
+                result = self.cli("--claude", *argv, env=self.rex_env(AH01_DRY_RUN="1"))
+                self.assertIn(result.returncode, (1, 2), result.stdout)
+                self.assertTrue(result.stderr.strip())
+        german = self.cli("--lang", "de", "--claude", "--name", "zsh", env=self.rex_env(AH01_DRY_RUN="1"))
+        self.assertIn("braucht einen echten Namen", german.stderr)
+
+    def test_a_home_or_projects_start_takes_the_tab_name_a_repo_start_the_repo_name(self):
+        projects = os.path.join(self.home, "Projects")
+        repo = os.path.join(projects, "my-repo")
+        os.makedirs(os.path.join(repo, ".git"))
+        self.assertRegex(self.plan_run_id(cwd=self.home, label="Server / Backup Plan"),
+                         r"-server-backup-plan-[0-9a-f]{4}$")
+        self.assertRegex(self.plan_run_id(cwd=projects, label="Mein Finder-Projekt"),
+                         r"-mein-finder-projekt-[0-9a-f]{4}$")
+        for label in ("zsh", "Terminal", "Window 1", "default"):
+            with self.subTest(label=label):
+                self.assertRegex(self.plan_run_id(cwd=self.home, label=label), r"-project-[0-9a-f]{4}$")
+                self.assertRegex(self.plan_run_id(cwd=projects, label=label), r"-projects-[0-9a-f]{4}$")
+        self.assertRegex(self.plan_run_id(cwd=repo, label="Server / Backup Plan"), r"-my-repo-[0-9a-f]{4}$")
+        self.assertRegex(self.plan_run_id("--name", "Eigener Name", cwd=repo, label="Server"),
+                         r"-eigener-name-[0-9a-f]{4}$")
+
+    def test_help_documents_name_in_both_languages(self):
+        for lang, fragment in (("en", "Names a new run (conductor start only)"),
+                               ("de", "Benennt einen neuen Lauf (nur beim Dirigenten-Start)")):
+            with self.subTest(lang=lang):
+                result = self.cli("--lang", lang, "--help", env=self.rex_env())
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("[--name TEXT]", result.stdout)
+                self.assertIn("--name <TEXT>", result.stdout)
+                self.assertIn(fragment, result.stdout)
+                self.assertIn("projects/", result.stdout)
 
     def test_codex_conductor_without_a_hook_still_gets_the_card_in_front_of_the_prompt(self):
         result = self.cli("--codex", "Plan the release", env=self.rex_env(AH01_DRY_RUN="1"))

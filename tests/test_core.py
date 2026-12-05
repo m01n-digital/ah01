@@ -39,6 +39,7 @@ class FakeAdapter:
         self.observed = 0
         self.on_observe = None
         self.fresh = []          # the fresh flag of every context() call
+        self.tab = ""            # name of the Rex tab as the sidebar shows it
         self.on_list = None      # called with the context of a list_workers() call
 
     def no_context(self):
@@ -50,6 +51,9 @@ class FakeAdapter:
 
     def start_context(self):
         return dict(self.ctx)
+
+    def tab_name(self, ctx):
+        return self.tab
 
     def list_workers(self, ctx):
         if self.on_list:
@@ -508,6 +512,21 @@ class Parsing(CoreCase):
         self.configure('default_conductor = "claude"\n')
         os.environ["AH01_AGENT"] = "codex"
         self.assertEqual(core.parse_start([], "ah01")[1]["kind"], "codex")
+
+    def test_name_option(self):
+        self.configure('default_conductor = "claude"\n')
+        self.assertIsNone(core.parse_start([], "ah01")[1]["name"])
+        self.assertEqual(core.parse_start(["--name", "  Mein   Shop "], "ah01")[1]["name"], "Mein Shop")
+        self.assertEqual(core.parse_start(["--name=Umzug: Mail/Server", "Go"], "ah01")[1]["name"],
+                         "Umzug: Mail/Server")
+        self.assertEqual(core.parse_start(["--name", "Shop", "--", "--name"], "ah01")[1]["prompt"], ["--name"])
+        for bad in ("", "  ", "zsh", "projects", "Terminal"):
+            with self.subTest(bad=bad), self.assertRaises(core.UsageError):
+                core.parse_start(["--name", bad], "ah01")
+        with self.assertRaises(core.UsageError):
+            core.parse_start(["--name"], "ah01")
+        with self.assertRaises(core.UsageError):
+            core.parse_start(["--worker", "builder", "--name", "Shop"], "ah01")
 
     def test_aliases(self):
         self.configure('default_conductor = "claude"\n')
@@ -2899,6 +2918,119 @@ class Start(CoreCase):
         self.assertIsNone(out["role_env"]["AH01_WORKER"])
         self.assertEqual(out["role_env"]["AH01_AGENT"], "claude")
         self.assertFalse(os.path.exists(self.state), "a dry run creates no run")
+
+    def real_start(self, *argv):
+        """A real start up to the exec of the agent: runs and manifests are written, no agent starts."""
+        os.environ.pop("AH01_DRY_RUN", None)
+        os.environ.pop("BUS_DIR", None)
+        self.fake_bin("claude")
+        self.configure('[board]\nauto_open = false\n[quota]\nfetch_claude_usage = false\n')
+        with mock.patch("os.execv", side_effect=SystemExit(0)):
+            self.assertEqual(self.start(*argv)[0], 0)
+        return os.environ["BUS_DIR"]
+
+    def plan(self, *argv):
+        """The dry-run plan of a fresh start (a start leaves its BUS_DIR in the environment)."""
+        os.environ.pop("BUS_DIR", None)
+        return self.start(*argv)[1]
+
+    def projects(self):
+        folder = runs.projects_dir(self.state)
+        return {n: os.readlink(os.path.join(folder, n)) for n in sorted(os.listdir(folder))} \
+            if os.path.isdir(folder) else {}
+
+    def test_name_names_the_run_in_the_manifest_the_id_and_projects(self):
+        out = self.plan("--claude", "--name", "Mein Finder-Projekt")
+        self.assertRegex(out["run_id"], r"^\d{8}-\d{4}-mein-finder-projekt-[0-9a-f]{4}$")
+        self.assertFalse(os.path.exists(self.state), "a dry run creates nothing, projects/ neither")
+        bus = self.real_start("--claude", "--name", "Mein Finder-Projekt: Teil/1")
+        manifest = runs.read_manifest(bus)
+        self.assertEqual((manifest["project"], manifest["project_slug"]),
+                         ("Mein Finder-Projekt: Teil/1", "mein-finder-projekt-teil-1"))
+        self.assertIn("-mein-finder-projekt-teil-1-", os.path.basename(bus))
+        day = manifest["created_at"][:10]
+        self.assertEqual(self.projects(),
+                         {f"Mein Finder-Projekt - Teil - 1 ({day})": "../runs/" + os.path.basename(bus)})
+
+    def test_without_name_the_folder_name_of_a_project_stays_and_the_tab_is_ignored(self):
+        self.adapter.tab = "Some tab"
+        out = self.plan("--claude")
+        self.assertRegex(out["run_id"], r"^\d{8}-\d{4}-demo-project-[0-9a-f]{4}$")
+
+    def test_home_and_container_folders_take_the_name_of_the_tab(self):
+        projects = os.path.join(self.home, "Projects")
+        os.makedirs(os.path.join(projects, "one", ".git"))
+        for folder in (self.home, projects):
+            os.chdir(folder)
+            fallback = "project" if folder == self.home else "projects"
+            for tab, expected in (("Server / Backup Plan", "server-backup-plan"), ("zsh", fallback),
+                                  ("Terminal", fallback), ("default", fallback), ("Window 3", fallback),
+                                  ("projects", fallback), ("", fallback), ("ah01 · Umzug", "umzug")):
+                with self.subTest(folder=os.path.basename(folder), tab=tab):
+                    self.adapter.tab = tab
+                    out = self.plan("--claude")
+                    self.assertRegex(out["run_id"], rf"^\d{{8}}-\d{{4}}-{expected}-[0-9a-f]{{4}}$")
+
+    def test_a_name_wins_over_the_tab_and_a_host_without_tab_names_still_starts(self):
+        os.chdir(self.home)
+        self.adapter.tab = "Tab name"
+        self.assertIn("-mein-name-", self.plan("--claude", "--name", "Mein Name")["run_id"])
+        tab_name = FakeAdapter.tab_name
+        del FakeAdapter.tab_name
+        try:
+            self.assertIn("-project-", self.plan("--claude")["run_id"])
+        finally:
+            FakeAdapter.tab_name = tab_name
+        self.adapter.tab_name = lambda ctx: 1 / 0   # a failing host call never prevents the start
+        self.assertIn("-project-", self.plan("--claude")["run_id"])
+
+    def test_tab_name_of_a_home_start_reaches_the_manifest_without_a_template_root(self):
+        os.chdir(self.home)
+        self.adapter.tab = "Server / Backup Plan"
+        bus = self.real_start("--claude")
+        manifest = runs.read_manifest(bus)
+        self.assertEqual((manifest["project"], manifest["project_slug"], manifest["project_root"]),
+                         ("Server / Backup Plan", "server-backup-plan", None))
+        self.assertEqual(list(self.projects()), [f"Server - Backup Plan ({manifest['created_at'][:10]})"])
+
+    def test_name_is_only_for_a_new_run(self):
+        bus = self.real_start("--claude")
+        with mock.patch("os.execv", side_effect=SystemExit(0)):
+            code, _, err = self.start("--claude", "--handover", "--name", "Neuer Name")
+        self.assertEqual(code, 0)
+        self.assertEqual(os.environ["BUS_DIR"], bus)
+        self.assertIn("--name only names a new run", err)
+        self.assertEqual(runs.read_manifest(bus)["project"], "demo-project")
+
+    def test_the_first_real_start_links_all_older_runs_and_later_starts_only_their_own(self):
+        old = self.make_run("Alt", project="Altes Projekt")
+        older_day = runs.read_manifest(old[1])["created_at"][:10]
+        self.assertFalse(os.path.exists(runs.projects_dir(self.state)))
+        bus = self.real_start("--claude")
+        day = runs.read_manifest(bus)["created_at"][:10]
+        self.assertEqual(self.projects(), {f"Altes Projekt ({older_day})": "../runs/" + old[0],
+                                           f"demo-project ({day})": "../runs/" + os.path.basename(bus)})
+        later = self.make_run("Spaeter", project="Spaeter")
+        self.adapter.ctx["window_id"] = "window:2"
+        os.environ.pop("BUS_DIR", None)
+        bus_two = self.real_start("--claude", "--name", "Zweiter Lauf")
+        self.assertIn(f"Zweiter Lauf ({day})", self.projects())
+        self.assertNotIn(f"Spaeter ({day})", self.projects(), "projects/ exists: only the started run is linked")
+        self.assertTrue(os.path.isdir(later[1]) and os.path.isdir(bus_two))
+
+    def test_a_handover_start_updates_the_link_of_its_run(self):
+        bus = self.real_start("--claude")
+        day = runs.read_manifest(bus)["created_at"][:10]
+        self.write(os.path.join(bus, "brief.md"), "# Der echte Titel\n")
+        os.environ.pop("BUS_DIR", None)
+        with mock.patch("os.execv", side_effect=SystemExit(0)):
+            self.assertEqual(self.start("--claude", "--handover")[0], 0)
+        self.assertEqual(self.projects(), {f"Der echte Titel ({day})": "../runs/" + os.path.basename(bus)})
+
+    def test_trouble_in_projects_never_stops_a_start(self):
+        self.write(runs.projects_dir(self.state), "a file where the folder should be\n")
+        bus = self.real_start("--claude")
+        self.assertTrue(os.path.isfile(os.path.join(bus, ".session.json")))
 
     def test_new_home_run_neither_saves_nor_inherits_a_brief(self):
         del os.environ["AH01_DRY_RUN"]

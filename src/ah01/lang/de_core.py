@@ -153,6 +153,12 @@ MESSAGES = {
         "Fehler: Option '--resume-session' erwartet eine Gesprächs-ID.",
     "Error: invalid conversation id {value!r} for --resume-session.":
         "Fehler: Ungültige Gesprächs-ID {value!r} für --resume-session.",
+    "Error: --name needs a real name, not {value!r}.":
+        "Fehler: --name braucht einen echten Namen, nicht {value!r}.",
+    "Error: --name names a run, so it belongs to a conductor start, not to --worker.":
+        "Fehler: --name benennt einen Lauf und gehört deshalb zum Dirigenten-Start, nicht zu --worker.",
+    "{prog}: --name only names a new run, the existing run keeps its name.":
+        "{prog}: --name benennt nur einen neuen Lauf, der bestehende Lauf behält seinen Namen.",
     "Error: unknown option '{option}'. Use '{prog} --help' for help.":
         "Fehler: Unbekannte Option '{option}'. Hilfe mit '{prog} --help'.",
     "Error: --continue finds no run for this window (no binding in {folder}). For a new piece of work start "
@@ -191,7 +197,7 @@ MESSAGES = {
         "(oder mit --force).",
     "Error: {message}": "Fehler: {message}",
     """Usage: {prog} [AGENT] [--model M] [--effort E] [--handover [PATH] | --continue] [--fresh]
-            [--resume-session ID] [PROMPT...]
+            [--resume-session ID] [--name TEXT] [PROMPT...]
        {prog} --spawn <NAME> [--kind agy|claude|codex] [--model M] [--effort E]
             [--direction right|below|left|above] [--block BLOCK_ID] [--cwd DIR] [--prompt TEXT]
        {prog} --list | --workers
@@ -297,6 +303,10 @@ Context handover:
                              conversation in the same run instead. Alias: --weiter.
   --resume-session <ID>      Resumes exactly this conversation (agy --conversation, claude --resume,
                              codex resume). Without PROMPT nothing is sent.
+  --name <TEXT>              Names a new run (conductor start only). The name goes into the run id and into
+                             <state>/projects/, the folder with readable links to all runs for the file
+                             manager. Without it a start at home or in a folder of several projects uses the
+                             name of the Rex tab, otherwise the folder name.
 
 Sessions and runs:
   --park                     Before shutting down: saves all Rex sessions, windows, blocks, directories and
@@ -355,7 +365,7 @@ Examples:
   {prog} --resume-all
 """:
         """Aufruf: {prog} [AGENT] [--model M] [--effort E] [--handover [PFAD] | --continue] [--fresh]
-            [--resume-session ID] [PROMPT...]
+            [--resume-session ID] [--name TEXT] [PROMPT...]
        {prog} --spawn <NAME> [--kind agy|claude|codex] [--model M] [--effort E]
             [--direction right|below|left|above] [--block BLOCK_ID] [--cwd ORDNER] [--prompt TEXT]
        {prog} --list | --workers
@@ -464,6 +474,10 @@ Kontext-Handover:
                              startet stattdessen ein leeres Gespräch im selben Lauf. Alias: --weiter.
   --resume-session <ID>      Nimmt genau dieses Gespräch wieder auf (agy --conversation, claude --resume,
                              codex resume). Ohne PROMPT wird nichts gesendet.
+  --name <TEXT>              Benennt einen neuen Lauf (nur beim Dirigenten-Start). Der Name steckt in der Lauf-ID
+                             und in <Ablage>/projects/, dem Ordner mit lesbaren Links auf alle Läufe für den
+                             Dateimanager. Ohne ihn nimmt ein Start im Home-Ordner oder in einem Ordner mit
+                             mehreren Projekten den Namen des Rex-Tabs, sonst den Ordnernamen.
 
 Sessions und Läufe:
   --park                     Vor dem Herunterfahren: sichert alle Rex-Sessions, Fenster, Blöcke, Ordner und

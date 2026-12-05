@@ -47,6 +47,15 @@ GENERIC_TOPICS = {"ah01", "board", "brief", "tasks", "open items", "todo", "todo
                   "spaeter", "later", "erledigt", "done", "backlog", "notizen", "notes", "allgemein",
                   "general", "next", "nächste schritte", "naechste schritte", "open", "in progress",
                   "in arbeit", "wichtig", "important"}
+# Names that say nothing about the work: a shell, a terminal default, the catch-all folders. They never
+# become a run name or a name in projects/.
+GENERIC_NAMES = {"zsh", "bash", "fish", "sh", "dash", "ksh", "terminal", "default", "project", "projects",
+                 "projekt", "projekte", "conductor", "dirigent", "home", "main", "window", "shell"}
+GENERIC_NAME_PATTERN = re.compile(r"(?:window|fenster|tab|shell|terminal)(?:[\s:_-]*(?:\d+|[0-9a-f]{8}))?",
+                                  re.I)
+SLUG_LENGTH = 32
+PROJECTS = "projects"           # <state>/projects/: human readable symlinks to runs/<run-id>
+LINK_TARGET = re.compile(r"\.\./runs/([^/\\\x00]+)")
 INDEX_HEADER = "# ah01 runs\n\n| Date | Project | Topic | Path |\n|---|---|---|---|\n"
 
 
@@ -77,6 +86,11 @@ def state_dir(env=None):
 
 def runs_dir(state):
     return os.path.join(state, "runs")
+
+
+def projects_dir(state):
+    """<state>/projects/: symlinks with human readable names to the runs. runs/ itself never changes."""
+    return os.path.join(state, PROJECTS)
 
 
 def work_dir(bus_dir, env=None):
@@ -261,8 +275,9 @@ def write_ctx(bus_dir, key, entry):
 # Project and run id
 # ---------------------------------------------------------------------------
 
-def slug(name, length=12):
-    """Short name from [a-z0-9-], at most `length` characters, no dashes at the ends. Empty -> 'project'."""
+def slug(name, length=SLUG_LENGTH):
+    """Readable name from [a-z0-9-], at most `length` characters (32), no dashes at the ends.
+    Empty -> 'project'."""
     text = unicodedata.normalize("NFKD", (name or "").replace("ß", "ss"))
     text = text.encode("ascii", "ignore").decode("ascii").lower()
     text = re.sub(r"[^a-z0-9]+", "-", text).strip("-")[:length].strip("-")
@@ -287,6 +302,25 @@ def project(cwd, home=None):
         folder = parent
     name = os.path.basename(root) or PROJECT_FALLBACK
     return name, slug(name), root
+
+
+def usable_name(raw, allow=()):
+    """A name a person gave something (a tab, --name, a heading), cleaned for use as a run name, or "".
+    Empty text, a shell or terminal default ("zsh", "Terminal", "window 3"), the catch-all names
+    ("project", "projects") and the generic headings of a board count as no name at all. `allow` lists
+    generic headings that are fine here (the name of a folder may be "ah01", a heading may not)."""
+    text = " ".join(clean_topic(str(raw or "")).replace("|", "/").split())
+    low = text.casefold()
+    if not text or (low in GENERIC_TOPICS and low not in allow) or low in GENERIC_NAMES \
+            or GENERIC_NAME_PATTERN.fullmatch(text):
+        return ""
+    return text[:80].rstrip()
+
+
+def is_container_root(root):
+    """True for a folder that holds several projects (or none that can be told): ~/Projects, the home
+    folder (root None) and anything the scan cannot judge. Such a folder says nothing about the work."""
+    return _is_workspace_container(root)
 
 
 def _stamp(ts):
@@ -545,24 +579,35 @@ def clean_topic(raw):
     return re.sub(pattern, "", raw.strip(), flags=re.I)
 
 
+def _heading_of(run_dir, name, through_template=False):
+    """First meaningful heading of one protocol file of the run (cleaned, generic ones skipped), or "".
+    A brief that still starts with the template header is skipped, unless through_template says to read
+    on behind the header line."""
+    data = read_regular(protocol.bus_file(run_dir, name), 512 * 1024)
+    if data is None:
+        return ""
+    lines = data.decode("utf-8", errors="replace").lstrip().splitlines()
+    if name == protocol.BRIEF_FILE and lines and TEMPLATE_HEADER.fullmatch(lines[0]):
+        if not through_template:
+            return ""
+        lines = lines[1:]
+    for line in lines:
+        if not line.lstrip().startswith("#"):
+            continue
+        raw = clean_topic(line.lstrip().lstrip("#"))
+        text = " ".join(raw.replace("|", "/").split())
+        if text and text.lower() not in GENERIC_TOPICS:
+            return text[:80]
+    return ""
+
+
 def topic_of(run_dir):
     """Topic of a run: the first meaningful heading of the board, otherwise of the brief."""
     if not run_dir:
         return ""
     for name in (protocol.BOARD_FILE, protocol.BRIEF_FILE):
-        data = read_regular(protocol.bus_file(run_dir, name), 512 * 1024)
-        if data is None:
-            continue
-        lines = data.decode("utf-8", errors="replace").lstrip().splitlines()
-        if name == protocol.BRIEF_FILE and lines and TEMPLATE_HEADER.fullmatch(lines[0]):
-            continue
-        for line in lines:
-            if not line.lstrip().startswith("#"):
-                continue
-            raw = clean_topic(line.lstrip().lstrip("#"))
-            text = " ".join(raw.replace("|", "/").split())
-            if text and text.lower() not in GENERIC_TOPICS:
-                return text[:80]
+        if heading := _heading_of(run_dir, name):
+            return heading
     return ""
 
 
@@ -617,6 +662,212 @@ def index_remove(state, run_id):
             _index_write(state, [lines[k] for k in sorted(lines)])
     finally:
         os.close(lock)
+
+
+# ---------------------------------------------------------------------------
+# projects/: human readable symlinks to the runs (runs/ itself is never renamed)
+# ---------------------------------------------------------------------------
+
+def display_name_of(run_dir, manifest=None):
+    """The human name of a run, or "" if it has none (yet): the first real heading of brief.md, then the
+    project of the manifest (unless it is a catch-all like "projects"), then the heading of board.md, then
+    the topic of the manifest."""
+    manifest = manifest if manifest is not None else (read_manifest(run_dir) or {})
+    candidates = (lambda: _heading_of(run_dir, protocol.BRIEF_FILE, through_template=True),
+                  lambda: manifest.get("project"), lambda: topic_of(run_dir), lambda: manifest.get("topic"))
+    for number, candidate in enumerate(candidates):
+        raw = candidate()
+        if isinstance(raw, str) and (name := usable_name(raw, allow=("ah01",) if number == 1 else ())):
+            return name
+    return ""
+
+
+def safe_link_name(text, max_len=64):
+    """A name that is safe as one directory entry on macOS and Linux: "/", ":" and "\\" become " - ",
+    control characters go, no leading dots, no space or dash at the ends, one space between words, at most
+    `max_len` characters (cut at a word where that is easy) and at most 160 bytes. "" if nothing is left."""
+    text = unicodedata.normalize("NFC", str(text or ""))
+    text = re.sub(r"(?:\s*[/\\:]+)+\s*", " - ", text)
+    text = " ".join(text.split())
+    text = "".join(ch for ch in text if unicodedata.category(ch) not in ("Cc", "Cf", "Cs"))
+    edges = re.compile(r"^[\s.\-]+|[\s\-]+$")
+    text = edges.sub("", text)
+    if len(text) > max_len:
+        cut = text[:max_len]
+        space = cut.rfind(" ")
+        text = cut[:space] if text[max_len] != " " and space >= max_len // 2 else cut
+        opened = text.rfind("(")
+        if opened >= 3 and text.count("(") > text.count(")"):
+            text = text[:opened]   # no half bracket at the end of a cut name
+        text = text.rstrip(" -+,;:&.„“\"'([{")
+    while len(text.encode("utf-8")) > 160:
+        text = text[:-1]
+    return edges.sub("", text)
+
+
+def _run_moment(run_id, manifest):
+    """(YYYY-MM-DD, HH-MM) of a run: from created_at, otherwise from the run id."""
+    created = str((manifest or {}).get("created_at") or "")
+    date = created[:10] if re.fullmatch(r"\d{4}-\d{2}-\d{2}", created[:10]) else ""
+    clock_time = created[11:16].replace(":", "-") if re.fullmatch(r"\d{2}:\d{2}", created[11:16]) else ""
+    stamp = re.match(r"(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(?:-|$)", run_id)
+    if stamp:
+        date = date or "-".join(stamp.group(1, 2, 3))
+        clock_time = clock_time or "-".join(stamp.group(4, 5))
+    return date or "undated", clock_time or "00-00"
+
+
+def link_names(run_id, manifest, name):
+    """The names a run may take in projects/, best first: with the day, with the time, with the 4 hex."""
+    base = safe_link_name(name)
+    if not base:
+        return []
+    date, moment = _run_moment(run_id, manifest)
+    tail = run_id.rsplit("-", 1)[-1]
+    short = tail if re.fullmatch(r"[0-9a-f]{4}", tail) else hashlib.sha1(run_id.encode()).hexdigest()[:4]
+    return [f"{base} ({date})", f"{base} ({date} {moment})", f"{base} ({date} {moment} {short})"]
+
+
+def _fold(name):
+    """File names that macOS treats as equal (case, composed or decomposed letters) fold to one key."""
+    return unicodedata.normalize("NFC", name).casefold()
+
+
+def _own_links(folder):
+    """{entry name: run id} of the entries in projects/ that this module manages: symlinks that point
+    exactly at ../runs/<one name>. Everything else (files, folders, other links) is not ours."""
+    own = {}
+    try:
+        names = os.listdir(folder)
+    except OSError:
+        return own
+    for entry in names:
+        path = os.path.join(folder, entry)
+        try:
+            target = os.readlink(path) if os.path.islink(path) else None
+        except OSError:
+            continue
+        match = LINK_TARGET.fullmatch(target) if target else None
+        if match and match.group(1) not in (".", ".."):
+            own[entry] = match.group(1)
+    return own
+
+
+@contextlib.contextmanager
+def _projects_locked(state):
+    """projects/ (created 0o700) under its own lock file. Yields the folder."""
+    os.makedirs(state, mode=0o700, exist_ok=True)
+    lock = os.open(os.path.join(state, ".projects.lock"), os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        folder = projects_dir(state)
+        os.makedirs(folder, mode=0o700, exist_ok=True)
+        yield folder
+    finally:
+        os.close(lock)
+
+
+def _set_link(folder, run_id, names, entries, own):
+    """Makes exactly one own link point at runs/<run_id>, with the best name of `names` that no foreign
+    entry or other run holds. A name the run already has is kept (links do not jump around). The new link
+    is there before the old one goes. Returns the name or None."""
+    mine = [n for n, rid in own.items() if rid == run_id]
+    keep = next((n for cand in names for n in mine if _fold(n) == _fold(cand)), None)
+    chosen = keep
+    for cand in () if keep else names:
+        if _fold(cand) in entries:
+            continue
+        try:
+            os.symlink(f"../runs/{run_id}", os.path.join(folder, cand))
+        except FileExistsError:
+            continue
+        chosen = cand
+        entries[_fold(cand)] = cand
+        own[cand] = run_id
+        break
+    for old in mine:
+        if old != chosen:
+            try:
+                os.unlink(os.path.join(folder, old))
+            except FileNotFoundError:
+                pass
+            entries.pop(_fold(old), None)
+            own.pop(old, None)
+    return chosen
+
+
+def _folder_state(folder):
+    own = _own_links(folder)
+    return {_fold(n): n for n in os.listdir(folder)}, own
+
+
+def sync_project_link(state, run_dir, manifest=None):
+    """Brings the link of one run in <state>/projects/ up to date: <Name> (<YYYY-MM-DD>) -> ../runs/<run-id>.
+    Returns the path of the link, or None (no name yet, dry run, not a run, or any file system problem:
+    the callers are background paths that must never fail because of this).
+
+    Only symlinks of exactly the form ../runs/<run-id> are ever replaced or removed. A run without a
+    name gets no link, an old link of a run stays until it has a better name."""
+    if dry_run():
+        return None
+    try:
+        run_dir = check_run_dir(run_dir, state)
+        run_id = os.path.basename(run_dir)
+        manifest = manifest if manifest is not None else (read_manifest(run_dir) or {})
+        names = link_names(run_id, manifest, display_name_of(run_dir, manifest))
+        if not names:
+            return None
+        with _projects_locked(state) as folder:
+            entries, own = _folder_state(folder)
+            chosen = _set_link(folder, run_id, names, entries, own)
+            return os.path.join(folder, chosen) if chosen else None
+    except (OSError, RunError, UnicodeError, ValueError):
+        return None
+
+
+def sync_all_project_links(state):
+    """Sets the links of all runs, oldest first (so a day's first run gets the plain name), and removes
+    own links whose run is gone. Returns {run-id: link name}; {} in a dry run or on a file system problem."""
+    if dry_run():
+        return {}
+    done = {}
+    try:
+        with _projects_locked(state) as folder:
+            entries, own = _folder_state(folder)
+            for run_dir, manifest in all_runs(state):
+                run_id = os.path.basename(run_dir)
+                names = link_names(run_id, manifest, display_name_of(run_dir, manifest))
+                chosen = _set_link(folder, run_id, names, entries, own) if names else None
+                if chosen:
+                    done[run_id] = chosen
+            for entry, run_id in sorted(own.items()):
+                if not os.path.isdir(os.path.join(runs_dir(state), run_id)):
+                    try:
+                        os.unlink(os.path.join(folder, entry))
+                    except FileNotFoundError:
+                        pass
+    except (OSError, UnicodeError, ValueError):
+        pass
+    return done
+
+
+def refresh_project_links(state, run_dir=None):
+    """The one call for every trigger: without projects/ yet, all runs get their links (once, so a state
+    directory from before this feature shows up in the file manager at the first start); otherwise just the
+    link of `run_dir`. Returns nothing and never raises."""
+    try:
+        if not os.path.isdir(projects_dir(state)):
+            sync_all_project_links(state)
+        elif run_dir:
+            sync_project_link(state, run_dir)
+    except Exception:
+        pass
+
+
+def state_of(run_dir):
+    """State directory of a run directory (<state>/runs/<run-id>), or None for any other path."""
+    parent = os.path.dirname(os.path.normpath(run_dir or ""))
+    return os.path.dirname(parent) if os.path.basename(parent) == "runs" else None
 
 
 # ---------------------------------------------------------------------------
@@ -724,6 +975,7 @@ def archive(run_dir, state, env=None, now=None):
         pass
     template = remember_brief(state, run_dir, manifest.get("project_slug") or PROJECT_FALLBACK)
     indexed = index_add(state, manifest)
+    refresh_project_links(state, run_dir)   # the topic is in the manifest now
     result = {"run_id": manifest.get("run_id") or os.path.basename(run_dir), "bus_dir": run_dir,
               "status": "archived", "archived_at": manifest.get("archived_at"), "kept": sorted(kept),
               "moved": moved, "work_dir": target, "index": indexed, "brief_template": template}

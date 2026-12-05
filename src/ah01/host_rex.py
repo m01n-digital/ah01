@@ -1059,6 +1059,14 @@ class RexHost:
         except core.HostError:
             return False
 
+    def tab_name(self, ctx):
+        """The name of the conductor's Rex tab as the sidebar shows it ("" if Rex cannot tell). A new run
+        started at home or in a folder of several projects takes its name from there."""
+        try:
+            return str(self.window(ctx).get("label") or "")
+        except core.HostError:
+            return ""
+
     def successor(self, ctx, kind, handover_file, launcher, model=None, effort=None, cwd=None, dry=False):
         """Opens the successor block below the conductor, with focus, and starts the launcher there with
         --handover in the same run."""
@@ -1448,6 +1456,7 @@ class RexStatus:
         self.stop = self.collector.stop
         self.last_label = None
         self.last_topic = None
+        self._link_sig = None        # (heading, brief mtime) the projects/ link was last brought up to date for
         self._rename_blocked = {}    # window_id -> earliest next attempt after a failure
         self._thread = None
 
@@ -1501,12 +1510,31 @@ class RexStatus:
                 text += f" {int(round(worker['context_percent']))}%"
             labels.append(text)
         suffix = " · " + ", ".join(labels) if labels else ""
-        topic = self._rename("conductor", self.ctx.get("window_id"), self.topic(self.ctx.get("bus_dir")))
+        heading = self.topic(self.ctx.get("bus_dir"))
+        topic = self._rename("conductor", self.ctx.get("window_id"), heading)
         self.last_topic = topic
+        self._sync_project_link(heading)
         new_label = core.conductor_label(topic, suffix, env=self.host.env)
         if new_label != self.last_label and self.host.label(self.ctx, self.ctx["block_id"], new_label):
             self.last_label = new_label
         self._rename("worker", self.collector.worker_window(), f"{topic[:120]} workers")
+
+    def _sync_project_link(self, heading):
+        """Keeps the readable link in <state>/projects/ in step with the run: at the first beat (which also
+        creates projects/ for all runs of an older state directory) and whenever the heading or the brief
+        changed. Unchanged beats cost two stat calls at most. Best effort: never disturbs the label."""
+        bus_dir = self.ctx.get("bus_dir")
+        state = runs.state_of(bus_dir)
+        if not state:
+            return
+        try:
+            brief = os.stat(protocol.bus_file(bus_dir, protocol.BRIEF_FILE)).st_mtime_ns
+        except OSError:
+            brief = None
+        signature = (heading, brief)
+        if signature != self._link_sig:
+            self._link_sig = signature
+            runs.refresh_project_links(state, bus_dir)
 
     def _rename(self, role, window_id, desired):
         desired = desired[:128]

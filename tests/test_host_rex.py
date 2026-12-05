@@ -1396,6 +1396,69 @@ class StatusTest(HostCase):
         status.close()
         self.assertTrue(status.stop.is_set())
 
+    def test_status_keeps_the_project_link_up_to_date_without_scanning_every_beat(self):
+        from unittest import mock
+        self.write(os.path.join(self.bus, ".session.json"), json.dumps(
+            {"run_id": os.path.basename(self.bus), "project": "projects", "created_at": "2026-01-01T12:00:00+01:00"}))
+        old = os.path.join(self.state, "runs", "20251201-0900-alt-aaaa")
+        self.write(os.path.join(old, ".session.json"), json.dumps(
+            {"run_id": os.path.basename(old), "project": "Altes Projekt", "created_at": "2025-12-01T09:00:00+01:00"}))
+        self.write(os.path.join(self.bus, "board.md"), "# Release 2.0\n")
+        host = self.host(self.answers(), popen=self.no_stream)
+        status = host.status_sync(False)
+        folder = runs.projects_dir(self.state)
+        self.assertFalse(os.path.exists(folder))
+
+        def links():
+            return {n: os.readlink(os.path.join(folder, n)) for n in sorted(os.listdir(folder))}
+
+        status.sync_once()   # the first beat creates projects/ for all runs, also those of an older state
+        self.assertEqual(links(), {"Altes Projekt (2025-12-01)": "../runs/20251201-0900-alt-aaaa",
+                                   "Release 2.0 (2026-01-01)": "../runs/20260101-1200-demo-abcd"})
+        for _ in range(3):
+            self.clock[0] += 1.0
+            with mock.patch.object(runs, "refresh_project_links") as refresh:
+                status.sync_once()
+            refresh.assert_not_called()   # nothing changed: no look at projects/
+        self.write(os.path.join(self.bus, "brief.md"), "# Der echte Titel\n")
+        self.clock[0] += 1.0
+        status.sync_once()
+        self.assertEqual(links(), {"Altes Projekt (2025-12-01)": "../runs/20251201-0900-alt-aaaa",
+                                   "Der echte Titel (2026-01-01)": "../runs/20260101-1200-demo-abcd"})
+        self.write(os.path.join(self.bus, "board.md"), "# Release 3.0\n")   # brief.md still wins
+        self.clock[0] += 1.0
+        status.sync_once()
+        self.assertIn("Der echte Titel (2026-01-01)", links())
+        os.unlink(os.path.join(self.bus, "brief.md"))
+        self.clock[0] += 1.0
+        status.sync_once()
+        self.assertEqual(links()["Release 3.0 (2026-01-01)"], "../runs/20260101-1200-demo-abcd")
+        status.close()
+
+    def test_status_survives_projects_trouble_and_skips_foreign_bus_paths(self):
+        self.write(os.path.join(self.bus, "board.md"), "# Release 2.0\n")
+        self.write(runs.projects_dir(self.state), "a file where the folder should be\n")
+        host = self.host(self.answers(), popen=self.no_stream)
+        status = host.status_sync(False)
+        status.sync_once()   # no exception, and the label is still set
+        self.assertEqual(len(self.fake.sent("api", "call", "session.set_block_label")), 1)
+        status.close()
+        elsewhere = os.path.join(self.tmp, "elsewhere", "bus")
+        os.makedirs(elsewhere)
+        self.write(os.path.join(elsewhere, "board.md"), "# Elsewhere\n")
+        env = dict(self.rex_env, BUS_DIR=elsewhere)
+        host = self.host(self.answers(), env=env, popen=self.no_stream)
+        host.status_sync(False).sync_once()
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, "elsewhere", "projects")))
+
+    def test_tab_name_is_the_label_of_the_conductor_window(self):
+        host = self.host({("session", "inspect"): session(window(WINDOW, [{"block_id": OWN, "label": ""}],
+                                                                   label="Server / Backup Plan"))})
+        self.assertEqual(host.tab_name(self.ctx()), "Server / Backup Plan")
+        gone = self.host({("session", "inspect"): session(window("window:9", [{"block_id": "block:x", "label": ""}])),
+                          ("whoami",): {}})
+        self.assertEqual(gone.tab_name(self.ctx()), "")
+
     def test_successor_marks_predecessor_and_excludes_it_even_with_stale_label(self):
         prefix = "\ue0a0"
         self.write(self.config_file, f'[layout]\nconductor_prefix = "{prefix}"')
