@@ -575,6 +575,36 @@ class EvaluateTest(HostCase):
                              window_id="window:2")
         self.assertEqual((info["window_id"], info["worker_tab"]), ("window:2", True))
 
+    def test_the_activity_line_and_the_times_of_the_task_go_to_the_board(self):
+        proc = {"foreground": {"pid": 7, "name": "claude"}}
+        reg = {"name": "b", "agent": "claude", "created_at": 10.5, "last_prompt_at": 20.25}
+        pstat = {"records": [{"state": "working", "updated_at": "2026-01-01T10:00:00Z",
+                              "msg": "  \x1b[31mRun\x1b[0m the\ttests\x07\n now " + "x" * 300, "owner": {"pid": os.getpid()}}]}
+        info = self.evaluate(pstat, proc, reg)
+        self.assertEqual(info["program_msg"], ("Run the tests now " + "x" * 300)[:160])
+        self.assertEqual((info["created_at"], info["last_prompt_at"]), (10.5, 20.25))
+        title = self.evaluate({"records": [{"state": "idle", "title": "A title"}]}, proc)
+        self.assertEqual(title["program_msg"], "A title")
+
+    def test_without_a_message_or_times_there_are_no_such_fields(self):
+        proc = {"foreground": {"pid": 7, "name": "claude"}}
+        for record in ({"state": "idle"}, {"state": "idle", "msg": ""}, {"state": "idle", "msg": "\x1b[0m \x07"},
+                       {"state": "idle", "msg": 5}, {"state": "idle", "msg": ["x"]}):
+            info = self.evaluate({"records": [record]}, proc, {"name": "b", "agent": "claude", "created_at": True,
+                                                                 "last_prompt_at": "soon"})
+            for key in ("program_msg", "created_at", "last_prompt_at"):
+                self.assertNotIn(key, info, (record, key))
+
+    def test_the_new_fields_leave_the_sequence_and_the_other_fields_alone(self):
+        proc = {"foreground": {"pid": 7, "name": "claude"}}
+        reg = {"name": "b", "agent": "claude", "last_prompt_at": 1.0}
+        quiet = self.evaluate({"records": [{"state": "idle", "updated_at": "2026-01-01T10:00:00Z"}]}, proc, reg)
+        talking = self.evaluate({"records": [{"state": "idle", "updated_at": "2026-01-01T10:00:00Z", "msg": "Hello"}]},
+                                proc, dict(reg, created_at=0.5))
+        for key in quiet:
+            self.assertEqual(talking[key], quiet[key], key)
+        self.assertEqual(set(talking) - set(quiet), {"program_msg", "created_at"})
+
 
 class ProtectionTest(HostCase):
     def test_is_foreign(self):

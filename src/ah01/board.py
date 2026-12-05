@@ -40,7 +40,7 @@ import time
 import tty
 import unicodedata
 
-from . import config, core, host_rex, protocol, runs
+from . import config, core, host_rex, progress, protocol, runs
 from .i18n import t
 
 PANE_LABEL = "board"                 # label and title of the board block, see core.BOARD_LABELS
@@ -564,12 +564,32 @@ def shown_text(item):
     return item["text"]
 
 
-def render_lines(entries, colw, selected_id=None):
+def live_lines(entries, colw, live):
+    """The live part of the board: (workers per active item id, the LIVE section for the workers that
+    belong to no item). live is {"workers": views of progress.py, "now": time} or None."""
+    if not live or not live.get("workers"):
+        return {}, []
+    active = [entry[1] for entry in entries if entry[0] == "item" and is_active(entry[1])]
+    by_item, loose = progress.match_workers(active, live["workers"])
+    if not loose:
+        return by_item, []
+    section = [(HEAD, fit(t("LIVE"), colw), None)]
+    section += [("progress", progress.format_progress_line(view, colw, live["now"], loose=True), None)
+                for view in loose]
+    if entries and entries[0][0] != "head":
+        section.append(BLANK)   # items without a heading of their own do not join the LIVE section
+    return by_item, section
+
+
+def render_lines(entries, colw, selected_id=None, live=None):
     """The logical lines of the board for a column of width colw: (kind, text, item id).
 
-    kind is "item" for a line of an item, "" for the empty line between sections, and otherwise the
-    colour of a heading or notice. Returns (lines, number of open items)."""
-    lines, open_count = [], 0
+    kind is "item" for a line of an item, "" for the empty line between sections, "progress" for the
+    live line of a worker (it carries the id of its item, but is no part of the item for the mouse and the
+    selection), and otherwise the colour of a heading or notice. live adds those lines, see live_lines.
+    Returns (lines, number of open items)."""
+    by_item, lines = live_lines(entries, colw, live)
+    open_count = 0
     for entry in entries:
         if entry[0] == "error":
             lines += [(HIGHLIGHT, part, None) for part in wrap(entry[1], colw)]
@@ -603,6 +623,9 @@ def render_lines(entries, colw, selected_id=None):
                 bullet = BOX + "□ " + RESET
             for index, shown in enumerate(body):
                 lines.append(("item", indent + (bullet if index == 0 else "  ") + shown, item["id"]))
+            for view in by_item.get(item["id"], ()):
+                lines.append(("progress", indent + progress.format_progress_line(
+                    view, colw - len(indent), live["now"]), item["id"]))
     return lines, open_count
 
 
@@ -659,7 +682,7 @@ def distribute_sections(sections, ncols, body_rows, colw=None):
     return columns
 
 
-def compute_layout(entries, cols, rows, selected_id=None):
+def compute_layout(entries, cols, rows, selected_id=None, live=None):
     """Every logical line per column, uncut, plus the measures of the viewport.
 
     If the content does not fit into body_rows, the columns grow evenly instead of being cut off.
@@ -670,7 +693,7 @@ def compute_layout(entries, cols, rows, selected_id=None):
 
     def arrange(count):
         colw = max(1, (cols - 2 - gap * (count - 1)) // count)
-        lines, open_count = render_lines(entries, colw, selected_id=selected_id)
+        lines, open_count = render_lines(entries, colw, selected_id=selected_id, live=live)
         if not lines:
             lines = [(DIM, t("No open items (e = edit)"), None)]
         sections = split_sections(lines)
@@ -786,18 +809,19 @@ def legend(show_done=False):
 
 
 def paint(path, selected_id=None, show_done=False, flash_msg=None, scroll_offset=0, selected_key=None,
-          reveal=False, follow=None, size=None, out=None):
+          reveal=False, follow=None, size=None, out=None, live=None):
     """Draws the header and the visible part from scroll_offset on. Returns the drawn state.
 
     selected_key  (line, text) of the selection: finds it again after a new parse
     reveal        True: move the viewport so that the selection is visible
     follow        auto-follow state {"sig": last active signature or None, "manual": bool}; None
-                  switches auto-follow off"""
+                  switches auto-follow off
+    live          the workers to show under their items, see progress.py; None shows none"""
     cols, rows = size or shutil.get_terminal_size((80, 24))
     out = sys.stdout if out is None else out
     entries, items, sections = parse(path, show_done=show_done)
     selected_id = match_item(items, selected_key, selected_id)
-    layout = compute_layout(entries, cols, rows, selected_id=selected_id)
+    layout = compute_layout(entries, cols, rows, selected_id=selected_id, live=live)
     body_rows, total_rows, max_scroll = layout["body_rows"], layout["total_rows"], layout["max_scroll"]
     columns, colw, gap = layout["columns"], layout["colw"], layout["gap"]
 
@@ -853,10 +877,12 @@ def paint(path, selected_id=None, show_done=False, flash_msg=None, scroll_offset
         row = " "
         for ci, column in enumerate(columns):
             kind, text, item_id = column[source_row] if source_row < len(column) else BLANK
-            if item_id is not None:
+            if kind == "item":      # a live line belongs to its item, but a click on it hits nothing
                 hit_map[(viewport_row + HEADER_ROWS + 1, ci)] = item_id
-            is_selected = selected_id is not None and item_id == selected_id
-            if kind == "item":
+            is_selected = kind == "item" and selected_id is not None and item_id == selected_id
+            if kind == "progress":
+                cell = text
+            elif kind == "item":
                 # Every reset inside the line would end the selection colour: it is set again after it.
                 cell = SELECTED + text.replace(RESET, RESET + SELECTED) if is_selected else text
             elif kind:
@@ -1064,6 +1090,7 @@ def open_in_editor(path, cfg=None, env=None, handover=None):
 
 ENTER_SCREEN = f"\x1b]0;{PANE_LABEL}\x07\x1b[?1049h\x1b[?25l\x1b[?1000h\x1b[?1006h"
 LEAVE_SCREEN = "\x1b[0m\x1b[?1006l\x1b[?1000l\x1b[?25h\x1b[?1049l"
+LIVE_POLL_S = 1.5   # how often the workers of the run are looked at
 
 
 def new_ui(path, handover=None):
@@ -1071,14 +1098,38 @@ def new_ui(path, handover=None):
     the selection."""
     return {"path": path, "selected_id": None, "selected_key": None, "scroll_offset": 0, "reveal": False,
             "follow": {"sig": None, "manual": False}, "show_done": False, "undo_stack": [], "flash_msg": None,
-            "flash_until": 0.0, "dirty": True, "handover": handover}
+            "flash_until": 0.0, "dirty": True, "handover": handover, "live": None, "live_sig": None}
+
+
+def refresh_live(ui, box, now=None):
+    """Looks at the workers of the run this board file belongs to and keeps them in ui["live"]. A board
+    outside of a run does nothing. The view is only marked dirty when what it shows changed. A run folder
+    that cannot be read never breaks the board: it shows no live lines then.
+
+    box holds the tracker between calls, {} at the start. Returns True if the display changed."""
+    now = time.time() if now is None else now
+    bus_dir = progress.bus_dir_for_board(ui["path"])
+    if bus_dir != box.get("dir"):
+        box.update(dir=bus_dir, tracker=progress.WorkerTracker() if bus_dir else None)
+    views = []
+    if box.get("tracker") is not None:
+        try:
+            views = box["tracker"].poll(bus_dir, now)
+        except Exception:
+            views = []
+    sig = progress.live_sig(views, now) if views else None
+    changed = sig != ui["live_sig"]
+    ui.update(live={"workers": views, "now": now} if views else None, live_sig=sig)
+    if changed:
+        ui["dirty"] = True
+    return changed
 
 
 def repaint(ui, size=None, out=None):
     """Draws again and takes over what paint decided: selection, clamped offset, follow state."""
     state = paint(ui["path"], selected_id=ui["selected_id"], show_done=ui["show_done"],
                   flash_msg=ui["flash_msg"], scroll_offset=ui["scroll_offset"], selected_key=ui["selected_key"],
-                  reveal=ui["reveal"], follow=ui["follow"], size=size, out=out)
+                  reveal=ui["reveal"], follow=ui["follow"], size=size, out=out, live=ui["live"])
     ui.update(selected_id=state["selected_id"], selected_key=state["selected_key"],
               scroll_offset=state["scroll_offset"], follow=state["follow"], reveal=False, dirty=False)
     return state
@@ -1297,6 +1348,7 @@ def run_tui(path, env=None):
     _, seen = poll_target(None, env)  # an older request is not meant for this board
     ui = new_ui(path, handover)
     state, last_stamp = None, None
+    live_box, live_ui, live_next = {}, None, 0.0
     try:
         enter()
         while True:
@@ -1317,6 +1369,10 @@ def run_tui(path, env=None):
             if target:
                 report_board(ui["path"], env=env)
 
+            if ui is not live_ui or now >= live_next:   # another file: its run is looked at at once
+                live_ui, live_next = ui, now + LIVE_POLL_S
+                refresh_live(ui, live_box, now)
+
             stamp = _file_stamp(ui["path"])
             if resized[0] or ui["dirty"] or stamp != last_stamp:
                 resized[0] = False
@@ -1327,7 +1383,8 @@ def run_tui(path, env=None):
                 time.sleep(1.0)
                 continue
             if not inbuf.pending():  # buffered events first, only then wait again
-                timeout = max(0.1, min(1.0, (ui["flash_until"] - now) if ui["flash_msg"] else 1.0))
+                timeout = max(0.1, min(1.0, (ui["flash_until"] - now) if ui["flash_msg"] else 1.0,
+                                       live_next - now))
                 ready, _, _ = select.select([fd, wake_r], [], [], timeout)
                 if wake_r in ready:
                     try:
@@ -1686,6 +1743,9 @@ The board is a Markdown file: `## Section`, `- [ ] open`, `- [x] done`, `- [?] q
 Sections named `## Today` or `Urgent` (`## Heute`/`Dringend`) are highlighted. Done items are hidden
 until you press x. The view follows open items marked with ⟳. These items appear in yellow, while
 [?] questions stay red and done items get a green tick. A legend in the header names the marks.
+In the board of a run, a worker shows one live line under its item: what it does right now, for how
+long, how full its context is, and a step bar where the client keeps a real step list. Workers that no
+item names are listed under LIVE.
 
 Which file: FILE, otherwise $AH01_BOARD_FILE, otherwise the board of the run in this window, otherwise
 board.md, BOARD.md, TODO.md or offen.md in the working directory, otherwise boards/default.md in the

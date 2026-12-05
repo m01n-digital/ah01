@@ -23,7 +23,7 @@ from unittest import mock
 
 from tests.helpers import Completed, FakeRex, IsolatedCase
 
-from ah01 import board, config, core, host_rex, i18n, protocol, runs
+from ah01 import board, config, core, host_rex, i18n, progress, protocol, runs
 
 BOARD = """# Release
 
@@ -1010,6 +1010,269 @@ class ReadKeyTest(unittest.TestCase):
     def test_closed_terminal_is_end_of_input(self):
         os.close(self.write_fd)
         self.assertEqual(board.read_key_or_mouse(self.read_fd, board.InputBuffer()), ("eof", None))
+
+
+LIVE_NOW = time.time()
+
+
+def live_view(name="builder", **fields):
+    base = {"block_id": "block:" + name, "name": name, "agent": "claude", "status": "working", "blocked_kind": "",
+            "started": LIVE_NOW - 125, "quiet_s": 3.0, "activity": ("text", "Run the tests"), "tools": 4,
+            "steps": None, "context_percent": 40.0}
+    return dict(base, **fields)
+
+
+def live_of(*views):
+    return {"workers": list(views), "now": LIVE_NOW}
+
+
+class LiveTest(BoardCase):
+    """The live line of a worker under its ⟳ item, the LIVE section and what must stay as it was."""
+    TEXT = "## Today\n- [ ] ⟳ Build it (builder)\n- [ ] Later task\n\n## Next\n- [ ] other\n"
+
+    def entries(self, text=TEXT):
+        return board.parse(self.board(text))[0]
+
+    def paint(self, text=TEXT, live=None, size=(70, 14), **kwargs):
+        out = io.StringIO()
+        state = board.paint(self.board(text), size=size, out=out, live=live, **kwargs)
+        return state, out.getvalue()
+
+    def rows(self, output):
+        return [board.ANSI.sub("", row) for row in output.replace("\x1b[?2026h", "").replace("\x1b[?2026l", "")
+                .split("\r\n")]
+
+    def test_the_line_sits_under_the_item_and_changes_no_count(self):
+        plain_lines, plain_open = board.render_lines(self.entries(), 40)
+        lines, open_count = board.render_lines(self.entries(), 40, live=live_of(live_view()))
+        self.assertEqual(open_count, plain_open)
+        self.assertEqual([line[0] for line in lines if line[0] == "progress"], ["progress"])
+        shown = [(line[0] if line[0] in ("item", "progress") else "", board.ANSI.sub("", line[1]), line[2])
+                 for line in lines]
+        self.assertEqual(shown[1:4], [("item", "⟳ Build it (builder)", 0),
+                                      ("progress", "  ↳ Run the tests · 4× · 2m · 40%", 0),
+                                      ("item", "□ Later task", 1)])
+        without = [line for line in lines if line[0] != "progress"]
+        self.assertEqual(without, plain_lines)     # nothing else moved or changed
+
+    def test_nested_items_and_wrapped_items_keep_the_line_below_the_last_row(self):
+        text = "## A\n- [ ] ⟳ " + "word " * 12 + "(builder)\n  - [ ] ⟳ child (helper)\n"
+        lines, _ = board.render_lines(self.entries(text), 24, live=live_of(live_view(), live_view("helper")))
+        kinds = [(line[0] if line[0] in ("item", "progress") else "", line[2]) for line in lines]
+        first = [kind for kind in kinds if kind[1] == 0]
+        self.assertEqual(first[-1], ("progress", 0))
+        self.assertGreater(len(first), 2)
+        child = next(line for line in lines if line[0] == "progress" and line[2] == 1)
+        self.assertTrue(board.ANSI.sub("", child[1]).startswith("    ↳ "))      # indented like its item
+
+    def test_only_active_open_items_get_a_line(self):
+        text = "## A\n- [x] ⟳ done (builder)\n- [?] ⟳ question (builder)\n- [ ] plain (builder)\n"
+        lines, _ = board.render_lines(self.entries(text), 40, live=live_of(live_view()))
+        self.assertEqual([line for line in lines if line[0] == "progress" and line[2] is not None], [])   # no item
+        self.assertEqual(board.ANSI.sub("", lines[0][1]), "LIVE")      # the worker has no place but LIVE
+
+    def test_the_click_map_and_the_selection_ignore_live_lines(self):
+        state, output = self.paint(live=live_of(live_view()), selected_id=0)
+        hits = state["hit_map"]
+        self.assertEqual(sorted(set(hits.values())), [0, 1, 2])
+        self.assertEqual(len(hits), 3)                       # one screen line per item, none for the live line
+        rows = self.rows(output)
+        live_row = next(index for index, row in enumerate(rows) if "↳" in row)
+        self.assertNotIn((live_row + 1, 0), hits)            # screen lines are counted from 1
+        self.assertNotIn(board.SELECTED, output.split("\r\n")[live_row])
+        self.assertIn(board.SELECTED, output.split("\r\n")[live_row - 1])
+        self.assertEqual(state["item_rows"][0][2] - state["item_rows"][0][1], 1)   # the item owns its live row
+        ui = board.new_ui(self.board())
+        ui["selected_id"] = 1
+        event = ("mouse", (0, 8, live_row + 1, "M"))
+        board.handle_event(ui, state, event)                 # a click on the live line is a click on nothing
+        self.assertIsNone(ui["selected_id"])
+
+    def test_keys_and_ticks_work_as_before(self):
+        path = self.board()
+        state, _ = self.paint(live=live_of(live_view()))
+        ui = board.new_ui(path)
+        board.handle_event(ui, state, ("key", "j"))
+        self.assertEqual(ui["selected_id"], 0)
+        board.handle_event(ui, state, ("key", "j"))
+        self.assertEqual(ui["selected_id"], 1)
+        board.handle_event(ui, state, ("key", " "))
+        self.assertIn("- [x] Later task", self.read(path))
+
+    def test_the_line_stays_with_its_item_in_view_and_in_a_column(self):
+        lines, _ = board.render_lines(self.entries("## A\n- [ ] one\n- [ ] ⟳ two (builder)\n- [ ] three\n"), 40,
+                                      live=live_of(live_view()))
+        section = board.split_sections(lines)[0]
+        for body_rows in (2, 3, 4):                           # whatever height the column aims for
+            columns = board.distribute_sections([section, section], 2, body_rows, 40)
+            for column in columns:
+                kinds = [(line[0], line[2]) for line in column]
+                if ("progress", 1) in kinds:
+                    self.assertIn(("item", 1), kinds)
+        layout = board.compute_layout(self.entries("## A\n- [ ] one\n- [ ] ⟳ two (builder)\n- [ ] three\n"), 50, 6,
+                                      live=live_of(live_view()))
+        _, first, last = layout["item_rows"][1]
+        self.assertEqual(last, first + 1)
+        for offset in range(layout["max_scroll"] + 1):
+            shown = board.reveal_offset(layout, 1, offset)
+            self.assertTrue(shown <= first and last < shown + layout["body_rows"], (offset, shown))
+
+    def test_the_live_section_lists_workers_without_an_item(self):
+        live = live_of(live_view("alpha"), live_view("beta", status="blocked", blocked_kind="permission"))
+        lines, open_count = board.render_lines(self.entries(), 50, live=live)
+        shown = [(line[0], board.ANSI.sub("", line[1]), line[2]) for line in lines[:5]]
+        self.assertEqual(shown, [(board.HEAD, "LIVE", None),
+                                 ("progress", "alpha: Run the tests · 4× · 2m · 40%", None),
+                                 ("progress", "beta: ! blocked (permission) · 2m", None),
+                                 ("", "", None), (board.HIGHLIGHT, "TODAY", None)])   # "today" is urgent
+        self.assertEqual(open_count, 3)
+        state, output = self.paint(live=live)
+        self.assertEqual(sorted(set(state["hit_map"].values())), [0, 1, 2])     # nothing of LIVE can be selected
+        self.assertTrue(self.rows(output)[2].strip().startswith("LIVE"))
+
+    def test_the_live_section_stands_apart_from_items_without_a_heading(self):
+        lines, _ = board.render_lines(self.entries("- [ ] first\n- [ ] second\n"), 40, live=live_of(live_view("zed")))
+        sections = board.split_sections(lines)
+        self.assertEqual([len(section) for section in sections], [2, 2])
+        self.assertEqual(board.ANSI.sub("", sections[0][0][1]), "LIVE")
+
+    def test_workers_alone_are_shown_on_an_empty_board(self):
+        state, output = self.paint("# Board\n", live=live_of(live_view("alpha")))
+        rows = self.rows(output)
+        self.assertTrue(any(row.strip() == "LIVE" for row in rows))
+        self.assertFalse(any("No open items" in row for row in rows))
+
+    def test_one_worker_and_one_active_item_belong_together_without_a_name(self):
+        lines, _ = board.render_lines(self.entries("## A\n- [ ] ⟳ the only task\n"), 40, live=live_of(live_view("zed")))
+        self.assertEqual([line[0] for line in lines], [board.HEAD, "item", "progress"])
+
+    def test_painting_never_changes_the_board_file(self):
+        path = self.board(self.TEXT)
+        before = (self.read(path), os.stat(path).st_mtime_ns)
+        for live in (None, live_of(live_view()), live_of(live_view("a"), live_view("b"), live_view("c"))):
+            board.paint(path, size=(60, 10), out=io.StringIO(), live=live)
+        self.assertEqual((self.read(path), os.stat(path).st_mtime_ns), before)
+
+    def test_wide_and_narrow_panes(self):
+        steps = [("Look", "done"), ("Plan", "done"), ("Build it", "active"), ("Test", "pending")]
+        live = live_of(live_view(steps=steps))
+        _, wide = self.paint(live=live, size=(120, 12))
+        self.assertTrue(any(row.strip() == "↳ ██▓░ 2/4 · Build it · 2m · 40%" for row in self.rows(wide)))
+        _, narrow = self.paint(live=live, size=(34, 12))
+        rows = self.rows(narrow)
+        self.assertTrue(any(row.strip().startswith("↳ 2/4") for row in rows), rows)
+        self.assertFalse(any("█" in row or "▓" in row for row in rows))
+        for size in ((120, 12), (60, 12), (34, 12), (20, 12)):
+            _, output = self.paint(live=live_of(live_view(steps=steps), live_view("zed")), size=size)
+            for row in self.rows(output):
+                self.assertLessEqual(board.width(row), size[0], (size, row))
+
+    def test_activity_without_a_step_list(self):
+        _, output = self.paint(live=live_of(live_view(activity=("edit", "board.py"), tools=14)), size=(90, 12))
+        self.assertTrue(any(row.strip() == "↳ edit board.py · 14× · 2m · 40%" for row in self.rows(output)))
+        self.assertNotIn("█", output)
+
+    def test_quiet_and_blocked_are_red(self):
+        for fields in ({"quiet_s": 200.0}, {"status": "blocked", "blocked_kind": "permission"}):
+            lines, _ = board.render_lines(self.entries(), 60, live=live_of(live_view(**fields)))
+            raw = next(line[1] for line in lines if line[0] == "progress")
+            self.assertIn(board.HIGHLIGHT, raw)
+
+    def test_german_labels_in_the_view(self):
+        self.german()
+        _, output = self.paint(live=live_of(live_view("zed", status="done"), live_view(quiet_s=300.0)), size=(90, 12))
+        rows = self.rows(output)
+        self.assertTrue(any("zed: ✓ fertig" in row for row in rows), rows)
+        self.assertTrue(any("⚠ ruhig 5m" in row for row in rows), rows)
+
+    def test_paint_without_live_is_what_it_was(self):
+        _, with_none = self.paint(live=None)
+        _, with_empty = self.paint(live={"workers": [], "now": LIVE_NOW})
+        self.assertEqual(with_none, with_empty)
+        self.assertNotIn("↳", with_none)
+
+
+class LiveRefreshTest(BoardCase):
+    """What the TUI loop does about workers: only inside a run, only marks the view when the display changed."""
+
+    def run_folder(self, workers=(), age=0.0):
+        bus = os.path.join(self.tmp, "run")
+        os.makedirs(os.path.join(bus, ".runtime"), exist_ok=True)
+        self.write(os.path.join(bus, ".session.json"), "{}")
+        path = self.write(os.path.join(bus, "board.md"), "## A\n- [ ] ⟳ task of builder\n")
+        registry = {w["block_id"]: {"name": w["name"], "agent": "claude", "created_at": LIVE_NOW - 30,
+                                    "last_prompt_at": LIVE_NOW - 30} for w in workers}
+        self.write(os.path.join(bus, ".runtime", "workers.json"), json.dumps(registry))
+        self.write(os.path.join(bus, ".runtime", host_rex.SNAPSHOT_NAME),
+                   json.dumps({"written_at": LIVE_NOW - age, "workers": list(workers)}))
+        return path
+
+    def worker(self, status="working", name="builder", **extra):
+        return dict({"block_id": "block:" + name, "name": name, "agent": "claude", "agent_status": status,
+                     "blocked_kind": "", "updated_at": "", "context_percent": 40.0}, **extra)
+
+    def test_a_board_outside_a_run_does_nothing(self):
+        ui, box = board.new_ui(self.board("## A\n- [ ] ⟳ one\n", "TODO.md")), {}
+        ui["dirty"] = False
+        with mock.patch.object(progress.WorkerTracker, "poll") as poll:
+            self.assertFalse(board.refresh_live(ui, box, LIVE_NOW))
+        poll.assert_not_called()
+        self.assertEqual((ui["live"], ui["dirty"], box.get("tracker")), (None, False, None))
+
+    def test_the_view_is_marked_only_when_the_display_changed(self):
+        path = self.run_folder([self.worker()])
+        ui, box = board.new_ui(path), {}
+        ui["dirty"] = False
+        self.assertTrue(board.refresh_live(ui, box, LIVE_NOW))
+        self.assertEqual([w["name"] for w in ui["live"]["workers"]], ["builder"])
+        self.assertTrue(ui["dirty"])
+        ui["dirty"] = False
+        self.assertFalse(board.refresh_live(ui, box, LIVE_NOW + 3))      # three seconds: the same 30 second step
+        self.assertFalse(ui["dirty"])
+        self.assertEqual(ui["live"]["now"], LIVE_NOW + 3)               # but the clock of the display moves on
+        self.run_folder([self.worker(status="blocked", blocked_kind="permission")])
+        self.assertTrue(board.refresh_live(ui, box, LIVE_NOW + 4))
+        self.assertTrue(ui["dirty"])
+
+    def test_the_last_worker_going_away_clears_the_live_part(self):
+        path = self.run_folder([self.worker()])
+        ui, box = board.new_ui(path), {}
+        board.refresh_live(ui, box, LIVE_NOW)
+        self.run_folder([])
+        ui["dirty"] = False
+        self.assertTrue(board.refresh_live(ui, box, LIVE_NOW + 1))
+        self.assertEqual((ui["live"], ui["dirty"]), (None, True))
+
+    def test_another_run_gets_a_tracker_of_its_own(self):
+        path = self.run_folder([self.worker()])
+        ui, box = board.new_ui(path), {}
+        board.refresh_live(ui, box, LIVE_NOW)
+        first = box["tracker"]
+        ui["path"] = self.board("## A\n- [ ] one\n", "TODO.md")
+        board.refresh_live(ui, box, LIVE_NOW + 1)
+        self.assertIsNone(box["tracker"])
+        self.assertIsNone(ui["live"])
+        ui["path"] = path
+        board.refresh_live(ui, box, LIVE_NOW + 2)
+        self.assertIsNot(box["tracker"], first)
+
+    def test_a_failing_poll_never_breaks_the_board(self):
+        path = self.run_folder([self.worker()])
+        ui, box = board.new_ui(path), {}
+        with mock.patch.object(progress.WorkerTracker, "poll", side_effect=RuntimeError("boom")):
+            self.assertFalse(board.refresh_live(ui, box, LIVE_NOW))
+        self.assertIsNone(ui["live"])
+        self.assertEqual(self.read(path), "## A\n- [ ] ⟳ task of builder\n")
+
+    def test_the_repaint_draws_the_live_part(self):
+        path = self.run_folder([self.worker(context_percent=None)])
+        ui, box = board.new_ui(path), {}
+        board.refresh_live(ui, box, LIVE_NOW)
+        out = io.StringIO()
+        board.repaint(ui, size=(80, 10), out=out)
+        self.assertIn("  ↳ starting… · 30s", board.ANSI.sub("", out.getvalue()))
+        self.assertFalse(ui["dirty"])
+
 
 
 class EventTest(BoardCase):
@@ -2132,6 +2395,33 @@ class TerminalTest(BoardCase):
         self.assertEqual(self.read(path), "## Today\n- [x] first\n- [ ] second\n")
         self.send(b"q")
         self.assertEqual(self.exit_code(), 0)
+
+    def test_the_live_line_of_a_worker_follows_its_status_and_the_file_stays_as_it_is(self):
+        bus = os.path.join(self.tmp, "run")
+        os.makedirs(os.path.join(bus, ".runtime"))
+        self.write(os.path.join(bus, ".session.json"), "{}")
+        text = "## Today\n- [ ] ⟳ Task for alpha\n- [ ] second\n"
+        path = self.write(os.path.join(bus, "board.md"), text)
+
+        def publish(status, kind=""):
+            started = time.time() - 5
+            self.write(os.path.join(bus, ".runtime", "workers.json"), json.dumps(
+                {"block:a": {"name": "alpha", "agent": "claude", "created_at": started, "last_prompt_at": started}}))
+            self.write(os.path.join(bus, ".runtime", host_rex.SNAPSHOT_NAME), json.dumps(
+                {"written_at": time.time(), "workers": [{"block_id": "block:a", "name": "alpha", "agent": "claude",
+                                                         "agent_status": status, "blocked_kind": kind,
+                                                         "context_percent": 41.0}]}))
+
+        publish("working")
+        self.start(path, cols=90)
+        self.wait_for("↳ starting… · <10s · 41%")
+        publish("blocked", "permission")
+        self.wait_for("↳ ! blocked (permission)", timeout=8.0)
+        self.send(b"j")                               # the selection is still the item, not the live line
+        self.wait_for("▸ Task for alpha")
+        self.send(b"q")
+        self.assertEqual(self.exit_code(), 0)
+        self.assertEqual(self.read(path), text)
 
     def test_running_board_reports_its_file_and_changes_it_on_request(self):
         first = self.board("## One\n- [ ] in the first file\n")

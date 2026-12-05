@@ -27,6 +27,20 @@ MESSAGES = {
         "✗ Kein Editor: editor_command unter [board] oder $EDITOR setzen",
     "✗ Editor failed: {error}": "✗ Editor gescheitert: {error}",
 
+    # Live lines of the workers (progress.py)
+    "LIVE": "LIVE",
+    "blocked": "blockiert",
+    "finished": "fertig",
+    "quiet {age}": "ruhig {age}",
+    "waiting": "wartet",
+    "starting…": "startet…",
+    "working": "arbeitet",
+    "read {name}": "liest {name}",
+    "edit {name}": "ändert {name}",
+    "write {name}": "schreibt {name}",
+    "search: {query}": "sucht: {query}",
+    "files: {query}": "Dateien: {query}",
+
     # The board block in Rex
     "rex split for the board returned no block id.": "rex split für das Board lieferte keine Block-ID.",
     "No active Rex window found. Open the board here with: ah01 --board":
@@ -71,6 +85,9 @@ The board is a Markdown file: `## Section`, `- [ ] open`, `- [x] done`, `- [?] q
 Sections named `## Today` or `Urgent` (`## Heute`/`Dringend`) are highlighted. Done items are hidden
 until you press x. The view follows open items marked with ⟳. These items appear in yellow, while
 [?] questions stay red and done items get a green tick. A legend in the header names the marks.
+In the board of a run, a worker shows one live line under its item: what it does right now, for how
+long, how full its context is, and a step bar where the client keeps a real step list. Workers that no
+item names are listed under LIVE.
 
 Which file: FILE, otherwise $AH01_BOARD_FILE, otherwise the board of the run in this window, otherwise
 board.md, BOARD.md, TODO.md or offen.md in the working directory, otherwise boards/default.md in the
@@ -109,6 +126,9 @@ Das Board ist eine Markdown-Datei: `## Abschnitt`, `- [ ] offen`, `- [x] erledig
 werden hervorgehoben. Erledigte Punkte sind ausgeblendet, bis du x drückst. Die Ansicht folgt
 offenen Punkten mit ⟳. Diese Punkte erscheinen gelb, Rückfragen mit [?] bleiben rot, erledigte
 Punkte bekommen einen grünen Haken. Eine Legende in der Kopfzeile nennt die Zeichen.
+Im Board eines Laufs zeigt ein Worker unter seinem Punkt eine Live-Zeile: was er gerade tut, wie lange
+schon, wie voll sein Kontext ist und einen Schrittbalken, wo der Client eine echte Schrittliste führt.
+Worker, die kein Punkt nennt, stehen unter LIVE.
 
 Welche Datei: DATEI, sonst $AH01_BOARD_FILE, sonst das Board des Laufs in diesem Fenster, sonst board.md,
 BOARD.md, TODO.md oder offen.md im Arbeitsverzeichnis, sonst boards/default.md in der Ablage.

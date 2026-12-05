@@ -674,6 +674,16 @@ class RexHost:
         }
         if window != ctx["window_id"]:
             info["worker_tab"] = True  # the block lives in the "<topic> workers" tab, not in the conductor's window
+        msg = rec.get("msg") or rec.get("title")
+        if isinstance(msg, str):
+            # What the client says it does right now (Claude keeps it current): one clean line for the board.
+            msg = " ".join(re.sub(r"[\x00-\x1f\x7f-\x9f]", " ", core.ANSI.sub("", msg)).split())[:160]
+            if msg:
+                info["program_msg"] = msg
+        for key in ("created_at", "last_prompt_at"):
+            stamp = (reg_entry or {}).get(key)
+            if isinstance(stamp, (int, float)) and not isinstance(stamp, bool):
+                info[key] = stamp  # when the task was given: the board counts the running time from here
         if errors:
             info["query_error"] = "; ".join(errors)
         return info
