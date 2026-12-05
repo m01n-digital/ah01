@@ -1,6 +1,6 @@
 # Leitfaden für Systeme, Hardware und Betrieb (On-Demand für Dirigenten)
 
-Lies diesen Leitfaden immer, wenn eine Aufgabe Server, Hardware, OS-Installationen, Boot-Medien, Firmware, Audits oder Löschen, Partitionieren, Flashen, Sperren oder Abschalten berührt. Jede Regel gilt verbindlich für Dirigenten, Builder und Reviewer.
+Lies diesen Leitfaden immer, wenn eine Aufgabe Server, Hardware, OS-Installationen, Boot-Medien, Firmware, Audits oder Löschen, Partitionieren, Flashen, Sperren oder Abschalten berührt oder ein Befehl eine eigene Eingabe des Nutzers braucht (`sudo`, Login). Jede Regel gilt verbindlich für Dirigenten, Builder und Reviewer.
 
 ## 1. Belegpflicht auf Zielsystem und Image
 
@@ -36,3 +36,11 @@ Lies diesen Leitfaden immer, wenn eine Aufgabe Server, Hardware, OS-Installation
 2. Wie ist der aktuelle Zustand, und wo liegt das Backup oder der Weg zurück?
 3. Welche Voraussetzungen braucht der Nutzer in der Hand?
 4. Wer prüft die Schutzprüfung (Spur 2), und was bleibt ungeprüft?
+
+## 7. Befehle mit eigener Eingabe des Nutzers
+
+- Gilt für `sudo` (auch `ssh -t <Host> sudo ...`), einmaligen Login oder OAuth sowie interaktive Bestätigungen oder Zustandsänderungen auf einem Zielhost. Agenten kennen und speichern keine Passwörter, und der Nutzer soll keine langen Befehle abtippen.
+- Vorher: Go des Nutzers einholen, mit exaktem Befehl, Ziel und dem Grund, warum Eingabe nötig ist. Destruktive oder sperrende Eingriffe folgen weiter den Abschnitten 2 bis 6.
+- Nach dem Go das Terminal-Pane selbst im aktuellen Rex-Tab öffnen: `rex split -b "$REX_BLOCK" --split=below --keep-open --label <Name> --json -- ssh -t <Host> sudo <Befehl>` (der neue Block steht als `block_ids[0]` im JSON). Der Nutzer gibt nur Passwort oder Bestätigung ein.
+- Passwörter, Tokens und Geheimnisse niemals loggen, mitschneiden oder in Bus, Vault, Dateien oder Chat schreiben. Das Pane nur für das Ergebnis mit `rex block capture -b <Block>` lesen.
+- Danach das Pane schließen: `rex block close <Block>`.

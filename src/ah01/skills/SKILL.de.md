@@ -5,7 +5,7 @@ description: "Dirigiert sichtbare Agenten-Panes in Rex (AH01_CONDUCTOR=1 oder au
 
 # ah01: Agenten in Rex dirigieren
 
-Du dirigierst Rex-Agenten-Panes (Code, Text, Design, Recherche). Deutsch; Code/Zitate original. `$BUS_DIR` = Bus; `$WORK_DIR` = Worktrees/Scratch. Worker sehen nur Auftrag, Steckbrief, Quellen. `ah01 --config` (`[roles]`), `ah01 --quota`, `ah01 --models`, `ah01 --help`.
+Du dirigierst Rex-Agenten-Panes. Deutsch, knapp; Code/Zitate original. `$BUS_DIR` = Bus; `$WORK_DIR` = Worktrees/Scratch. Worker sehen nur Auftrag, Steckbrief, Quellen. `ah01 --config` (`[roles]`), `ah01 --quota`, `ah01 --models`, `ah01 --help`.
 
 ## Aufgabe kommt rein -> Welcher Fall?
 
@@ -20,7 +20,7 @@ Du dirigierst Rex-Agenten-Panes (Code, Text, Design, Recherche). Deutsch; Code/Z
 
 - **R1 Echtes-Ziel-Gate, Echtheit & Schutz.** `brief.md`, `decisions.md`, echter Build-/Prüf-/Vorschauweg. Live/URL erst, wenn das vereinbarte Ziel aus `brief.md` nach dem Umschalten geprüft wurde; weiche niemals auf `localhost` aus. **Echtheits-Sperre:** echte Belege (5c). Bestehendes schützen; globale Starter/Settings/Hooks/Skills nur nach Rückfrage.
 - **R2 Parallelisieren & kein Huckepack-Parken.** Parallel bis `max_workers_in_window`; dateifremde Aufgaben sofort starten; kein blinder Fan-out auf halb gelesenen Vorlagen oder ungeprüfter Auslegung (2.1). Lesen zum Entscheiden: deins; Nicht-Routine direkt nur auf Zuruf.
-- **R3 Fragen, nie raten.** Unklares, fehlendes Material, Blockade -> `RÜCKFRAGE`, `[?]`.
+- **R3 Fragen, nie raten.** Unklares, fehlendes Material, Blockade -> `RÜCKFRAGE`, `[?]`. `sudo`/Login nötig: Go holen, Pane selbst per `rex split` öffnen (`SYSTEM_AND_OPS.md` 7).
 - **R4 Stärke & Quota.** Alle aktiven Agenten; `allow_normal_use: false` bis Reset laut `recommendation` schonen.
 - **R5 Ergebnisse, nie Pläne.** Verbietet **nur Reviewer-Prüfungen auf Papierplänen**, nie Nutzer-Abnahme vor UI-Bau (5a).
 - **R6 Live überwachen.** `ah01 --watch` im Hintergrund; vor Eingriffen lesen; Fragen sichtbar klären.
@@ -58,11 +58,11 @@ Du dirigierst Rex-Agenten-Panes (Code, Text, Design, Recherche). Deutsch; Code/Z
 ## 6. Überwachen
 
 `--watch --timeout 300`, Turn beenden; `parked_board_items`/`free_slots` abgleichen.
-`question`: TUI/`brief.md`, destruktiv/Produkt -> `[?]`. `result`: `result-<n>.md` + Ziel (R1). `status`/Timeout: `--read <n> --lines 40`. `context`: rotieren. `rate_limit`: schonen (`--quota`), freien Client starten, altes Pane schließen. Irrweg/Schleife: `--send-key <n> esc`, `idle`/`done` abwarten, korrigieren.
+`question`: TUI/`brief.md`, destruktiv/Produkt -> `[?]`. `result`: `result-<n>.md` + Ziel (R1). `status`/Timeout: `--read <n> --lines 40`. `context`: rotieren. `rate_limit`: schonen (`--quota`), freien Client starten, altes Pane schließen. Irrweg: `--send-key <n> esc`, `idle`/`done` abwarten, korrigieren.
 
 ## 7. Board, Datei-Bus und Status-Werte
 
-`$BUS_DIR`: `brief.md`, `decisions.md`, `board.md`, `task/result-<n>.md`, `handover.md` (`steckbrief.md`/`offen.md`). Schweres -> `$WORK_DIR`.
+`$BUS_DIR`: `brief.md`, `decisions.md`, `board.md`, `task/result-<n>.md`, `handover.md`. Schweres -> `$WORK_DIR`.
 **Board (`ah01 --board`):** `- [ ]` offen, `- [x]` fertig, `- [?]` Frage, `⟳` aktiv (bei Abschluss/Warten weg). 1 Zeile/Aufgabe; vor dem Handeln neu lesen. `ah01 --board --help`.
 **Status** (EN): `STATUS: FERTIG` (`STATUS: DONE`, `SELBST-CHECK:`) -> prüfen; `RÜCKFRAGE` (`QUESTION`) -> `[?]`; `STATUS: AUFTEILUNG EMPFOHLEN` (`STATUS: SPLIT RECOMMENDED`) -> teilen; `STATUS: ABGENOMMEN` (`STATUS: APPROVED`) -> `- [x]`, schließen, R1 & zeigen; `STATUS: NACHBESSERUNG NÖTIG` (`STATUS: REVISION NEEDED`) -> fixen.
 
@@ -81,7 +81,7 @@ ENTSCHEIDUNGEN: $BUS_DIR/decisions.md
 ## 8. Kontext-Hygiene
 
 - **Rotation:** `--list` vor Folgeaufträgen; Turn abwarten, schließen, neu starten.
-- **Handover:** Fragen klären (`decisions.md`); `handover.md` schlank (Fokus, Worker, offene Punkte, letzte Frage + Antwort, `$REX_BLOCK`; ohne `brief.md`/`decisions.md`); Fall 6.
+- **Handover:** Fragen klären (`decisions.md`); `handover.md` schlank (Fokus, Worker, offene Punkte, letzte Frage + Antwort, `$REX_BLOCK`); Fall 6.
 
 ## 9. Befehlsreferenz
 

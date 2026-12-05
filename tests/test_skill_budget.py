@@ -839,6 +839,17 @@ class SystemAndOpsGuideTest(unittest.TestCase):
             # 5. stop after a user refutation
             "name the false statement, the missing evidence and the unknown state at once",
             "Never guess again from search hits in the second attempt", "never invent excuses",
+            # 7. commands that need the user's own input: a terminal pane instead of typing
+            "Applies to `sudo` (also `ssh -t <host> sudo ...`), one-time login or OAuth",
+            "Agents neither know nor store passwords", "the user should not have to type long commands",
+            "get the user's go with the exact command, the target and why input is needed",
+            "Destructive or locking steps still follow sections 2 to 6",
+            "open the terminal pane yourself in the current Rex tab",
+            "rex split -b \"$REX_BLOCK\" --split=below --keep-open --label <name> --json -- ssh -t <host> sudo <command>",
+            "The user only enters the password or confirmation",
+            "Never log, record or write passwords, tokens or secrets to the bus, vault, files or chat",
+            "`rex block capture -b <block>` only for the result",
+            "Afterwards close the pane: `rex block close <block>`",
         ),
         "SYSTEM_AND_OPS.de.md": (
             "Web-Suche, Suchzusammenfassungen und allgemeine Doku sind Hypothesen, niemals Belege",
@@ -856,6 +867,16 @@ class SystemAndOpsGuideTest(unittest.TestCase):
             "den wirklich geprüften Umfang und die offenen Lücken", "niemals pauschal „alles abgenommen“",
             "sofort die falsche Aussage, den fehlenden Beleg und den unbekannten Zustand benennen",
             "Niemals im zweiten Anlauf erneut aus Suchtreffern raten", "niemals Ausreden (wie „Tempo“) erfinden",
+            # 7. Befehle mit eigener Eingabe des Nutzers: Terminal-Pane statt Abtippen
+            "Gilt für `sudo` (auch `ssh -t <Host> sudo ...`), einmaligen Login oder OAuth",
+            "Agenten kennen und speichern keine Passwörter", "der Nutzer soll keine langen Befehle abtippen",
+            "Go des Nutzers einholen, mit exaktem Befehl, Ziel und dem Grund, warum Eingabe nötig ist",
+            "Destruktive oder sperrende Eingriffe folgen weiter den Abschnitten 2 bis 6",
+            "das Terminal-Pane selbst im aktuellen Rex-Tab öffnen",
+            "rex split -b \"$REX_BLOCK\" --split=below --keep-open --label <Name> --json -- ssh -t <Host> sudo <Befehl>",
+            "Der Nutzer gibt nur Passwort oder Bestätigung ein",
+            "Passwörter, Tokens und Geheimnisse niemals loggen, mitschneiden oder in Bus, Vault, Dateien oder Chat schreiben",
+            "`rex block capture -b <Block>` lesen", "Danach das Pane schließen: `rex block close <Block>`",
         ),
     }
 
@@ -875,11 +896,33 @@ class SystemAndOpsGuideTest(unittest.TestCase):
 
     def test_both_languages_have_the_same_structure(self):
         en, de = read_skill("SYSTEM_AND_OPS.md"), read_skill("SYSTEM_AND_OPS.de.md")
-        for marker in ("## 1.", "## 2.", "## 3.", "## 4.", "## 5.", "## 6."):
+        for marker in ("## 1.", "## 2.", "## 3.", "## 4.", "## 5.", "## 6.", "## 7."):
             with self.subTest(marker=marker):
                 self.assertEqual(en.count(marker), 1)
                 self.assertEqual(de.count(marker), 1)
         self.assertEqual(en.count("\n- "), de.count("\n- "))
+
+    def test_rex_split_rule_uses_the_real_cli_syntax(self):
+        """The commands in section 7 are the ones the installed rex CLI knows (`rex split --help`,
+        `rex block close --help`): the pane is opened next to the conductor block and closed again."""
+        for name in ("SYSTEM_AND_OPS.md", "SYSTEM_AND_OPS.de.md"):
+            section = read_skill(name).split("## 7.")[1]
+            for token in ("rex split", "-b \"$REX_BLOCK\"", "--split=below", "--keep-open", "--label", "--json",
+                          "rex block capture", "rex block close"):
+                with self.subTest(file=name, token=token):
+                    self.assertIn(token, section)
+
+    def test_handbooks_carry_the_short_brevity_and_rex_split_anchors(self):
+        for name, brevity, split in (
+                ("SKILL.md", "Reply in English, brief, no filler;",
+                 "`sudo`/login needed: get a go, open the pane yourself with `rex split` (`SYSTEM_AND_OPS.md` 7)"),
+                ("SKILL.de.md", "Deutsch, knapp;",
+                 "`sudo`/Login nötig: Go holen, Pane selbst per `rex split` öffnen (`SYSTEM_AND_OPS.md` 7)")):
+            text = read_skill(name)
+            with self.subTest(file=name):
+                self.assertIn(brevity, text)
+                self.assertIn(split, text)
+                self.assertLessEqual(os.path.getsize(os.path.join(SKILLS_DIR, name)), MAX_HANDBOOK_BYTES)
 
     def test_guide_stays_generic(self):
         for name in self.REQUIRED:

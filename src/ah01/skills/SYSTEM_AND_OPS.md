@@ -1,6 +1,6 @@
 # Guide for systems, hardware and operations (on demand for conductors)
 
-Read this guide whenever a task touches servers, hardware, OS installs, boot media, firmware, audits, or deleting, partitioning, flashing, blocking or disabling anything. Every rule binds conductors, builders and reviewers.
+Read this guide whenever a task touches servers, hardware, OS installs, boot media, firmware, audits, or deleting, partitioning, flashing, blocking or disabling anything, or when a command needs the user's own input (`sudo`, login). Every rule binds conductors, builders and reviewers.
 
 ## 1. Evidence from the target system and image
 
@@ -36,3 +36,11 @@ Read this guide whenever a task touches servers, hardware, OS installs, boot med
 2. What is the current state, and where is the backup or the way back?
 3. Which preconditions does the user need in hand?
 4. Who reviews the safety check (Track 2), and what stays unchecked?
+
+## 7. Commands that need the user's own input
+
+- Applies to `sudo` (also `ssh -t <host> sudo ...`), one-time login or OAuth, and interactive confirmations or state changes on a target host. Agents neither know nor store passwords, and the user should not have to type long commands.
+- Before: get the user's go with the exact command, the target and why input is needed. Destructive or locking steps still follow sections 2 to 6.
+- After the go, open the terminal pane yourself in the current Rex tab: `rex split -b "$REX_BLOCK" --split=below --keep-open --label <name> --json -- ssh -t <host> sudo <command>` (the new block is `block_ids[0]` in the JSON). The user only enters the password or confirmation.
+- Never log, record or write passwords, tokens or secrets to the bus, vault, files or chat. Read the pane with `rex block capture -b <block>` only for the result.
+- Afterwards close the pane: `rex block close <block>`.

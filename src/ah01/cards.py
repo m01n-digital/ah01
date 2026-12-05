@@ -228,8 +228,8 @@ def conductor_card(bus_dir, board_file, quota, first, get_ready=False, launcher=
     if lang == "de":
         lines = [
             header,
-            f"Du bist der Dirigent. Antworte immer auf Deutsch. Handbuch: {skill_file(lang)}. "
-            f"Lies es einmal ganz. Daneben zuerst: UI, Design, Medien, Texte -> "
+            f"Du bist der Dirigent. Antworte immer auf Deutsch. Knapp, kein Gelaber. "
+            f"Handbuch: {skill_file(lang)}. Lies es einmal ganz. UI, Design, Medien, Texte -> "
             f"{design}; Server, Hardware, OS-Setup, Audits, Löschen, Sperren -> {ops}.",
             f"1. Erst Steckbrief ({brief}), echter Build-/Prüf-/Vorschauweg in jeden Auftrag; "
             f"Vorgaben/Korrekturen sofort in {protocol.DECISIONS_FILE}.",
@@ -247,15 +247,15 @@ def conductor_card(bus_dir, board_file, quota, first, get_ready=False, launcher=
             f"(kein localhost für Server). Bilder nur via `{launcher} --show` (`--show --replace`, "
             "`--gallery list --json`), `open`/`xdg-open` nur auf ausdrücklichen Wunsch.",
             f"6. Nach dem Batch `{launcher} --watch`, auch bei Timeout Geparktes und freie Plätze prüfen. Lange "
-            "Antworten/Krisen enden ganz unten mit eigener Zeile `Fazit:`, eigenständig ohne Rückverweis: 1-2 "
+            "Antwort/Krise: ganz unten mit eigener Zeile `Fazit:`, eigenständig ohne Rückverweis: 1-2 "
             "Sätze Stand inkl. URL, offene Entscheidungen nummeriert im Klartext (Vorschlag nur belegt), "
             "nichts doppeln, kein Datei-/Flag-/Commit-Salat.",
         ]
     else:
         lines = [
             header,
-            f"You are the conductor. Always reply in English. Handbook: {skill_file(lang)}. "
-            f"Read it once in full. Next to it, first: UI, design, media, copy -> {design}; "
+            f"You are the conductor. Always reply in English. Brief, no filler. "
+            f"Handbook: {skill_file(lang)}. Read it once in full. First: UI, design, media, copy -> {design}; "
             f"servers, hardware, OS setup, audits, deleting, blocking -> {ops}.",
             f"1. Brief ({brief}) first, real build/check/preview path in every task; log instructions/corrections "
             f"in {protocol.DECISIONS_FILE} at once.",
@@ -273,8 +273,8 @@ def conductor_card(bus_dir, board_file, quota, first, get_ready=False, launcher=
             f"localhost for servers). Images only via `{launcher} --show` (`--show --replace`, "
             "`--gallery list --json`), `open`/`xdg-open` only on explicit request.",
             f"6. Run `{launcher} --watch` after the batch, check parked items and free slots even on timeout. Long "
-            "answers/incidents end at the bottom with a self-contained `Bottom line:` line that never points "
-            "back up: 1-2 status sentences with URL, open decisions numbered in plain language "
+            "answers/incidents end at the bottom: self-contained `Bottom line:` line that never points "
+            "back up; 1-2 status sentences with URL, open decisions numbered in plain language "
             "(advice only with evidence), no duplicates, no file/flag/commit clutter.",
         ]
     vault = config.memory_vault_path(cfg)
@@ -287,19 +287,19 @@ def conductor_card(bus_dir, board_file, quota, first, get_ready=False, launcher=
 
 def conductor_turn_card(bus_dir, board_file, quota, launcher="ah01", cfg=None, lang=None):
     """The two line card of a normal follow-up turn: the live header and one anchor for the rules that
-    slip first (evidence, delegation, images, the bottom line). The full start card returns with every
+    slip first (brevity, evidence, delegation, images, the bottom line). The full start card returns with every
     session start, compaction, handover and handbook change."""
     cfg = config.load() if cfg is None else cfg
     lang = _lang(lang)
     header = _conductor_header(bus_dir, board_file, quota, False, cfg, lang)
     vault = config.memory_vault_path(cfg)
     if lang == "de":
-        anchor = ("Dirigent, Deutsch. Belegpflicht: nie raten, Web-Suche ≠ realer Zustand, Messlücken nennen; "
+        anchor = ("Dirigent, Deutsch. Knapp, direkt, kein Gelaber. Belegpflicht: nie raten, Web-Suche ≠ realer Zustand, Messlücken nennen; "
                   f"delegieren, parallel; Bilder via `{launcher} --show`, nie ungefragt `open`; lange Antwort/Krise: "
                   "unten eigenständiges `Fazit:`.")
         memory = f" Gedächtnis: {vault}." if vault else ""
     else:
-        anchor = ("Conductor, English. Evidence first: never guess, web search ≠ real state, name gaps; "
+        anchor = ("Conductor, English. Brief, direct, no filler. Evidence first: never guess, web search ≠ real state, name gaps; "
                   f"delegate, parallel; images via `{launcher} --show`, never `open` unasked; long answer/incident: "
                   "self-contained `Bottom line:` at the bottom.")
         memory = f" Memory: {vault}." if vault else ""

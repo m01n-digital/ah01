@@ -130,7 +130,7 @@ class QuotaWarningTest(IsolatedCase):
 class StartCardTest(IsolatedCase):
     RULES = {
         "en": (
-            ("You are the conductor.", "Always reply in English.", "Read it once in full."),
+            ("You are the conductor.", "Always reply in English.", "Brief, no filler.", "Read it once in full."),
             ("1. Brief (brief.md) first", "real build/check/preview path in every task",
              "instructions/corrections in decisions.md at once"),
             ("2. Unclear? Ask (QUESTION).", "Evidence before claims or advice", "never guess",
@@ -153,7 +153,7 @@ class StartCardTest(IsolatedCase):
              "advice only with evidence", "no duplicates", "no file/flag/commit clutter"),
         ),
         "de": (
-            ("Du bist der Dirigent.", "Antworte immer auf Deutsch.", "Lies es einmal ganz."),
+            ("Du bist der Dirigent.", "Antworte immer auf Deutsch.", "Knapp, kein Gelaber.", "Lies es einmal ganz."),
             ("1. Erst Steckbrief (brief.md)", "echter Build-/Prüf-/Vorschauweg in jeden Auftrag",
              "Vorgaben/Korrekturen sofort in decisions.md"),
             ("2. Unklar? RÜCKFRAGE.", "Belegpflicht vor Behauptung/Empfehlung", "nie raten",
@@ -231,16 +231,28 @@ class StartCardTest(IsolatedCase):
 class TurnCardTest(IsolatedCase):
     def test_anchor_names_the_rules_that_slip_first(self):
         for lang, needs in (
-                ("en", ("Conductor, English.", "Evidence first: never guess", "web search ≠ real state",
+                ("en", ("Conductor, English.", "Brief, direct, no filler.", "Evidence first: never guess", "web search ≠ real state",
                         "name gaps", "delegate, parallel", "images via `ah01 --show`", "never `open` unasked",
                         "long answer/incident: self-contained `Bottom line:` at the bottom")),
-                ("de", ("Dirigent, Deutsch.", "Belegpflicht: nie raten", "Web-Suche ≠ realer Zustand",
+                ("de", ("Dirigent, Deutsch.", "Knapp, direkt, kein Gelaber.", "Belegpflicht: nie raten", "Web-Suche ≠ realer Zustand",
                         "Messlücken nennen", "delegieren, parallel", "Bilder via `ah01 --show`",
                         "nie ungefragt `open`", "lange Antwort/Krise: unten eigenständiges `Fazit:`"))):
             anchor = turn_card(lang).splitlines()[1]
             for phrase in needs:
                 with self.subTest(lang=lang, phrase=phrase):
                     self.assertIn(phrase, anchor)
+
+    def test_brevity_rule_sits_in_the_role_line_and_in_the_turn_anchor_only_once(self):
+        """The brevity rule stays a short phrase: once in the role line of the start card and once in the
+        anchor of every follow-up turn, never repeated in the rules."""
+        for lang, start_phrase, anchor_phrase in (("en", "Brief, no filler.", "Brief, direct, no filler."),
+                                                  ("de", "Knapp, kein Gelaber.", "Knapp, direkt, kein Gelaber.")):
+            with self.subTest(lang=lang):
+                card = start_card(lang).splitlines()
+                self.assertIn(start_phrase, card[1])
+                self.assertEqual("\n".join(card).count(start_phrase), 1)
+                anchor = turn_card(lang).splitlines()[1]
+                self.assertEqual(anchor.count(anchor_phrase), 1)
 
     def test_turn_card_function_and_first_false_are_the_same(self):
         cfg = config.Config(path="")

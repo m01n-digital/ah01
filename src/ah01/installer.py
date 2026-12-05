@@ -50,6 +50,8 @@ _PREVIOUS_PACKAGED_SHA256 = {
         "c9bb0752121a5e51b4f2f5193de25deb63f4fa007c300ad1cedd5deaa3681a07",  # 1f52652 DE
         "59f57428b006415e8ddd38c2b57fb230e493d1d63c31d64d28a931d2d8c143dc",  # 04c2689 EN
         "0617c8d8a943ad74ff2c8e204ac0ca07c0659ed4e79383007ff5eeb57d8a98e9",  # 04c2689 DE
+        "cfe68d96b28c1a4faaa271187e1e33e1d4ba78f070684827bcb61096ca160cda",  # 6e91ffb EN (v0.2.1-v0.2.7)
+        "6222dbfd7ee9e2345dc28025137c0fac011dfdc617133cabcaddbbe30655736d",  # 6e91ffb DE (v0.2.1-v0.2.7)
     }),
     "DESIGN_AND_CONTENT.md": frozenset({
         "ee75ae8fc9dbf7221ef292477c92809beacd714e39f6d8152faa421bd65a95d5",  # 1f52652 EN
@@ -82,6 +84,12 @@ _PREVIOUS_PACKAGED_SHA256 = {
         "b2b7cfe49ac0a7f1e0da2f40857895f8224a7f73cbdc1ab700d2514f780bb2da",  # 4bf74e5 DE (v0.2.2-v0.2.5)
         "14804b3bc9b58f207bc2b2916db3cd78837af5cb064d4271d952f40f0d1f49bc",  # eea4dd3 EN (v0.2.6)
         "5a700ba37e4d6a2552b838aef4e969da3faf63793aa0bab52fc9b2b649147f00",  # eea4dd3 DE (v0.2.6)
+    }),
+    "SYSTEM_AND_OPS.md": frozenset({
+        "5f3e446e8b3b100f3509eae2aa746d03c09ca3195bc3244193a7d66575d971ea",  # 04c2689 EN
+        "135f59ee6cf5fa9b07af52169bab7b99be0dcc5a97e466aa93330136c1f9cf99",  # 04c2689 DE
+        "0f743f0f7a17e64d2c07edd46a26475114ee037a0221a67f864d7e4143a5bb15",  # 6e91ffb EN (v0.2.1-v0.2.7)
+        "2bc19ab616d985a4ddfc7cd9d80810b8df55676dbb2b58a0ecc18f60f485b340",  # 6e91ffb DE (v0.2.1-v0.2.7)
     }),
 }
 RECEIPT_NAME = "installed-skills.json"   # in the state directory: the skill folders --install-skill wrote to

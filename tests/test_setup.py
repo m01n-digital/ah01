@@ -1234,6 +1234,93 @@ class SkillTest(IsolatedCase):
                 self.assertEqual(os.listdir(folder), ["SYSTEM_AND_OPS.md"])
                 os.unlink(guide)
 
+    RELEASE_V027 = {      # handbook and ops guide of v0.2.1 to v0.2.7, before the brevity and rex split rules
+        ("SKILL.md", "en"): "cfe68d96b28c1a4faaa271187e1e33e1d4ba78f070684827bcb61096ca160cda",
+        ("SKILL.md", "de"): "6222dbfd7ee9e2345dc28025137c0fac011dfdc617133cabcaddbbe30655736d",
+        ("SYSTEM_AND_OPS.md", "en"): "0f743f0f7a17e64d2c07edd46a26475114ee037a0221a67f864d7e4143a5bb15",
+        ("SYSTEM_AND_OPS.md", "de"): "2bc19ab616d985a4ddfc7cd9d80810b8df55676dbb2b58a0ecc18f60f485b340",
+    }
+    V027_FILES = ("SKILL.md", "DESIGN_AND_CONTENT.md", "REVIEW_PROFILES.md", "SYSTEM_AND_OPS.md")
+
+    def _files_of_v027(self, lang):
+        """The four unmodified skill files of v0.2.7 from the git tag, or None when the tag is missing (for
+        example an unpacked sdist)."""
+        repo = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        try:
+            known = subprocess.run(["git", "-C", repo, "cat-file", "-e", "v0.2.7^{commit}"],
+                                   capture_output=True, check=False).returncode == 0
+        except OSError:
+            known = False               # no git at all
+        if not known:
+            return None
+        suffix = ".de.md" if lang == "de" else ".md"
+        files = {}
+        for name in self.V027_FILES:
+            proc = subprocess.run(["git", "-C", repo, "show", f"v0.2.7:src/ah01/skills/{name[:-3]}{suffix}"],
+                                  capture_output=True, check=False)
+            self.assertEqual(proc.returncode, 0, proc.stderr.decode("utf-8", "replace"))
+            self.assertTrue(proc.stdout, name)
+            files[name] = proc.stdout
+        return files
+
+    def test_v027_handbooks_and_ops_guides_are_known_packaged_versions(self):
+        """The handbook and the ops guide shipped up to v0.2.7 stay recognised for upgrade and uninstall."""
+        for (name, lang), digest in self.RELEASE_V027.items():
+            with self.subTest(name=name, lang=lang):
+                self.assertIn(digest, installer._PREVIOUS_PACKAGED_SHA256[name])
+                self.assertNotEqual(hashlib.sha256(self.packaged(name, lang=lang)).hexdigest(), digest,
+                                    "the packaged file changed, so the old one must be a known previous version")
+                files = self._files_of_v027(lang)
+                if files is not None:
+                    self.assertEqual(hashlib.sha256(files[name]).hexdigest(), digest)
+
+    def test_upgrade_from_v027_keeps_user_backups_and_uninstall_skill_removes_it_cleanly(self):
+        """A v0.2.7 folder whose <name>.bak copies hold the user's own texts: --install-skill replaces the
+        old handbook and ops guide without touching those copies or adding new ones, and --uninstall-skill
+        takes an untouched v0.2.7 folder completely and keeps a file the user changed."""
+        mine = {name: f"my own {name}\n".encode("utf-8") for name in self.V027_FILES}
+        for lang, kind in (("en", "claude"), ("de", "codex")):
+            files = self._files_of_v027(lang)
+            if files is None:
+                self.skipTest("no git history with v0.2.7")
+            with self.subTest(lang=lang):
+                folder = os.path.join(self.tmp, f"from-v027-{lang}")
+                for name, data in files.items():
+                    self.raw(os.path.join(folder, name), data)
+                    self.raw(os.path.join(folder, name + ".bak"), mine[name])
+                expected = [name for name in installer.INSTALLED_FILES
+                            if files.get(name) != self.packaged(name, lang=lang)]
+                self.assertIn("SKILL.md", expected)
+                self.assertIn("SYSTEM_AND_OPS.md", expected)
+                updated = installer.install_skill_to(folder, lang=lang)
+                self.assertEqual((updated["status"], updated["files"], updated["backups"]), ("updated", expected, {}))
+                for name in installer.INSTALLED_FILES:
+                    self.assertEqual(self.raw(os.path.join(folder, name)), self.packaged(name, lang=lang))
+                    self.assertEqual(self.raw(os.path.join(folder, name + ".bak")), mine[name],
+                                     "the user's own backup is never replaced by a file ah01 shipped")
+                self.assertEqual(sorted(os.listdir(folder)),
+                                 sorted(list(installer.INSTALLED_FILES) + [n + ".bak" for n in files]))
+                # An untouched v0.2.7 folder goes completely on --uninstall-skill.
+                old = installer.skill_dir(kind)
+                for name, data in files.items():
+                    self.raw(os.path.join(old, name), data)
+                self.assertEqual(installer.skill_status(kind)["status"], "differs")
+                result = self.cli("--uninstall-skill", "--target", kind, "--json")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                removed = json.loads(result.stdout)["skills"][kind]
+                self.assertEqual((removed["status"], removed["files"], removed["kept"]),
+                                 ("removed", list(installer.INSTALLED_FILES), []))
+                self.assertFalse(os.path.exists(old))
+                # One changed byte makes the old ops guide the user's own: it stays.
+                for name, data in files.items():
+                    self.raw(os.path.join(old, name), data + (b" " if name == "SYSTEM_AND_OPS.md" else b""))
+                result = self.cli("--uninstall-skill", "--target", kind, "--json")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                removed = json.loads(result.stdout)["skills"][kind]
+                self.assertEqual(removed["kept"], ["SYSTEM_AND_OPS.md"])
+                self.assertEqual(os.listdir(old), ["SYSTEM_AND_OPS.md"])
+                shutil.rmtree(old)
+
     RELEASE_V021 = {      # the files of v0.2.1 (ba956a1), before the public release copy rule
         ("DESIGN_AND_CONTENT.md", "en"): "88d6d43c2350bda85fde2d0f70295bb7c2a7552dc02b0554ec4be8220d747c56",
         ("DESIGN_AND_CONTENT.md", "de"): "86df41e6b71679d610cb6d5970175b9dfe6a91fd7703268e911009de07849ec2",
