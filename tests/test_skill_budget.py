@@ -946,4 +946,3 @@ class HandoverHintTest(unittest.TestCase):
         """The handover file stays lean: brief.md and decisions.md are not copied into it (both languages)."""
         self.assertIn("ohne `brief.md`/`decisions.md`", read_skill("SKILL.de.md"))
         self.assertRegex(read_skill("SKILL.md"), r"never copy `brief\.md`/`decisions\.md`")
-
