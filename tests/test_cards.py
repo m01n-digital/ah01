@@ -231,10 +231,10 @@ class StartCardTest(IsolatedCase):
 class TurnCardTest(IsolatedCase):
     def test_anchor_names_the_rules_that_slip_first(self):
         for lang, needs in (
-                ("en", ("Conductor, English.", "Brief, direct, no filler.", "Evidence first: never guess", "web search ≠ real state",
+                ("en", ("Conductor, English.", "Brief, direct, clear options.", "Evidence first: never guess", "web search ≠ real state",
                         "name gaps", "delegate, parallel", "images via `ah01 --show`", "never `open` unasked",
                         "long answer/incident: self-contained `Bottom line:` at the bottom")),
-                ("de", ("Dirigent, Deutsch.", "Knapp, direkt, kein Gelaber.", "Belegpflicht: nie raten", "Web-Suche ≠ realer Zustand",
+                ("de", ("Dirigent, Deutsch.", "Knapp, direkt, klare Optionen.", "Belegpflicht: nie raten", "Web-Suche ≠ realer Zustand",
                         "Messlücken nennen", "delegieren, parallel", "Bilder via `ah01 --show`",
                         "nie ungefragt `open`", "lange Antwort/Krise: unten eigenständiges `Fazit:`"))):
             anchor = turn_card(lang).splitlines()[1]
@@ -245,8 +245,8 @@ class TurnCardTest(IsolatedCase):
     def test_brevity_rule_sits_in_the_role_line_and_in_the_turn_anchor_only_once(self):
         """The brevity rule stays a short phrase: once in the role line of the start card and once in the
         anchor of every follow-up turn, never repeated in the rules."""
-        for lang, start_phrase, anchor_phrase in (("en", "Brief, no filler.", "Brief, direct, no filler."),
-                                                  ("de", "Knapp, kein Gelaber.", "Knapp, direkt, kein Gelaber.")):
+        for lang, start_phrase, anchor_phrase in (("en", "Brief, no filler.", "Brief, direct, clear options."),
+                                                  ("de", "Knapp, kein Gelaber.", "Knapp, direkt, klare Optionen.")):
             with self.subTest(lang=lang):
                 card = start_card(lang).splitlines()
                 self.assertIn(start_phrase, card[1])

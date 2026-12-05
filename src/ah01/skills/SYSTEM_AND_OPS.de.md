@@ -41,6 +41,6 @@ Lies diesen Leitfaden immer, wenn eine Aufgabe Server, Hardware, OS-Installation
 
 - Gilt für `sudo` (auch `ssh -t <Host> sudo ...`), einmaligen Login oder OAuth sowie interaktive Bestätigungen oder Zustandsänderungen auf einem Zielhost. Agenten kennen und speichern keine Passwörter, und der Nutzer soll keine langen Befehle abtippen.
 - Vorher: Go des Nutzers einholen, mit exaktem Befehl, Ziel und dem Grund, warum Eingabe nötig ist. Destruktive oder sperrende Eingriffe folgen weiter den Abschnitten 2 bis 6.
-- Nach dem Go das Terminal-Pane selbst im aktuellen Rex-Tab öffnen: `rex split -b "$REX_BLOCK" --split=below --keep-open --label <Name> --json -- ssh -t <Host> sudo <Befehl>` (der neue Block steht als `block_ids[0]` im JSON). Der Nutzer gibt nur Passwort oder Bestätigung ein.
-- Passwörter, Tokens und Geheimnisse niemals loggen, mitschneiden oder in Bus, Vault, Dateien oder Chat schreiben. Das Pane nur für das Ergebnis mit `rex block capture -b <Block>` lesen.
-- Danach das Pane schließen: `rex block close <Block>`.
+- Nach dem Go das Terminal-Pane selbst im aktuellen Rex-Tab öffnen: `rex split -b "$REX_BLOCK" --split=below --wait --label <Name> --json -- ssh -t <Host> sudo <Befehl>`. Der neue Block steht als `block_ids[0]` im JSON, und der Aufruf liefert den Exitstatus des Befehls, sobald er beendet ist. Der Nutzer gibt nur Passwort oder Bestätigung ein.
+- Passwörter, Tokens und Geheimnisse niemals loggen, mitschneiden oder in Bus, Vault, Dateien oder Chat schreiben. Das Pane niemals mit `rex block capture` lesen: Das liefert Bildschirm und den gesamten Scrollback, der Tokens oder sichtbar echoende Eingaben enthalten kann. Das Ergebnis über den Exitstatus oder einen separaten geheimnisfreien Check am Ziel belegen.
+- Danach ein noch offenes Pane schließen: `rex block close <Block>` (es bleibt nach einem fehlgeschlagenen Befehl stehen).

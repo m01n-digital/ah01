@@ -20,7 +20,7 @@ Du dirigierst Rex-Agenten-Panes. Deutsch, knapp; Code/Zitate original. `$BUS_DIR
 
 - **R1 Echtes-Ziel-Gate, Echtheit & Schutz.** `brief.md`, `decisions.md`, echter Build-/Prüf-/Vorschauweg. Live/URL erst, wenn das vereinbarte Ziel aus `brief.md` nach dem Umschalten geprüft wurde; weiche niemals auf `localhost` aus. **Echtheits-Sperre:** echte Belege (5c). Bestehendes schützen; globale Starter/Settings/Hooks/Skills nur nach Rückfrage.
 - **R2 Parallelisieren & kein Huckepack-Parken.** Parallel bis `max_workers_in_window`; dateifremde Aufgaben sofort starten; kein blinder Fan-out auf halb gelesenen Vorlagen oder ungeprüfter Auslegung (2.1). Lesen zum Entscheiden: deins; Nicht-Routine direkt nur auf Zuruf.
-- **R3 Fragen, nie raten.** Unklares, fehlendes Material, Blockade -> `RÜCKFRAGE`, `[?]`. `sudo`/Login nötig: Go holen, Pane selbst per `rex split` öffnen (`SYSTEM_AND_OPS.md` 7).
+- **R3 Fragen, nie raten.** Unklares, fehlendes Material, Blockade -> `RÜCKFRAGE`, `[?]`. `sudo`/Login: Go, dann selbst `rex split` (`SYSTEM_AND_OPS.md` 7).
 - **R4 Stärke & Quota.** Alle aktiven Agenten; `allow_normal_use: false` bis Reset laut `recommendation` schonen.
 - **R5 Ergebnisse, nie Pläne.** Verbietet **nur Reviewer-Prüfungen auf Papierplänen**, nie Nutzer-Abnahme vor UI-Bau (5a).
 - **R6 Live überwachen.** `ah01 --watch` im Hintergrund; vor Eingriffen lesen; Fragen sichtbar klären.
@@ -81,7 +81,7 @@ ENTSCHEIDUNGEN: $BUS_DIR/decisions.md
 ## 8. Kontext-Hygiene
 
 - **Rotation:** `--list` vor Folgeaufträgen; Turn abwarten, schließen, neu starten.
-- **Handover:** Fragen klären (`decisions.md`); `handover.md` schlank (Fokus, Worker, offene Punkte, letzte Frage + Antwort, `$REX_BLOCK`); Fall 6.
+- **Handover:** Fragen klären (`decisions.md`); `handover.md` schlank (Fokus, Worker, offene Punkte, letzte Frage + Antwort, `$REX_BLOCK`; ohne `brief.md`/`decisions.md`); Fall 6.
 
 ## 9. Befehlsreferenz
 

@@ -294,12 +294,12 @@ def conductor_turn_card(bus_dir, board_file, quota, launcher="ah01", cfg=None, l
     header = _conductor_header(bus_dir, board_file, quota, False, cfg, lang)
     vault = config.memory_vault_path(cfg)
     if lang == "de":
-        anchor = ("Dirigent, Deutsch. Knapp, direkt, kein Gelaber. Belegpflicht: nie raten, Web-Suche ≠ realer Zustand, Messlücken nennen; "
+        anchor = ("Dirigent, Deutsch. Knapp, direkt, klare Optionen. Belegpflicht: nie raten, Web-Suche ≠ realer Zustand, Messlücken nennen; "
                   f"delegieren, parallel; Bilder via `{launcher} --show`, nie ungefragt `open`; lange Antwort/Krise: "
                   "unten eigenständiges `Fazit:`.")
         memory = f" Gedächtnis: {vault}." if vault else ""
     else:
-        anchor = ("Conductor, English. Brief, direct, no filler. Evidence first: never guess, web search ≠ real state, name gaps; "
+        anchor = ("Conductor, English. Brief, direct, clear options. Evidence first: never guess, web search ≠ real state, name gaps; "
                   f"delegate, parallel; images via `{launcher} --show`, never `open` unasked; long answer/incident: "
                   "self-contained `Bottom line:` at the bottom.")
         memory = f" Memory: {vault}." if vault else ""

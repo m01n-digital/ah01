@@ -845,11 +845,12 @@ class SystemAndOpsGuideTest(unittest.TestCase):
             "get the user's go with the exact command, the target and why input is needed",
             "Destructive or locking steps still follow sections 2 to 6",
             "open the terminal pane yourself in the current Rex tab",
-            "rex split -b \"$REX_BLOCK\" --split=below --keep-open --label <name> --json -- ssh -t <host> sudo <command>",
-            "The user only enters the password or confirmation",
+            "rex split -b \"$REX_BLOCK\" --split=below --wait --label <name> --json -- ssh -t <host> sudo <command>",
+            "The user only enters the password or confirmation", "returns the command's exit status",
             "Never log, record or write passwords, tokens or secrets to the bus, vault, files or chat",
-            "`rex block capture -b <block>` only for the result",
-            "Afterwards close the pane: `rex block close <block>`",
+            "Never read the pane with `rex block capture`: it returns the screen and the whole scrollback",
+            "Judge the result by the exit status or a separate secret-free check on the target",
+            "Afterwards close a pane that is still open: `rex block close <block>`",
         ),
         "SYSTEM_AND_OPS.de.md": (
             "Web-Suche, Suchzusammenfassungen und allgemeine Doku sind Hypothesen, niemals Belege",
@@ -873,10 +874,12 @@ class SystemAndOpsGuideTest(unittest.TestCase):
             "Go des Nutzers einholen, mit exaktem Befehl, Ziel und dem Grund, warum Eingabe nötig ist",
             "Destruktive oder sperrende Eingriffe folgen weiter den Abschnitten 2 bis 6",
             "das Terminal-Pane selbst im aktuellen Rex-Tab öffnen",
-            "rex split -b \"$REX_BLOCK\" --split=below --keep-open --label <Name> --json -- ssh -t <Host> sudo <Befehl>",
-            "Der Nutzer gibt nur Passwort oder Bestätigung ein",
+            "rex split -b \"$REX_BLOCK\" --split=below --wait --label <Name> --json -- ssh -t <Host> sudo <Befehl>",
+            "Der Nutzer gibt nur Passwort oder Bestätigung ein", "liefert den Exitstatus des Befehls",
             "Passwörter, Tokens und Geheimnisse niemals loggen, mitschneiden oder in Bus, Vault, Dateien oder Chat schreiben",
-            "`rex block capture -b <Block>` lesen", "Danach das Pane schließen: `rex block close <Block>`",
+            "Das Pane niemals mit `rex block capture` lesen: Das liefert Bildschirm und den gesamten Scrollback",
+            "Das Ergebnis über den Exitstatus oder einen separaten geheimnisfreien Check am Ziel belegen",
+            "Danach ein noch offenes Pane schließen: `rex block close <Block>`",
         ),
     }
 
@@ -907,17 +910,22 @@ class SystemAndOpsGuideTest(unittest.TestCase):
         `rex block close --help`): the pane is opened next to the conductor block and closed again."""
         for name in ("SYSTEM_AND_OPS.md", "SYSTEM_AND_OPS.de.md"):
             section = read_skill(name).split("## 7.")[1]
-            for token in ("rex split", "-b \"$REX_BLOCK\"", "--split=below", "--keep-open", "--label", "--json",
-                          "rex block capture", "rex block close"):
+            for token in ("rex split", "-b \"$REX_BLOCK\"", "--split=below", "--wait", "--label", "--json",
+                          "rex block close"):
                 with self.subTest(file=name, token=token):
                     self.assertIn(token, section)
+            # rex block capture returns screen and the whole scrollback: it may only appear as a ban,
+            # never in a command that is meant to be run.
+            self.assertEqual(section.count("rex block capture"), 1, name)
+            self.assertNotIn("capture -b", section, name)
+            self.assertNotIn("--keep-open", section, name)
 
     def test_handbooks_carry_the_short_brevity_and_rex_split_anchors(self):
         for name, brevity, split in (
-                ("SKILL.md", "Reply in English, brief, no filler;",
-                 "`sudo`/login needed: get a go, open the pane yourself with `rex split` (`SYSTEM_AND_OPS.md` 7)"),
+                ("SKILL.md", "Reply in English, brief, clear options, no filler;",
+                 "`sudo`/login: get a go, then open the pane yourself with `rex split` (`SYSTEM_AND_OPS.md` 7)"),
                 ("SKILL.de.md", "Deutsch, knapp;",
-                 "`sudo`/Login nötig: Go holen, Pane selbst per `rex split` öffnen (`SYSTEM_AND_OPS.md` 7)")):
+                 "`sudo`/Login: Go, dann selbst `rex split` (`SYSTEM_AND_OPS.md` 7)")):
             text = read_skill(name)
             with self.subTest(file=name):
                 self.assertIn(brevity, text)
@@ -931,3 +939,11 @@ class SystemAndOpsGuideTest(unittest.TestCase):
                 with self.subTest(file=name, word=word):
                     self.assertNotIn(word, text)
             self.assertIsNone(re.search(r"\b\d{1,3}(\.\d{1,3}){3}\b", text), "no IP addresses")
+
+
+class HandoverHintTest(unittest.TestCase):
+    def test_handbooks_keep_the_handover_without_brief_and_decisions(self):
+        """The handover file stays lean: brief.md and decisions.md are not copied into it (both languages)."""
+        self.assertIn("ohne `brief.md`/`decisions.md`", read_skill("SKILL.de.md"))
+        self.assertRegex(read_skill("SKILL.md"), r"never copy `brief\.md`/`decisions\.md`")
+

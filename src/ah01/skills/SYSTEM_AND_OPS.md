@@ -41,6 +41,6 @@ Read this guide whenever a task touches servers, hardware, OS installs, boot med
 
 - Applies to `sudo` (also `ssh -t <host> sudo ...`), one-time login or OAuth, and interactive confirmations or state changes on a target host. Agents neither know nor store passwords, and the user should not have to type long commands.
 - Before: get the user's go with the exact command, the target and why input is needed. Destructive or locking steps still follow sections 2 to 6.
-- After the go, open the terminal pane yourself in the current Rex tab: `rex split -b "$REX_BLOCK" --split=below --keep-open --label <name> --json -- ssh -t <host> sudo <command>` (the new block is `block_ids[0]` in the JSON). The user only enters the password or confirmation.
-- Never log, record or write passwords, tokens or secrets to the bus, vault, files or chat. Read the pane with `rex block capture -b <block>` only for the result.
-- Afterwards close the pane: `rex block close <block>`.
+- After the go, open the terminal pane yourself in the current Rex tab: `rex split -b "$REX_BLOCK" --split=below --wait --label <name> --json -- ssh -t <host> sudo <command>`. The new block is `block_ids[0]` in the JSON, and the call returns the command's exit status once it has ended. The user only enters the password or confirmation.
+- Never log, record or write passwords, tokens or secrets to the bus, vault, files or chat. Never read the pane with `rex block capture`: it returns the screen and the whole scrollback, which can hold tokens or echoed input. Judge the result by the exit status or a separate secret-free check on the target.
+- Afterwards close a pane that is still open: `rex block close <block>` (it stays after a failed command).
