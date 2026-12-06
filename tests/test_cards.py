@@ -8,18 +8,26 @@ from tests.helpers import IsolatedCase
 
 from ah01 import cards, config, runs
 
-START_CARD_MAX = 2390           # characters, without the memory line and the handover addendum
-TURN_CARD_MAX = 570             # characters, without the memory note
-TURN_CARD_WITH_MEMORY_MAX = 680
-# The reply rule, word for word: check inside, answer for the human with every concrete fact, clear options.
+START_CARD_MAX = 2420           # characters, without the memory line and the handover addendum
+TURN_CARD_MAX = 600             # characters, without the memory note
+TURN_CARD_WITH_MEMORY_MAX = 710
+# The reply rule, word for word: brief without filler and without an unasked tech dump, checked inside,
+# every concrete name and consequence plus the next step or options, no style announcements.
 REPLY_RULE = {
-    "de": "Intern prüfen, menschlich antworten: kein Technik-Dump, Namen/Fakten/Folgen, klare Optionen, "
-          "keine Stilansagen.",
-    "en": "Check internally, answer humanly: no tech dump, names/facts/consequences, clear options, "
-          "no style remarks.",
+    "de": "Knapp, kein Gelaber, kein ungefragter Technik-Dump: intern prüfen; alle Namen, Folgen, "
+          "nächsten Schritt/Optionen nennen, keine Stilansagen.",
+    "en": "Brief, no filler, no unasked tech dump: check internally; give all names, consequences, "
+          "next step/options; no style remarks.",
 }
-OLD_BREVITY = {"de": ("Knapp, kein Gelaber.", "Knapp, direkt, klare Optionen."),
-               "en": ("Brief, no filler.", "Brief, direct, clear options.")}
+# The duties inside the rule, each checked on the rendered start card and turn anchor.
+REPLY_DUTIES = {
+    "de": ("Knapp, kein Gelaber", "kein ungefragter Technik-Dump", "intern prüfen", "alle Namen, Folgen",
+           "nächsten Schritt/Optionen nennen", "keine Stilansagen"),
+    "en": ("Brief, no filler", "no unasked tech dump", "check internally", "give all names, consequences",
+           "next step/options", "no style remarks"),
+}
+OLD_BREVITY = {"de": ("Knapp, direkt, klare Optionen.", "Knapp, kein Gelaber."),
+               "en": ("Brief, direct, clear options.", "Brief, no filler.")}
 SKILL_PATH_BUDGET = 95          # the handbook path is measured as if it were this long (a typical venv)
 # A realistic header: a bus of a real run and the quota of three agents.
 BUS = "/home/user/.local/state/ah01/runs/20261130-2044-project-f35b"
@@ -265,17 +273,16 @@ class TurnCardTest(IsolatedCase):
                     self.assertNotIn(old, "\n".join(card))
                     self.assertNotIn(old, anchor)
 
-    def test_reply_rule_keeps_the_facts_and_bans_dumps_and_style_remarks(self):
-        """Brief never means without the core facts, and the card never teaches the style remark itself."""
-        for lang, parts in (("de", ("Intern prüfen", "menschlich antworten", "kein Technik-Dump",
-                                    "Namen/Fakten/Folgen", "klare Optionen", "keine Stilansagen")),
-                            ("en", ("Check internally", "answer humanly", "no tech dump",
-                                    "names/facts/consequences", "clear options", "no style remarks"))):
+    def test_reply_rule_carries_every_duty_in_both_rendered_cards(self):
+        """Brief and complete: the rendered start card (role line) and the turn anchor each carry every duty,
+        and the card never teaches the style remark itself."""
+        for lang, duties in REPLY_DUTIES.items():
             with self.subTest(lang=lang):
-                for part in parts:
-                    self.assertIn(part, REPLY_RULE[lang])
-                    self.assertIn(part, cards.REPLY_RULE[lang])
                 self.assertEqual(REPLY_RULE[lang], cards.REPLY_RULE[lang])
+                for line in (start_card(lang).splitlines()[1], turn_card(lang).splitlines()[1]):
+                    for duty in duties:
+                        with self.subTest(lang=lang, duty=duty, line=line[:20]):
+                            self.assertIn(duty, line)
                 for card in (start_card(lang), turn_card(lang)):
                     self.assertNotIn("normalem Deutsch", card)
                     self.assertNotIn("in normal English", card)

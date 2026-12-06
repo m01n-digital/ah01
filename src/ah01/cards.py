@@ -194,12 +194,13 @@ def _gallery_status(summary, lang):
 
 
 # The reply rule of the start card and of every turn anchor, one sentence per language so both stay
-# the same: verify inside, answer for the human with every concrete fact, no style announcements.
+# the same: brief without filler and without an unasked tech dump, checked inside, but every concrete
+# name, consequence and the next step or the options named, and no announcements about the style.
 REPLY_RULE = {
-    "de": "Intern prüfen, menschlich antworten: kein Technik-Dump, Namen/Fakten/Folgen, "
-          "klare Optionen, keine Stilansagen.",
-    "en": "Check internally, answer humanly: no tech dump, names/facts/consequences, "
-          "clear options, no style remarks.",
+    "de": "Knapp, kein Gelaber, kein ungefragter Technik-Dump: intern prüfen; alle Namen, Folgen, "
+          "nächsten Schritt/Optionen nennen, keine Stilansagen.",
+    "en": "Brief, no filler, no unasked tech dump: check internally; give all names, consequences, "
+          "next step/options; no style remarks.",
 }
 
 
