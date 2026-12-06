@@ -8,9 +8,18 @@ from tests.helpers import IsolatedCase
 
 from ah01 import cards, config, runs
 
-START_CARD_MAX = 2300           # characters, without the memory line and the handover addendum
-TURN_CARD_MAX = 500             # characters, without the memory note
-TURN_CARD_WITH_MEMORY_MAX = 600
+START_CARD_MAX = 2390           # characters, without the memory line and the handover addendum
+TURN_CARD_MAX = 570             # characters, without the memory note
+TURN_CARD_WITH_MEMORY_MAX = 680
+# The reply rule, word for word: check inside, answer for the human with every concrete fact, clear options.
+REPLY_RULE = {
+    "de": "Intern prüfen, menschlich antworten: kein Technik-Dump, Namen/Fakten/Folgen, klare Optionen, "
+          "keine Stilansagen.",
+    "en": "Check internally, answer humanly: no tech dump, names/facts/consequences, clear options, "
+          "no style remarks.",
+}
+OLD_BREVITY = {"de": ("Knapp, kein Gelaber.", "Knapp, direkt, klare Optionen."),
+               "en": ("Brief, no filler.", "Brief, direct, clear options.")}
 SKILL_PATH_BUDGET = 95          # the handbook path is measured as if it were this long (a typical venv)
 # A realistic header: a bus of a real run and the quota of three agents.
 BUS = "/home/user/.local/state/ah01/runs/20261130-2044-project-f35b"
@@ -130,7 +139,7 @@ class QuotaWarningTest(IsolatedCase):
 class StartCardTest(IsolatedCase):
     RULES = {
         "en": (
-            ("You are the conductor.", "Always reply in English.", "Brief, no filler.", "Read it once in full."),
+            ("You are the conductor.", "Always reply in English.", REPLY_RULE["en"], "Read it once in full."),
             ("1. Brief (brief.md) first", "real build/check/preview path in every task",
              "instructions/corrections in decisions.md at once"),
             ("2. Unclear? Ask (QUESTION).", "Evidence before claims or advice", "never guess",
@@ -153,7 +162,7 @@ class StartCardTest(IsolatedCase):
              "advice only with evidence", "no duplicates", "no file/flag/commit clutter"),
         ),
         "de": (
-            ("Du bist der Dirigent.", "Antworte immer auf Deutsch.", "Knapp, kein Gelaber.", "Lies es einmal ganz."),
+            ("Du bist der Dirigent.", "Antworte immer auf Deutsch.", REPLY_RULE["de"], "Lies es einmal ganz."),
             ("1. Erst Steckbrief (brief.md)", "echter Build-/Prüf-/Vorschauweg in jeden Auftrag",
              "Vorgaben/Korrekturen sofort in decisions.md"),
             ("2. Unklar? RÜCKFRAGE.", "Belegpflicht vor Behauptung/Empfehlung", "nie raten",
@@ -231,10 +240,10 @@ class StartCardTest(IsolatedCase):
 class TurnCardTest(IsolatedCase):
     def test_anchor_names_the_rules_that_slip_first(self):
         for lang, needs in (
-                ("en", ("Conductor, English.", "Brief, direct, clear options.", "Evidence first: never guess", "web search ≠ real state",
+                ("en", ("Conductor, English.", REPLY_RULE["en"], "Evidence first: never guess", "web search ≠ real state",
                         "name gaps", "delegate, parallel", "images via `ah01 --show`", "never `open` unasked",
                         "long answer/incident: self-contained `Bottom line:` at the bottom")),
-                ("de", ("Dirigent, Deutsch.", "Knapp, direkt, klare Optionen.", "Belegpflicht: nie raten", "Web-Suche ≠ realer Zustand",
+                ("de", ("Dirigent, Deutsch.", REPLY_RULE["de"], "Belegpflicht: nie raten", "Web-Suche ≠ realer Zustand",
                         "Messlücken nennen", "delegieren, parallel", "Bilder via `ah01 --show`",
                         "nie ungefragt `open`", "lange Antwort/Krise: unten eigenständiges `Fazit:`"))):
             anchor = turn_card(lang).splitlines()[1]
@@ -242,17 +251,34 @@ class TurnCardTest(IsolatedCase):
                 with self.subTest(lang=lang, phrase=phrase):
                     self.assertIn(phrase, anchor)
 
-    def test_brevity_rule_sits_in_the_role_line_and_in_the_turn_anchor_only_once(self):
-        """The brevity rule stays a short phrase: once in the role line of the start card and once in the
-        anchor of every follow-up turn, never repeated in the rules."""
-        for lang, start_phrase, anchor_phrase in (("en", "Brief, no filler.", "Brief, direct, clear options."),
-                                                  ("de", "Knapp, kein Gelaber.", "Knapp, direkt, klare Optionen.")):
+    def test_reply_rule_sits_in_the_role_line_and_in_the_turn_anchor_only_once(self):
+        """The reply rule is one sentence: once in the role line of the start card and once in the anchor
+        of every follow-up turn, never repeated in the rules, and the old brevity phrases are gone."""
+        for lang, rule in REPLY_RULE.items():
             with self.subTest(lang=lang):
                 card = start_card(lang).splitlines()
-                self.assertIn(start_phrase, card[1])
-                self.assertEqual("\n".join(card).count(start_phrase), 1)
+                self.assertIn(rule, card[1])
+                self.assertEqual("\n".join(card).count(rule), 1)
                 anchor = turn_card(lang).splitlines()[1]
-                self.assertEqual(anchor.count(anchor_phrase), 1)
+                self.assertEqual(anchor.count(rule), 1)
+                for old in OLD_BREVITY[lang]:
+                    self.assertNotIn(old, "\n".join(card))
+                    self.assertNotIn(old, anchor)
+
+    def test_reply_rule_keeps_the_facts_and_bans_dumps_and_style_remarks(self):
+        """Brief never means without the core facts, and the card never teaches the style remark itself."""
+        for lang, parts in (("de", ("Intern prüfen", "menschlich antworten", "kein Technik-Dump",
+                                    "Namen/Fakten/Folgen", "klare Optionen", "keine Stilansagen")),
+                            ("en", ("Check internally", "answer humanly", "no tech dump",
+                                    "names/facts/consequences", "clear options", "no style remarks"))):
+            with self.subTest(lang=lang):
+                for part in parts:
+                    self.assertIn(part, REPLY_RULE[lang])
+                    self.assertIn(part, cards.REPLY_RULE[lang])
+                self.assertEqual(REPLY_RULE[lang], cards.REPLY_RULE[lang])
+                for card in (start_card(lang), turn_card(lang)):
+                    self.assertNotIn("normalem Deutsch", card)
+                    self.assertNotIn("in normal English", card)
 
     def test_turn_card_function_and_first_false_are_the_same(self):
         cfg = config.Config(path="")

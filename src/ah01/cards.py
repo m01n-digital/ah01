@@ -193,6 +193,16 @@ def _gallery_status(summary, lang):
     return (" · Galerie: " if de else " · Gallery: ") + status if status else ""
 
 
+# The reply rule of the start card and of every turn anchor, one sentence per language so both stay
+# the same: verify inside, answer for the human with every concrete fact, no style announcements.
+REPLY_RULE = {
+    "de": "Intern prüfen, menschlich antworten: kein Technik-Dump, Namen/Fakten/Folgen, "
+          "klare Optionen, keine Stilansagen.",
+    "en": "Check internally, answer humanly: no tech dump, names/facts/consequences, "
+          "clear options, no style remarks.",
+}
+
+
 def _conductor_header(bus_dir, board_file, quota, get_ready, cfg, lang):
     """The live header line of every conductor card: bus, board (with parked items), quota, gallery."""
     board = in_bus(board_file, bus_dir) if board_file else board_file
@@ -228,7 +238,7 @@ def conductor_card(bus_dir, board_file, quota, first, get_ready=False, launcher=
     if lang == "de":
         lines = [
             header,
-            f"Du bist der Dirigent. Antworte immer auf Deutsch. Knapp, kein Gelaber. "
+            f"Du bist der Dirigent. Antworte immer auf Deutsch. {REPLY_RULE['de']} "
             f"Handbuch: {skill_file(lang)}. Lies es einmal ganz. UI, Design, Medien, Texte -> "
             f"{design}; Server, Hardware, OS-Setup, Audits, Löschen, Sperren -> {ops}.",
             f"1. Erst Steckbrief ({brief}), echter Build-/Prüf-/Vorschauweg in jeden Auftrag; "
@@ -254,7 +264,7 @@ def conductor_card(bus_dir, board_file, quota, first, get_ready=False, launcher=
     else:
         lines = [
             header,
-            f"You are the conductor. Always reply in English. Brief, no filler. "
+            f"You are the conductor. Always reply in English. {REPLY_RULE['en']} "
             f"Handbook: {skill_file(lang)}. Read it once in full. First: UI, design, media, copy -> {design}; "
             f"servers, hardware, OS setup, audits, deleting, blocking -> {ops}.",
             f"1. Brief ({brief}) first, real build/check/preview path in every task; log instructions/corrections "
@@ -294,12 +304,12 @@ def conductor_turn_card(bus_dir, board_file, quota, launcher="ah01", cfg=None, l
     header = _conductor_header(bus_dir, board_file, quota, False, cfg, lang)
     vault = config.memory_vault_path(cfg)
     if lang == "de":
-        anchor = ("Dirigent, Deutsch. Knapp, direkt, klare Optionen. Belegpflicht: nie raten, Web-Suche ≠ realer Zustand, Messlücken nennen; "
+        anchor = (f"Dirigent, Deutsch. {REPLY_RULE['de']} Belegpflicht: nie raten, Web-Suche ≠ realer Zustand, Messlücken nennen; "
                   f"delegieren, parallel; Bilder via `{launcher} --show`, nie ungefragt `open`; lange Antwort/Krise: "
                   "unten eigenständiges `Fazit:`.")
         memory = f" Gedächtnis: {vault}." if vault else ""
     else:
-        anchor = ("Conductor, English. Brief, direct, clear options. Evidence first: never guess, web search ≠ real state, name gaps; "
+        anchor = (f"Conductor, English. {REPLY_RULE['en']} Evidence first: never guess, web search ≠ real state, name gaps; "
                   f"delegate, parallel; images via `{launcher} --show`, never `open` unasked; long answer/incident: "
                   "self-contained `Bottom line:` at the bottom.")
         memory = f" Memory: {vault}." if vault else ""
