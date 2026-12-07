@@ -239,6 +239,35 @@ class StartCardTest(IsolatedCase):
                 ready = start_card(lang, cfg, get_ready=True).splitlines()
                 self.assertEqual(ready[-1], cards.start_prompt_line(lang))
 
+    def test_memory_line_keeps_ideas_out_of_board_one_liners(self):
+        cfg = config.Config(path="", memory_vault=VAULT)
+        for lang, needs in (
+                ("en", ("Never squeeze a worked out idea or parked concept into a board one-liner",
+                        "`ah01 --memory concept --title ... --project ... --stdin`", "in full", "Concepts/",
+                        "link to it from the board", "`ah01 --memory log --title ... --project ... --kind ...`")),
+                ("de", ("Ausgearbeitete Ideen und geparkte Konzepte nie auf einen Board-Einzeiler eindampfen",
+                        "`ah01 --memory concept --title ... --project ... --stdin`", "vollständig", "Konzepte/",
+                        "vom Board dorthin verlinken", "`ah01 --memory log --title ... --project ... --kind ...`"))):
+            with self.subTest(lang=lang):
+                line = start_card(lang, cfg).splitlines()[-1]
+                self.assertEqual(line, cards.memory_line(VAULT, "ah01", lang))
+                for phrase in needs:
+                    self.assertIn(phrase, line)
+                self.assertEqual(len(line.splitlines()), 1)
+                self.assertNotRegex(line, "[–—]")
+                for launcher in ("/venv/bin/ah01",):
+                    self.assertIn(f"`{launcher} --memory concept ", cards.memory_line(VAULT, launcher, lang))
+
+    def test_concept_rule_stays_out_of_the_turn_card_and_the_cards_without_a_vault(self):
+        for lang in ("en", "de"):
+            with self.subTest(lang=lang):
+                self.assertNotIn("--memory concept", start_card(lang))
+                self.assertNotIn("--memory concept", turn_card(lang))
+                with_memory = turn_card(lang, config.Config(path="", memory_vault=VAULT))
+                self.assertNotIn("--memory concept", with_memory)
+                self.assertEqual(len(with_memory.splitlines()), 2)
+                self.assertLessEqual(len(with_memory), TURN_CARD_WITH_MEMORY_MAX)
+
     def test_no_typographic_dashes_in_german_cards(self):
         for card in (start_card("de"), turn_card("de"),
                      turn_card("de", config.Config(path="", memory_vault=VAULT))):

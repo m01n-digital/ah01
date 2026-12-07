@@ -323,11 +323,15 @@ def memory_line(vault, launcher="ah01", lang=None):
         return (f"Gedächtnis: {vault}. Vor neuer Arbeit kurz `{launcher} --memory recent` bzw. `search <Begriff>` "
                 f"nachschlagen; echte Meilensteine, Entscheidungen und Stolperfallen sofort knapp per "
                 f"`{launcher} --memory log --title ... --project ... --kind ...` mit [[Wikilinks]] eintragen "
-                "(kein Rauschen, keine Geheimnisse).")
+                "(kein Rauschen, keine Geheimnisse). Ausgearbeitete Ideen und geparkte Konzepte nie auf einen "
+                f"Board-Einzeiler eindampfen, sondern vollständig per `{launcher} --memory concept --title ... "
+                "--project ... --stdin` unter Konzepte/ speichern und vom Board dorthin verlinken.")
     return (f"Memory: {vault}. Before new work, look things up with `{launcher} --memory recent` or "
             f"`search <term>`; log real milestones, decisions and pitfalls right away, briefly, with "
             f"`{launcher} --memory log --title ... --project ... --kind ...` and [[wikilinks]] "
-            "(no noise, never secrets).")
+            "(no noise, never secrets). Never squeeze a worked out idea or parked concept into a board one-liner: "
+            f"save it in full with `{launcher} --memory concept --title ... --project ... --stdin` under "
+            "Concepts/ and link to it from the board.")
 
 
 def handover_addendum(handover_file, bus_dir, board_file, launcher="ah01", lang=None):

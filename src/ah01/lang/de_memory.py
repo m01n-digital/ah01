@@ -3,6 +3,8 @@ MESSAGES = {
     """Usage: ah01 --memory init [PATH] [--git] [--set-config] [--json]
        ah01 --memory log --title TEXT [--project NAME] [--summary TEXT] [--decision TEXT] [--links ...]
                          [--topics ...] [--tags ...] [--kind KIND] [--run ID] [--date D] [--time T] [--json]
+       ah01 --memory concept --title TEXT (--body TEXT | --file PATH | --stdin) [--name NAME] [--project NAME]
+                             [--topics ...] [--links ...] [--tags ...] [--status S] [--append | --overwrite] [--json]
        ah01 --memory recent [--days N] [--limit N] [--project NAME] [--json]
        ah01 --memory search QUERY... [--depth N] [--limit N] [--json]
        ah01 --memory links NAME [--json]
@@ -15,10 +17,13 @@ with [[wikilinks]]. No database, no Rex needed. Every command takes --vault PATH
 $AH01_MEMORY_VAULT, otherwise memory_vault in config.toml (set it with ah01 --init --memory-vault PATH).
 
 Log real milestones, decisions and pitfalls right away, short and with [[links]]; no noise, never
-secrets. Look things up before new work with recent and search.
+secrets. Save worked out ideas and parked concepts in full with concept, never as a one liner. Look
+things up before new work with recent and search.
 """: """Aufruf: ah01 --memory init [PFAD] [--git] [--set-config] [--json]
         ah01 --memory log --title TEXT [--project NAME] [--summary TEXT] [--decision TEXT] [--links ...]
                           [--topics ...] [--tags ...] [--kind ART] [--run ID] [--date D] [--time Z] [--json]
+        ah01 --memory concept --title TEXT (--body TEXT | --file PFAD | --stdin) [--name NAME] [--project NAME]
+                              [--topics ...] [--links ...] [--tags ...] [--status S] [--append | --overwrite] [--json]
         ah01 --memory recent [--days N] [--limit N] [--project NAME] [--json]
         ah01 --memory search SUCHE... [--depth N] [--limit N] [--json]
         ah01 --memory links NAME [--json]
@@ -32,40 +37,74 @@ Markdown-Notizen, verknüpft über [[Wikilinks]]. Keine Datenbank, kein Rex nöt
 ah01 --init --memory-vault PFAD).
 
 Echte Meilensteine, Entscheidungen und Stolperfallen sofort knapp und mit [[Links]] eintragen; kein
-Rauschen, niemals Geheimnisse. Vor neuer Arbeit mit recent und search nachschlagen.
+Rauschen, niemals Geheimnisse. Ausgearbeitete Ideen und geparkte Konzepte vollständig mit concept
+speichern, nie als Einzeiler. Vor neuer Arbeit mit recent und search nachschlagen.
 """,
     """Usage: ah01 --memory init [PATH] [--git] [--set-config] [--json]
 
-Creates the vault: Daily/ (German: Tagebuch/), Projects/, Topics/, _Start.md and a minimal
-.obsidian/app.json. Existing files are never replaced. PATH defaults to the configured vault.
+Creates the vault: Daily/ (German: Tagebuch/), Projects/, Topics/, Concepts/ (German: Konzepte/),
+_Start.md and a minimal .obsidian/app.json. Existing files are never replaced. PATH defaults to
+the configured vault.
   --git          also write .gitignore and run git init
   --set-config   store PATH as memory_vault in config.toml
 """: """Aufruf: ah01 --memory init [PFAD] [--git] [--set-config] [--json]
 
-Legt den Vault an: Tagebuch/ (Englisch: Daily/), Projekte/, Themen/, _Start.md und eine minimale
-.obsidian/app.json. Vorhandene Dateien werden nie ersetzt. Ohne PFAD gilt der konfigurierte Vault.
+Legt den Vault an: Tagebuch/ (Englisch: Daily/), Projekte/, Themen/, Konzepte/ (Englisch: Concepts/),
+_Start.md und eine minimale .obsidian/app.json. Vorhandene Dateien werden nie ersetzt. Ohne PFAD gilt
+der konfigurierte Vault.
   --git          zusätzlich .gitignore schreiben und git init ausführen
   --set-config   PFAD als memory_vault in der config.toml speichern
 """,
     """Usage: ah01 --memory log --title TEXT [--project NAME] [--summary TEXT] [--decision TEXT]
                         [--links A,B,YYYY-MM-DD] [--topics T1,T2] [--tags t1,t2]
-                        [--kind milestone|decision|finding|blocker|handover|note] [--run ID]
-                        [--date YYYY-MM-DD] [--time HH:MM] [--json]
+                        [--kind milestone|decision|finding|blocker|handover|note|concept]
+                        [--run ID] [--date YYYY-MM-DD] [--time HH:MM] [--json]
 
 Appends a short entry to the daily file and links it both ways: the project and every topic get a
 hub note (created if missing) with a back link and their related hubs. [[Links]] in --summary and
 --decision count as well. --links, --topics and --tags may repeat or hold a comma separated list.
---run defaults to the run of $BUS_DIR. Entries that look like secrets are refused.
+--run defaults to the run of $BUS_DIR. Entries that look like secrets are refused. An idea or design
+worked out in full is no diary entry: save it with ah01 --memory concept.
 """: """Aufruf: ah01 --memory log --title TEXT [--project NAME] [--summary TEXT] [--decision TEXT]
                          [--links A,B,JJJJ-MM-TT] [--topics T1,T2] [--tags t1,t2]
-                         [--kind milestone|decision|finding|blocker|handover|note] [--run ID]
-                         [--date JJJJ-MM-TT] [--time HH:MM] [--json]
+                         [--kind milestone|decision|finding|blocker|handover|note|concept]
+                         [--run ID] [--date JJJJ-MM-TT] [--time HH:MM] [--json]
 
 Hängt einen knappen Eintrag an die Tagesdatei und verlinkt ihn in beide Richtungen: Das Projekt und
 jedes Thema bekommen eine Hub-Notiz (wird bei Bedarf angelegt) mit Rückverweis und ihren verwandten
 Hubs. [[Links]] in --summary und --decision zählen mit. --links, --topics und --tags dürfen sich
 wiederholen oder eine kommagetrennte Liste enthalten. --run ist ohne Angabe der Lauf aus $BUS_DIR.
-Einträge, die nach Geheimnissen aussehen, werden abgelehnt.
+Einträge, die nach Geheimnissen aussehen, werden abgelehnt. Eine ausgearbeitete Idee oder ein
+ausgearbeiteter Entwurf ist kein Tagebuch-Eintrag: speichere ihn mit ah01 --memory concept.
+""",
+    """Usage: ah01 --memory concept --title TEXT (--body TEXT | --file PATH | --stdin) [--name NAME]
+                           [--project NAME] [--topics T1,T2] [--links A,B] [--tags t1,t2]
+                           [--status parked|draft|active] [--append | --overwrite] [--run ID]
+                           [--date YYYY-MM-DD] [--time HH:MM] [--json]
+
+Saves a worked out idea, concept or parked design in full as Concepts/NAME.md (German: Konzepte/), for
+everything that is too long for a diary entry or a board line. The text is never shortened: more than
+100000 characters is an error. Exactly one of --body, --file (UTF-8) or --stdin gives the text. The note
+gets front matter (status draft unless set) and ends with links to the project, topics and notes.
+The diary gets a short entry with a link and a one line excerpt, the project and topic hubs and the
+start page list the concept. NAME defaults to the title. A concept that exists is never replaced:
+--append adds a dated section "Update DATE TIME", --overwrite writes the whole note anew (created
+stays); both create the note if it is missing. Secrets are refused without showing them.
+""": """Aufruf: ah01 --memory concept --title TEXT (--body TEXT | --file PFAD | --stdin) [--name NAME]
+                            [--project NAME] [--topics T1,T2] [--links A,B] [--tags t1,t2]
+                            [--status parked|draft|active] [--append | --overwrite] [--run ID]
+                            [--date JJJJ-MM-TT] [--time HH:MM] [--json]
+
+Speichert eine ausgearbeitete Idee, ein Konzept oder einen geparkten Entwurf vollständig als
+Konzepte/NAME.md (Englisch: Concepts/), für alles, was für einen Tagebuch-Eintrag oder eine Board-Zeile
+zu lang ist. Der Text wird nie gekürzt: Mehr als 100000 Zeichen sind ein Fehler. Genau eins von --body,
+--file (UTF-8) oder --stdin liefert den Text. Die Notiz bekommt Frontmatter (Status draft, falls nicht
+gesetzt) und endet mit Links auf Projekt, Themen und Notizen. Das Tagebuch bekommt einen knappen
+Eintrag mit Link und einzeiligem Auszug; die Hubs von Projekt und Themen sowie die Startseite führen
+das Konzept auf. NAME ist ohne Angabe der Titel. Ein vorhandenes Konzept wird nie ersetzt: --append
+hängt einen datierten Abschnitt "Update DATUM UHRZEIT" an, --overwrite schreibt die ganze Notiz neu
+(created bleibt); beide legen die Notiz an, falls sie fehlt. Geheimnisse werden abgelehnt, ohne sie
+zu zeigen.
 """,
     """Usage: ah01 --memory recent [--days N] [--limit N] [--project NAME] [--json]
 
@@ -93,10 +132,10 @@ Die ausgehenden [[Wikilinks]] einer Notiz und alle Notizen, die auf sie verlinke
 """,
     """Usage: ah01 --memory status [--json]
 
-Vault path, number of days, projects, topics and links, and the last change.
+Vault path, number of days, projects, topics, concepts and links, and the last change.
 """: """Aufruf: ah01 --memory status [--json]
 
-Vault-Pfad, Zahl der Tage, Projekte, Themen und Links sowie die letzte Änderung.
+Vault-Pfad, Zahl der Tage, Projekte, Themen, Konzepte und Links sowie die letzte Änderung.
 """,
     """Usage: ah01 --memory sync [--bus PATH] [--reason handover|archive|manual] [--project NAME] [--json]
 
@@ -127,13 +166,45 @@ einen Eintrag mit Projekt- und Datums-Links ins Tagebuch. Wiederholt schreibt es
     "  (no note yet)": "  (noch keine Notiz)",
     "Backlinks ({count}):": "Rückverweise ({count}):",
     "Vault: {path}": "Vault: {path}",
-    "  days {days} · projects {projects} · topics {topics} · notes {notes} · entries {entries} · links {links}":
-        "  Tage {days} · Projekte {projects} · Themen {topics} · Notizen {notes} · Einträge {entries} · Links {links}",
+    "  days {days} · projects {projects} · topics {topics} · concepts {concepts} · notes {notes} · entries "
+    "{entries} · links {links}":
+        "  Tage {days} · Projekte {projects} · Themen {topics} · Konzepte {concepts} · Notizen {notes} · Einträge "
+        "{entries} · Links {links}",
     "  last change {when} ({file})": "  letzte Änderung {when} ({file})",
     "✓ Synced into {file}: {decisions} decision(s), {done} done item(s).":
         "✓ Übernommen in {file}: {decisions} Entscheidung(en), {done} erledigte(r) Punkt(e).",
     "Nothing new to sync.": "Nichts Neues zu übernehmen.",
     "Skipped {count} item(s) that look like secrets.": "{count} Punkt(e) übersprungen, die nach Geheimnissen aussehen.",
+    "✓ Concept saved in {file}: {title}": "✓ Konzept gespeichert in {file}: {title}",
+    "✓ Concept extended in {file}: {title}": "✓ Konzept ergänzt in {file}: {title}",
+    "✓ Concept rewritten in {file}: {title}": "✓ Konzept neu geschrieben in {file}: {title}",
+    "  link {link}": "  Link {link}",
+    "  diary entry in {file}": "  Tagebuch-Eintrag in {file}",
+    "--append and --overwrite exclude each other.": "--append und --overwrite schließen sich aus.",
+    "--status expects one short word like parked, draft or active, not {value!r}.":
+        "--status erwartet ein kurzes Wort wie parked, draft oder active, nicht {value!r}.",
+    "The concept text contains a NUL character. Nothing was written.":
+        "Der Konzepttext enthält ein NUL-Zeichen. Nichts wurde geschrieben.",
+    "The concept text is empty. Pass it with --body, --file or --stdin.":
+        "Der Konzepttext ist leer. Übergib ihn mit --body, --file oder --stdin.",
+    "The concept text has {count} characters, more than the {limit} a concept may have. Nothing was written "
+    "and nothing was cut. Split it into several concepts.":
+        "Der Konzepttext hat {count} Zeichen, mehr als die {limit}, die ein Konzept haben darf. Nichts wurde "
+        "geschrieben und nichts wurde gekürzt. Teile ihn auf mehrere Konzepte auf.",
+    "The concept looks like it contains a secret ({kind}). Nothing was written. Remove it and save again; "
+    "secrets belong in a password manager, never in the vault.":
+        "Das Konzept sieht nach einem Geheimnis aus ({kind}). Nichts wurde geschrieben. Entferne es und "
+        "speichere erneut; Geheimnisse gehören in einen Passwortmanager, nie in den Vault.",
+    "The concept {path} already exists. Nothing was changed. Use --append to add a dated section or "
+    "--overwrite to replace it, or pick another --name.":
+        "Das Konzept {path} existiert schon. Nichts wurde geändert. Mit --append hängst du einen datierten "
+        "Abschnitt an, mit --overwrite ersetzt du es, oder wähle einen anderen --name.",
+    "The concept {path} would become larger than a note may be. Nothing was changed.":
+        "Das Konzept {path} würde größer, als eine Notiz sein darf. Nichts wurde geändert.",
+    "concept expects exactly one of --body, --file or --stdin.":
+        "concept erwartet genau eins von --body, --file oder --stdin.",
+    "{path} is not a UTF-8 text file.": "{path} ist keine UTF-8-Textdatei.",
+    "The file {path} cannot be read ({error}).": "Die Datei {path} lässt sich nicht lesen ({error}).",
     "{value!r} is not a usable note name.": "{value!r} ist kein brauchbarer Notizname.",
     "The entry looks like it contains a secret ({kind}). Nothing was written. Remove it and log again; secrets "
     "belong in a password manager, never in the vault.":

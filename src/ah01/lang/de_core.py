@@ -214,7 +214,7 @@ MESSAGES = {
        {prog} --resume-all [--file PATH] [--session LABEL|ID] [--dry-run] [--json]
        {prog} --board [FILE] | --board --open-pane|--toggle-pane|--path [FILE]
        {prog} --board list [FILE] | add [-s SECTION] TEXT | check QUERY | uncheck QUERY | edit | --help
-       {prog} --memory init|log|recent|search|links|status|sync ... | --memory --help
+       {prog} --memory init|log|concept|recent|search|links|status|sync ... | --memory --help
        {prog} --doctor | --init | --config | --install-skill | --uninstall-skill | --install-hooks
        {prog} --uninstall-hooks | --version | --help
 
@@ -284,7 +284,8 @@ Memory (optional, memory_vault in config.toml):
   --memory COMMAND           A shared memory for all agents: an Obsidian compatible Markdown vault with
                              [[wikilinks]]. log writes an entry, recent and search look things up (search
                              also follows links one hop), links shows links and backlinks of a note,
-                             sync copies decisions and done items of a run. Works without Rex.
+                             concept saves a worked out idea in full under Concepts/, sync copies
+                             decisions and done items of a run. Works without Rex.
                              Help: {prog} --memory --help
 
 Context handover:
@@ -384,7 +385,7 @@ Examples:
        {prog} --resume-all [--file PFAD] [--session LABEL|ID] [--dry-run] [--json]
        {prog} --board [DATEI] | --board --open-pane|--toggle-pane|--path [DATEI]
        {prog} --board list [DATEI] | add [-s ABSCHNITT] TEXT | check SUCHTEXT | uncheck SUCHTEXT | edit | --help
-       {prog} --memory init|log|recent|search|links|status|sync ... | --memory --help
+       {prog} --memory init|log|concept|recent|search|links|status|sync ... | --memory --help
        {prog} --doctor | --init | --config | --install-skill | --uninstall-skill | --install-hooks
        {prog} --uninstall-hooks | --version | --help
 
@@ -456,7 +457,8 @@ Gedächtnis (optional, memory_vault in der config.toml):
   --memory BEFEHL            Ein gemeinsames Gedächtnis aller Agenten: ein Obsidian-kompatibler Markdown-Vault
                              mit [[Wikilinks]]. log schreibt einen Eintrag, recent und search schlagen nach
                              (search folgt Links auch einen Schritt weit), links zeigt Links und Rückverweise
-                             einer Notiz, sync übernimmt Entscheidungen und Erledigtes eines Laufs. Läuft ohne Rex.
+                             einer Notiz, concept speichert eine ausgearbeitete Idee vollständig unter Konzepte/,
+                             sync übernimmt Entscheidungen und Erledigtes eines Laufs. Läuft ohne Rex.
                              Hilfe: {prog} --memory --help
 
 Kontext-Handover:

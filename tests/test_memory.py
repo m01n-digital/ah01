@@ -507,7 +507,9 @@ class ReadTest(MemoryCase):
         result = memory.status(self.vault)
         self.assertEqual((result["days"], result["projects"], result["topics"], result["entries"]), (2, 2, 1, 3))
         self.assertGreater(result["links"], 5)
-        self.assertEqual(result["folders"], {"daily": "Daily", "projects": "Projects", "topics": "Topics"})
+        self.assertEqual(result["folders"], {"daily": "Daily", "projects": "Projects", "topics": "Topics",
+                                             "concepts": "Concepts"})
+        self.assertEqual(result["concepts"], 0)
         self.assertTrue(result["last_update"])
 
     def test_cli_reading_commands(self):
@@ -841,7 +843,7 @@ class CliTest(MemoryCase):
     def test_general_help_mentions_memory(self):
         for lang, word in (("en", "Memory (optional"), ("de", "Gedächtnis (optional")):
             result = self.cli("--help", env={"AH01_LANG": lang})
-            self.assertIn("--memory init|log|recent|search|links|status|sync", result.stdout)
+            self.assertIn("--memory init|log|concept|recent|search|links|status|sync", result.stdout)
             self.assertIn(word, result.stdout)
             self.assertIn("--memory-vault", result.stdout)
 
@@ -1761,6 +1763,509 @@ class FinalCheckHygieneTest(MemoryCase):
                     for line in hub.splitlines() if line.startswith("- ")]
         self.assertEqual(order("Projects", "Atlas.md"), ["Update", "Run sync", "Seed"])
         self.assertEqual(order("Topics", "Atlas.md"), ["Run sync", "Update", "Seed"])
+
+
+# ---------------------------------------------------------------------------
+# Concepts: ideas worked out in full (ah01 --memory concept)
+# ---------------------------------------------------------------------------
+
+IDEA = ("The board keeps one line per item, but this idea has parts.\n\n## Parts\n\n- first part with [[Payments]]\n"
+        "- second part\n\n```\ntoken = next(iterator)\n```\n\nLast paragraph with #tagged words.")
+
+
+class ConceptTest(MemoryCase):
+    def concept(self, title="Offline mode", body=IDEA, **options):
+        from ah01 import memory
+        options.setdefault("lang", "en")
+        options.setdefault("date", "2026-12-03")
+        options.setdefault("clock", "09:15")
+        return memory.save_concept(self.vault, title, body, **options)
+
+    def env(self, **extra):
+        return dict({"AH01_MEMORY_VAULT": self.vault}, **extra)
+
+    def test_init_creates_the_concepts_folder_in_both_languages(self):
+        from ah01 import memory
+        for lang, folder in (("en", "Concepts"), ("de", "Konzepte")):
+            with self.subTest(lang=lang):
+                shutil.rmtree(self.vault, ignore_errors=True)
+                result = self.init(lang=lang)
+                self.assertTrue(os.path.isdir(os.path.join(self.vault, folder)))
+                self.assertIn(folder + "/", result["created"])
+                self.assertEqual(memory.FOLDERS["concepts"], {"de": "Konzepte", "en": "Concepts"})
+                self.assertEqual(memory.status(self.vault)["folders"]["concepts"], folder)
+
+    def test_init_leaves_an_existing_concepts_folder_and_its_files_alone(self):
+        self.write(os.path.join(self.vault, "Konzepte", "Mein Entwurf.md"), "# Mein Entwurf\nText\n")
+        result = self.init(lang="en")
+        self.assertNotIn("Concepts/", result["created"])
+        self.assertFalse(os.path.exists(os.path.join(self.vault, "Concepts")), "never both folders")
+        self.assertEqual(self.read("Konzepte", "Mein Entwurf.md"), "# Mein Entwurf\nText\n")
+        saved = self.concept("Another", "Body text.")
+        self.assertEqual(saved["file"], os.path.join("Konzepte", "Another.md"))
+        self.assertFalse(os.path.exists(os.path.join(self.vault, "Concepts")))
+        os.makedirs(os.path.join(self.tmp, "second", "Concepts"))
+        from ah01 import memory
+        self.assertEqual(memory.init_vault(os.path.join(self.tmp, "second"), lang="de")["created"].count("Konzepte/"), 0)
+
+    def test_concept_is_a_known_kind(self):
+        from ah01 import memory
+        self.assertIn("concept", memory.KINDS)
+        self.assertEqual(memory.KIND_LABELS["concept"], ("Concept", "Konzept"))
+        self.init()
+        self.log("A parked design", kind="concept", clock="09:00")
+        self.assertIn("## 09:00 · Concept · A parked design", self.read("Daily", "2026-12-03.md"))
+        self.assertEqual(memory.recent(self.vault)["entries"][0]["kind"], "concept")
+
+    def test_created_note_has_front_matter_title_full_text_and_links(self):
+        self.init()
+        result = self.concept(project="Shop", topics=["Offline", "UX"], links=["Payments", "2026-12-01"],
+                              tags=["idea", "mobile"], status="parked")
+        self.assertEqual((result["mode"], result["file"], result["link"], result["name"]),
+                         ("created", os.path.join("Concepts", "Offline mode.md"), "[[Offline mode]]", "Offline mode"))
+        text = self.read("Concepts", "Offline mode.md")
+        self.assertTrue(text.startswith(
+            "---\ntype: concept\nstatus: parked\nproject: Shop\ncreated: 2026-12-03\nupdated: 2026-12-03\n"
+            "topics:\n  - Offline\n  - UX\ntags:\n  - idea\n  - mobile\n---\n\n# Offline mode\n\n"), text)
+        self.assertIn(IDEA + "\n", text, "the whole text, unchanged")
+        tail = text.split(IDEA, 1)[1]
+        self.assertIn("## Linked", tail)
+        self.assertIn("- Project: [[Projects/Shop|Shop]]", tail)
+        self.assertIn("- Topics: [[Topics/Offline|Offline]], [[Topics/UX|UX]]\n", tail)
+        self.assertNotIn("Payments", tail, "[[Payments]] is in the text already")
+        self.assertTrue(os.path.isfile(os.path.join(self.vault, "Topics", "Payments.md")), "but it is a hub as well")
+        self.assertIn("- Links: [[2026-12-01]]", tail)
+
+    def test_default_status_is_draft_and_a_link_already_in_the_text_is_not_repeated(self):
+        self.init()
+        self.concept(project="Shop", topics=["Payments"])        # [[Payments]] is in IDEA
+        text = self.read("Concepts", "Offline mode.md")
+        self.assertIn("status: draft\n", text)
+        self.assertNotIn("- Topics:", text)
+        self.assertIn("- Project: [[Projects/Shop|Shop]]", text)
+        self.assertEqual(text.count("[[Payments]]"), 1)
+
+    def test_front_matter_values_are_valid_yaml(self):
+        self.init()
+        self.concept("Weird", "Body.", topics=["yes", "2026", "A, B"], tags=["x/y", "ok-1"], project="Q&A (new)")
+        text = self.read("Concepts", "Weird.md")
+        self.assertIn('topics:\n  - "yes"\n  - "2026"\n  - "A, B"\n', text)
+        self.assertIn("project: Q&A (new)\n", text)
+        self.assertIn("tags:\n  - x/y\n  - ok-1\n", text)
+
+    def test_diary_gets_a_short_linked_entry_and_not_the_whole_text(self):
+        self.init()
+        result = self.concept(project="Shop", topics=["Offline"])
+        daily = self.read("Daily", "2026-12-03.md")
+        self.assertIn("## 09:15 · Concept · Offline mode", daily)
+        self.assertIn("Concept saved: [[Offline mode]]", daily)
+        self.assertIn("The board keeps one line per item, but this idea has parts.", daily)
+        self.assertNotIn("second part", daily)
+        self.assertNotIn("Last paragraph", daily)
+        self.assertEqual(result["diary"], os.path.join("Daily", "2026-12-03.md"))
+        self.assertEqual(result["hubs"][:2], [os.path.join("Projects", "Shop.md"), os.path.join("Topics", "Offline.md")])
+
+    def test_both_ways_hubs_start_page_search_links_and_status(self):
+        from ah01 import memory
+        self.init()
+        self.concept(project="Shop", topics=["Offline"])
+        for hub in (("Projects", "Shop.md"), ("Topics", "Offline.md")):
+            text = self.read(*hub)
+            self.assertIn("- [[Concepts/Offline mode|Offline mode]]", text.split("## Related", 1)[1])
+            self.assertIn("- [[2026-12-03]] (09:15): Offline mode · Concept", text.split("## Entries", 1)[1])
+        start = self.read(memory.START_FILE)
+        self.assertIn("## Concepts\n[[Concepts/Offline mode|Offline mode]]", start)
+        self.assertIn("Concept · Offline mode", start)
+        found = memory.search(self.vault, "second part")
+        self.assertEqual([hit["path"] for hit in found["hits"]], [os.path.join("Concepts", "Offline mode.md")])
+        links = memory.links(self.vault, "Offline mode")
+        self.assertEqual({item["name"] for item in links["backlinks"]}, {"2026-12-03", "Shop", "Offline"})
+        self.assertIn("Projects/Shop", {item["name"] for item in links["outgoing"]})
+        status = memory.status(self.vault)
+        self.assertEqual((status["concepts"], status["folders"]["concepts"]), (1, "Concepts"))
+
+    def test_start_page_without_concepts_is_unchanged_and_user_text_outside_the_markers_stays(self):
+        from ah01 import memory
+        self.init()
+        self.log("Plain entry", project="Shop")
+        self.assertNotIn("Concepts", self.read(memory.START_FILE))
+        start = self.read(memory.START_FILE)
+        self.write(os.path.join(self.vault, memory.START_FILE), "My own intro\n\n" + start.split("---\n", 2)[2]
+                   + "\nMy own outro\n")
+        self.concept()
+        text = self.read(memory.START_FILE)
+        self.assertTrue(text.startswith("My own intro\n"))
+        self.assertTrue(text.endswith("\nMy own outro\n"))
+        self.assertIn("[[Concepts/Offline mode|Offline mode]]", text)
+
+    def test_long_text_is_kept_complete_and_a_longer_one_is_refused(self):
+        from ah01 import memory
+        self.init()
+        long = "\n".join(f"Line {number} of a long concept, with words." for number in range(2000))
+        self.assertGreater(len(long), 50_000)
+        self.concept("Long one", long)
+        self.assertIn(long, self.read("Concepts", "Long one.md"))
+        daily = self.read("Daily", "2026-12-03.md")
+        self.assertNotIn("Line 1999", daily)
+        before = self.files()
+        exact = "x" * memory.MAX_CONCEPT_TEXT
+        self.concept("Exact", exact)
+        self.assertIn(exact, self.read("Concepts", "Exact.md"))
+        before = self.files()
+        with self.assertRaises(memory.VaultError) as raised:
+            self.concept("Too long", "x" * (memory.MAX_CONCEPT_TEXT + 1))
+        self.assertIn("Nothing was written and nothing was cut", str(raised.exception))
+        self.assertEqual(self.files(), before)
+
+    def test_text_keeps_its_headings_and_line_endings_are_normalised(self):
+        self.init()
+        self.concept("Heads", "# Own heading\r\n\r\n## Sub\r\ntext  \r\n")
+        text = self.read("Concepts", "Heads.md")
+        self.assertIn("# Heads\n\n# Own heading\n\n## Sub\ntext  \n", text)
+        self.assertNotIn("\r", text)
+
+    def test_empty_text_and_bad_options_are_usage_errors(self):
+        from ah01 import memory
+        self.init()
+        for kwargs in ({"body": "  \n"}, {"title": " "}, {"status": "Not Valid!"}, {"append": True, "overwrite": True}):
+            with self.subTest(kwargs=kwargs), self.assertRaises(memory.MemoryUsage):
+                self.concept(kwargs.get("title", "T"), kwargs.get("body", "B"),
+                             **{key: value for key, value in kwargs.items() if key not in ("title", "body")})
+        self.assertEqual(os.listdir(os.path.join(self.vault, "Concepts")), [])
+
+    def test_existing_concept_is_never_overwritten_silently(self):
+        from ah01 import memory
+        self.init()
+        self.concept(body="First version.")
+        before, diary = self.read("Concepts", "Offline mode.md"), self.read("Daily", "2026-12-03.md")
+        with self.assertRaises(memory.VaultError) as raised:
+            self.concept(body="Second version.")
+        self.assertIn("--append", str(raised.exception))
+        self.assertIn("--overwrite", str(raised.exception))
+        self.assertEqual(self.read("Concepts", "Offline mode.md"), before)
+        self.assertEqual(self.read("Daily", "2026-12-03.md"), diary)
+        with self.assertRaises(memory.VaultError):          # the same name in another case is the same note
+            self.concept("offline MODE", "Third.")
+        self.assertEqual(self.files().count(os.path.join("Concepts", "Offline mode.md")), 1)
+
+    def test_append_adds_a_dated_section_and_keeps_the_text_of_the_user(self):
+        self.init()
+        self.concept(body="First version.", project="Shop")
+        path = os.path.join(self.vault, "Concepts", "Offline mode.md")
+        mine = self.read("Concepts", "Offline mode.md").replace("First version.", "First version.\n\nMy own note.")
+        self.write(path, mine)
+        result = self.concept(body="More thoughts.\n\n- point", append=True, date="2026-12-05", clock="18:40",
+                              topics=["Sync"], status="active")
+        self.assertEqual(result["mode"], "appended")
+        text = self.read("Concepts", "Offline mode.md")
+        head, tail = text.split("## Update 2026-12-05 18:40", 1)
+        self.assertTrue(tail.startswith("\n\nMore thoughts.\n\n- point\n"))
+        self.assertIn("My own note.", head)
+        self.assertIn("created: 2026-12-03\nupdated: 2026-12-05\n", head)
+        self.assertIn("status: active\n", head)
+        self.assertEqual(head.count("# Offline mode"), 1)
+        self.assertIn("- Topics: [[Topics/Sync|Sync]]", text)
+        self.assertLess(text.index("## Linked"), text.index("## Update"), "new links go into the existing block")
+        self.assertIn("Concept extended: [[Offline mode]]", self.read("Daily", "2026-12-05.md"))
+        self.assertIn("- [[Concepts/Offline mode|Offline mode]]", self.read("Topics", "Sync.md").split("## Related")[1])
+        self.concept(body="Again.", append=True, date="2026-12-05", clock="18:41", topics=["Sync"])
+        again = self.read("Topics", "Sync.md").split("## Related")[1]
+        self.assertEqual(again.count("Concepts/Offline mode"), 1, "a hub lists the concept once")
+        self.assertEqual(self.read("Concepts", "Offline mode.md").count("- Topics: [[Topics/Sync|Sync]]"), 1)
+
+    def test_append_to_a_note_without_front_matter_changes_nothing_else(self):
+        self.init()
+        self.write(os.path.join(self.vault, "Concepts", "Own.md"), "# Own\r\nMy text\r\n")
+        self.concept("Own", "Addition.", append=True)
+        with open(os.path.join(self.vault, "Concepts", "Own.md"), "rb") as handle:
+            text = handle.read().decode("utf-8")
+        self.assertTrue(text.startswith("# Own\r\nMy text\r\n"))
+        self.assertIn("## Update 2026-12-03 09:15", text)
+        self.assertNotIn("---", text)
+
+    def test_overwrite_replaces_the_note_and_keeps_created_and_status(self):
+        self.init()
+        self.concept(body="First version.", status="parked", date="2026-12-01")
+        result = self.concept(body="Completely new.", overwrite=True, date="2026-12-04", clock="07:00")
+        self.assertEqual(result["mode"], "overwritten")
+        text = self.read("Concepts", "Offline mode.md")
+        self.assertIn("status: parked\ncreated: 2026-12-01\nupdated: 2026-12-04\n", text)
+        self.assertIn("Completely new.", text)
+        self.assertNotIn("First version.", text)
+        self.assertIn("Concept rewritten: [[Offline mode]]", self.read("Daily", "2026-12-04.md"))
+        self.concept(body="With status.", overwrite=True, status="active")
+        self.assertIn("status: active\n", self.read("Concepts", "Offline mode.md"))
+
+    def test_append_and_overwrite_create_a_missing_note(self):
+        self.init()
+        for flag, title in (("append", "New A"), ("overwrite", "New B")):
+            result = self.concept(title, "Text.", **{flag: True})
+            self.assertEqual(result["mode"], "created")
+            self.assertTrue(os.path.isfile(os.path.join(self.vault, "Concepts", title + ".md")))
+
+    def test_name_option_and_unsafe_names(self):
+        self.init()
+        self.concept("A very long and descriptive title", "Text.", name="short-name")
+        self.assertTrue(os.path.isfile(os.path.join(self.vault, "Concepts", "short-name.md")))
+        for number, bad in enumerate(("../../outside", "..\\..\\outside-b", "a/b/../../../escape", "/etc/passwd")):
+            with self.subTest(name=bad):
+                result = self.concept(f"T{number}", "Text.", name=bad)
+                self.assertTrue(os.path.realpath(os.path.join(self.vault, result["file"])).startswith(
+                    os.path.realpath(os.path.join(self.vault, "Concepts")) + os.sep))
+        for name in ("outside.md", "outside-b.md", "escape.md"):
+            self.assertFalse(os.path.exists(os.path.join(self.tmp, name)))
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, "etc")))
+        self.assertEqual(self.concept("Größe & Übersicht", "Text.")["name"], "Größe & Übersicht")
+
+    def test_a_note_of_the_same_name_makes_the_link_unambiguous(self):
+        self.init()
+        self.concept("Shop", "Text about the shop.", project="Shop")
+        self.assertEqual(self.concept("Shop", "More.", append=True)["link"], "[[Concepts/Shop|Shop]]")
+        self.assertEqual(self.concept("Unique", "Text.")["link"], "[[Unique]]")
+
+    def test_secrets_are_refused_without_showing_them_and_nothing_is_written(self):
+        from ah01 import memory
+        self.init()
+        before = self.files()
+        secret = "ghp_" + "a1B2c3D4" * 4
+        for field, kwargs in (("body", {"body": f"Use {secret} for deploys."}),
+                              ("title", {"title": f"Key {secret}"}),
+                              ("topic", {"topics": [secret]}), ("tag", {"tags": [secret]}),
+                              ("link", {"links": [secret]}), ("project", {"project": secret}),
+                              ("assignment", {"body": 'password = "hunter2hunter2"'})):
+            with self.subTest(field=field), self.assertRaises(memory.VaultError) as raised:
+                self.concept(**kwargs)
+            message = str(raised.exception)
+            self.assertIn("looks like it contains a secret", message)
+            self.assertNotIn(secret, message)
+            self.assertNotIn("hunter2", message)
+        self.assertEqual(self.files(), before)
+        result = self.cli("--memory", "concept", "--title", "Leak", "--body", f"x {secret}", env=self.env())
+        self.assertEqual(result.returncode, 1)
+        self.assertNotIn(secret, result.stdout + result.stderr)
+        self.assertEqual(self.files(), before)
+
+    def test_code_that_only_looks_like_a_secret_is_fine(self):
+        self.init()
+        self.concept("Code", "```\ntoken = next(iterator)\nsecret = load_key()\n```")
+        self.assertIn("load_key()", self.read("Concepts", "Code.md"))
+
+    def test_symlinks_are_never_followed(self):
+        from ah01 import memory
+        self.init()
+        outside = os.path.join(self.tmp, "outside")
+        os.makedirs(outside)
+        target = os.path.join(outside, "secret.md")
+        self.write(target, "mine\n")
+        os.symlink(target, os.path.join(self.vault, "Concepts", "Linked.md"))
+        for flags in ({}, {"append": True}, {"overwrite": True}):
+            with self.subTest(flags=flags), self.assertRaises(memory.VaultError) as raised:
+                self.concept("Linked", "Text.", **flags)
+            self.assertIn("symlink", str(raised.exception))
+        with open(target, encoding="utf-8") as handle:
+            self.assertEqual(handle.read(), "mine\n")
+        # the folder itself is a symlink
+        shutil.rmtree(os.path.join(self.vault, "Concepts"))
+        os.symlink(outside, os.path.join(self.vault, "Concepts"))
+        with self.assertRaises(memory.VaultError):
+            self.concept("In outside", "Text.")
+        self.assertEqual(sorted(os.listdir(outside)), ["secret.md"])
+
+    def test_no_partial_result_when_the_diary_step_fails(self):
+        from ah01 import memory
+        self.init()
+        with mock.patch.object(memory, "log_entry", side_effect=memory.VaultError("diary broke")):
+            with self.assertRaises(memory.VaultError):
+                self.concept(body="Text.")
+        self.assertFalse(os.path.exists(os.path.join(self.vault, "Concepts", "Offline mode.md")))
+        self.concept(body="Original.")
+        original = self.read("Concepts", "Offline mode.md")
+        with mock.patch.object(memory, "log_entry", side_effect=memory.VaultError("diary broke")):
+            for flags in ({"append": True}, {"overwrite": True}):
+                with self.assertRaises(memory.VaultError):
+                    self.concept(body="Changed.", **flags)
+                self.assertEqual(self.read("Concepts", "Offline mode.md"), original)
+
+    def test_german_vault_uses_german_folders_and_words(self):
+        self.init(lang="de")
+        result = self.concept("Offline-Modus", "Ein ausgearbeiteter Gedanke.", lang="de", project="Shop",
+                              topics=["Sync"])
+        self.assertEqual(result["file"], os.path.join("Konzepte", "Offline-Modus.md"))
+        text = self.read("Konzepte", "Offline-Modus.md")
+        self.assertIn("## Verknüpft", text)
+        self.assertIn("- Projekt: [[Projekte/Shop|Shop]]", text)
+        self.assertIn("- Themen: [[Themen/Sync|Sync]]", text)
+        daily = self.read("Tagebuch", "2026-12-03.md")
+        self.assertIn("## 09:15 · Konzept · Offline-Modus", daily)
+        self.assertIn("Konzept gespeichert: [[Offline-Modus]]", daily)
+        self.assertIn("## Konzepte\n[[Konzepte/Offline-Modus|Offline-Modus]]", self.read("_Start.md"))
+        self.assertIn("- [[Konzepte/Offline-Modus|Offline-Modus]]", self.read("Projekte", "Shop.md").split("## Verwandt")[1])
+        self.concept("Offline-Modus", "Mehr.", lang="de", append=True)
+        self.assertIn("Konzept ergänzt: [[Offline-Modus]]", self.read("Tagebuch", "2026-12-03.md"))
+
+    def test_command_line_body_file_and_stdin(self):
+        self.init()
+        base = ["--memory", "concept", "--date", "2026-12-03", "--time", "10:00"]
+        body = self.cli(*base, "--title", "By body", "--body", "Text via body.", "--project", "Shop", "--topics", "A,B",
+                        "--topic", "C", "--links", "D", "--link", "2026-12-01", "--tags", "x,y", "--tag", "z",
+                        "--status", "parked", "--json", env=self.env())
+        self.assertEqual(body.returncode, 0, body.stderr)
+        data = json.loads(body.stdout)
+        self.assertEqual((data["ok"], data["mode"], data["file"], data["link"], data["status"]),
+                         (True, "created", os.path.join("Concepts", "By body.md"), "[[By body]]", "parked"))
+        self.assertEqual(data["topics"], ["A", "B", "C"])
+        self.assertEqual(data["diary"], os.path.join("Daily", "2026-12-03.md"))
+        self.assertIn(os.path.join("Projects", "Shop.md"), data["hubs"])
+        source = os.path.join(self.tmp, "idea.md")
+        self.write(source, "Zeile mit Umlauten: äöü ß\n\nZweiter Absatz.\n")
+        by_file = self.cli(*base, "--title", "By file", "--file", source, env=self.env())
+        self.assertEqual(by_file.returncode, 0, by_file.stderr)
+        self.assertIn("✓ Concept saved in " + os.path.join("Concepts", "By file.md"), by_file.stdout)
+        self.assertIn("  link [[By file]]", by_file.stdout)
+        self.assertIn("  diary entry in " + os.path.join("Daily", "2026-12-03.md"), by_file.stdout)
+        self.assertIn("Zeile mit Umlauten: äöü ß\n\nZweiter Absatz.\n", self.read("Concepts", "By file.md"))
+        piped = self.cli(*base, "--title", "By stdin", "--stdin", env=self.env(), stdin="From stdin.\nSecond line.\n")
+        self.assertEqual(piped.returncode, 0, piped.stderr)
+        self.assertIn("From stdin.\nSecond line.\n", self.read("Concepts", "By stdin.md"))
+        again = self.cli(*base, "--title", "By stdin", "--stdin", "--append", env=self.env(), stdin="Appended.")
+        self.assertIn("✓ Concept extended in", again.stdout)
+
+    def test_command_line_german_output(self):
+        self.init(lang="de")
+        env = self.env(AH01_LANG="de")
+        result = self.cli("--memory", "concept", "--title", "Ein Konzept", "--body", "Text.", env=env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("✓ Konzept gespeichert in " + os.path.join("Konzepte", "Ein Konzept.md"), result.stdout)
+        self.assertIn("  Link [[Ein Konzept]]", result.stdout)
+        self.assertIn("  Tagebuch-Eintrag in ", result.stdout)
+        again = self.cli("--memory", "concept", "--title", "Ein Konzept", "--body", "Neu.", env=env)
+        self.assertEqual(again.returncode, 1)
+        self.assertIn("Das Konzept " + os.path.join("Konzepte", "Ein Konzept.md") + " existiert schon", again.stderr)
+        self.assertIn("--append", again.stderr)
+        extended = self.cli("--memory", "concept", "--title", "Ein Konzept", "--body", "Mehr.", "--append", env=env)
+        self.assertIn("✓ Konzept ergänzt in ", extended.stdout)
+        rewritten = self.cli("--memory", "concept", "--title", "Ein Konzept", "--body", "Neu.", "--overwrite", env=env)
+        self.assertIn("✓ Konzept neu geschrieben in ", rewritten.stdout)
+        both = self.cli("--memory", "concept", "--title", "x", "--body", "y", "--append", "--overwrite", env=env)
+        self.assertEqual(both.returncode, 2)
+        self.assertIn("--append und --overwrite schließen sich aus.", both.stderr)
+        none = self.cli("--memory", "concept", "--title", "x", env=env)
+        self.assertEqual(none.returncode, 2)
+        self.assertIn("genau eins von --body, --file oder --stdin", none.stderr)
+        status = self.cli("--memory", "status", env=env)
+        self.assertIn("Konzepte 1", status.stdout)
+
+    def test_command_line_exit_codes_for_sources_and_flags(self):
+        self.init()
+        before = self.files()
+        for args, code in ((["--title", "x"], 2),
+                           (["--body", "y"], 2),
+                           (["--title", "x", "--body", "y", "--stdin"], 2),
+                           (["--title", "x", "--body", "y", "--file", "z"], 2),
+                           (["--title", "x", "--body", "y", "--append", "--overwrite"], 2),
+                           (["--title", "x", "--body", "y", "--status", "Bad Status"], 2),
+                           (["--title", "x", "--body", ""], 2),
+                           (["--title", "x", "--body", "y", "--bogus"], 2),
+                           (["--title", "x", "--file", os.path.join(self.tmp, "missing.md")], 1)):
+            with self.subTest(args=args):
+                result = self.cli("--memory", "concept", *args, env=self.env(), stdin="")
+                self.assertEqual(result.returncode, code, result.stderr)
+        missing = self.cli("--memory", "concept", "--title", "x", "--file", os.path.join(self.tmp, "missing.md"),
+                           env=self.env())
+        self.assertIn("cannot be read", missing.stderr)
+        self.write(os.path.join(self.tmp, "binary.bin"), "")
+        with open(os.path.join(self.tmp, "binary.bin"), "wb") as handle:
+            handle.write(b"\xff\xfe\x00bad")
+        binary = self.cli("--memory", "concept", "--title", "x", "--file", os.path.join(self.tmp, "binary.bin"),
+                          env=self.env())
+        self.assertEqual(binary.returncode, 1)
+        self.assertIn("not a UTF-8 text file", binary.stderr)
+        self.assertEqual(self.files(), before, "no failed call writes anything")
+        absent = self.cli("--memory", "concept", "--title", "x", "--body", "y",
+                          env={"AH01_MEMORY_VAULT": os.path.join(self.tmp, "no-vault")})
+        self.assertEqual(absent.returncode, 1)
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, "no-vault")), "concept never creates a vault")
+
+    def test_file_over_the_limit_is_refused_not_cut(self):
+        from ah01 import memory
+        self.init()
+        source = os.path.join(self.tmp, "huge.md")
+        self.write(source, "y" * (memory.MAX_CONCEPT_TEXT + 500))
+        result = self.cli("--memory", "concept", "--title", "Huge", "--file", source, env=self.env())
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("nothing was cut", result.stderr)
+        self.assertFalse(os.path.exists(os.path.join(self.vault, "Concepts", "Huge.md")))
+
+    def test_run_of_the_bus_dir_is_noted_in_the_diary(self):
+        self.init()
+        bus = self.make_bus()
+        self.cli("--memory", "concept", "--title", "With run", "--body", "Text.", "--date", "2026-12-03",
+                 env=self.env(BUS_DIR=bus))
+        self.assertIn("- Run: `20261203-1300-demo-abcd`", self.read("Daily", "2026-12-03.md"))
+
+    def test_help_and_main_help_name_concept(self):
+        from ah01 import memory
+        for lang, usage in (("en", "Usage: ah01 --memory concept"), ("de", "Aufruf: ah01 --memory concept")):
+            with self.subTest(lang=lang):
+                env = {"AH01_LANG": lang}
+                result = self.cli("--memory", "concept", "--help", env=env)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertTrue(result.stdout.startswith(usage), result.stdout[:80])
+                self.assertIn(str(memory.MAX_CONCEPT_TEXT), result.stdout)
+                self.assertNotRegex(result.stdout, "[–—]")
+                self.assertIn("ah01 --memory concept", self.cli("--memory", env=env).stdout)
+                self.assertIn("concept", self.cli("--memory", "log", "--help", env=env).stdout)
+                self.assertIn("Konzepte/" if lang == "de" else "Concepts/",
+                              self.cli("--memory", "init", "--help", env=env).stdout)
+                self.assertIn("Konzepte" if lang == "de" else "concepts",
+                              self.cli("--memory", "status", "--help", env=env).stdout)
+                self.assertIn("--memory init|log|concept|recent|search|links|status|sync",
+                              self.cli("--help", env=env).stdout)
+
+    def test_german_catalog_has_no_typographic_dashes_for_the_concept_texts(self):
+        from ah01 import i18n
+        for key, value in i18n.catalog("de").items():
+            if "concept" in key.casefold() or "Concept" in key:
+                with self.subTest(key=key[:50]):
+                    self.assertNotRegex(value, "[–—]")
+                    self.assertNotEqual(value, key)
+
+    def test_log_with_kind_concept_through_the_command_line(self):
+        self.init()
+        result = self.cli("--memory", "log", "--title", "Short pointer", "--kind", "concept", "--project", "Shop",
+                          "--summary", "See [[Offline mode]].", "--json", env=self.env())
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)["kind"], "concept")
+        bad = self.cli("--memory", "log", "--title", "x", "--kind", "idea", env=self.env())
+        self.assertEqual(bad.returncode, 2)
+        self.assertIn("concept", bad.stderr)
+
+    def test_status_command_line_counts_concepts(self):
+        self.init()
+        self.concept("One", "Text.")
+        self.concept("Two", "Text.")
+        data = json.loads(self.cli("--memory", "status", "--json", env=self.env()).stdout)
+        self.assertEqual((data["concepts"], data["folders"]["concepts"]), (2, "Concepts"))
+        self.assertIn("concepts 2", self.cli("--memory", "status", env=self.env()).stdout)
+
+    def test_concurrent_saves_of_the_same_name_create_it_once(self):
+        from ah01 import memory
+        self.init()
+        results = []
+
+        def save(number):
+            try:
+                self.concept(body=f"Writer {number}.")
+                results.append("ok")
+            except memory.VaultError:
+                results.append("exists")
+        threads = [threading.Thread(target=save, args=(number,)) for number in range(4)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(10)
+        self.assertEqual(sorted(results), ["exists", "exists", "exists", "ok"])
+        self.assertEqual(self.read("Concepts", "Offline mode.md").count("# Offline mode"), 1)
 
 
 if __name__ == "__main__":
