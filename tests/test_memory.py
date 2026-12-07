@@ -2585,20 +2585,20 @@ class ConceptHardeningTest(MemoryCase):
     def test_comments_and_unknown_structures_of_the_front_matter_survive_an_append(self):
         self.init()
         self.write(os.path.join(self.vault, "Concepts", "Offline mode.md"),
-                   "---\ntype: concept\nstatus: parked   # keep me\nowner: Tim\nupdated: 2026-11-02 # last\n"
+                   "---\ntype: concept\nstatus: parked   # keep me\nowner: Alex\nupdated: 2026-11-02 # last\n"
                    "aliases:\n  - A\n---\n\n# Offline mode\n\nMine.\n")
         self.concept(body="More.", append=True, status="active", date="2026-12-05")
         text = self.read("Concepts", "Offline mode.md")
-        self.assertTrue(text.startswith("---\ntype: concept\nstatus: active # keep me\nowner: Tim\n"
+        self.assertTrue(text.startswith("---\ntype: concept\nstatus: active # keep me\nowner: Alex\n"
                                         "updated: 2026-12-05 # last\naliases:\n  - A\n---\n"), text)
 
     def test_a_block_scalar_status_is_replaced_whole(self):
         self.init()
         self.write(os.path.join(self.vault, "Concepts", "Offline mode.md"),
-                   "---\ntype: concept\nstatus: |\n  parked\n  for now\nowner: Tim\n---\n\n# Offline mode\n")
+                   "---\ntype: concept\nstatus: |\n  parked\n  for now\nowner: Alex\n---\n\n# Offline mode\n")
         self.concept(body="More.", append=True, status="active")
         text = self.read("Concepts", "Offline mode.md")
-        self.assertTrue(text.startswith("---\ntype: concept\nstatus: active\nowner: Tim\n---\n"), text)
+        self.assertTrue(text.startswith("---\ntype: concept\nstatus: active\nowner: Alex\n---\n"), text)
         self.assertNotIn("for now", text.split("---")[1])
 
     def test_yaml_keywords_and_numbers_are_quoted(self):
