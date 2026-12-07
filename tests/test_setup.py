@@ -1168,6 +1168,30 @@ class SkillTest(IsolatedCase):
                 if proc.returncode == 0 and proc.stdout:    # no history in an unpacked sdist
                     self.assertEqual(hashlib.sha256(proc.stdout).hexdigest(), digest)
 
+    V029_PACKAGED = (            # the design guide and review profiles of v0.2.2 to v0.2.9, before the blind-review flow
+        ("DESIGN_AND_CONTENT.md", "en", ".md", "4bf74e5", "DESIGN_AND_CONTENT",
+         "8eb60ca1a7c19166699ec5997b9b902cda80da88b6241807bef7ecd3a30597e9"),
+        ("DESIGN_AND_CONTENT.md", "de", ".de.md", "4bf74e5", "DESIGN_AND_CONTENT",
+         "465900fd6ac1ec03c5359cd46d2c259b2306ebb9decb64ee0fbee6e0dfb2e997"),
+        ("REVIEW_PROFILES.md", "en", ".md", "ed2e495", "REVIEW_PROFILES",
+         "8e410128824841fe990d03467821f5811506b89446526b499012fa816db331b7"),
+        ("REVIEW_PROFILES.md", "de", ".de.md", "ed2e495", "REVIEW_PROFILES",
+         "6276aca9f8c1592094d5f8b9715c0eac7672c3f493860b6bdaa89b9d55b12776"),
+    )
+
+    def test_v029_design_guide_and_review_profiles_are_known_packaged_versions(self):
+        """The files shipped up to v0.2.9 stay recognised for upgrade and uninstall after the blind-review flow."""
+        repo = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        for name, lang, suffix, commit, stem, digest in self.V029_PACKAGED:
+            with self.subTest(name=name, lang=lang):
+                self.assertIn(digest, installer._PREVIOUS_PACKAGED_SHA256[name])
+                self.assertNotEqual(hashlib.sha256(self.packaged(name, lang=lang)).hexdigest(), digest,
+                                    "the packaged file changed, so the old one must be a known previous version")
+                proc = subprocess.run(["git", "-C", repo, "show", f"{commit}:src/ah01/skills/{stem}{suffix}"],
+                                      capture_output=True, check=False)
+                if proc.returncode == 0 and proc.stdout:    # no history in an unpacked sdist
+                    self.assertEqual(hashlib.sha256(proc.stdout).hexdigest(), digest)
+
     V020_REVIEW_PROFILES = {      # the REVIEW_PROFILES of v0.2.0, before the device and acceptance-scope rules
         "en": "e652081c20b73e5a2cccf006ef59002d954c2032c1bcb22a29ca860298e915f9",
         "de": "09f9c9a4ff92688cac386d9f0f373bbdfbaa140f9f974fa181d69904950f0b84",

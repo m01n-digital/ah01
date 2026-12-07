@@ -60,6 +60,8 @@ _PREVIOUS_PACKAGED_SHA256 = {
         "608f4f6f26f90f5ce9f5c25d64bc4b28a7a8ccf6e360853d8e4618ec80cb373d",  # a659868 DE
         "88d6d43c2350bda85fde2d0f70295bb7c2a7552dc02b0554ec4be8220d747c56",  # ba956a1 EN (v0.2.1)
         "86df41e6b71679d610cb6d5970175b9dfe6a91fd7703268e911009de07849ec2",  # ba956a1 DE (v0.2.1)
+        "8eb60ca1a7c19166699ec5997b9b902cda80da88b6241807bef7ecd3a30597e9",  # 4bf74e5 EN (v0.2.2-v0.2.9)
+        "465900fd6ac1ec03c5359cd46d2c259b2306ebb9decb64ee0fbee6e0dfb2e997",  # 4bf74e5 DE (v0.2.2-v0.2.9)
     }),
     "REVIEW_PROFILES.md": frozenset({
         "d5f1f6a92b028f1d29b4bdd083d5bb3677e1d422e6436370f52248e4610e47a7",  # cf11691 EN
@@ -84,6 +86,8 @@ _PREVIOUS_PACKAGED_SHA256 = {
         "b2b7cfe49ac0a7f1e0da2f40857895f8224a7f73cbdc1ab700d2514f780bb2da",  # 4bf74e5 DE (v0.2.2-v0.2.5)
         "14804b3bc9b58f207bc2b2916db3cd78837af5cb064d4271d952f40f0d1f49bc",  # eea4dd3 EN (v0.2.6)
         "5a700ba37e4d6a2552b838aef4e969da3faf63793aa0bab52fc9b2b649147f00",  # eea4dd3 DE (v0.2.6)
+        "8e410128824841fe990d03467821f5811506b89446526b499012fa816db331b7",  # ed2e495 EN (v0.2.7-v0.2.9)
+        "6276aca9f8c1592094d5f8b9715c0eac7672c3f493860b6bdaa89b9d55b12776",  # ed2e495 DE (v0.2.7-v0.2.9)
     }),
     "SYSTEM_AND_OPS.md": frozenset({
         "5f3e446e8b3b100f3509eae2aa746d03c09ca3195bc3244193a7d66575d971ea",  # 04c2689 EN

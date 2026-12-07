@@ -10,30 +10,29 @@ Core rule `R5` forbids **only reviewer checks on paper plans**, never early user
 - Before new navigation/IA, a new layout, style or a series of pages or assets, get user approval first: a brief concept or **1 real reference page** with real rendered screenshots (desktop and mobile) via `ah01 --show`.
 - Record preferences and exclusions verbatim in `$BUS_DIR/decisions.md` before building the rest.
 
-## 2. Template fidelity (approved draft beats earlier brainstorming)
+## 2. Template fidelity
 
 - The user's templates and earlier work are a binding frame from minute one, not only once a new draft is approved: never silently reinterpret them, extend them on your own or add elements foreign to them.
-- An approved draft, concept image or reference page binds style, graphics, typography and structure.
-- Never silently mix older or discarded ideas from earlier brainstorming back in.
+- An approved draft, concept image or reference page binds style, graphics, typography and structure; never silently mix ideas from earlier brainstorming back in.
 - Any deviation, addition or break in style requires `QUESTION` first.
 
 ## 3. Hard material and topical-fit gate
 
-- Every image, quote, example and reference project must fit the topic of the page or article.
+- Image, quote, example and reference project must fit the page's topic.
 - Real material missing (project photos, references or primary sources): stop and raise `QUESTION` immediately.
-- Never silently pad gaps from a thin prototype pool, stock clichés or unrelated industries.
+- Never silently pad gaps from a thin prototype pool or unrelated industries.
 
 ## 4. Authenticity gate for demos, screenshots, videos and evidence
 
 - Only 100 % genuine recordings, demo videos, screenshots and interactive proof from the real target system.
 - Staged dummy runs, externally scripted fake interactions and "no-tools" shortcuts are forbidden.
-- Real capture or run blocked: stop and raise `QUESTION` immediately, no faking around it.
+- Real capture or run blocked: stop and raise `QUESTION` immediately, no workarounds.
 
-## 5. Split review: tech vs. design and content, plus critical judgement
+## 5. Split review: tech alone is never enough
 
-For `web-ui`, design, layouts, images and copy, tech alone is never enough.
-- **Tech and security (`codex`):** HTTP 200, broken links, build output, `scrollWidth`, JSON-LD and security.
-- **Design and content (`[roles]` `design_and_copy`, usually `agy`):** visual craft, UX sense, navigation, image crop and quality, topical fit and editorial tone.
+- **Tech and security (`codex`):** HTTP 200, links, build, `scrollWidth`, JSON-LD.
+- **Design and content (`[roles]` `design_and_copy`, usually `agy`):** visual craft, UX sense, navigation, image crop and quality, topical fit, editorial tone.
+- **Blind review for visuals (UI, design, 3D, images, video):** a fresh reviewer without chat history inspects **blind first** only bare result images (no self-labelled builder comparison boards) next to the plain approved template, **without** `result-<builder>.md` and the task checklist. The first verdict covers only the overall picture (style, proportions, quality, fit to the template); only then come the report, tech metrics and detail checklist.
 - **Critical judgement over box-ticking:** judge as a real user and designer. Obvious UX, navigation, design or content flaws (duplicate menus, lifeless walls of text, wrong references) always lead to `STATUS: REVISION NEEDED`, even against the builder task.
 
 ## 6. Visual inspection before deploy, release and after handover

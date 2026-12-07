@@ -313,6 +313,73 @@ class SkillBudgetTest(unittest.TestCase):
                     with self.subTest(file=name, phrase=phrase):
                         self.assertIn(phrase, paragraphs[0])
 
+    def test_blind_review_comes_first_for_visual_results_in_guide_and_profiles(self):
+        """Visual results get a blind first look: bare result images against the plain approved template, before
+        the builder report, the task checklist and self-labelled comparison boards."""
+        guides = {
+            "DESIGN_AND_CONTENT.md": (
+                "**Blind review for visuals (UI, design, 3D, images, video):**",
+                "a fresh reviewer without chat history", "**blind first**", "only bare result images",
+                "no self-labelled builder comparison boards", "plain approved template",
+                "**without** `result-<builder>.md` and the task checklist",
+                "The first verdict covers only the overall picture (style, proportions, quality, fit to the template)",
+                "only then come the report, tech metrics and detail checklist"),
+            "DESIGN_AND_CONTENT.de.md": (
+                "**Blind-Review bei Visuellem (UI, Design, 3D, Bilder, Video):**",
+                "Ein frischer Prüfer ohne Chat-Vorgeschichte", "**zuerst blind**", "nur nackte Ergebnisbilder",
+                "keine selbstbeschrifteten Builder-Vergleichstafeln", "reinen freigegebenen Vorlage",
+                "**ohne** `result-<builder>.md` und Auftrags-Checkliste",
+                "Erstes Urteil nur zum Gesamtbild (Stil, Proportionen, Qualität, Passung zur Vorlage)",
+                "erst dann Bericht, Technik-Metriken, Detail-Checkliste"),
+        }
+        for name, phrases in guides.items():
+            text = read_skill(name)
+            section = text[text.index("## 5."):text.index("## 6.")]
+            self.assertLessEqual(os.path.getsize(os.path.join(SKILLS_DIR, name)), 5000, name)
+            for phrase in phrases:
+                with self.subTest(file=name, phrase=phrase):
+                    self.assertIn(phrase, section)
+            with self.subTest(file=name, order="blind review before critical judgement"):
+                self.assertLess(section.index(phrases[0]), section.index(
+                    "**Critical judgement" if name == "DESIGN_AND_CONTENT.md" else "**Kritisches Urteil"))
+
+        profiles = {
+            "REVIEW_PROFILES.md": (
+                "**Critical review, not blind box-ticking:**", "\n## Profile",
+                ("**Blind inspection first for visual results (UI, design, 3D, images, video):**",
+                 "a fresh reviewer without chat history first inspects only the bare result images",
+                 "against the plain approved template",
+                 "without `result-<builder>.md`, without the task checklist and without self-labelled builder "
+                 "comparison boards",
+                 "The first verdict covers only the overall picture (style, proportions, quality, fit to the template)",
+                 "only when this blind first look passes are the report, tech metrics and detail points compared")),
+            "REVIEW_PROFILES.de.md": (
+                "**Kritisches Review statt blindem Auftrags-Abhaken:**", "\n## Profil",
+                ("**Blind-Sichtung zuerst bei visuellen Ergebnissen (UI, Design, 3D, Bilder, Video):**",
+                 "Ein frischer Prüfer ohne Chat-Vorgeschichte sichtet zuerst nur die nackten Ergebnisbilder",
+                 "gegen die reine freigegebene Vorlage",
+                 "ohne `result-<builder>.md`, ohne Auftrags-Checkliste und ohne selbstbeschriftete "
+                 "Builder-Vergleichscollagen",
+                 "Das erste Urteil gilt allein dem Gesamtbild (Stil, Proportionen, Qualität, Passung zur Vorlage)",
+                 "erst wenn dieser blinde Erstblick besteht, werden Bericht, Technik-Metriken und Detailpunkte "
+                 "abgeglichen")),
+        }
+        for name, (lead, split, phrases) in profiles.items():
+            text = read_skill(name)
+            preamble = text[:text.index(split)]
+            paragraphs = [p for p in preamble.split("\n\n") if p.startswith(lead)]
+            self.assertEqual(len(paragraphs), 1, name)
+            for phrase in phrases:
+                with self.subTest(file=name, phrase=phrase):
+                    self.assertIn(phrase, paragraphs[0])
+            with self.subTest(file=name, order="blind look before the checklist comparison"):
+                self.assertLess(paragraphs[0].index(phrases[0]), paragraphs[0].index(
+                    "Where possible, check directly" if name == "REVIEW_PROFILES.md" else "Prüfe nach Möglichkeit direkt"))
+        for name in ("DESIGN_AND_CONTENT.md", "DESIGN_AND_CONTENT.de.md", "REVIEW_PROFILES.md", "REVIEW_PROFILES.de.md"):
+            with self.subTest(file=name, check="generic"):
+                text = read_skill(name)
+                self.assertNotIn("/Users/", text)
+
     def test_review_profiles_preamble_limits_acceptance_and_routes_safety_checks_to_track_2(self):
         for name, split, needs in (
                 ("REVIEW_PROFILES.md", "\n## Profile",
