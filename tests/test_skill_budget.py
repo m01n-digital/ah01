@@ -319,18 +319,18 @@ class SkillBudgetTest(unittest.TestCase):
         guides = {
             "DESIGN_AND_CONTENT.md": (
                 "**Blind review for visuals (UI, design, 3D, images, video):**",
-                "a fresh reviewer without chat history", "**blind first**", "only bare result images",
+                "a fresh reviewer without chat history first inspects only bare result images, **blind**",
                 "no self-labelled builder comparison boards", "plain approved template",
-                "**without** `result-<builder>.md` and the task checklist",
+                "**without** `result-<builder>.md` or the task checklist",
                 "The first verdict covers only the overall picture (style, proportions, quality, fit to the template)",
-                "only then come the report, tech metrics and detail checklist"),
+                "report, tech metrics and detail checklist follow only if it passes"),
             "DESIGN_AND_CONTENT.de.md": (
                 "**Blind-Review bei Visuellem (UI, Design, 3D, Bilder, Video):**",
                 "Ein frischer Prüfer ohne Chat-Vorgeschichte", "**zuerst blind**", "nur nackte Ergebnisbilder",
                 "keine selbstbeschrifteten Builder-Vergleichstafeln", "reinen freigegebenen Vorlage",
                 "**ohne** `result-<builder>.md` und Auftrags-Checkliste",
                 "Erstes Urteil nur zum Gesamtbild (Stil, Proportionen, Qualität, Passung zur Vorlage)",
-                "erst dann Bericht, Technik-Metriken, Detail-Checkliste"),
+                "erst nach bestandenem Erstblick Bericht, Technik-Metriken, Detail-Checkliste"),
         }
         for name, phrases in guides.items():
             text = read_skill(name)
@@ -349,20 +349,25 @@ class SkillBudgetTest(unittest.TestCase):
                 ("**Blind inspection first for visual results (UI, design, 3D, images, video):**",
                  "a fresh reviewer without chat history first inspects only the bare result images",
                  "against the plain approved template",
-                 "without `result-<builder>.md`, without the task checklist and without self-labelled builder "
-                 "comparison boards",
+                 "without `result-<builder>.md`, without the builder task and its checklist and without "
+                 "self-labelled builder comparison boards",
                  "The first verdict covers only the overall picture (style, proportions, quality, fit to the template)",
-                 "only when this blind first look passes are the report, tech metrics and detail points compared")),
+                 "only when this blind first look passes are the report, tech metrics and detail points compared, "
+                 "otherwise the verdict is `STATUS: REVISION NEEDED` right away",
+                 "The fact check that follows starts for visual results only after that; for everything else it is "
+                 "the first step.")),
             "REVIEW_PROFILES.de.md": (
                 "**Kritisches Review statt blindem Auftrags-Abhaken:**", "\n## Profil",
                 ("**Blind-Sichtung zuerst bei visuellen Ergebnissen (UI, Design, 3D, Bilder, Video):**",
                  "Ein frischer Prüfer ohne Chat-Vorgeschichte sichtet zuerst nur die nackten Ergebnisbilder",
                  "gegen die reine freigegebene Vorlage",
-                 "ohne `result-<builder>.md`, ohne Auftrags-Checkliste und ohne selbstbeschriftete "
-                 "Builder-Vergleichscollagen",
+                 "ohne `result-<builder>.md`, ohne Builder-Auftrag samt Checkliste und ohne selbstbeschriftete "
+                 "Builder-Vergleichstafeln",
                  "Das erste Urteil gilt allein dem Gesamtbild (Stil, Proportionen, Qualität, Passung zur Vorlage)",
                  "erst wenn dieser blinde Erstblick besteht, werden Bericht, Technik-Metriken und Detailpunkte "
-                 "abgeglichen")),
+                 "abgeglichen, sonst gilt sofort `STATUS: NACHBESSERUNG NÖTIG`",
+                 "Der folgende Fakten-Abgleich beginnt bei visuellen Ergebnissen erst danach, bei allen anderen ist "
+                 "er der erste Schritt.")),
         }
         for name, (lead, split, phrases) in profiles.items():
             text = read_skill(name)
@@ -372,9 +377,24 @@ class SkillBudgetTest(unittest.TestCase):
             for phrase in phrases:
                 with self.subTest(file=name, phrase=phrase):
                     self.assertIn(phrase, paragraphs[0])
-            with self.subTest(file=name, order="blind look before the checklist comparison"):
-                self.assertLess(paragraphs[0].index(phrases[0]), paragraphs[0].index(
-                    "Where possible, check directly" if name == "REVIEW_PROFILES.md" else "Prüfe nach Möglichkeit direkt"))
+            fact_check = "First check whether" if name == "REVIEW_PROFILES.md" else "Prüfe zuerst, ob das dargestellte"
+            comparison = "Where possible, check directly" if name == "REVIEW_PROFILES.md" else "Prüfe nach Möglichkeit direkt"
+            with self.subTest(file=name, order="blind look before the fact check and the checklist comparison"):
+                self.assertLess(paragraphs[0].index(phrases[0]), paragraphs[0].index(fact_check))
+                self.assertLess(paragraphs[0].index(fact_check), paragraphs[0].index(comparison))
+            with self.subTest(file=name, check="one wording for the builder boards"):
+                self.assertNotIn("collage" if name == "REVIEW_PROFILES.md" else "Vergleichscollagen", text)
+        restored = {
+            "DESIGN_AND_CONTENT.md": ("topic of the page or article", "stock clichés", "JSON-LD, security."),
+            "DESIGN_AND_CONTENT.de.md": ("zu Seite oder Artikel passen", "beliebigen Platzhaltern", "JSON-LD, Sicherheit.",
+                                         "Teil-Screenshots) und relevante per `ah01 --show` zeigen",
+                                         "Release Notes vor Veröffentlichung selbst sichten, dem Nutzer vorlegen",
+                                         "Bildzuschnitt/-qualität, Passung"),
+        }
+        for name, phrases in restored.items():
+            for phrase in phrases:
+                with self.subTest(file=name, restored=phrase):
+                    self.assertIn(phrase, read_skill(name))
         for name in ("DESIGN_AND_CONTENT.md", "DESIGN_AND_CONTENT.de.md", "REVIEW_PROFILES.md", "REVIEW_PROFILES.de.md"):
             with self.subTest(file=name, check="generic"):
                 text = read_skill(name)

@@ -18,9 +18,9 @@ Core rule `R5` forbids **only reviewer checks on paper plans**, never early user
 
 ## 3. Hard material and topical-fit gate
 
-- Image, quote, example and reference project must fit the page's topic.
+- Image, quote, example and reference project must fit the topic of the page or article.
 - Real material missing (project photos, references or primary sources): stop and raise `QUESTION` immediately.
-- Never silently pad gaps from a thin prototype pool or unrelated industries.
+- Never silently pad gaps from a thin prototype pool, stock clichés or unrelated industries.
 
 ## 4. Authenticity gate for demos, screenshots, videos and evidence
 
@@ -30,10 +30,10 @@ Core rule `R5` forbids **only reviewer checks on paper plans**, never early user
 
 ## 5. Split review: tech alone is never enough
 
-- **Tech and security (`codex`):** HTTP 200, links, build, `scrollWidth`, JSON-LD.
-- **Design and content (`[roles]` `design_and_copy`, usually `agy`):** visual craft, UX sense, navigation, image crop and quality, topical fit, editorial tone.
-- **Blind review for visuals (UI, design, 3D, images, video):** a fresh reviewer without chat history inspects **blind first** only bare result images (no self-labelled builder comparison boards) next to the plain approved template, **without** `result-<builder>.md` and the task checklist. The first verdict covers only the overall picture (style, proportions, quality, fit to the template); only then come the report, tech metrics and detail checklist.
-- **Critical judgement over box-ticking:** judge as a real user and designer. Obvious UX, navigation, design or content flaws (duplicate menus, lifeless walls of text, wrong references) always lead to `STATUS: REVISION NEEDED`, even against the builder task.
+- **Tech and security (`codex`):** HTTP 200, links, build, `scrollWidth`, JSON-LD, security.
+- **Design and content (`[roles]` `design_and_copy`, usually `agy`):** UX sense, navigation, image crop and quality, topical fit, editorial tone.
+- **Blind review for visuals (UI, design, 3D, images, video):** a fresh reviewer without chat history first inspects only bare result images, **blind** (no self-labelled builder comparison boards), next to the plain approved template, **without** `result-<builder>.md` or the task checklist. The first verdict covers only the overall picture (style, proportions, quality, fit to the template); report, tech metrics and detail checklist follow only if it passes.
+- **Critical judgement over box-ticking:** obvious UX, navigation, design or content flaws (duplicate menus, lifeless walls of text, wrong references) always lead to `STATUS: REVISION NEEDED`, even against the builder task.
 
 ## 6. Visual inspection before deploy, release and after handover
 
