@@ -38,6 +38,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import threading
 import time
 import unicodedata
 
@@ -102,7 +103,7 @@ MAX_TEXT = 20000
 # never shortened: a longer text is refused with an error. The diary only gets a one line excerpt.
 MAX_CONCEPT_TEXT = 100_000
 MAX_EXCERPT = 160
-CONCEPT_STATUS = re.compile(r"^[a-z][a-z0-9-]{0,29}$")
+CONCEPT_STATUS = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$")
 DEFAULT_CONCEPT_STATUS = "draft"
 UPDATE_TITLE = "Update"
 # One sync entry stays short: every item one line of at most MAX_SYNC_ITEM_CHARS, the newest
@@ -137,7 +138,7 @@ WIKILINK = re.compile(r"\[\[([^\[\]\n]+?)\]\]")
 TAG = re.compile(r"(?<![\w/#&])#([^\s#\[\]()<>{}\"'`,.;:!?]+)")
 ENTRY_HEAD = re.compile(r"^## (\d{2}:\d{2}) · ([^·]+?) · (.*)$")
 FIELD = re.compile(r"^- ([^:\n]{1,20}): (.*)$")
-FRONTMATTER = re.compile(r"\A---[ \t]*\r?\n(.*?)\r?\n---[ \t]*(?:\r?\n|\Z)", re.S)
+FRONTMATTER = re.compile(r"\A---[ \t]*\r?\n(.*?)^---[ \t]*(?:\r?\n|\Z)", re.S | re.M)
 LEADING_STAMP = re.compile(r"^\[(\d{4}-\d{2}-\d{2})(?: (\d{2}:\d{2}))?\]\s*")
 _FORBIDDEN_SPACE = set('*?"<>#^[]')
 _FORBIDDEN_DASH = set("/\\|")
@@ -321,6 +322,8 @@ def _root(vault):
     """The real path of an existing vault folder."""
     if not vault:
         raise VaultError(t("No memory vault is configured. Create one with: ah01 --memory init PATH --set-config"))
+    if os.path.islink(vault.rstrip(os.sep) or vault):
+        raise VaultError(t("The memory vault {path} is a symlink. Use the real folder.", path=vault))
     real = os.path.realpath(vault)
     if not os.path.isdir(real):
         raise VaultError(t("The memory vault {path} does not exist. Create it with: ah01 --memory init {path}",
@@ -369,11 +372,66 @@ def _folder(root, key, lang, create=False):
     return name
 
 
+class _Journal:
+    """What one call changes, so that it can be taken back completely: the exact bytes and permission bits
+    of every file before its first change, every file the call created and every folder it made."""
+
+    def __init__(self):
+        self.files = {}      # path -> (bytes before, mode) or (None, None) for a file the call created
+        self.folders = []
+
+    def note(self, path):
+        """Remembers the file as it is now, before its first change in this call."""
+        if path in self.files:
+            return
+        if not os.path.lexists(path):
+            self.files[path] = (None, None)
+            return
+        data = runs.read_regular(path, MAX_NOTE_BYTES)
+        if data is None:
+            raise VaultError(t("{path} is not a regular file the vault may read (symlink, folder or too large).",
+                               path=path))
+        self.files[path] = (data, stat.S_IMODE(os.lstat(path).st_mode))
+
+    def created(self, path):
+        self.files.setdefault(path, (None, None))
+
+    def rollback(self):
+        """Puts every file back as it was and removes what the call created. Best effort, never raises."""
+        for path, (data, mode) in reversed(list(self.files.items())):
+            try:
+                if data is None:
+                    _unlink(path)
+                else:
+                    tmp = _temp(path, data, mode)
+                    try:
+                        os.replace(tmp, path)
+                    except BaseException:
+                        _unlink(tmp)
+                        raise
+            except Exception:
+                pass
+        for path in reversed(self.folders):
+            try:
+                os.rmdir(path)
+            except OSError:
+                pass
+
+
+_journal_state = threading.local()
+
+
+def _journal():
+    return getattr(_journal_state, "current", None)
+
+
 def _mkdir(root, *parts):
     path = _target(root, *parts)
     if not os.path.isdir(path):
         try:
             os.mkdir(path, 0o755)
+            if _journal() is not None:
+                _journal().folders.append(path)
         except FileExistsError:
             pass
         if not os.path.isdir(path) or os.path.islink(path):
@@ -411,7 +469,8 @@ def _temp(path, text, mode=None):
     try:
         if mode is not None:
             os.fchmod(fd, mode)
-        with os.fdopen(fd, "w", encoding="utf-8", newline="") as handle:
+        with (os.fdopen(fd, "wb") if isinstance(text, bytes)
+              else os.fdopen(fd, "w", encoding="utf-8", newline="")) as handle:
             handle.write(text)
             handle.flush()
             os.fsync(handle.fileno())
@@ -437,6 +496,8 @@ def _write(path, text):
         mode = stat.S_IMODE(os.lstat(path).st_mode)
     except OSError:
         mode = None
+    if _journal() is not None:
+        _journal().note(path)
     tmp = _temp(path, text, mode)
     try:
         os.replace(tmp, path)
@@ -461,11 +522,28 @@ def _create(path, text):
             fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o666)
         except FileExistsError:
             return False
-        with os.fdopen(fd, "w", encoding="utf-8", newline="") as handle:
-            handle.write(text)
+        if _journal() is not None:
+            _journal().created(path)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8", newline="") as handle:
+                handle.write(text)
+        except BaseException:
+            _unlink(path)  # never leave half a file behind
+            raise
+        return True
     finally:
         _unlink(tmp)
+    if _journal() is not None:
+        _journal().created(path)
     return True
+
+
+def _is_regular(path):
+    """True for a regular file, not for a symlink, a folder, a FIFO or a device."""
+    try:
+        return stat.S_ISREG(os.lstat(path).st_mode)
+    except OSError:
+        return False
 
 
 def _is_md(name):
@@ -696,7 +774,8 @@ def _hub_files(root, key):
         folder = FOLDERS[key][lang]
         path = os.path.join(root, folder)
         if os.path.isdir(path) and not os.path.islink(path):
-            out += [(folder, name) for name in os.listdir(path) if _is_md(name)]
+            out += [(folder, name) for name in os.listdir(path)
+                    if _is_md(name) and _is_regular(os.path.join(path, name))]
     return sorted(out, key=lambda pair: (pair[1].casefold(), pair[0]))
 
 
@@ -889,12 +968,19 @@ def init_vault(path, git=False, lang=None):
         raise VaultError(t("No memory vault is configured. Create one with: ah01 --memory init PATH --set-config"))
     lang = lang or _language()
     vault = os.path.abspath(os.path.expanduser(path))
+    if os.path.islink(vault):
+        raise VaultError(t("The memory vault {path} is a symlink. Use the real folder.", path=vault))
     if os.path.lexists(vault) and not os.path.isdir(vault):
         raise VaultError(t("{path} exists and is not a folder.", path=vault))
     os.makedirs(vault, mode=0o755, exist_ok=True)
     root = _root(vault)
     created = []
     with locked(root):
+        for key in ("daily", "projects", "topics", "concepts"):
+            for folder_name in FOLDERS[key].values():
+                if os.path.islink(os.path.join(root, folder_name)):
+                    raise VaultError(t("{path} is a symlink. ah01 never follows symlinks inside the vault.",
+                                       path=os.path.join(root, folder_name)))
         for key in ("daily", "projects", "topics", "concepts"):
             name = _folder(root, key, lang)
             if not os.path.isdir(os.path.join(root, name)):
@@ -947,9 +1033,9 @@ def _tag(raw):
 def _when(date, clock):
     now = datetime.datetime.now()
     if date is not None and not (DATE.match(date) and _valid_date(date)):
-        raise MemoryUsage(t("--date expects YYYY-MM-DD, not {value!r}.", value=date))
+        raise MemoryUsage(t("--date expects YYYY-MM-DD, not {value!r}.", value=date[:40]))
     if clock is not None and not TIME.match(clock):
-        raise MemoryUsage(t("--time expects HH:MM, not {value!r}.", value=clock))
+        raise MemoryUsage(t("--time expects HH:MM, not {value!r}.", value=clock[:40]))
     return date or now.strftime("%Y-%m-%d"), clock or now.strftime("%H:%M")
 
 
@@ -1034,7 +1120,7 @@ def log_entry(vault, title, project=None, summary="", decision="", links=(), top
     if kind not in KINDS:
         raise MemoryUsage(t("--kind expects one of {kinds}, not {value!r}.", kinds=", ".join(KINDS), value=kind))
     summary, decision = _clean_block(summary), _clean_block(decision)
-    _check_secret(title, summary, decision, project or "", run or "", *links, *topics, *tags)
+    _check_secret(title, summary, decision, project or "", run or "", date or "", clock or "", *links, *topics, *tags)
     date, clock = _when(date, clock)
     lang = lang or _language()
     project_name = note_name(project) if project else ""
@@ -1089,10 +1175,13 @@ def log_entry(vault, title, project=None, summary="", decision="", links=(), top
             seen_topics.add(name.casefold())
             same = bool(project_name) and name.casefold() == project_name.casefold()
             topic_paths.append((name, hub(name, "topics", own=same)))
-        for name in inline:
-            if DATE.match(name):
+        # A link with a folder names exactly that note: [[Concepts/Shop]] is no link to the project Shop.
+        hub_keys = {folder.casefold(): key for key in ("projects", "topics") for folder in FOLDERS[key].values()}
+        for target in link_paths("\n".join((title, summary, decision))):
+            folder, _, name = target.rpartition("/")
+            if DATE.match(name) or (folder and folder.casefold() not in hub_keys):
                 continue
-            path, key = _hub_path(root, name)
+            path, key = _hub_path(root, name, (hub_keys[folder.casefold()],) if folder else ("projects", "topics"))
             if path is not None:
                 add(path, key)
 
@@ -1143,10 +1232,18 @@ def log_entry(vault, title, project=None, summary="", decision="", links=(), top
 # ---------------------------------------------------------------------------
 
 _YAML_WORDS = {"true", "false", "null", "yes", "no", "on", "off", "y", "n", "~"}
+_BLOCK_SCALAR = re.compile(r"[|>][+-]?\d*[+-]?")
+LINKS_START = "<!-- ah01:links:start -->"
+LINKS_END = "<!-- ah01:links:end -->"
+# More bytes than this cannot be a concept of MAX_CONCEPT_TEXT characters (4 bytes at most per character,
+# some room for line breaks), so the reading of --file and --stdin stops there and refuses the rest.
+MAX_CONCEPT_BYTES = 4 * MAX_CONCEPT_TEXT + 4096
 
 
 def _yaml(value):
-    """A value for the front matter: plain when that is unambiguous, otherwise a double quoted string."""
+    """A value for the front matter: plain when that is unambiguous, otherwise a double quoted string.
+    Words YAML 1.1 reads as a boolean or null (yes, no, on, off, ...) and everything that could be a
+    number or a date are quoted, so that every parser reads a string."""
     text = str(value)
     if (re.fullmatch(r"[^\W\d_][\w .&()+/-]*", text, re.UNICODE) and text == text.strip()
             and text.casefold() not in _YAML_WORDS):
@@ -1154,24 +1251,86 @@ def _yaml(value):
     return json.dumps(text, ensure_ascii=False)
 
 
-def _frontmatter_value(text, key):
-    """The value of `key:` in the front matter of a note, unquoted, or "" if there is none."""
+def _split_comment(rest):
+    """'value  # comment' -> ('value', '# comment'). A quoted value may contain a #."""
+    rest = rest.strip()
+    if rest.startswith(('"', "'")):
+        quote, at = rest[0], 1
+        while at < len(rest):
+            if quote == '"' and rest[at] == "\\":
+                at += 2
+                continue
+            if rest[at] == quote:
+                if quote == "'" and rest[at + 1:at + 2] == "'":
+                    at += 2
+                    continue
+                break
+            at += 1
+        value, tail = rest[:at + 1], rest[at + 1:]
+        comment = re.match(r"\s+(#.*)$", tail)
+        return value, comment.group(1) if comment else ""
+    found = re.search(r"(?:^|\s)#", rest)
+    if found:
+        return rest[:found.start()].strip(), rest[found.start():].strip()
+    return rest, ""
+
+
+def _frontmatter_entry(text, key):
+    """(match, lines, first, last) of the top level entry `key:` of the front matter of a note: its line
+    and every continuation line (indented lines, a list below it, the lines of a | or > block), or None."""
     match = FRONTMATTER.match(text)
     if not match:
+        return None
+    lines = match.group(1).splitlines(keepends=True)
+    head = re.compile(rf"{re.escape(key)}:(?=[ \t\r\n]|\Z)")
+    for first, line in enumerate(lines):
+        if not head.match(line):
+            continue
+        last = first + 1
+        while last < len(lines):
+            line = lines[last]
+            if line[:1] in (" ", "\t") or line.startswith("- ") or line.rstrip("\r\n") == "-":
+                last += 1
+            elif not line.strip() and next((rest for rest in lines[last:] if rest.strip()), "")[:1] in (" ", "\t"):
+                last += 1
+            else:
+                break
+        return match, lines, first, last
+    return None
+
+
+def _frontmatter_value(text, key):
+    """The value of `key:` in the front matter of a note (quotes and comment removed; a | or > block read
+    as its text on one line), or "" if there is none. Works with LF and CRLF."""
+    found = _frontmatter_entry(text, key)
+    if not found:
         return ""
-    found = re.search(rf"(?m)^{re.escape(key)}:[ \t]*([^\r\n]*)$", match.group(1))
-    return found.group(1).strip().strip("\"'") if found else ""
+    _, lines, first, last = found
+    value, _ = _split_comment(lines[first][len(key) + 1:].rstrip("\r\n"))
+    if _BLOCK_SCALAR.fullmatch(value):
+        return " ".join(line.strip() for line in lines[first + 1:last] if line.strip())
+    if value.startswith('"'):
+        try:
+            return str(json.loads(value))
+        except ValueError:
+            return value.strip('"')
+    if value.startswith("'"):
+        return value[1:-1].replace("''", "'")
+    return value
 
 
 def _set_frontmatter(text, key, value):
-    """The note with `key: value` replaced in its front matter. Without such a line (or without front
-    matter) the note stays as it is: ah01 only updates what it can find, it never adds to a note of the user."""
-    match = FRONTMATTER.match(text)
-    if not match:
+    """The note with `key: value` in its front matter. The entry is replaced as a whole (a | block or a
+    list below it goes with it), a comment on the line and the line ending stay. Without such an entry (or
+    without front matter) the note stays as it is: ah01 never adds to the front matter of a note of the user."""
+    found = _frontmatter_entry(text, key)
+    if not found:
         return text
-    head, count = re.subn(rf"(?m)^({re.escape(key)}:[ \t]*)[^\r\n]*$",
-                          lambda found: found.group(1) + str(value), match.group(1), count=1)
-    return text[:match.start(1)] + head + text[match.end(1):] if count else text
+    match, lines, first, last = found
+    _, comment = _split_comment(lines[first][len(key) + 1:].rstrip("\r\n"))
+    ending = "\r\n" if lines[first].endswith("\r\n") else "\n"
+    lines[first:last] = [f"{key}: {value}" + (f" {comment}" if comment else "") + ending]
+    return text[:match.start(1)] + "".join(lines) + text[match.end(1):]
 
 
 def _excerpt(body):
@@ -1188,8 +1347,12 @@ def _excerpt(body):
     return ""
 
 
-def _concept_text(title, body, status, project, topics, tags, created, updated, link_lines):
-    lines = ["---", "type: concept", f"status: {status}"]
+def _links_block(words, lines):
+    return "\n".join([LINKS_START, f"## {words['linked']}", "", *lines, LINKS_END])
+
+
+def _concept_text(title, body, status, project, topics, tags, created, updated):
+    lines = ["---", "type: concept", f"status: {_yaml(status)}"]
     if project:
         lines.append(f"project: {_yaml(project)}")
     lines += [f"created: {created}", f"updated: {updated}"]
@@ -1197,7 +1360,49 @@ def _concept_text(title, body, status, project, topics, tags, created, updated, 
         if values:
             lines += [f"{key}:"] + [f"  - {_yaml(value)}" for value in values]
     lines += ["---", "", f"# {title}", "", body]
-    return "\n".join(lines) + "\n" + ("\n" + "\n".join(link_lines) + "\n" if link_lines else "")
+    return "\n".join(lines) + "\n"
+
+
+def _link_lines(items, text):
+    """The lines `- Label: [[a]], [[b]]` of the links that `text` does not contain yet. Links are compared by
+    their whole target with the folder, so [[Projects/Foo]] never stands in for [[Topics/Foo]]."""
+    present = {target.casefold() for target in link_paths(text)}
+    out = []
+    for label, found in items:
+        missing = [item for item in found if link_path(item[2:-2]).casefold() not in present]
+        if missing:
+            out.append(f"- {label}: " + ", ".join(missing))
+    return out
+
+
+def _add_links(text, words, lines):
+    """The lines in the part of the note that ah01 owns (between its markers); a note without that part
+    gets it at the end. Broken markers leave the note as it is. The text of the user is never touched."""
+    if not lines:
+        return text
+    start, end = text.find(LINKS_START), text.find(LINKS_END)
+    if start < 0 and end < 0:
+        return _append(text, _links_block(words, lines))
+    if start < 0 or end < start or text.count(LINKS_START) != 1 or text.count(LINKS_END) != 1:
+        return text
+    nl = _newline(text)
+    before = text[:end] if text[:end].endswith("\n") else text[:end] + nl
+    return before + nl.join(lines) + nl + text[end:]
+
+
+def _remove_related(text, words, targets):
+    """The hub text without the lines `- [[<target>|name]]` of its Related list. Nothing else changes."""
+    lines = text.splitlines(keepends=True)
+    bounds = _section_bounds(lines, SECTION_NAMES["related"])
+    if bounds is None:
+        return text
+    head, end = bounds
+    fenced = _fenced(lines)
+    kept = [line for index, line in enumerate(lines)
+            if fenced[index] or not head < index < end
+            or not (re.match(r"^- \[\[[^\[\]\n]+\]\]\s*$", line.rstrip("\r\n"))
+                    and link_path(line.strip()[4:-2]).casefold() in targets)]
+    return "".join(kept)
 
 
 def _hub_link_for(root, lang, name, keys, key):
@@ -1206,29 +1411,78 @@ def _hub_link_for(root, lang, name, keys, key):
     return _link(root, path or _note_file(root, _folder(root, key, lang), name))
 
 
+def _read_source(read, path=""):
+    """The text of --file or --stdin: at most MAX_CONCEPT_BYTES are read, and more is an error (nothing
+    is cut); the bytes must be UTF-8."""
+    data = read(MAX_CONCEPT_BYTES + 1)
+    if len(data) > MAX_CONCEPT_BYTES:
+        raise VaultError(t("The input is longer than the {limit} characters a concept may have. Nothing was "
+                           "written and nothing was cut. Split it into several concepts.", limit=MAX_CONCEPT_TEXT))
+    try:
+        return data.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        if path:
+            raise VaultError(t("{path} is not a UTF-8 text file.", path=path))
+        raise VaultError(t("The text from stdin is not valid UTF-8. Nothing was written."))
+
+
+def read_concept_file(path):
+    """The text of a file for a concept. A symlink, a folder, a FIFO, a socket or a device is refused
+    without opening it for reading (a FIFO would block), only a regular file is read."""
+    path = os.path.expanduser(path)
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | getattr(os, "O_CLOEXEC", 0))
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            raise VaultError(t("{path} is a symlink. Pass the real file.", path=path))
+        raise VaultError(t("The file {path} cannot be read ({error}).", path=path, error=exc.strerror or exc))
+    if not stat.S_ISREG(os.fstat(fd).st_mode):
+        os.close(fd)
+        raise VaultError(t("{path} is not a regular file.", path=path))
+    with os.fdopen(fd, "rb") as handle:
+        return _read_source(handle.read, path)
+
+
+def read_concept_stdin():
+    stream = getattr(sys.stdin, "buffer", None)
+    if stream is None:
+        return sys.stdin.read(MAX_CONCEPT_BYTES + 1)
+    return _read_source(stream.read)
+
+
 def save_concept(vault, title, body, name="", project=None, topics=(), links=(), tags=(), status="",
                  append=False, overwrite=False, run="", date=None, clock=None, lang=None, timeout=None):
     """Saves a worked out idea, concept or parked design as a note of its own in the concepts folder
     (Concepts/, German vault: Konzepte/), complete and never shortened, and links it both ways.
 
     The note gets front matter (type, status, project, created, updated, topics, tags), the title, the
-    whole text and, at the end, the links to its project, topics and other notes. The diary gets a short
-    entry (kind concept) that links the note with a one line excerpt; the project and topic hubs list it
-    under Related, and the start page lists it. A note that exists is never replaced silently: without
-    `append` or `overwrite` it is an error. `append` adds a dated section `## Update <date> <time>` and
-    leaves everything else as it is; `overwrite` writes the whole note anew (created is kept). Either one
-    creates the note when it does not exist yet. Returns a dict with the file, the link, the mode
-    (created, appended, overwritten), the hubs and the diary file."""
+    whole text and, at the end, a block with the links to its project, topics and other notes (between
+    two ah01 markers: ah01 only ever adds to that block). The diary gets a short entry (kind concept)
+    that links the note with a one line excerpt; the project and topic hubs list it under Related, and the
+    start page lists it. A note that exists is never replaced silently: without `append` or `overwrite` it
+    is an error. `append` adds a dated section `## Update <date> <time>` and leaves everything else as it
+    is; `overwrite` writes the whole note anew (created is kept). Either one creates the note when it does
+    not exist yet. Everything is checked for secrets first, as it was given. If any step fails, every file
+    that was changed is restored byte for byte and every file that was created is removed again. Returns a
+    dict with the file, the link, the mode (created, appended, overwritten), the hubs and the diary file."""
+    raw_text = str(body or "")
+    kind_secret = find_secret(str(title or ""), str(name or ""), str(status or ""), str(project or ""),
+                              str(run or ""), str(date or ""), str(clock or ""), raw_text,
+                              *(str(item) for item in (*links, *topics, *tags)))
+    if kind_secret:
+        raise VaultError(t("The concept looks like it contains a secret ({kind}). Nothing was written. Remove "
+                           "it and save again; secrets belong in a password manager, never in the vault.",
+                           kind=kind_secret))
     title = _clean_line(title, MAX_TITLE)
     if not title:
         raise MemoryUsage(t("--title is required and must not be empty."))
     if append and overwrite:
         raise MemoryUsage(t("--append and --overwrite exclude each other."))
-    status = (status or "").strip().lower()
+    status = (status or "").strip()
     if status and not CONCEPT_STATUS.match(status):
         raise MemoryUsage(t("--status expects one short word like parked, draft or active, not {value!r}.",
-                            value=status))
-    text = str(body or "").replace("\r\n", "\n").replace("\r", "\n").strip("\n")
+                            value=status[:40]))
+    text = raw_text.replace("\r\n", "\n").replace("\r", "\n").strip("\n")
     if "\0" in text:
         raise VaultError(t("The concept text contains a NUL character. Nothing was written."))
     if not text.strip():
@@ -1237,11 +1491,6 @@ def save_concept(vault, title, body, name="", project=None, topics=(), links=(),
         raise VaultError(t("The concept text has {count} characters, more than the {limit} a concept may have. "
                            "Nothing was written and nothing was cut. Split it into several concepts.",
                            count=len(text), limit=MAX_CONCEPT_TEXT))
-    kind_secret = find_secret(title, text, project or "", run or "", *links, *topics, *tags)
-    if kind_secret:
-        raise VaultError(t("The concept looks like it contains a secret ({kind}). Nothing was written. Remove "
-                           "it and save again; secrets belong in a password manager, never in the vault.",
-                           kind=kind_secret))
     date, clock = _when(date, clock)
     lang = lang or _language()
     words = _words(lang)
@@ -1258,110 +1507,131 @@ def save_concept(vault, title, body, name="", project=None, topics=(), links=(),
             link_names.append(note_name(target))
     root = _root(vault)
 
+    journal = _Journal()
     with locked(root, timeout):
-        folder = _folder(root, "concepts", lang, create=True)
-        path = _note_file(root, folder, stem)
-        stem = os.path.basename(path)[:-3]
-        old = _read(path) if os.path.lexists(path) else None
-        if old is not None and not (append or overwrite):
-            raise VaultError(t("The concept {path} already exists. Nothing was changed. Use --append to add a "
-                               "dated section or --overwrite to replace it, or pick another --name.",
-                               path=os.path.relpath(path, root)))
-        mode = "created" if old is None else ("appended" if append else "overwritten")
-
-        # The links of the note, to the hubs as ah01 writes them (see log_entry) and to the other notes.
-        known = {key.casefold() for key in wikilinks("\n".join((title, text, old or "")))}
-        link_items = []
-        if project_name:
-            link_items.append((words["project"], [_hub_link_for(root, lang, project_name, ("projects",),
-                                                               "projects")]))
-        topic_links, seen_topics, index = [], set(), {}
-        for topic in topic_names + link_names:
-            if topic.casefold() in seen_topics:
-                continue
-            seen_topics.add(topic.casefold())
-            own = bool(project_name) and topic.casefold() == project_name.casefold()
-            hub, _ = _hub_path(root, topic, ("topics",) if own else ("topics", "projects"))
-            if hub is None and not own:
-                index = index or _index(notes(root))
-                if topic.casefold() in index:
-                    topic_links.append(f"[[{topic}]]")  # a note of the user: linked to, never made a hub
-                    continue
-            topic_links.append(_hub_link_for(root, lang, topic, ("topics",) if own else ("topics", "projects"),
-                                             "topics"))
-        if topic_links:
-            link_items.append((words["topics"], topic_links))
-        if date_links:
-            link_items.append((words["links"], [f"[[{day}]]" for day in dict.fromkeys(date_links)]))
-        link_lines = []
-        for label, items in link_items:
-            missing = [item for item in items if link_target(item[2:-2]).casefold() not in known]
-            if missing:
-                link_lines.append(f"- {label}: " + ", ".join(missing))
-        if link_lines:
-            link_lines.insert(0, f"## {words['linked']}\n")
-
-        today = date
-        if mode == "created":
-            new = _concept_text(title, text, status or DEFAULT_CONCEPT_STATUS, project_name, topic_names, tag_names,
-                                today, today, link_lines)
-        elif mode == "overwritten":
-            kept = _frontmatter_value(old, "created")
-            kept_status = _frontmatter_value(old, "status")
-            new = _concept_text(title, text, status or (kept_status if CONCEPT_STATUS.match(kept_status)
-                                                       else DEFAULT_CONCEPT_STATUS),
-                                project_name, topic_names, tag_names,
-                                kept if DATE.match(kept) and _valid_date(kept) else today, today, link_lines)
-        else:
-            new = _append(old, f"## {UPDATE_TITLE} {date} {clock}\n\n{text}")
-            for line in link_lines[1:]:
-                new, _ = add_to_section(new, SECTION_NAMES["linked"], words["linked"], line,
-                                        lambda existing, line=line: existing.rstrip() == line)
-            new = _set_frontmatter(new, "updated", today)
-            if status:
-                new = _set_frontmatter(new, "status", status)
-        if len(new.encode("utf-8")) > MAX_NOTE_BYTES:
-            raise VaultError(t("The concept {path} would become larger than a note may be. Nothing was changed.",
-                               path=os.path.relpath(path, root)))
-
-        if mode == "created":
-            if not _create(path, new):
-                raise VaultError(t("The concept {path} already exists. Nothing was changed. Use --append to add a "
-                                   "dated section or --overwrite to replace it, or pick another --name.",
-                                   path=os.path.relpath(path, root)))
-        else:
-            _write(path, new)
+        _journal_state.current = journal
         try:
-            # Short as Obsidian writes it, with the folder only when another note has the same name.
-            rel = os.path.relpath(path, root)
-            clash = any(other["name"].casefold() == stem.casefold() and other["rel"] != rel for other in notes(root))
-            link = _link(root, path) if clash else f"[[{stem}]]"
-            head = f"{words['concept_' + mode]}: {link}"
-            excerpt = _excerpt(text)
-            entry = log_entry(root, title, project=project, summary=head + ("\n\n" + excerpt if excerpt else ""),
-                              links=list(links), topics=list(topics), tags=list(tags), kind="concept",
-                              run=run, date=date, clock=clock, lang=lang, _root_locked=root)
-            related, hub_rels = _link(root, path), []
-            for rel in entry["hubs"]:
-                hub_path = _target(root, *rel.split(os.sep))
-                target = link_path(related[2:-2]).casefold()
-                hub_text = _read(hub_path)
-                changed, _ = add_to_section(
-                    hub_text, SECTION_NAMES["related"], words["related"], f"- {related}",
-                    lambda existing: target in (item.casefold() for item in link_paths(existing)))
-                if changed != hub_text:
-                    _write(hub_path, changed)
-                hub_rels.append(rel)
+            return _save_concept_locked(root, lang, words, journal, title, text, stem, project, project_name,
+                                        topics, topic_names, links, link_names, date_links, tags, tag_names, status,
+                                        append, overwrite, run, date, clock)
         except BaseException:
-            if old is None:
-                _unlink(path)
-            else:
-                _write(path, old)
+            _journal_state.current = None
+            journal.rollback()
             raise
-        return {"vault": root, "file": os.path.relpath(path, root), "name": stem, "link": link, "title": title,
-                "mode": mode, "status": _frontmatter_value(new, "status"), "project": project_name,
-                "topics": topic_names, "hubs": hub_rels, "diary": entry["file"], "date": date, "time": clock,
-                "hubs_created": entry["created"]}
+        finally:
+            _journal_state.current = None
+
+
+def _save_concept_locked(root, lang, words, journal, title, text, stem, project, project_name, topics, topic_names,
+                         links, link_names, date_links, tags, tag_names, status, append, overwrite, run, date, clock):
+    folder = _folder(root, "concepts", lang, create=True)
+    path = _note_file(root, folder, stem)
+    stem = os.path.basename(path)[:-3]
+    rel = os.path.relpath(path, root)
+    old = None
+    if os.path.lexists(path):
+        if not (append or overwrite):
+            raise VaultError(t("The concept {path} already exists. Nothing was changed. Use --append to add a "
+                               "dated section or --overwrite to replace it, or pick another --name.", path=rel))
+        raw = runs.read_regular(path, MAX_NOTE_BYTES)
+        if raw is None:
+            raise VaultError(t("{path} is not a regular file the vault may read (symlink, folder or too large).",
+                               path=path))
+        try:
+            old = raw.decode("utf-8")
+        except UnicodeDecodeError:
+            raise VaultError(t("{path} is not valid UTF-8 text. Nothing was changed.", path=rel))
+    mode = "created" if old is None else ("appended" if append else "overwritten")
+
+    # The links of the note, to the hubs as ah01 writes them (see log_entry) and to the other notes.
+    link_items = []
+    if project_name:
+        link_items.append((words["project"], [_hub_link_for(root, lang, project_name, ("projects",), "projects")]))
+    topic_links, seen_topics, index = [], set(), {}
+    for topic in topic_names + link_names:
+        if topic.casefold() in seen_topics:
+            continue
+        seen_topics.add(topic.casefold())
+        own = bool(project_name) and topic.casefold() == project_name.casefold()
+        keys = ("topics",) if own else ("topics", "projects")
+        hub, _ = _hub_path(root, topic, keys)
+        if hub is None and not own:
+            index = index or _index(notes(root))
+            if topic.casefold() in index:
+                topic_links.append(f"[[{topic}]]")  # a note of the user: linked to, never made a hub
+                continue
+        topic_links.append(_hub_link_for(root, lang, topic, keys, "topics"))
+    if topic_links:
+        link_items.append((words["topics"], topic_links))
+    if date_links:
+        link_items.append((words["links"], [f"[[{day}]]" for day in dict.fromkeys(date_links)]))
+
+    if mode == "appended":
+        new = _append(old, f"## {UPDATE_TITLE} {date} {clock}\n\n{text}")
+        new = _add_links(new, words, _link_lines(link_items, new))
+        new = _set_frontmatter(new, "updated", date)
+        if status:
+            new = _set_frontmatter(new, "status", _yaml(status))
+    else:
+        created, kept_status = date, DEFAULT_CONCEPT_STATUS
+        if mode == "overwritten":
+            was = _frontmatter_value(old, "created")
+            created = was if DATE.match(was) and _valid_date(was) else date
+            was = _frontmatter_value(old, "status")
+            kept_status = was if CONCEPT_STATUS.match(was) else DEFAULT_CONCEPT_STATUS
+        new = _concept_text(title, text, status or kept_status, project_name, topic_names, tag_names, created, date)
+        lines = _link_lines(link_items, new)
+        if lines:
+            new = _append(new, _links_block(words, lines))
+        if mode == "overwritten" and _newline(old) == "\r\n":
+            new = new.replace("\n", "\r\n")
+    if len(new.encode("utf-8")) > MAX_NOTE_BYTES:
+        raise VaultError(t("The concept {path} would become larger than a note may be. Nothing was changed.",
+                           path=rel))
+
+    if mode == "created":
+        if not _create(path, new):
+            raise VaultError(t("The concept {path} already exists. Nothing was changed. Use --append to add a "
+                               "dated section or --overwrite to replace it, or pick another --name.", path=rel))
+    else:
+        _write(path, new)
+
+    # The short link is the one Obsidian writes; with the folder as soon as another note, a day (also one that
+    # is only about to be written) or a hub of this call has the same name, so the link can never mean them.
+    names = {stem_.casefold() for stem_ in (project_name, *topic_names, *link_names) if stem_}
+    clash = (bool(DATE.match(stem)) or stem.casefold() in names
+             or any(other["name"].casefold() == stem.casefold() and other["rel"] != rel for other in notes(root)))
+    link = _link(root, path) if clash else f"[[{stem}]]"
+    excerpt = _excerpt(text)
+    entry = log_entry(root, title, project=project, summary=f"{words['concept_' + mode]}: {link}"
+                      + ("\n\n" + excerpt if excerpt else ""), links=list(links), topics=list(topics),
+                      tags=list(tags), kind="concept", run=run, date=date, clock=clock, lang=lang,
+                      _root_locked=root)
+    related, hub_rels = _link(root, path), []
+    target = link_path(related[2:-2]).casefold()
+    if mode == "overwritten":
+        previous = _frontmatter_value(old, "project")
+        if previous and unicodedata.normalize("NFC", previous).casefold() != \
+                unicodedata.normalize("NFC", project_name).casefold():
+            old_hub, _ = _hub_path(root, previous, ("projects",))
+            if old_hub is not None:
+                hub_text = _read(old_hub)
+                changed = _remove_related(hub_text, words, {target})
+                if changed != hub_text:
+                    _write(old_hub, changed)
+    for hub_rel in entry["hubs"]:
+        hub_path = _target(root, *hub_rel.split(os.sep))
+        hub_text = _read(hub_path)
+        changed, _ = add_to_section(
+            hub_text, SECTION_NAMES["related"], words["related"], f"- {related}",
+            lambda existing: target in (item.casefold() for item in link_paths(existing)))
+        if changed != hub_text:
+            _write(hub_path, changed)
+        hub_rels.append(hub_rel)
+    return {"vault": root, "file": rel, "name": stem, "link": link, "title": title, "mode": mode,
+            "status": _frontmatter_value(new, "status"), "project": project_name, "topics": topic_names,
+            "hubs": hub_rels, "diary": entry["file"], "date": date, "time": clock,
+            "hubs_created": entry["created"]}
 
 
 def _hash(text):
@@ -1967,9 +2237,9 @@ everything that is too long for a diary entry or a board line. The text is never
 100000 characters is an error. Exactly one of --body, --file (UTF-8) or --stdin gives the text. The note
 gets front matter (status draft unless set) and ends with links to the project, topics and notes.
 The diary gets a short entry with a link and a one line excerpt, the project and topic hubs and the
-start page list the concept. NAME defaults to the title. A concept that exists is never replaced:
---append adds a dated section "Update DATE TIME", --overwrite writes the whole note anew (created
-stays); both create the note if it is missing. Secrets are refused without showing them.
+start page list the concept. NAME defaults to the title. A concept that exists is never replaced
+silently: --append adds a dated section "Update DATE TIME", --overwrite writes the whole note anew
+(created stays); both create the note if it is missing. Secrets are refused without showing them.
 """)
     if command == "recent":
         return t("""Usage: ah01 --memory recent [--days N] [--limit N] [--project NAME] [--json]
@@ -2130,17 +2400,9 @@ def _concept_source(opts):
         raise MemoryUsage(t("concept expects exactly one of --body, --file or --stdin."))
     if given[0] == "--body":
         return opts["--body"]
-    limit = MAX_CONCEPT_TEXT + 1
     if given[0] == "--stdin":
-        return sys.stdin.read(limit)
-    path = os.path.expanduser(opts["--file"])
-    try:
-        with open(path, encoding="utf-8", newline="") as handle:
-            return handle.read(limit)
-    except UnicodeDecodeError:
-        raise VaultError(t("{path} is not a UTF-8 text file.", path=path))
-    except OSError as exc:
-        raise VaultError(t("The file {path} cannot be read ({error}).", path=path, error=exc.strerror or exc))
+        return read_concept_stdin()
+    return read_concept_file(opts["--file"])
 
 
 def _cmd_concept(argv):

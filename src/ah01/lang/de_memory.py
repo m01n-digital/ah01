@@ -74,8 +74,8 @@ Hängt einen knappen Eintrag an die Tagesdatei und verlinkt ihn in beide Richtun
 jedes Thema bekommen eine Hub-Notiz (wird bei Bedarf angelegt) mit Rückverweis und ihren verwandten
 Hubs. [[Links]] in --summary und --decision zählen mit. --links, --topics und --tags dürfen sich
 wiederholen oder eine kommagetrennte Liste enthalten. --run ist ohne Angabe der Lauf aus $BUS_DIR.
-Einträge, die nach Geheimnissen aussehen, werden abgelehnt. Eine ausgearbeitete Idee oder ein
-ausgearbeiteter Entwurf ist kein Tagebuch-Eintrag: speichere ihn mit ah01 --memory concept.
+Einträge, die nach Geheimnissen aussehen, werden abgelehnt. Ausgearbeitete Ideen und Entwürfe
+gehören nicht ins Tagebuch: Speichere sie mit ah01 --memory concept.
 """,
     """Usage: ah01 --memory concept --title TEXT (--body TEXT | --file PATH | --stdin) [--name NAME]
                            [--project NAME] [--topics T1,T2] [--links A,B] [--tags t1,t2]
@@ -87,9 +87,9 @@ everything that is too long for a diary entry or a board line. The text is never
 100000 characters is an error. Exactly one of --body, --file (UTF-8) or --stdin gives the text. The note
 gets front matter (status draft unless set) and ends with links to the project, topics and notes.
 The diary gets a short entry with a link and a one line excerpt, the project and topic hubs and the
-start page list the concept. NAME defaults to the title. A concept that exists is never replaced:
---append adds a dated section "Update DATE TIME", --overwrite writes the whole note anew (created
-stays); both create the note if it is missing. Secrets are refused without showing them.
+start page list the concept. NAME defaults to the title. A concept that exists is never replaced
+silently: --append adds a dated section "Update DATE TIME", --overwrite writes the whole note anew
+(created stays); both create the note if it is missing. Secrets are refused without showing them.
 """: """Aufruf: ah01 --memory concept --title TEXT (--body TEXT | --file PFAD | --stdin) [--name NAME]
                             [--project NAME] [--topics T1,T2] [--links A,B] [--tags t1,t2]
                             [--status parked|draft|active] [--append | --overwrite] [--run ID]
@@ -101,10 +101,10 @@ zu lang ist. Der Text wird nie gekürzt: Mehr als 100000 Zeichen sind ein Fehler
 --file (UTF-8) oder --stdin liefert den Text. Die Notiz bekommt Frontmatter (Status draft, falls nicht
 gesetzt) und endet mit Links auf Projekt, Themen und Notizen. Das Tagebuch bekommt einen knappen
 Eintrag mit Link und einzeiligem Auszug; die Hubs von Projekt und Themen sowie die Startseite führen
-das Konzept auf. NAME ist ohne Angabe der Titel. Ein vorhandenes Konzept wird nie ersetzt: --append
-hängt einen datierten Abschnitt "Update DATUM UHRZEIT" an, --overwrite schreibt die ganze Notiz neu
-(created bleibt); beide legen die Notiz an, falls sie fehlt. Geheimnisse werden abgelehnt, ohne sie
-zu zeigen.
+das Konzept auf. NAME ist ohne Angabe der Titel. Ein vorhandenes Konzept wird nie still ersetzt:
+--append hängt einen datierten Abschnitt "Update DATUM UHRZEIT" an, --overwrite schreibt die ganze
+Notiz neu (created bleibt); beide legen die Notiz an, falls sie fehlt. Geheimnisse werden abgelehnt,
+ohne sie zu zeigen.
 """,
     """Usage: ah01 --memory recent [--days N] [--limit N] [--project NAME] [--json]
 
@@ -198,12 +198,24 @@ einen Eintrag mit Projekt- und Datums-Links ins Tagebuch. Wiederholt schreibt es
     "The concept {path} already exists. Nothing was changed. Use --append to add a dated section or "
     "--overwrite to replace it, or pick another --name.":
         "Das Konzept {path} existiert schon. Nichts wurde geändert. Mit --append hängst du einen datierten "
-        "Abschnitt an, mit --overwrite ersetzt du es, oder wähle einen anderen --name.",
+        "Abschnitt an, mit --overwrite ersetzt du es, oder du wählst einen anderen --name.",
     "The concept {path} would become larger than a note may be. Nothing was changed.":
         "Das Konzept {path} würde größer, als eine Notiz sein darf. Nichts wurde geändert.",
     "concept expects exactly one of --body, --file or --stdin.":
         "concept erwartet genau eins von --body, --file oder --stdin.",
     "{path} is not a UTF-8 text file.": "{path} ist keine UTF-8-Textdatei.",
+    "The memory vault {path} is a symlink. Use the real folder.":
+        "Der Gedächtnis-Vault {path} ist ein Symlink. Nimm den echten Ordner.",
+    "{path} is a symlink. Pass the real file.": "{path} ist ein Symlink. Übergib die echte Datei.",
+    "{path} is not a regular file.": "{path} ist keine normale Datei.",
+    "{path} is not valid UTF-8 text. Nothing was changed.":
+        "{path} ist kein gültiger UTF-8-Text. Nichts wurde geändert.",
+    "The text from stdin is not valid UTF-8. Nothing was written.":
+        "Der Text von stdin ist kein gültiges UTF-8. Nichts wurde geschrieben.",
+    "The input is longer than the {limit} characters a concept may have. Nothing was written and nothing was "
+    "cut. Split it into several concepts.":
+        "Die Eingabe ist länger als die {limit} Zeichen, die ein Konzept haben darf. Nichts wurde geschrieben "
+        "und nichts wurde gekürzt. Teile sie auf mehrere Konzepte auf.",
     "The file {path} cannot be read ({error}).": "Die Datei {path} lässt sich nicht lesen ({error}).",
     "{value!r} is not a usable note name.": "{value!r} ist kein brauchbarer Notizname.",
     "The entry looks like it contains a secret ({kind}). Nothing was written. Remove it and log again; secrets "

@@ -183,9 +183,9 @@ ah01 --memory init ~/Documents/ah01-Vault --git --set-config
 ah01 --memory status
 ```
 
-`ah01 --memory init` creates the folder layout (`_Start.md`, `Daily/` or German `Tagebuch/`, `Projects/` or `Projekte/`, `Topics/` or `Themen/`, and a minimal `.obsidian/app.json`) without ever replacing existing files. `--git` adds a `.gitignore` and runs `git init`; `--set-config` writes `memory_vault` into your config file (`~/.config/ah01/config.toml` by default, or `$XDG_CONFIG_HOME/ah01/config.toml` / `$AH01_CONFIG`; you can also set or clear that path directly with `ah01 --init --memory-vault PATH` or `none`, or override it per shell via `$AH01_MEMORY_VAULT`).
+`ah01 --memory init` creates the folder layout (`_Start.md`, `Daily/` or German `Tagebuch/`, `Projects/` or `Projekte/`, `Topics/` or `Themen/`, `Concepts/` or `Konzepte/`, and a minimal `.obsidian/app.json`) without ever replacing existing files. `--git` adds a `.gitignore` and runs `git init`; `--set-config` writes `memory_vault` into your config file (`~/.config/ah01/config.toml` by default, or `$XDG_CONFIG_HOME/ah01/config.toml` / `$AH01_CONFIG`; you can also set or clear that path directly with `ah01 --init --memory-vault PATH` or `none`, or override it per shell via `$AH01_MEMORY_VAULT`).
 
-See [Shared memory](../README.md#shared-memory-optional) for logging milestones, 1-hop `[[wikilink]]` search, backlinks, and the automatic handover/archive safety-net sync.
+See [Shared memory](../README.md#shared-memory-optional) for logging milestones, saving full concepts, 1-hop `[[wikilink]]` search, backlinks, and the automatic handover/archive safety-net sync.
 
 ## Removing it again
 
