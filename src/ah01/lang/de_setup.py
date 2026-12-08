@@ -188,8 +188,13 @@ MESSAGES = {
         "Die Handover-Schwelle muss zwischen 1 und 99 Prozent liegen.",
     "The worker rotation threshold must be between 1 and 99 percent.":
         "Die Schwelle der Worker-Rotation muss zwischen 1 und 99 Prozent liegen.",
-    "Unknown agent(s) {names} (allowed: agy, claude, codex).":
-        "Unbekannte(r) Agent(en) {names} (erlaubt: agy, claude, codex).",
+    "Unknown agent(s) {names} (allowed: agy, claude, codex, pi).":
+        "Unbekannte(r) Agent(en) {names} (erlaubt: agy, claude, codex, pi).",
+    "Pi only works as a worker: enable at least one agent that can conduct as well (agy, claude, codex).":
+        "Pi arbeitet nur als Worker: Aktiviere zusätzlich mindestens einen Agenten, der dirigieren kann "
+        "(agy, claude, codex).",
+    "{value!r} only works as a worker and cannot conduct (auto, agy, claude, codex).":
+        "{value!r} arbeitet nur als Worker und kann nicht dirigieren (auto, agy, claude, codex).",
     "Unknown conductor {value!r} (auto, agy, claude, codex).":
         "Unbekannter Dirigent {value!r} (auto, agy, claude, codex).",
     "The conductor {value!r} is not among the enabled agents ({names}).":
@@ -200,4 +205,36 @@ MESSAGES = {
     "Unknown agent {value!r} in a session limit.": "Unbekannter Agent {value!r} in einer 5h-Grenze.",
     "The session limit for {kind} must be between 1 and 100, or none.":
         "Die 5h-Grenze für {kind} muss zwischen 1 und 100 liegen oder none sein.",
+    # Pi (cli.py, doctor.py, installer.py, pi_agent.py)
+    "  pi worker:               model {model}, effort {effort}, offline {offline}, extra args {extra}":
+        "  Pi-Worker:               Modell {model}, Effort {effort}, offline {offline}, weitere Optionen {extra}",
+    "none (--model provider/model at the spawn)": "keins (--model provider/modell beim Spawn)",
+    "Pi: no models.json at {path}.": "Pi: keine models.json unter {path}.",
+    "Only Pi's built-in providers are known. Name models as provider/model.":
+        "Bekannt sind nur Pis eingebaute Anbieter. Modelle als provider/modell angeben.",
+    "Pi: {path} cannot be read as a model list.": "Pi: {path} lässt sich nicht als Modell-Liste lesen.",
+    "Check the file. Name models as provider/model until it can be read.":
+        "Datei prüfen. Bis sie lesbar ist, Modelle als provider/modell angeben.",
+    "Pi: {count} model(s) in {path}.": "Pi: {count} Modell(e) in {path}.",
+    "Pi: no default model ([pi] default_model).": "Pi: kein Standardmodell ([pi] default_model).",
+    "Name the model at the spawn: --kind pi --model provider/model.":
+        "Das Modell beim Spawn angeben: --kind pi --model provider/modell.",
+    "Pi workers without --model do not start until [pi] default_model is fixed.":
+        "Pi-Worker ohne --model starten erst, wenn [pi] default_model korrigiert ist.",
+    "Pi default model: {model} ({window} tokens context).": "Pi-Standardmodell: {model} ({window} Token Kontext).",
+    "Pi default model: {model}.": "Pi-Standardmodell: {model}.",
+    "models.json states no context window for it: the context level of its workers stays unknown.":
+        "models.json nennt dafür kein Kontextfenster: Der Kontextstand seiner Worker bleibt unbekannt.",
+    "{kind} has no skill and no hook: ah01 gives it its role card at the start (skill and hooks: {allowed}).":
+        "{kind} hat weder Skill noch Hook: ah01 gibt ihm seine Rollenkarte beim Start (Skill und Hooks: "
+        "{allowed}).",
+    "{model!r} is no Pi model name. Name it as provider/model, e.g. ollama/qwen3:32b.":
+        "{model!r} ist kein Pi-Modellname. Gib es als provider/modell an, z. B. ollama/qwen3:32b.",
+    "The Pi model {model!r} is in several providers of {path} ({providers}). Name it as provider/model.":
+        "Das Pi-Modell {model!r} steht bei mehreren Anbietern in {path} ({providers}). Gib es als "
+        "provider/modell an.",
+    "The Pi model {model!r} names no provider and is not in {path}. Name it as provider/model, e.g. "
+    "ollama/{model}.":
+        "Das Pi-Modell {model!r} nennt keinen Anbieter und steht nicht in {path}. Gib es als provider/modell "
+        "an, z. B. ollama/{model}.",
 }

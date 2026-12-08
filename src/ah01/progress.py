@@ -8,12 +8,14 @@ Where the facts come from, in this order:
                              client's own activity line (claude). Used while it is at most 15 s old.
   workers.json               fallback without a fresh snapshot: workers whose process is alive, and when
                              the current task was given (created_at, last_prompt_at).
-  .ctx/<name>.json           names the transcript of the client (agy, claude, codex), only used when its
+  .ctx/<name>.json           names the transcript of the client (agy, claude, codex, pi), only used when its
                              block_id is the block of the worker: a new worker with the same name never
                              inherits an old transcript.
   the transcript itself      read incrementally and only its new complete lines: the last tool calls, how
                              many of them, and a real step list where the client keeps one (agy
                              update_steps, claude TodoWrite/TaskCreate/TaskUpdate, codex update_plan).
+                             A Pi worker's session file also gives its context against the context window
+                             stored in .ctx (Pi keeps no step list).
 
 Nothing is estimated: no percentages for the steps, only what the client wrote. Everything read from a
 transcript is stripped of terminal control sequences before it is shown.
@@ -132,14 +134,15 @@ def _steps(raw, title_key, status_key):
 
 def _new_turn(keep=None):
     turn = {"start": None, "last_ts": None, "tools": 0, "activity": None, "act_ts": None, "steps": None,
-            "tasks": {}, "task_seq": 0, "full": False, "context": None}
+            "tasks": {}, "task_seq": 0, "full": False, "context": None, "limit": None}
     turn.update(keep or {})
     return turn
 
 
 def _reset(turn, ts):
     """A new prompt: everything counts from here (what was read of the file as a whole stays)."""
-    turn.update(_new_turn({"task_seq": turn["task_seq"], "full": turn["full"], "context": turn["context"]}),
+    turn.update(_new_turn({"task_seq": turn["task_seq"], "full": turn["full"], "context": turn["context"],
+                           "limit": turn["limit"]}),
                 start=ts, last_ts=ts)
 
 
@@ -363,7 +366,56 @@ def _codex(line, turn):
             _tool_text(turn, ts, _command_line(args.get("cmd") or args.get("command")) or clean(name))
 
 
-PARSERS = {"agy": _agy, "claude": _claude, "codex": _codex}
+PI_HEAD = 600                                     # role and timestamp stand near the start of a Pi line
+PI_ROLE = re.compile(rb'"role"\s*:\s*"(user|assistant|toolResult)"')
+PI_STAMP = re.compile(rb'"timestamp"\s*:\s*"([^"]+)"')
+PI_PATH_TOOLS = {"read": "read", "edit": "edit", "write": "write", "ls": "files"}
+PI_PATTERN_TOOLS = {"grep": "search", "find": "files"}
+
+
+def _pi_call(turn, ts, name, args):
+    """One toolCall of a Pi assistant message (parameter names as Pi's built-in tools have them)."""
+    if name == "bash":
+        _tool_text(turn, ts, _command_line(args.get("command")) or "bash")
+    elif name in PI_PATH_TOOLS and _basename(args.get("path")):
+        _tool(turn, ts, (PI_PATH_TOOLS[name], _basename(args.get("path"))))
+    elif name in PI_PATTERN_TOOLS and clean(args.get("pattern")):
+        _tool(turn, ts, (PI_PATTERN_TOOLS[name], clean(args.get("pattern"))))
+    else:
+        _tool(turn, ts, ("text", clean(name)))
+
+
+def _pi(line, turn):
+    """A line of a Pi session file (--session): a user message starts a turn, the toolCalls of an assistant
+    message are its steps, and its usage is the context against the limit stored in .ctx. Everything
+    else (session header, model changes, compactions, tool results) says nothing here."""
+    role = PI_ROLE.search(line, 0, PI_HEAD)
+    if role is None or role.group(1) == b"toolResult":
+        return
+    if len(line) > MAX_PARSE_BYTES:
+        if role.group(1) == b"user":            # too big to read: a prompt with a pasted file
+            _reset(turn, _stamp(PI_STAMP.search(line, 0, PI_HEAD)))
+        return
+    obj = _loads(line)
+    message = obj.get("message") if obj and obj.get("type") == "message" else None
+    if not isinstance(message, dict):
+        return
+    ts = core.timestamp(obj.get("timestamp"))
+    if message.get("role") == "user":
+        _reset(turn, ts)
+        return
+    if message.get("role") != "assistant":
+        return
+    content = message.get("content")
+    for part in content if isinstance(content, list) else ():
+        if isinstance(part, dict) and part.get("type") == "toolCall" and isinstance(part.get("name"), str):
+            _pi_call(turn, ts, part["name"], part.get("arguments") if isinstance(part.get("arguments"), dict) else {})
+    used, limit = core.pi_usage(message), turn["limit"]
+    if used is not None and limit:
+        turn["context"] = round(used / limit * 100, 1)
+
+
+PARSERS = {"agy": _agy, "claude": _claude, "codex": _codex, "pi": _pi}
 
 
 # ---------------------------------------------------------------------------
@@ -394,12 +446,13 @@ def _read_range(path, ident, start):
         os.close(fd)
 
 
-def _advance(feed, path, agent):
+def _advance(feed, path, agent, limit=None):
     """The feed of a transcript after reading what was added since the last call.
 
     feed is None or the state of the last call: (dev, ino, offset, size, mtime_ns) and the turn. With the
     same stat() as before, nothing is read. A file that is replaced or cut starts again. The first time a
-    big file is seen, only its end is read, from the first line break on."""
+    big file is seen, only its end is read, from the first line break on. limit is the context window a
+    Pi worker's .ctx names (its session file has none), otherwise None."""
     info = os.stat(path)
     if not stat.S_ISREG(info.st_mode):
         return None                                # a FIFO, a device, a directory: never opened
@@ -428,6 +481,7 @@ def _advance(feed, path, agent):
             start, data = start + cut + 1, data[cut + 1:]
     if first:
         feed["turn"]["full"] = start == 0          # task ids are only known for a file read from line 1
+    feed["turn"]["limit"] = limit if isinstance(limit, int) and not isinstance(limit, bool) and limit > 0 else None
     end = data.rfind(b"\n") + 1                    # only whole lines: the rest is read again next time
     feed["offset"] = start + end
     parse = PARSERS[agent]
@@ -529,7 +583,7 @@ class WorkerTracker:
             self.feeds.pop(bid, None)
             return None
         try:
-            feed = _advance(self.feeds.get(bid), path, agent)
+            feed = _advance(self.feeds.get(bid), path, agent, ctx.get("limit"))
         except (OSError, ValueError, RecursionError):
             feed = None
         if feed is None:
@@ -565,6 +619,8 @@ def _view(worker, feed, now):
         turn = None
     activity = turn["activity"] if turn else None
     msg = worker["program_msg"]
+    if worker["agent"] == "pi" and msg == worker["name"]:
+        msg = ""                                    # Pi's status message is only its session name
     updated = worker["updated_ts"]
     current = msg and (prompt_ts is None or (updated or 0) >= prompt_ts)   # not from an earlier task
     if current and (activity is None or (worker["agent"] == "claude" and updated is not None

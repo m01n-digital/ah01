@@ -68,7 +68,7 @@ class DoctorTest(NoSystemAgents):
         for key in ("version", "python", "rex", "agents", "usable_agents", "conductor", "config", "skills",
                     "hooks", "launcher", "state_dir", "failed", "warnings", "checks"):
             self.assertIn(key, data)
-        self.assertEqual(set(data["agents"]), set(agents.VALID_AGENTS))
+        self.assertEqual(set(data["agents"]), set(agents.DEFAULT_ENABLED_AGENTS))   # pi only once enabled
         self.assertTrue(data["python"]["ok"])
         self.assertFalse(data["rex"]["in_session"])
 
@@ -196,12 +196,12 @@ class DoctorTest(NoSystemAgents):
     def test_hooks_and_skill_are_seen_after_installing(self):
         for name in ("rex", "claude", "codex", "agy"):
             self.fake_bin(name)
-        for kind in agents.VALID_AGENTS:
+        for kind in agents.SKILL_HOOK_AGENTS:
             installer.install_skill_to(installer.skill_dir(kind))
             installer.install_hooks_for(kind, launcher="/opt/tools/bin/ah01")
         result = doctor.collect()
         self.assertEqual({kind: info["status"] for kind, info in result["skills"].items()},
-                         {kind: "current" for kind in agents.VALID_AGENTS})
+                         {kind: "current" for kind in agents.SKILL_HOOK_AGENTS})
         self.assertTrue(all(info["registered"] for info in result["hooks"].values()))
         self.assertEqual(result["hooks"]["claude"]["statusline"], "ours")
         self.assertIn("codex_hooks_feature", result["warnings"])  # config.toml does not enable hooks
@@ -270,7 +270,7 @@ class InitTest(NoSystemAgents):
         data = json.loads(result.stdout)
         # The subprocess also sees CLIs in the usual system locations, so ask the unpatched lookup.
         agents._CANDIDATES = self._candidates
-        expected = [kind for kind in agents.VALID_AGENTS if agents.find_agent_binary(kind)]
+        expected = [kind for kind in agents.DEFAULT_ENABLED_AGENTS if agents.find_agent_binary(kind)]
         self.assertIn("agy", expected)
         self.assertIn("claude", expected)
         self.assertEqual(data["config"]["enabled_agents"], expected)
@@ -2053,3 +2053,108 @@ class StatuslineTest(IsolatedCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PiSetupTest(NoSystemAgents):
+    """Pi is optional and worker-only: no skill, no hook, never switched on unasked, and --doctor checks
+    its models.json without ever opening auth.json."""
+    SECRET = "sk-test-secret-value"
+
+    def pi_home(self, models=None):
+        folder = os.path.join(self.home, ".pi", "agent")
+        self.write(os.path.join(folder, "auth.json"), json.dumps({"ollama": {"key": self.SECRET}}))
+        if models is not None:
+            self.write(os.path.join(folder, "models.json"), json.dumps(models))
+        return folder
+
+    def test_installer_never_takes_pi_for_another_client(self):
+        for call in (installer.skill_dir, installer.hook_file):
+            with self.subTest(call=call.__name__), self.assertRaisesRegex(ValueError, "pi has no skill and no hook"):
+                call("pi")
+        self.assertFalse(installer.hook_active("pi"))
+        with self.assertRaisesRegex(ValueError, "pi has no skill and no hook"):
+            installer.targets("pi")
+        with self.assertRaisesRegex(ValueError, "pi has no skill and no hook"):
+            installer.targets("claude,pi")
+        self.assertEqual(installer.targets("all", agents.VALID_AGENTS), ["agy", "claude", "codex"])
+        self.assertEqual(installer.targets(None, ("claude", "pi")), ["claude"])
+        result = self.cli("--install-skill", "--target", "pi")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("pi has no skill and no hook", result.stderr + result.stdout)
+        self.assertNotIn("Traceback", result.stderr)
+
+    def test_first_init_never_switches_pi_on_and_installs_nothing_for_it(self):
+        for name in ("claude", "agy", "pi"):
+            self.fake_bin(name)
+        data = json.loads(self.cli("--init", "--json").stdout)
+        # The subprocess also sees CLIs in the usual system locations: pi there or not, it stays off.
+        self.assertIn("agy", data["config"]["enabled_agents"])
+        self.assertNotIn("pi", data["config"]["enabled_agents"])
+        self.assertNotIn("pi", data["config"])
+        with open(self.config_file, encoding="utf-8") as handle:
+            self.assertNotIn("[pi]", handle.read())
+        result = self.cli("--init", "--agents", "agy,claude,codex,pi", "--install-skill", "--install-hooks",
+                          "--json")
+        self.assertNotIn("Traceback", result.stderr)
+        data = json.loads(result.stdout)
+        self.assertEqual(data["config"]["enabled_agents"], ["agy", "claude", "codex", "pi"])
+        self.assertEqual(set(data["skills"]), {"agy", "claude", "codex"})
+        self.assertEqual(set(data["hooks"]), {"agy", "claude", "codex"})
+        self.assertFalse(os.path.exists(os.path.join(self.home, ".pi")))
+        self.assertIn("pi", data["config"])
+        refused = self.cli("--init", "--agents", "pi", "--json")
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn("Pi only works as a worker", refused.stdout + refused.stderr)
+
+    def test_config_shows_pi_only_once_it_is_used(self):
+        plain = self.cli("--config")
+        self.assertEqual(plain.returncode, 0, plain.stderr)
+        self.assertNotIn("pi worker", plain.stdout)
+        self.write(self.config_file, 'enabled_agents = ["claude", "pi"]\n[pi]\ndefault_model = "ollama/qwen3:32b"\n'
+                                     'extra_args = ["--no-mcp"]\n')
+        shown = self.cli("--config")
+        self.assertIn("  pi worker:               model ollama/qwen3:32b, effort -, offline true, extra args --no-mcp",
+                      shown.stdout)
+        german = self.cli("--lang", "de", "--config")
+        self.assertIn("  Pi-Worker:               Modell ollama/qwen3:32b", german.stdout)
+
+    def test_doctor_checks_pi_only_when_enabled_and_never_reads_its_keys(self):
+        self.fake_bin("claude")
+        self.fake_bin("pi")
+        self.pi_home({"providers": {"ollama": {"apiKey": self.SECRET, "models": [
+            {"id": "qwen3:32b", "contextWindow": 65536}, {"id": "small"}]}}})
+        plain = doctor.collect()
+        self.assertNotIn("pi", plain["agents"])
+        self.assertFalse([c for c in plain["checks"] if c["name"].startswith("pi_")])
+        self.write(self.config_file, 'enabled_agents = ["claude", "pi"]\n[pi]\ndefault_model = "qwen3:32b"\n')
+        config._cache.clear()
+        real_open = os.open
+        opened = []
+
+        def spy(path, *args, **kwargs):
+            opened.append(str(path))
+            return real_open(path, *args, **kwargs)
+
+        with mock.patch("os.open", side_effect=spy):
+            result = doctor.collect()
+        self.assertFalse([path for path in opened if path.endswith("auth.json")])
+        self.assertIn("pi", result["agents"])
+        checks = {c["name"]: c for c in result["checks"] if c["name"].startswith("pi_")}
+        self.assertEqual(checks["pi_models"]["status"], "ok")
+        self.assertEqual(checks["pi_default_model"]["status"], "ok")
+        self.assertIn("ollama/qwen3:32b (65536 tokens context)", checks["pi_default_model"]["detail"])
+        self.assertNotIn(self.SECRET, json.dumps(result))
+        self.assertNotIn("pi", result["skills"])
+        self.assertNotIn("pi", result["hooks"])
+        for model, status in (("small", "info"), ("unknown", "warn"), ("", "info")):
+            with self.subTest(model=model):
+                self.write(self.config_file, f'enabled_agents = ["claude", "pi"]\n[pi]\ndefault_model = "{model}"\n')
+                config._cache.clear()
+                checks = {c["name"]: c for c in doctor.collect()["checks"] if c["name"].startswith("pi_")}
+                self.assertEqual(checks["pi_default_model"]["status"], status)
+        os.remove(os.path.join(self.home, ".pi", "agent", "models.json"))
+        checks = {c["name"]: c for c in doctor.collect()["checks"] if c["name"].startswith("pi_")}
+        self.assertEqual(checks["pi_models"]["status"], "info")
+        through_cli = self.cli("--doctor", "--json")
+        self.assertNotIn("Traceback", through_cli.stderr)
+        self.assertIn("pi", json.loads(through_cli.stdout)["agents"])

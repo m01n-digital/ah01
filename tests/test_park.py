@@ -7,6 +7,7 @@ import os
 import re
 import stat
 import time
+from unittest import mock
 
 from tests.helpers import REPO, Completed, FakeRex, IsolatedCase
 
@@ -1706,3 +1707,18 @@ class ParkedConversationTests(ParkCase):
 if __name__ == "__main__":
     import unittest
     unittest.main()
+
+
+class PiConversationTests(ParkCase):
+    def test_pi_never_falls_into_the_history_of_another_client(self):
+        """Pi keeps no history ah01 reads: never a hit, and above all never a Codex or Claude conversation."""
+        situation = self.situation(Rex())
+        self.write(os.path.join(self.home, ".claude", "projects", "-work-demo", "aaa.jsonl"), "{}\n")
+        with mock.patch.object(park, "sqlite_read", side_effect=AssertionError("history read")) as read, \
+                mock.patch.object(os, "listdir", side_effect=AssertionError("folder listed")):
+            self.assertEqual(park.conversation_guess(situation, "pi", "/work/demo", NOW - 60, set()), (None, None))
+            self.assertEqual(park.conversation_guess(situation, "other", "/work/demo", NOW - 60, set()),
+                             (None, None))
+        self.assertEqual(read.call_count, 0)
+        self.assertEqual(park.conversation_guess(situation, "claude", "/work/demo", NOW - 60, set()),
+                         ("aaa", "claude-history"))

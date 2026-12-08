@@ -18,8 +18,18 @@ MESSAGES = {
     "5h limit reached": "5h-Limit erreicht",
     "workspace limit reached": "Workspace-Limit erreicht",
     "Invalid --effort {effort!r} (allowed: {allowed}).": "Ungültiger --effort {effort!r} (erlaubt: {allowed}).",
-    "Error: unknown agent '{agent}' (allowed: agy, claude, codex).":
-        "Fehler: Unbekannter Agent '{agent}' (erlaubt: agy, claude, codex).",
+    "Error: unknown agent '{agent}' (allowed: agy, claude, codex, pi).":
+        "Fehler: Unbekannter Agent '{agent}' (erlaubt: agy, claude, codex, pi).",
+    "Error: {agent} only works as a worker (--spawn NAME --kind {agent}). Conductors: {conductors}.":
+        "Fehler: {agent} arbeitet nur als Worker (--spawn NAME --kind {agent}). Dirigenten: {conductors}.",
+    "Error: Pi needs a model: --model provider/model, or default_model in the [pi] table of {path}.":
+        "Fehler: Pi braucht ein Modell: --model provider/modell oder default_model im Abschnitt [pi] von {path}.",
+    "A Pi worker resumes no conversation: spawn it fresh.":
+        "Ein Pi-Worker setzt kein Gespräch fort: Starte ihn frisch.",
+    "Error: a Pi worker resumes no conversation (--resume-session): spawn it fresh.":
+        "Fehler: Ein Pi-Worker setzt kein Gespräch fort (--resume-session): Starte ihn frisch.",
+    "The folder for the Pi session could not be made safely ({error}).":
+        "Der Ordner für die Pi-Sitzung konnte nicht sicher angelegt werden ({error}).",
     "Error: {agent} is not enabled in {path} (enabled_agents: {enabled}).":
         "Fehler: {agent} ist in {path} nicht aktiviert (enabled_agents: {enabled}).",
     "The {agent} CLI was not found on this machine. Install it or choose another agent (check with "
@@ -85,10 +95,11 @@ MESSAGES = {
         "Block {block} wurde als bereits laufender Worker {name!r} angeboten, hat aber keinen Eintrag in der "
         "Registry dieses Runs. Er wurde nicht eingetragen und bleibt unberührt.",
     "Unknown option for --spawn: {option}": "Unbekannte Option bei --spawn: {option}",
-    "Usage: {prog} --spawn <name> [--kind agy|claude|codex] [--model <m>] [--effort <e>] [--prompt '▶ ...']":
-        "Aufruf: {prog} --spawn <name> [--kind agy|claude|codex] [--model <m>] [--effort <e>] [--prompt '▶ ...']",
-    "Invalid agent {agent!r} (allowed: agy, claude, codex).":
-        "Ungültiger Agent {agent!r} (erlaubt: agy, claude, codex).",
+    "Usage: {prog} --spawn <name> [--kind agy|claude|codex|pi] [--model <m>] [--effort <e>] [--prompt '▶ ...']":
+        "Aufruf: {prog} --spawn <name> [--kind agy|claude|codex|pi] [--model <m>] [--effort <e>] "
+        "[--prompt '▶ ...']",
+    "Invalid agent {agent!r} (allowed: agy, claude, codex, pi).":
+        "Ungültiger Agent {agent!r} (erlaubt: agy, claude, codex, pi).",
     "The name {name!r} is reserved by ah01 and is not available for workers.":
         "Der Name {name!r} ist für ah01 reserviert und ist für Worker gesperrt.",
     "There is no run for this window (no BUS_DIR, no binding in bindings/). Start `{prog}` as conductor first "
@@ -186,8 +197,8 @@ MESSAGES = {
     "Handover file not readable: {error}": "Handover-Datei nicht lesbar: {error}",
     "{prog}: {agent} could not start: {error}": "{prog}: {agent} konnte nicht starten: {error}",
     "Error: --worker expects a worker name.": "Fehler: --worker erwartet einen Worker-Namen.",
-    "Error: option '{option}' expects an agent name (agy, claude, codex).":
-        "Fehler: Option '{option}' erwartet einen Agenten-Namen (agy, claude, codex).",
+    "Error: option '{option}' expects an agent name (agy, claude, codex, pi).":
+        "Fehler: Option '{option}' erwartet einen Agenten-Namen (agy, claude, codex, pi).",
     "Error: option '--resume-session' expects a conversation id.":
         "Fehler: Option '--resume-session' erwartet eine Gesprächs-ID.",
     "Error: invalid conversation id {value!r} for --resume-session.":
@@ -244,7 +255,7 @@ MESSAGES = {
     "Error: {message}": "Fehler: {message}",
     """Usage: {prog} [AGENT] [--model M] [--effort E] [--handover [PATH] | --continue] [--fresh]
             [--resume-session ID] [--name TEXT] [PROMPT...]
-       {prog} --spawn <NAME> [--kind agy|claude|codex] [--model M] [--effort E]
+       {prog} --spawn <NAME> [--kind agy|claude|codex|pi] [--model M] [--effort E]
             [--direction right|below|left|above] [--block BLOCK_ID] [--cwd DIR] [--prompt TEXT]
             [--worktree [--base REF] [--branch NAME]]
        {prog} --list | --workers
@@ -281,6 +292,9 @@ Agent (default: default_conductor from config.toml, or the first installed of ag
   Recommended conductors are agy and claude. Codex is a strong worker and reviewer (backend, shell,
   security and code review) but is not recommended as a native conductor.
   Only agents listed in enabled_agents of config.toml can be started.
+  Pi (--pi, --kind pi) is optional and only works as a worker for local or own models: enable it in
+  enabled_agents, then --spawn NAME --kind pi --model provider/model (or default_model in [pi]).
+  It never conducts and is no successor.
 
 Workers:
   --spawn <NAME>             Opens a visible worker block without taking focus, starts the agent there and
@@ -297,7 +311,8 @@ Workers:
                              exit 0 and a JSON overview on: a question or confirmation dialog in the visible
                              text, QUESTION (in the block or as first line of result-<name>.md), done or
                              blocked, working -> idle, a new result-<name>.md (stable for 2 s), worker
-                             context at the rotation threshold from config.toml, a new compaction, or a
+                             context at the rotation threshold from config.toml, a new compaction, an
+                             error the client itself reports (not a failed query), or a
                              usage or rate limit message of the client on the screen of a stopped worker
                              (rate_limit: hand its task to another free client).
                              Reports free worker slots in this window and parked board items, including on timeout.
@@ -426,7 +441,7 @@ Examples:
 """:
         """Aufruf: {prog} [AGENT] [--model M] [--effort E] [--handover [PFAD] | --continue] [--fresh]
             [--resume-session ID] [--name TEXT] [PROMPT...]
-       {prog} --spawn <NAME> [--kind agy|claude|codex] [--model M] [--effort E]
+       {prog} --spawn <NAME> [--kind agy|claude|codex|pi] [--model M] [--effort E]
             [--direction right|below|left|above] [--block BLOCK_ID] [--cwd ORDNER] [--prompt TEXT]
             [--worktree [--base REF] [--branch NAME]]
        {prog} --list | --workers
@@ -463,6 +478,9 @@ Agent (Standard: default_conductor aus config.toml, sonst der erste installierte
   Empfohlene Dirigenten sind agy und claude. Codex ist ein starker Worker und Reviewer (Backend, Shell,
   Sicherheits- und Code-Review), aber als nativer Dirigent nicht empfohlen.
   Gestartet werden nur Agenten, die in enabled_agents der config.toml stehen.
+  Pi (--pi, --kind pi) ist optional und arbeitet nur als Worker für lokale oder eigene Modelle: in
+  enabled_agents einschalten, dann --spawn NAME --kind pi --model provider/modell (oder default_model in
+  [pi]). Pi dirigiert nie und ist kein Nachfolger.
 
 Worker:
   --spawn <NAME>             Öffnet einen sichtbaren Worker-Block ohne Fokuswechsel, startet dort den Agenten
@@ -479,7 +497,8 @@ Worker:
                              und einer JSON-Übersicht zurück bei: Frage oder Bestätigungsdialog im sichtbaren
                              Text, RÜCKFRAGE (im Block oder als erste Zeile von result-<name>.md), done oder
                              blocked, working -> idle, neuem result-<name>.md (2 s stabil), Worker-Kontext an
-                             der Rotations-Schwelle aus config.toml, einer neuen Komprimierung oder einer
+                             der Rotations-Schwelle aus config.toml, einer neuen Komprimierung, einem
+                             Fehler, den der Client selbst meldet (keine gescheiterte Abfrage), oder einer
                              Nutzungs- oder Rate-Limit-Meldung des Clients auf dem Bildschirm eines
                              stehenden Workers (rate_limit: sein Paket auf einen anderen freien Client
                              umhängen).

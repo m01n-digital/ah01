@@ -27,7 +27,7 @@ import time
 import urllib.error
 import urllib.request
 
-from . import __version__, agents, cards, config, i18n, protocol, runs
+from . import __version__, agents, cards, config, i18n, pi_agent, protocol, runs
 from .agents import AGENT_MAP, VALID_AGENTS  # noqa: F401  (part of the core interface)
 from .i18n import t
 from .runs import RunError  # noqa: F401  (part of the core interface)
@@ -425,14 +425,13 @@ def _token_line(line):
             "measured_at": obj.get("timestamp") if isinstance(obj.get("timestamp"), str) else None}
 
 
-def codex_token_state(rollout_path):
-    """Last complete token_count measurement of a Codex rollout file or None. Read only.
+def last_measurement(path, measure):
+    """The first measure(line) that is not None, searched from the end of a JSONL file, or None. Read only.
 
-    used is info.last_token_usage.total_tokens (the last request), never the session sum
-    total_token_usage; limit is info.model_context_window. An incomplete last line does not count.
-    The file is read block by block from its end, and only lines with the word token_count are parsed."""
+    The file is read block by block from its end, at most ROLLOUT_READ_LIMIT bytes. An incomplete last
+    line (still being written) does not count."""
     try:
-        with open(rollout_path, "rb") as handle:
+        with open(path, "rb") as handle:
             end = handle.seek(0, os.SEEK_END)
             read, rest, first = 0, b"", True
             while read < end and read < ROLLOUT_READ_LIMIT:
@@ -448,12 +447,68 @@ def codex_token_state(rollout_path):
                     continue
                 rest = lines[0]  # may be the rear part of a longer line
                 for line in reversed(lines[1:] if read < end else lines):
-                    state = _token_line(line)
+                    state = measure(line)
                     if state:
                         return state
     except OSError:
         return None
     return None
+
+
+def codex_token_state(rollout_path):
+    """Last complete token_count measurement of a Codex rollout file or None. Read only.
+
+    used is info.last_token_usage.total_tokens (the last request), never the session sum
+    total_token_usage; limit is info.model_context_window. Only lines with the word token_count are parsed."""
+    return last_measurement(rollout_path, _token_line)
+
+
+PI_USAGE_PARTS = ("input", "output", "cacheRead", "cacheWrite")
+
+
+def pi_usage(message):
+    """Tokens of the last request of a Pi assistant message: usage.totalTokens, otherwise the sum of its
+    parts. None without a positive value: an aborted turn reports 0 and measures nothing."""
+    usage = message.get("usage") if isinstance(message, dict) else None
+    if not isinstance(usage, dict):
+        return None
+    total = _number(usage.get("totalTokens"))
+    if total is None:
+        parts = [_number(usage.get(key)) for key in PI_USAGE_PARTS]
+        total = sum(part for part in parts if part is not None) if any(p is not None for p in parts) else None
+    return total if total is not None and total > 0 else None
+
+
+def _pi_usage_line(line):
+    """(used, timestamp) of a complete Pi assistant message with a usage, otherwise None."""
+    if b'"assistant"' not in line or b'"usage"' not in line:
+        return None
+    try:
+        obj = json.loads(line)
+    except ValueError:
+        return None
+    if not isinstance(obj, dict) or obj.get("type") != "message":
+        return None
+    message = obj.get("message")
+    if not isinstance(message, dict) or message.get("role") != "assistant":
+        return None
+    used = pi_usage(message)
+    if used is None:
+        return None
+    return {"used": used, "measured_at": obj.get("timestamp") if isinstance(obj.get("timestamp"), str) else None}
+
+
+def pi_token_state(session_path, limit=None):
+    """Last measurement of a Pi session file (--session) or None. Read only.
+
+    used is the usage of the last assistant message (the context of the last request). Pi writes no
+    context window into the session: limit is the one ah01 stored at the start (models.json), and
+    without it there is no percentage (unknown, never a guess)."""
+    state = last_measurement(session_path, _pi_usage_line)
+    if not state:
+        return None
+    limit = _number(limit)
+    return dict(state, limit=limit if limit and limit > 0 else None)
 
 
 def codex_home():
@@ -502,6 +557,14 @@ def codex_entry(role, name, block_id, session_id, rollout_path):
     return entry
 
 
+def pi_entry(role, name, block_id, session_path, limit):
+    """Context state of a Pi session from its session file, measured against the stored limit."""
+    state = pi_token_state(session_path, limit) or {}
+    return runs.ctx_entry("pi", role, name, block_id, "", used=state.get("used"), limit=limit,
+                          source="pi_session" if state else "none", measured_at=state.get("measured_at"),
+                          transcript_path=session_path)
+
+
 def context_state(bus_dir, role, name, block_id, cache=None):
     """Context state of a session from .ctx/, strictly bound to its block. Read only.
 
@@ -512,6 +575,8 @@ def context_state(bus_dir, role, name, block_id, cache=None):
     entry = runs.read_ctx(bus_dir, key) if bus_dir and key else None
     if not entry or not block_id or entry.get("block_id") != block_id:
         return None
+    if entry.get("agent") == "pi":
+        return _pi_context(entry, role, name, block_id, cache)
     path = entry.get("rollout_path")
     if entry.get("agent") == "codex" and isinstance(path, str) and path:
         try:
@@ -535,6 +600,26 @@ def context_state(bus_dir, role, name, block_id, cache=None):
         if new is None or old is None or new >= old:
             return fresh
     return entry
+
+
+def _pi_context(entry, role, name, block_id, cache):
+    """A Pi worker writes its session file itself (bound at the start with --session): it is re-read here
+    like a Codex rollout. The limit stays the one stored at the start."""
+    path = entry.get("transcript_path")
+    if not isinstance(path, str) or not path:
+        return entry
+    try:
+        st = os.stat(path)
+        mark = (st.st_size, st.st_mtime_ns, entry.get("limit"))
+    except OSError:
+        return entry
+    if cache is not None and cache.get(path, (None,))[0] == mark:
+        fresh = cache[path][1]
+    else:
+        fresh = pi_entry(role, name, block_id, path, entry.get("limit"))
+        if cache is not None:
+            cache[path] = (mark, fresh)
+    return fresh if fresh.get("source") == "pi_session" else entry
 
 
 def context_fields(bus_dir, worker, cache=None):
@@ -1015,9 +1100,11 @@ def quota_report(cfg=None):
     def stamp(moment):
         return None if moment is None else runs.iso(moment)
 
-    measure = {"claude": claude, "codex": lambda: dict(nothing, **codex_usage(now)), "agy": lambda: nothing}
+    # Antigravity and Pi have no usage source. Pi only appears once it is enabled or configured.
+    measure = {"claude": claude, "codex": lambda: dict(nothing, **codex_usage(now)), "agy": lambda: nothing,
+               "pi": lambda: nothing}
     out = {}
-    for kind in VALID_AGENTS:
+    for kind in cfg.listed_agents():
         if not cfg.is_enabled(kind):
             out[kind] = {"enabled": False}
             continue
@@ -1104,7 +1191,7 @@ def cmd_quota():
 # Model catalog, effort and agent command line
 # ---------------------------------------------------------------------------
 
-EFFORTS = ("low", "medium", "high", "xhigh", "max", "ultra")
+EFFORTS = agents.EFFORTS
 AGY_EFFORTS = EFFORTS[:5]
 AGY_FAMILIES = {
     "gemini-4-carbon": ("low", "medium", "high"),
@@ -1141,7 +1228,16 @@ def normalize_effort(effort):
 def validate_agent(raw):
     kind = (raw or "").lower()
     if kind not in VALID_AGENTS:
-        raise UsageError(t("Error: unknown agent '{agent}' (allowed: agy, claude, codex).", agent=raw), 1)
+        raise UsageError(t("Error: unknown agent '{agent}' (allowed: agy, claude, codex, pi).", agent=raw), 1)
+    return kind
+
+
+def require_conductor_agent(kind, code=1):
+    """UsageError for an agent that only works as a worker (pi): it never conducts and is no successor."""
+    if kind in agents.WORKER_ONLY_AGENTS:
+        raise UsageError(t("Error: {agent} only works as a worker (--spawn NAME --kind {agent}). "
+                           "Conductors: {conductors}.", agent=kind, conductors=", ".join(agents.CONDUCTOR_AGENTS)),
+                         code)
     return kind
 
 
@@ -1218,6 +1314,8 @@ def effective_effort(kind, effort, model=None):
         return "max"
     if kind == "claude":
         return "max"  # ultra = max plus ultracode, see agent_flags
+    if kind == "pi":
+        return pi_agent.thinking(effort)  # Pi has no ultra: max
     catalog = codex_catalog()
     if catalog is None:
         return "ultra"
@@ -1238,11 +1336,36 @@ def agy_model_slug(model, effort):
     return f"{model}-{fitting[-1] if fitting else suffixes[0]}"
 
 
+def pi_model(model, cfg=None):
+    """(provider, model id, context window or None) of the model a Pi worker runs: --model, otherwise
+    [pi] default_model. UsageError without a model or for one that names no provider unambiguously.
+    models.json is only read for a bare id and for the context window, never auth.json."""
+    cfg = config.load() if cfg is None else cfg
+    model = (model or "").strip() or cfg.pi_default_model
+    if not model:
+        raise UsageError(t("Error: Pi needs a model: --model provider/model, or default_model in the [pi] "
+                           "table of {path}.", path=cfg.path), 2)
+    models, _ = pi_agent.read_models()
+    try:
+        provider, model_id = pi_agent.resolve(model, models, pi_agent.models_path())
+    except ValueError as exc:
+        raise UsageError(t("Error: {message}", message=exc), 2) from None
+    return provider, model_id, pi_agent.context_window(provider, model_id, models)
+
+
 def agent_flags(kind, model=None, effort=None):
-    """Model and effort flags of a client, without binary and without prompt."""
+    """Model and effort flags of a client, without binary and without prompt.
+
+    Pi always gets an explicit provider: --provider P --model ID (see pi_model), and --thinking."""
     effort = normalize_effort(effort)
     flags = []
-    if kind == "codex":
+    if kind == "pi":
+        if model:
+            provider, model_id, _ = pi_model(model)
+            flags += ["--provider", provider, "--model", model_id]
+        if effort:
+            flags += ["--thinking", pi_agent.thinking(effort)]
+    elif kind == "codex":
         flags.append("--no-daemon")
         if model:
             flags += ["-m", model]
@@ -1272,7 +1395,26 @@ def valid_conversation_id(value):
     return text if CONVERSATION_ID.match(text) and text.lower() != "unknown" else None
 
 
-def build_agent_argv(kind=None, initial_prompt="", model=None, effort=None, resume_id=None, system_prompt=""):
+def pi_argv(binary, initial_prompt, model, effort, system_prompt, session_file, name, cfg=None):
+    """Command line of a Pi worker: binary, [pi] extra_args, --provider/--model, --thinking,
+    --tui-mode regular (the normal screen, so --read and the scrollback see everything), --offline,
+    the role card through --append-system-prompt, the bound session file and its name, and the prompt
+    behind `--`. A conversation is never resumed: a Pi worker is spawned fresh."""
+    cfg = config.load() if cfg is None else cfg
+    argv = [binary, *cfg.pi_extra_args, *agent_flags("pi", model, effort), "--tui-mode", "regular"]
+    if cfg.pi_offline:
+        argv.append("--offline")
+    if system_prompt:
+        argv += ["--append-system-prompt", system_prompt]
+    if session_file:
+        argv += ["--session", session_file]
+    if name:
+        argv += ["--name", name]
+    return argv + ["--", initial_prompt] if initial_prompt else argv
+
+
+def build_agent_argv(kind=None, initial_prompt="", model=None, effort=None, resume_id=None, system_prompt="",
+                     session_file="", name=""):
     """Command line of the client. With resume_id it resumes exactly that conversation:
     agy --conversation <id>, claude --resume <id>, codex resume <id>. A prompt follows only if one was
     passed: a pure resume starts no turn.
@@ -1282,8 +1424,15 @@ def build_agent_argv(kind=None, initial_prompt="", model=None, effort=None, resu
 
     Claude Code gets its prompt behind `--`, the end of its options: the prompt is text of the user and
     may begin with a dash (`ah01 --claude -- --version explained`). Without the boundary Claude Code
-    would read such a prompt as one of its own options, with it the text arrives as the prompt."""
+    would read such a prompt as one of its own options, with it the text arrives as the prompt.
+
+    Pi (a worker only) is built by pi_argv; session_file and name are its own."""
     kind = (kind or default_kind()).strip().lower()
+    if kind == "pi":
+        if resume_id:
+            raise ValueError(t("A Pi worker resumes no conversation: spawn it fresh."))
+        return pi_argv(agents.resolve_agent_binary(kind), initial_prompt, model, effort, system_prompt,
+                       session_file, name)
     binary, flags = agents.resolve_agent_binary(kind), agent_flags(kind, model, effort)
     if system_prompt and kind == "claude":
         flags += ["--append-system-prompt", system_prompt]
@@ -1352,6 +1501,19 @@ def agy_models(bus_dir=None, live=True):
     return fallback, "fallback"
 
 
+def pi_models_report(cfg):
+    """The Pi block of --models: its settings from [pi] and the models of Pi's models.json (plain facts
+    only, never a key, a header or an address of a provider; auth.json is never opened)."""
+    models, problem = pi_agent.read_models()
+    return {
+        "enabled": cfg.is_enabled("pi"), "default_model": cfg.pi_default_model or None,
+        "default_effort": cfg.pi_default_effort or None, "efforts": list(pi_agent.EFFORTS),
+        "ultra": t("clamped to max"), "source": f"{pi_agent.MODELS_FILE} {problem}" if problem else pi_agent.MODELS_FILE,
+        "models": [{"slug": m["slug"], "display_name": m["display_name"], "context_window": m["context_window"],
+                    "efforts": list(pi_agent.EFFORTS)} for m in models],
+    }
+
+
 def models_report(bus_dir=None):
     cfg = config.load()
     codex = codex_catalog()
@@ -1368,7 +1530,7 @@ def models_report(bus_dir=None):
     model_settings = claude.get("modelSettings") if isinstance(claude.get("modelSettings"), dict) else {}
     claude_slugs = list(CLAUDE_ALIASES) + [key for key in model_settings if key not in CLAUDE_ALIASES]
     agy, agy_source = agy_models(bus_dir, live=cfg.is_enabled("agy"))
-    return {
+    report = {
         "agy": {
             "enabled": cfg.is_enabled("agy"), "default_model": None, "efforts": list(AGY_EFFORTS),
             "ultra": t("clamped to max"),
@@ -1392,6 +1554,9 @@ def models_report(bus_dir=None):
                        for m in (codex or []) if m.get("visibility") in (None, "list")],
         },
     }
+    if cfg.shows_pi():
+        report["pi"] = pi_models_report(cfg)
+    return report
 
 
 def cmd_models(bus_dir=None):
@@ -1755,10 +1920,14 @@ def watch_hint(prog, outcome, kinds, free_slots=0, parked_count=0):
 
 
 def compaction_count(entry, cache):
-    """Compactions from the bound session file, incrementally and only from completely written lines."""
+    """Compactions from the bound session file, incrementally and only from completely written lines.
+    A Pi session counts its "compaction" entries (and only a Pi session: the word means nothing elsewhere)."""
     path = entry.get("rollout_path") or entry.get("transcript_path")
     if not path:
         return None
+    pi = entry.get("agent") == "pi"
+    markers = (b'"compaction"',) if pi else (b'"CHECKPOINT"', b'"compacted"', b'"compact_boundary"',
+                                             b'"context_compacted"')
     try:
         with open(path, "rb") as handle:
             st = os.fstat(handle.fileno())
@@ -1771,13 +1940,14 @@ def compaction_count(entry, cache):
                 if not line or not line.endswith(b"\n"):
                     break
                 offset = handle.tell()
-                if not any(m in line for m in (b'"CHECKPOINT"', b'"compacted"', b'"compact_boundary"',
-                                              b'"context_compacted"')):
+                if not any(m in line for m in markers):
                     continue
                 obj = json.loads(line)
                 if not isinstance(obj, dict):
                     continue
-                if (obj.get("type") in ("CHECKPOINT", "compacted")
+                if pi:
+                    count += obj.get("type") == "compaction"
+                elif (obj.get("type") in ("CHECKPOINT", "compacted")
                         or (obj.get("type") == "system" and obj.get("subtype") == "compact_boundary")
                         or (obj.get("type") == "event_msg" and
                             (obj.get("payload") or {}).get("type") == "context_compacted")):
@@ -1984,10 +2154,11 @@ def cmd_watch(adapter, prog, argv):
                     trigger("block_gone", t("block or worker no longer exists"))
                     continue
                 status = agent.get("agent_status") or "unknown"
-                if agent.get("query_error"):
+                query_failed = bool(agent.get("query_error"))
+                if query_failed:
                     status = "error"  # a failed partial query is never a status event
                 tail, digest, found = [], None, []
-                if status == "error":
+                if query_failed:
                     # Query error: neither idle nor done. No status event, the last status stays. The
                     # screen is still read, a rate limit message on it is evidence of its own.
                     memo["name"] = name
@@ -2006,6 +2177,12 @@ def cmd_watch(adapter, prog, argv):
                         memo["reported_status"] = key
                     elif status in ("done", "blocked") and key != memo.get("reported_status"):
                         trigger("status", f"agent_status {status}")
+                        memo["reported_status"] = key
+                    elif status == "error" and key != memo.get("reported_status"):
+                        # The client itself reports an error it gave up on (Pi: its model backend is not
+                        # reachable): the worker stands still, the conductor has to know. Once per record.
+                        message = agent.get("program_msg")
+                        trigger("status", "agent_status error" + (f": {message}" if message else ""))
                         memo["reported_status"] = key
                     elif status == "idle" and previous == "working" and key != memo.get("reported_status"):
                         trigger("status", "agent_status working -> idle")
@@ -2233,7 +2410,7 @@ def cmd_spawn(adapter, prog, argv):
         if is_option(a, "--kind", "--agent"):
             value, i = option_value(argv, i, a.split("=", 1)[0])
             kind = value.lower()
-        elif a in ("--agy", "--claude", "--codex"):
+        elif a in ("--agy", "--claude", "--codex", "--pi"):
             kind, i = a[2:], i + 1
         elif is_option(a, "--direction", "--split"):
             value, i = option_value(argv, i, a.split("=", 1)[0])
@@ -2260,17 +2437,24 @@ def cmd_spawn(adapter, prog, argv):
         else:
             raise UsageError(t("Unknown option for --spawn: {option}", option=a), 2)
     if not name:
-        raise UsageError(t("Usage: {prog} --spawn <name> [--kind agy|claude|codex] [--model <m>] "
+        raise UsageError(t("Usage: {prog} --spawn <name> [--kind agy|claude|codex|pi] [--model <m>] "
                            "[--effort <e>] [--prompt '▶ ...']", prog=prog), 2)
     if (base is not None or branch is not None) and not use_worktree:
         raise UsageError(t("--base and --branch only work together with --worktree."), 2)
     kind = kind or default_kind()
     if kind not in VALID_AGENTS:
-        raise UsageError(t("Invalid agent {agent!r} (allowed: agy, claude, codex).", agent=kind), 2)
+        raise UsageError(t("Invalid agent {agent!r} (allowed: agy, claude, codex, pi).", agent=kind), 2)
     require_enabled(kind, 2)
     if is_reserved(name):
         raise UsageError(t("The name {name!r} is reserved by ah01 and is not available "
                            "for workers.", name=name), 2)
+    if kind == "pi":
+        # Resolved before anything is split: a Pi worker always starts with an explicit provider, and a
+        # model that names none unambiguously stops here, not in the new block.
+        cfg = config.load()
+        provider, model_id, _ = pi_model(model, cfg)
+        model = f"{provider}/{model_id}"
+        effort = effort or cfg.pi_default_effort or None
     effort = normalize_effort(effort)
     effective = effective_effort(kind, effort, model)
     # Asked fresh: the run has to be known before the first look at the window (lock, registry), so a
@@ -3017,7 +3201,8 @@ def cmd_worktree(adapter, prog, argv):
 
 def _successor_kind(kind):
     if kind not in VALID_AGENTS:
-        raise UsageError(t("Invalid agent {agent!r} (allowed: agy, claude, codex).", agent=kind), 2)
+        raise UsageError(t("Invalid agent {agent!r} (allowed: agy, claude, codex, pi).", agent=kind), 2)
+    require_conductor_agent(kind, 2)
     require_enabled(kind, 2)
     return kind
 
@@ -3030,7 +3215,7 @@ def cmd_successor(adapter, prog, argv):
         if is_option(a, "--kind", "--agent"):
             value, i = option_value(argv, i, a.split("=", 1)[0])
             kind = value.lower()
-        elif a in ("--agy", "--claude", "--codex"):
+        elif a in ("--agy", "--claude", "--codex", "--pi"):
             kind, i = a[2:], i + 1
         elif is_option(a, "--handover", "--handoff"):
             handover, i = option_value(argv, i, a.split("=", 1)[0])
@@ -3055,8 +3240,8 @@ def cmd_successor(adapter, prog, argv):
     manifest = runs.read_manifest(ctx["bus_dir"]) or {}
     env_agent = (os.environ.get("AH01_AGENT") or "").strip().lower()
     manifest_agent = str(manifest.get("agent") or "").strip().lower()
-    current_kind = env_agent if env_agent in VALID_AGENTS else None
-    if current_kind is None and manifest_agent in VALID_AGENTS:
+    current_kind = env_agent if env_agent in agents.CONDUCTOR_AGENTS else None
+    if current_kind is None and manifest_agent in agents.CONDUCTOR_AGENTS:
         current_kind = manifest_agent
     if kind is None:
         kind = _successor_kind(current_kind or config.default_conductor())
@@ -3318,11 +3503,11 @@ def parse_start(argv, prog):
             if a == "--worker" and (i + 1 >= len(argv) or not argv[i + 1]):
                 raise UsageError(t("Error: --worker expects a worker name."), 1)
             opts["worker"], i = (a.split("=", 1)[1], i + 1) if "=" in a else (argv[i + 1], i + 2)
-        elif a in ("--agy", "--claude", "--codex"):
+        elif a in ("--agy", "--claude", "--codex", "--pi"):
             opts["kind"], i = a[2:], i + 1
         elif a in ("--agent", "--kind"):
             if i + 1 >= len(argv) or not argv[i + 1]:
-                raise UsageError(t("Error: option '{option}' expects an agent name (agy, claude, codex).",
+                raise UsageError(t("Error: option '{option}' expects an agent name (agy, claude, codex, pi).",
                                    option=a), 1)
             opts["kind"], i = validate_agent(argv[i + 1]), i + 2
         elif a.startswith(("--agent=", "--kind=")):
@@ -3371,6 +3556,8 @@ def parse_start(argv, prog):
         raise UsageError(t("Error: --name names a run, so it belongs to a conductor start, not to --worker."), 1)
     if opts["kind"] is None:
         opts["kind"] = default_kind()
+    if not opts["worker"]:
+        require_conductor_agent(opts["kind"], 1)   # `ah01 --pi`: Pi never conducts
     return "start", opts
 
 
@@ -3595,6 +3782,17 @@ def hook_active(kind):
         return False
 
 
+PI_SESSIONS_DIR = "pi-sessions"
+
+
+def pi_session_file(bus_dir, worker, block_id):
+    """The session file of a Pi worker: <bus>/.runtime/pi-sessions/<name>-<block>.jsonl, one per block."""
+    def safe(value):
+        return re.sub(r"[^A-Za-z0-9._-]", "_", str(value or "-"))[:120]
+
+    return runtime(bus_dir, os.path.join(PI_SESSIONS_DIR, f"{safe(worker)}-{safe(block_id)}.jsonl"))
+
+
 def run_name(adapter, ctx, opts, name, project_slug, root):
     """(name, slug) of a new run. --name wins. Started at home or in a folder that holds several
     projects, the folder says nothing: then the name of the Rex tab counts, if it is a real one (not a
@@ -3619,11 +3817,21 @@ def start(adapter, prog, opts):
         env["BUS_DIR"] = opts["bus"]  # passed explicitly by --spawn or --successor
     ctx = adapter.start_context()
     kind, worker = opts["kind"], opts["worker"]
+    if not worker:
+        require_conductor_agent(kind, 1)
     require_enabled(kind, 1)
     dry = dry_run()
     if not dry:
         require_installed(kind)
     cfg = config.load()
+    pi_window = None
+    if kind == "pi":
+        # A Pi worker is spawned fresh and never resumes a conversation (no --resume-session, no park).
+        if opts.get("resume"):
+            raise UsageError(t("Error: a Pi worker resumes no conversation (--resume-session): spawn it fresh."), 1)
+        provider, model_id, pi_window = pi_model(opts["model"], cfg)
+        opts = dict(opts, model=f"{provider}/{model_id}",
+                    effort=opts["effort"] or normalize_effort(cfg.pi_default_effort or None), fresh=True)
     lang = i18n.language()
     state = runs.state_dir(env)
     window = ctx["window_id"] or "default"
@@ -3738,15 +3946,19 @@ def start(adapter, prog, opts):
                                       launcher=os.path.basename(launcher) or "ah01", handover_file=handover_file,
                                       get_ready=protocol.is_start_prompt(initial_prompt) and not handover_file,
                                       cfg=cfg, lang=lang)
-            if kind == "claude":
+            if kind in ("claude", "pi"):   # both take the card out of sight: --append-system-prompt
                 card_delivery, system_prompt = "system_prompt", card
             else:
                 card_delivery, initial_prompt = "inlined", card + "\n\n" + initial_prompt
     card_inlined = card_delivery == "inlined"  # the card is part of initial_prompt itself
+    # A Pi worker writes its session to a file of its own in the run: ah01 reads context and progress
+    # from there (see context_state and progress.py).
+    session_file = pi_session_file(bus_dir, worker, ctx.get("block_id")) if kind == "pi" else ""
+    session_name = worker if kind == "pi" else ""
 
     if dry:
         agent_argv = build_agent_argv(kind, initial_prompt, opts["model"], opts["effort"], resume_id=resume_id,
-                                      system_prompt=system_prompt)
+                                      system_prompt=system_prompt, session_file=session_file, name=session_name)
         print(json.dumps({
             "resume_session": resume_id, "resume_source": resume_source,
             "agent": kind, "handover": opts["handover"], "handover_file": handover_file,
@@ -3765,11 +3977,17 @@ def start(adapter, prog, opts):
             "model": opts["model"], "effort": opts["effort"],
             "effective_effort": effective_effort(kind, opts["effort"], opts["model"]),
             "agent_argv": agent_argv,
+            **({"session_file": session_file, "session_name": session_name} if kind == "pi" else {}),
         }, ensure_ascii=False))
         return 0
 
     if auto_memory_off:
         env.setdefault("CLAUDE_CODE_DISABLE_AUTO_MEMORY", auto_memory_off)  # inherited by execv and the PTY child
+    if kind == "pi":
+        # Pi reports its state to Rex on its own (program status) once it knows the terminal can take it:
+        # set here, it does so from the first moment, without waiting for its terminal query. An explicit
+        # PI_PROGRAM_STATUS of the user stays.
+        env.setdefault("PI_PROGRAM_STATUS", "1")
     os.makedirs(bus_dir, exist_ok=True)
     runs.record_activity(bus_dir)   # a start, a handover or a worker of the run: real work begins
     try:
@@ -3792,6 +4010,15 @@ def start(adapter, prog, opts):
             reg[ctx["block_id"]] = dict(entry if isinstance(entry, dict) else {}, pid=os.getpid())
 
         registry_update(bus_dir, report_pid)
+    if kind == "pi" and worker:
+        try:
+            runs.private_runtime_dir(bus_dir, PI_SESSIONS_DIR)
+        except OSError as exc:
+            raise HostError(t("The folder for the Pi session could not be made safely ({error}).", error=exc)) from None
+        # Bound before Pi starts: context and progress of this block are read from exactly this file.
+        runs.write_ctx(bus_dir, runs.ctx_key("worker", worker, ctx.get("block_id")),
+                       runs.ctx_entry("pi", "worker", worker, ctx.get("block_id"), "", limit=pi_window,
+                                      transcript_path=session_file))
     adapter.start_mark(dict(ctx, bus_dir=bus_dir, handover=opts["handover"]), worker, os.path.basename(os.getcwd()))
     if not worker:
         if not opts["handover"]:
@@ -3813,7 +4040,7 @@ def start(adapter, prog, opts):
 
     payload = json.dumps({"kind": kind, "prompt": initial_prompt, "worker": worker, "model": opts["model"],
                           "effort": opts["effort"], "prog": prog, "resume": resume_id,
-                          "system_prompt": system_prompt})
+                          "system_prompt": system_prompt, "session_file": session_file, "name": session_name})
     script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "__main__.py")
     sys.stdout.flush()
     sys.stderr.flush()
@@ -3835,7 +4062,8 @@ def pty_main(payload, adapter=None):
     try:
         child_argv = build_agent_argv(kind, data.get("prompt") or "", data.get("model"), data.get("effort"),
                                       resume_id=valid_conversation_id(data.get("resume")),
-                                      system_prompt=data.get("system_prompt") or "")
+                                      system_prompt=data.get("system_prompt") or "",
+                                      session_file=data.get("session_file") or "", name=data.get("name") or "")
         return run_pty(data.get("prompt") or "", child_argv=child_argv, status=status, kind=kind, prog=prog,
                        model=data.get("model"), effort=data.get("effort"))
     except (OSError, RuntimeError, ValueError) as exc:
@@ -3930,7 +4158,7 @@ VERBS = {
 def usage_text(prog):
     return t("""Usage: {prog} [AGENT] [--model M] [--effort E] [--handover [PATH] | --continue] [--fresh]
             [--resume-session ID] [--name TEXT] [PROMPT...]
-       {prog} --spawn <NAME> [--kind agy|claude|codex] [--model M] [--effort E]
+       {prog} --spawn <NAME> [--kind agy|claude|codex|pi] [--model M] [--effort E]
             [--direction right|below|left|above] [--block BLOCK_ID] [--cwd DIR] [--prompt TEXT]
             [--worktree [--base REF] [--branch NAME]]
        {prog} --list | --workers
@@ -3967,6 +4195,9 @@ Agent (default: default_conductor from config.toml, or the first installed of ag
   Recommended conductors are agy and claude. Codex is a strong worker and reviewer (backend, shell,
   security and code review) but is not recommended as a native conductor.
   Only agents listed in enabled_agents of config.toml can be started.
+  Pi (--pi, --kind pi) is optional and only works as a worker for local or own models: enable it in
+  enabled_agents, then --spawn NAME --kind pi --model provider/model (or default_model in [pi]).
+  It never conducts and is no successor.
 
 Workers:
   --spawn <NAME>             Opens a visible worker block without taking focus, starts the agent there and
@@ -3983,7 +4214,8 @@ Workers:
                              exit 0 and a JSON overview on: a question or confirmation dialog in the visible
                              text, QUESTION (in the block or as first line of result-<name>.md), done or
                              blocked, working -> idle, a new result-<name>.md (stable for 2 s), worker
-                             context at the rotation threshold from config.toml, a new compaction, or a
+                             context at the rotation threshold from config.toml, a new compaction, an
+                             error the client itself reports (not a failed query), or a
                              usage or rate limit message of the client on the screen of a stopped worker
                              (rate_limit: hand its task to another free client).
                              Reports free worker slots in this window and parked board items, including on timeout.

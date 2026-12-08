@@ -343,6 +343,31 @@ def _open_runtime(bus_dir, create=False):
     return bus_fd, rt_fd
 
 
+def private_runtime_dir(bus_dir, name):
+    """Path of a folder of its own in .runtime/ (mode 0700), made if it is missing. Neither .runtime/ nor
+    the folder may be a symlink: both are opened with O_NOFOLLOW, and anything else raises OSError."""
+    if not name or os.sep in name or name in (".", ".."):
+        raise OSError(errno.EINVAL, "not a plain folder name", name)
+    opened = _open_runtime(bus_dir, create=True)
+    if opened is None:
+        raise OSError(errno.ENOENT, "the run folder or its .runtime/ cannot be opened safely", bus_dir)
+    bus_fd, rt_fd = opened
+    try:
+        try:
+            os.mkdir(name, 0o700, dir_fd=rt_fd)
+        except FileExistsError:
+            pass   # there already, or a symlink: the open below decides
+        fd = os.open(name, _DIR_FLAGS, dir_fd=rt_fd)
+        try:
+            os.fchmod(fd, 0o700)
+        finally:
+            os.close(fd)
+    finally:
+        os.close(rt_fd)
+        os.close(bus_fd)
+    return runtime_path(bus_dir, name)
+
+
 def _manifest_active(manifest):
     """The active seconds an archived run keeps in its manifest (see archive), otherwise 0.0."""
     return _seconds((manifest or {}).get("active_seconds")) or 0.0

@@ -105,10 +105,15 @@ def pid_alive(pid):
     return True
 
 
+# Pi's working line: a rule with a Braille spinner, "── ⠋ Working ────". It has no "(" after the word.
+PI_WORKING = re.compile(r"[─━]\s*[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏]\s+Working\b")
+
+
 def tail_working(tail):
     text = "\n".join(tail)
     low = text.lower()
-    return "Working (" in text or "esc to interrupt" in low or "percolating" in low
+    return ("Working (" in text or "esc to interrupt" in low or "percolating" in low
+            or PI_WORKING.search(text) is not None)
 
 
 def codex_idle(tail):
@@ -615,6 +620,8 @@ class RexHost:
         def without_record(owner_dead=False):
             # No usable status record: process and visible text decide.
             if proc is None:
+                if not errors:
+                    errors.append("process: no answer")   # not queried yet: a query problem, never the client's
                 return "error"
             if fg_agent:
                 try:
@@ -627,6 +634,10 @@ class RexHost:
             return "unknown"
 
         if pstat is None:
+            # No answer (yet) to the status query, for example a collector entry before its first query:
+            # an error of the query, never one the client reported (see query_error and --watch).
+            if not errors:
+                errors.append("program_status: no answer")
             state = "error"
         elif state == "working":
             owner_pid = (rec.get("owner") or {}).get("pid")

@@ -53,10 +53,13 @@ class LoadTest(IsolatedCase):
         self.assertFalse(cfg.exists)
         self.assertEqual(cfg.max_workers_in_window, 6)
         self.assertEqual(cfg.language, "en")
-        self.assertEqual(cfg.enabled_agents, agents.VALID_AGENTS)
+        self.assertEqual(cfg.enabled_agents, agents.DEFAULT_ENABLED_AGENTS)
+        self.assertNotIn("pi", cfg.enabled_agents)
         self.assertEqual(cfg.conductor, "auto")
-        self.assertEqual(cfg.quota_limits, {"claude": 70, "codex": 85, "agy": None})
-        self.assertEqual(cfg.session_limits, {"claude": 90, "codex": 90, "agy": None})
+        self.assertEqual(cfg.quota_limits, {"claude": 70, "codex": 85, "agy": None, "pi": None})
+        self.assertEqual(cfg.session_limits, {"claude": 90, "codex": 90, "agy": None, "pi": None})
+        self.assertEqual(cfg.as_dict()["quota_limits"], {"agy": None, "claude": 70, "codex": 85})
+        self.assertNotIn("pi", cfg.as_dict())
         self.assertEqual((cfg.session_limit("claude"), cfg.session_limit("agy")), (90, None))
         self.assertEqual((cfg.handover_percent, cfg.worker_rotation_percent, cfg.agy_window_tokens),
                          (80, 75, 512000))
@@ -115,7 +118,7 @@ class LoadTest(IsolatedCase):
 
     def test_inline_table_for_quota_limits(self):
         self.write(self.config_file, 'quota_limits = { claude = 60, codex = 90, agy = 50 }\n')
-        self.assertEqual(config.load().quota_limits, {"claude": 60, "codex": 90, "agy": 50})
+        self.assertEqual(config.load().quota_limits, {"claude": 60, "codex": 90, "agy": 50, "pi": None})
 
     def test_bad_values_fall_back_with_a_warning(self):
         self.write(self.config_file, 'language = "fr"\nenabled_agents = ["claude", "gpt"]\n'
@@ -130,7 +133,7 @@ class LoadTest(IsolatedCase):
     def test_broken_file_never_raises(self):
         self.write(self.config_file, "this is = = not toml [\n")
         cfg = config.load()
-        self.assertEqual(cfg.enabled_agents, agents.VALID_AGENTS)
+        self.assertEqual(cfg.enabled_agents, agents.DEFAULT_ENABLED_AGENTS)
         self.assertEqual(len(cfg.warnings), 1)
 
     def test_reload_after_a_change(self):
@@ -247,13 +250,13 @@ class BrokenFileTest(IsolatedCase):
                 ('language = "de"\n[quota_limits]\nclaude = 75\n', {"claude": 90, "codex": 90, "agy": None})):
             for name, switch in self.parsers():
                 cfg = self.load_with(switch, text)
-                self.assertEqual(cfg.session_limits, expected, (name, text))
+                self.assertEqual(cfg.session_limits, dict(expected, pi=None), (name, text))
                 self.assertEqual(cfg.as_dict()["session_limits"], expected, (name, text))
                 self.assertEqual(cfg.warnings, (), (name, text))
         # A bad value only costs that one value, and the warning names table and default.
         for name, switch in self.parsers():
             cfg = self.load_with(switch, '[session_limits]\nclaude = 0.5\nagy = 101\ncodex = 77\n')
-            self.assertEqual(cfg.session_limits, {"claude": 90, "codex": 77, "agy": None}, name)
+            self.assertEqual(cfg.session_limits, {"claude": 90, "codex": 77, "agy": None, "pi": None}, name)
             self.assertEqual(cfg.warnings, (
                 "session_limits.agy = 101 is not a percentage between 1 and 100, using none.",
                 "session_limits.claude = 0.5 is not a whole percentage between 1 and 100, using 90."), name)
@@ -308,7 +311,8 @@ class BrokenFileTest(IsolatedCase):
                 # Whole numbers, 0, false and "none" keep their meaning, and stay whole numbers.
                 cfg = self.load_with(switch, f'[{table}]\nclaude = 89\ncodex = 0\nagy = "none"\n')
                 limits = cfg.quota_limits if table == "quota_limits" else cfg.session_limits
-                self.assertEqual((limits, cfg.warnings), ({"claude": 89, "codex": None, "agy": None}, ()), name)
+                self.assertEqual((limits, cfg.warnings), ({"claude": 89, "codex": None, "agy": None, "pi": None}, ()),
+                                 name)
                 self.assertIs(type(limits["claude"]), int)
 
     def test_wrong_type_does_not_stop_the_commands(self):
@@ -538,7 +542,7 @@ class InitTest(IsolatedCase):
 
     def test_session_limits_are_written_kept_and_changed_one_by_one(self):
         first = config.init(session_limits={"claude": 80, "codex": None})
-        self.assertEqual(first["config"].session_limits, {"claude": 80, "codex": None, "agy": None})
+        self.assertEqual(first["config"].session_limits, {"claude": 80, "codex": None, "agy": None, "pi": None})
         with open(self.config_file, encoding="utf-8") as handle:
             written = handle.read()
         self.assertIn('[session_limits]\nagy = "none"\nclaude = 80\ncodex = "none"\n', written)
@@ -547,9 +551,9 @@ class InitTest(IsolatedCase):
         # Other options leave the 5 hour limits alone, and one agent can be changed without the others.
         kept = config.init(quota_limits={"claude": 60}, rotation=50)["config"]
         self.assertEqual((kept.session_limits, kept.quota_limit("claude")),
-                         ({"claude": 80, "codex": None, "agy": None}, 60))
+                         ({"claude": 80, "codex": None, "agy": None, "pi": None}, 60))
         changed = config.init(session_limits={"agy": 100})["config"]
-        self.assertEqual(changed.session_limits, {"claude": 80, "codex": None, "agy": 100})
+        self.assertEqual(changed.session_limits, {"claude": 80, "codex": None, "agy": 100, "pi": None})
         self.assertEqual(changed.quota_limit("claude"), 60)
         self.assertFalse(config.init()["changed"])
 
@@ -558,8 +562,9 @@ class InitTest(IsolatedCase):
         result = config.init()
         self.assertTrue(result["changed"])
         cfg = result["config"]
-        self.assertEqual((cfg.language, cfg.quota_limits), ("de", {"claude": 75, "codex": None, "agy": None}))
-        self.assertEqual(cfg.session_limits, {"claude": 90, "codex": 90, "agy": None})
+        self.assertEqual((cfg.language, cfg.quota_limits),
+                         ("de", {"claude": 75, "codex": None, "agy": None, "pi": None}))
+        self.assertEqual(cfg.session_limits, {"claude": 90, "codex": 90, "agy": None, "pi": None})
         self.assertEqual(cfg.warnings, ())
 
     def test_update_keeps_other_values_and_a_backup(self):
@@ -758,3 +763,127 @@ class InitTest(IsolatedCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PiConfigTest(IsolatedCase):
+    """Pi is optional: off by default, never a conductor, and invisible in the file until it is used."""
+    DEFAULT_SHA256 = "e50bc6d07ef72c9ba18f2819217d3bc18fdbcc8b8f2bfa5e2199564602f880fa"   # render() of v0.2.15
+
+    def parsers(self):
+        return BrokenFileTest.parsers(self)
+
+    def load_with(self, switch, text):
+        return BrokenFileTest.load_with(self, switch, text)
+
+    def test_the_default_file_is_byte_for_byte_the_one_of_before(self):
+        import hashlib
+        text = config.render(config.Config(path=self.config_file))
+        self.assertEqual(hashlib.sha256(text.encode()).hexdigest(), self.DEFAULT_SHA256)
+        self.assertNotIn("[pi]", text)
+        self.assertNotIn('\npi = "none"', text)
+        cfg = config.load()
+        self.assertEqual((cfg.shows_pi(), cfg.listed_agents()), (False, ("agy", "claude", "codex")))
+        self.assertNotIn("pi", cfg.as_dict())
+        self.assertNotIn("pi", cfg.as_dict()["quota_limits"])
+        self.assertNotIn("pi", cfg.as_dict()["session_limits"])
+
+    def test_enabling_pi_shows_it_and_its_table(self):
+        self.write(self.config_file, 'enabled_agents = ["agy", "claude", "codex", "pi"]\n')
+        cfg = config.load()
+        self.assertEqual((cfg.enabled_agents, cfg.warnings), (("agy", "claude", "codex", "pi"), ()))
+        self.assertEqual(cfg.as_dict()["pi"], {"default_model": "", "default_effort": "", "offline": True,
+                                               "extra_args": []})
+        self.assertEqual(cfg.as_dict()["quota_limits"]["pi"], None)
+        text = config.render(cfg)
+        self.assertIn('[quota_limits]\nagy = "none"\nclaude = 70\ncodex = 85\npi = "none"\n', text)
+        self.assertIn('\n[pi]\n', text)
+        self.assertIn('default_model = ""\n', text)
+
+    def test_the_pi_table_reads_the_same_with_both_parsers_and_survives_a_round_trip(self):
+        text = ('[pi]\ndefault_model = "ollama/qwen3:32b"\ndefault_effort = "low"\noffline = false\n'
+                'extra_args = ["--no-mcp", "--no-extensions"]\n')
+        for name, switch in self.parsers():
+            with self.subTest(parser=name):
+                cfg = self.load_with(switch, text)
+                self.assertEqual(cfg.warnings, ())
+                self.assertEqual(cfg.pi_settings(), {"default_model": "ollama/qwen3:32b", "default_effort": "low",
+                                                     "offline": False, "extra_args": ["--no-mcp", "--no-extensions"]})
+                self.assertTrue(cfg.shows_pi())
+                self.assertNotIn("pi", cfg.enabled_agents)   # configured, but still off
+                again = self.load_with(switch, config.render(cfg))
+                self.assertEqual((again.pi_settings(), again.warnings), (cfg.pi_settings(), ()))
+                self.assertEqual(config.render(again), config.render(cfg))
+
+    def test_bad_pi_values_fall_back_with_a_warning(self):
+        cases = {
+            'default_model = "-x"': ("pi_default_model", "", "pi.default_model"),
+            'default_model = "a b"': ("pi_default_model", "", "pi.default_model"),
+            'default_effort = "huge"': ("pi_default_effort", "", "pi.default_effort"),
+            "default_effort = 3": ("pi_default_effort", "", "pi.default_effort"),
+            'offline = "yes"': ("pi_offline", True, "pi.offline"),
+            'extra_args = "--no-mcp"': ("pi_extra_args", (), "pi.extra_args"),
+            'extra_args = ["--model", "x"]': ("pi_extra_args", (), "pi.extra_args ignored"),
+            'extra_args = ["--provider=x"]': ("pi_extra_args", (), "set by ah01"),
+            'extra_args = ["--session-dir", "/x"]': ("pi_extra_args", (), "pi.extra_args ignored"),
+            'extra_args = ["-p"]': ("pi_extra_args", (), "pi.extra_args ignored"),
+            'extra_args = [""]': ("pi_extra_args", (), "not a non-empty string"),
+            'extra_args = ["a\\u001bb"]': ("pi_extra_args", (), "control characters"),
+            "extra_args = [" + ", ".join(['"--no-mcp"'] * 33) + "]": ("pi_extra_args", (), "at most 32"),
+        }
+        for line, (field, value, warning) in cases.items():
+            for name, switch in self.parsers():
+                with self.subTest(line=line, parser=name):
+                    cfg = self.load_with(switch, f"[pi]\n{line}\n")
+                    self.assertEqual(getattr(cfg, field), value)
+                    self.assertEqual(len(cfg.warnings), 1, cfg.warnings)
+                    self.assertIn(warning, cfg.warnings[0])
+        for effort in agents.EFFORTS:
+            cfg = self.load_with(mock.patch.object(config, "_toml", None), f'[pi]\ndefault_effort = "{effort}"\n')
+            self.assertEqual((cfg.pi_default_effort, cfg.warnings), (effort, ()))
+
+    def test_pi_never_conducts(self):
+        self.write(self.config_file, 'enabled_agents = ["claude", "pi"]\ndefault_conductor = "pi"\n')
+        cfg = config.load()
+        self.assertEqual(cfg.conductor, "auto")
+        self.assertEqual(cfg.warnings, ("default_conductor = 'pi' only works as a worker, using auto.",))
+        self.assertEqual(config.default_conductor(cfg), "claude")
+        with self.assertRaisesRegex(ValueError, "only works as a worker"):
+            config.init(conductor="pi")
+
+    def test_only_pi_enabled_warns_and_never_fails_the_conductor_choice(self):
+        saved = agents._CANDIDATES
+        agents._CANDIDATES = {kind: () for kind in agents.VALID_AGENTS}
+        try:
+            self.write(self.config_file, 'enabled_agents = ["pi"]\n')
+            cfg = config.load()
+            self.assertEqual(cfg.enabled_agents, ("pi",))
+            self.assertEqual(len(cfg.warnings), 1)
+            self.assertIn("names no agent that can conduct", cfg.warnings[0])
+            self.assertEqual(config.default_conductor(cfg), "agy")   # no IndexError: the start says "not enabled"
+            self.fake_bin("claude")
+            self.assertEqual(config.default_conductor(cfg), "claude")
+        finally:
+            agents._CANDIDATES = saved
+        with open(self.config_file, encoding="utf-8") as handle:
+            before = handle.read()
+        with self.assertRaisesRegex(ValueError, "Pi only works as a worker"):
+            config.init(enabled=["pi"])
+        with open(self.config_file, encoding="utf-8") as handle:
+            self.assertEqual(handle.read(), before)   # refused: nothing written
+
+    def test_init_enables_pi_on_request_and_keeps_its_table(self):
+        result = config.init(enabled=["agy", "claude", "codex", "pi"])
+        self.assertEqual(result["config"].enabled_agents, ("agy", "claude", "codex", "pi"))
+        with open(self.config_file, encoding="utf-8") as handle:
+            text = handle.read()
+        self.assertIn('enabled_agents = ["agy", "claude", "codex", "pi"]', text)
+        self.assertIn("\n[pi]\n", text)
+        text = text.replace('default_model = ""', 'default_model = "ollama/qwen3:32b"')
+        self.write(self.config_file, text)
+        config._cache.clear()
+        kept = config.init(enabled=["agy", "claude"])["config"]
+        self.assertEqual((kept.enabled_agents, kept.pi_default_model), (("agy", "claude"), "ollama/qwen3:32b"))
+        with open(self.config_file, encoding="utf-8") as handle:
+            self.assertIn('default_model = "ollama/qwen3:32b"', handle.read())   # configured: the table stays
+        with self.assertRaisesRegex(ValueError, r"allowed: agy, claude, codex, pi"):
+            config.init(enabled=["gpt"])

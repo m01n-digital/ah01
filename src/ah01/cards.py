@@ -139,6 +139,8 @@ def quota_line(bus_dir, launcher="ah01", cfg=None, lang=None):
         limit = cfg.quota_limit(kind)
         info = data.get(kind) if isinstance(data, dict) and isinstance(data.get(kind), dict) else {}
         short = session_hint(info, cfg.session_limit(kind), german)
+        if limit is None and not short and kind in agents.WORKER_ONLY_AGENTS:
+            continue   # Pi has no usage source: without a limit the line has nothing to say about it
         if limit is None:
             parts.append(f"{kind} {'ohne Grenze' if german else 'no limit'}" + (f" ({short})" if short else ""))
             continue
@@ -234,6 +236,9 @@ def conductor_card(bus_dir, board_file, quota, first, get_ready=False, launcher=
     header = _conductor_header(bus_dir, board_file, quota, get_ready, cfg, lang)
     brief = brief_name(bus_dir)
     enabled = ", ".join(cfg.enabled_agents)
+    # A worker-only agent (pi) lengthens the list: its rule 4 drops the verb to stay within the budget.
+    # Without one the card is the same as ever.
+    short_pick = any(kind in agents.WORKER_ONLY_AGENTS for kind in cfg.enabled_agents)
     slots = cfg.max_workers_in_window
     design, ops = (os.path.basename(path) for path in (design_guide_file(lang), ops_guide_file(lang)))
     if lang == "de":
@@ -252,7 +257,7 @@ def conductor_card(bus_dir, board_file, quota, first, get_ready=False, launcher=
             "3. Code, Builds, Deploys, Bilder delegieren (task-<name>.md), außer auf Zuruf. Vorlagen ganz erfassen, "
             f"vor Varianten-Fan-out Go holen. Freie Plätze (max. {slots}) sofort parallel (--worktree unter "
             "$WORK_DIR), nie hinter laufende Worker.",
-            f"4. {enabled}: nach [roles]/Quota wählen, keine Bilder mit claude.",
+            f"4. {enabled}: nach [roles]/Quota{'' if short_pick else ' wählen'}, keine Bilder mit claude.",
             "5. Nutzerarbeit nie ungefragt überschreiben. Spur 1 nur harmlose Routine/Mini-Fixes (SELBST-CHECK: "
             "am Ziel); Logik-/Layout-/Geräte-/Sicherheitsrisiko -> Spur 2 (Cross-Model, STATUS: ABGENOMMEN "
             "nur für Geprüftes, Dry-Run ≠ Live-/Fehlerpfad). Live erst nach Prüfung am echten Ziel "
@@ -278,6 +283,7 @@ def conductor_card(bus_dir, board_file, quota, first, get_ready=False, launcher=
             "3. Delegate code, builds, deploys, images (task-<name>.md) unless asked to build. Capture templates in "
             f"full, get a go before a variant fan-out. Fill free slots (max {slots}) now in parallel (--worktree "
             "under $WORK_DIR), never queue behind workers.",
+            f"4. {enabled}: by [roles]/quota; no images with claude." if short_pick else
             f"4. Pick from {enabled} by [roles]/quota; no images with claude.",
             "5. Never overwrite user work unasked. Track 1 only harmless routine/mini fixes (SELF-CHECK: on "
             "target); logic/layout/device/security risk -> Track 2 (cross-model, STATUS: APPROVED only for "
