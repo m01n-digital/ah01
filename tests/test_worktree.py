@@ -1302,8 +1302,8 @@ class RereviewCore(CoreWorktreeBase):
 
         with mock.patch.object(wt, "update", update_once):
             err = self.spawn_raising(core.SpawnUncertain, "--worktree")
-        self.assertIn("could not be marked", err)
-        self.assertIn("builder", wt.load(self.bus))
+        self.assertIn("could not be added to the note", err)
+        self.assertTrue(wt.load(self.bus)["builder"]["spawn_uncertain"], "marked before the start already")
 
     # Finding D ------------------------------------------------------------------------------------
     def test_findingD_run_lock_that_cannot_be_taken_stops_every_removal(self):
@@ -1380,3 +1380,145 @@ class RereviewCore(CoreWorktreeBase):
         self.assertTrue(os.path.isdir(path))
         with open(wt.registry_path(self.bus), encoding="utf-8") as handle:
             self.assertEqual(handle.read(), "{broken")
+
+
+class FinalReviewStatus(GitCase):
+    """Final review finding B: another git process creates the branch or an entry at the target path
+    after the last check of ah01 and right before the real `git worktree add`. git refuses the add;
+    what that other process made is never taken back, deleted or noted. Real Git, real run lock."""
+
+    def target(self, name):
+        return os.path.join(os.path.realpath(self.work), "wt-" + name)
+
+    def create_after(self, name, before_add, times_out=False):
+        """wt.create under the run lock; before_add() runs right before the real `git worktree add`."""
+        real = wt.git
+
+        def racing(args, cwd, timeout=wt.GIT_TIMEOUT_S):
+            if args[:2] == ["worktree", "add"]:
+                before_add()
+                if times_out:
+                    raise wt.GitTimeout("git worktree did not answer within 120 seconds.")
+            return real(args, cwd, timeout)
+
+        with wt.run_lock(self.bus), mock.patch.object(wt, "git", racing), \
+                self.assertRaises(wt.WorktreeError) as caught:
+            wt.create(self.bus, name, self.repo)
+        return str(caught.exception)
+
+    def test_findingB_branch_created_right_before_the_add_is_kept(self):
+        base = self.head()
+        error = self.create_after("race", lambda: self.sh("branch", "ah01/race", base))
+        self.assertIn("ah01/race", self.branches(), "the other process's branch stays")
+        self.assertEqual(self.head(ref="ah01/race"), base)
+        self.assertFalse(os.path.lexists(self.target("race")))
+        self.assertNotIn(self.target("race"), self.git_worktrees())
+        self.assertEqual(wt.load(self.bus), {})
+        self.assertIn("git worktree add failed", error)
+        self.assertIn("left as it is", error)
+        self.assertNotIn("taken back", error)
+        self.assertNotIn("noted", error)
+
+    def test_findingB_git_entry_created_right_before_the_add_is_kept(self):
+        target = self.target("orphan")
+
+        def foreign_entry():
+            self.sh("worktree", "add", "-q", "--detach", target)
+            shutil.rmtree(target)
+
+        error = self.create_after("orphan", foreign_entry)
+        self.assertIn(target, self.git_worktrees(), "the other process's git entry stays")
+        self.assertTrue(os.path.isdir(os.path.join(self.repo, ".git", "worktrees", "wt-orphan")))
+        self.assertFalse(os.path.lexists(target))
+        # git made the branch before it refused the path; whose it is cannot be proven: it stays, named.
+        self.assertEqual(self.head(ref="ah01/orphan"), self.head())
+        self.assertEqual(wt.load(self.bus), {})
+        self.assertIn("git worktree add failed", error)
+        self.assertIn("ah01/orphan", error)
+        self.assertNotIn("taken back", error)
+
+    def test_findingB_timeout_without_a_folder_deletes_and_notes_nothing(self):
+        base = self.head()
+        error = self.create_after("late", lambda: self.sh("branch", "ah01/late", base), times_out=True)
+        self.assertEqual(self.head(ref="ah01/late"), base)
+        self.assertFalse(os.path.lexists(self.target("late")))
+        self.assertEqual(wt.load(self.bus), {})
+        self.assertIn("did not finish", error)
+        self.assertIn("nothing was taken back or noted", error)
+
+
+class FinalReviewCore(CoreWorktreeBase):
+    """Final review finding C: the unclear start is on disk before Rex is asked (write ahead). Even if
+    nothing can be written once the start went wrong, list, remove and prune keep the worktree."""
+
+    def worktree_json(self, *verb):
+        return self.run_json(core.main, ["--worktree", *verb, "--json"], adapter=self.adapter)
+
+    def test_findingC_unclear_start_with_a_read_only_runtime_stays_protected(self):
+        if hasattr(os, "geteuid") and os.geteuid() == 0:
+            self.skipTest("root ignores file permissions")
+        runtime = os.path.dirname(wt.registry_path(self.bus))
+        seen = []
+
+        def unclear(ctx, **kwargs):
+            seen.append(wt.load(self.bus)["builder"].get("spawn_uncertain"))
+            os.chmod(runtime, 0o500)   # from here on nothing can be written into .runtime
+            raise core.SpawnUncertain("rex split timed out after 5 s")
+
+        self.adapter.spawn = unclear
+        try:
+            err = self.spawn_raising(core.SpawnUncertain, "--worktree")
+        finally:
+            os.chmod(runtime, 0o700)
+        path = os.path.join(os.path.realpath(self.work), "wt-builder")
+        # Rights are back. The new block is live, but it has no entry in workers.json.
+        self.adapter.live = {"block:new"}
+        self.assertNotIn("block:new", core.registry_load(self.bus))
+        code, out, _ = self.worktree_json("list")
+        item = out["worktrees"][0]
+        self.assertEqual((item["safe_to_remove"], item["active_worker"], item.get("spawn_uncertain")), (False, False, True))
+        code, out, _ = self.worktree_json("prune")
+        self.assertEqual((code, out["removed"], [r["name"] for r in out["skipped"]]), (0, [], ["builder"]))
+        code, out, _ = self.worktree_json("remove", "builder")
+        self.assertEqual((code, out["results"][0]["status"]), (1, "refused"))
+        self.assertTrue(os.path.isdir(path))
+        self.assertIn("ah01/builder", self.branches())
+        self.assertEqual(seen, [True], "marked on disk before the start was handed to Rex")
+        self.assertIn("could not be added to the note", err)
+        code, out, _ = self.worktree_json("remove", "builder", "--force")
+        self.assertEqual((code, out["results"][0]["status"]), (0, "removed"))
+        self.assertFalse(os.path.exists(path))
+        self.assertEqual(wt.load(self.bus), {})
+
+    def test_findingC_confirmed_start_lifts_the_mark_and_a_closed_clean_worktree_prunes(self):
+        path = self.started()
+        noted = wt.load(self.bus)["builder"]
+        self.assertNotIn("spawn_uncertain", noted)
+        self.assertNotIn("spawn_error", noted)
+        self.adapter.live = set()   # the worker was closed
+        code, out, _ = self.worktree_json("list")
+        self.assertTrue(out["worktrees"][0]["safe_to_remove"])
+        code, out, _ = self.worktree_json("prune")
+        self.assertEqual((code, [r["name"] for r in out["removed"]]), (0, ["builder"]))
+        self.assertFalse(os.path.exists(path))
+        self.assertEqual(self.branches(), {"main"})
+
+    def test_findingC_confirmation_that_cannot_be_written_keeps_the_protection(self):
+        with mock.patch.object(wt, "confirm_spawn", side_effect=OSError("read-only file system")):
+            code, out, err = self.spawn("--worktree")
+        self.assertEqual(code, 0)
+        self.assertIn("worktree", out["result"]["worker"])
+        self.assertIn("could not be confirmed", err)
+        self.assertIn("--worktree remove builder --force", err)
+        self.assertTrue(wt.load(self.bus)["builder"]["spawn_uncertain"])
+        self.adapter.live = set()
+        self.assertEqual(self.worktree_json("prune")[1]["removed"], [])
+
+    def test_findingC_failed_start_before_rex_still_rolls_back(self):
+        def refused(ctx, **kwargs):
+            self.assertTrue(wt.load(self.bus)["builder"]["spawn_uncertain"])
+            raise core.HostError("rex split failed")
+        self.adapter.spawn = refused
+        self.spawn_raising(core.HostError, "--worktree")
+        self.assertFalse(os.path.exists(os.path.join(self.work, "wt-builder")))
+        self.assertEqual((self.branches(), wt.load(self.bus)), ({"main"}, {}))

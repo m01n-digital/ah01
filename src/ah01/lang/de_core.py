@@ -144,10 +144,19 @@ MESSAGES = {
         "Warnung: Der Worktree {path} (Branch {branch}) bleibt erhalten, weil der Worker womöglich schon darin "
         "arbeitet ({error}). Er bleibt eingetragen: prüfe ihn mit `{prog} --worktree list` und entferne ihn mit "
         "`{prog} --worktree remove {name} --force`, sobald niemand mehr darin arbeitet.",
-    "Warning: the unclear start could not be marked in the note of the worktree {path} ({error}). Do not "
-    "remove it before you have checked that no worker works in it.":
-        "Warnung: Der unklare Start ließ sich im Eintrag des Worktrees {path} nicht vermerken ({error}). Entferne "
-        "ihn nicht, bevor du geprüft hast, dass kein Worker darin arbeitet.",
+    "Warning: the error of the unclear start could not be added to the note of the worktree {path} ({error}). "
+    "The note was marked as an unclear start before Rex was asked, so the worktree stays protected until "
+    "--force. Do not remove it before you have checked that no worker works in it.":
+        "Warnung: Der Fehler des unklaren Starts ließ sich im Eintrag des Worktrees {path} nicht nachtragen "
+        "({error}). Der Eintrag war schon vor der Übergabe an Rex als unklarer Start markiert, der Worktree "
+        "bleibt also bis --force geschützt. Entferne ihn nicht, bevor du geprüft hast, dass kein Worker darin "
+        "arbeitet.",
+    "Warning: the start of the worker in the worktree {path} could not be confirmed in its note ({error}). It "
+    "stays protected as an unclear start: once its worker is done, remove it with `{prog} --worktree remove "
+    "{name} --force`.":
+        "Warnung: Der Start des Workers im Worktree {path} ließ sich in dessen Eintrag nicht bestätigen ({error}). "
+        "Er bleibt als unklarer Start geschützt: Sobald sein Worker fertig ist, entferne ihn mit `{prog} "
+        "--worktree remove {name} --force`.",
     "The run lock on {path} cannot be taken: {error}. Nothing is created or removed without it.":
         "Die Laufsperre auf {path} lässt sich nicht setzen: {error}. Ohne sie wird nichts angelegt oder entfernt.",
     "a live block of the run cannot be assigned to a folder":

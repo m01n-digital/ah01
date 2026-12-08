@@ -2349,6 +2349,8 @@ def cmd_spawn(adapter, prog, argv):
                 if tree:
                     worktree_kept(prog, bus_dir, name, tree, exc)   # Rex has started the worker in it already
                 raise
+            if tree and not tree.get("dry_run"):
+                worktree_confirmed(prog, bus_dir, name, tree)
             if res.get("worker_tab") and runs.read_manifest(bus_dir) is not None and run_open(bus_dir):
                 runs.update_manifest(bus_dir, worker_window_id=window)
     print(json.dumps({"result": {"worker": worker}}, ensure_ascii=False, indent=2))
@@ -2368,7 +2370,8 @@ def spawn_worktree(adapter, ctx, name, base_dir, base, branch):
             raise HostError(t("Worker {name!r} is already running as {block}. Run `--close {name}` "
                               "first or choose another name.", name=name, block=block))
     try:
-        return wt.create(bus_dir, name, base_dir, base=base, branch=branch)
+        # pending: the note says "start unclear" on disk before Rex is asked; only a confirmed start lifts it.
+        return wt.create(bus_dir, name, base_dir, base=base, branch=branch, pending=True)
     except wt.WorktreeError as exc:
         raise HostError(t("--worktree: {error}", error=exc))
 
@@ -2385,12 +2388,27 @@ def worktree_rollback(bus_dir, tree, active=False):
     return undone
 
 
+def worktree_confirmed(prog, bus_dir, name, tree):
+    """The worker started in its new worktree and is registered in workers.json: the note loses the
+    spawn_uncertain it carries since creation (spawn_worktree, pending). If that cannot be written, the
+    worktree simply stays protected until --force; the worker runs already, so only a warning follows."""
+    from . import worktree as wt
+    try:
+        wt.confirm_spawn(bus_dir, name, tree["path"])
+    except (wt.WorktreeError, OSError) as exc:
+        print(t("Warning: the start of the worker in the worktree {path} could not be confirmed in its note "
+                "({error}). It stays protected as an unclear start: once its worker is done, remove it with "
+                "`{prog} --worktree remove {name} --force`.", path=tree["path"], error=exc, prog=prog, name=name),
+              file=sys.stderr)
+
+
 def worktree_kept(prog, bus_dir, name, tree, exc):
     """The start was handed to Rex and its outcome is unclear, or the worker started and only its entry
     in workers.json failed: a worker may already work in the new worktree, possibly without an entry in
-    workers.json. It is never deleted blindly: its note in worktrees.json is marked spawn_uncertain, so
-    --worktree list reports it as not safe to remove and remove, prune and --close --remove-worktree keep
-    it until --force."""
+    workers.json. It is never deleted blindly: its note in worktrees.json carries spawn_uncertain since
+    before the start (spawn_worktree, pending), so --worktree list reports it as not safe to remove and
+    remove, prune and --close --remove-worktree keep it until --force, even if writing fails now. Here
+    the error of the start is added to the note."""
     from . import worktree as wt
     error = str(exc) or type(exc).__name__
 
@@ -2406,9 +2424,10 @@ def worktree_kept(prog, bus_dir, name, tree, exc):
     try:
         wt.update(bus_dir, mark)
     except (wt.WorktreeError, OSError) as failure:
-        print(t("Warning: the unclear start could not be marked in the note of the worktree {path} ({error}). "
-                "Do not remove it before you have checked that no worker works in it.", path=tree["path"],
-                error=failure), file=sys.stderr)
+        print(t("Warning: the error of the unclear start could not be added to the note of the worktree {path} "
+                "({error}). The note was marked as an unclear start before Rex was asked, so the worktree stays "
+                "protected until --force. Do not remove it before you have checked that no worker works in it.",
+                path=tree["path"], error=failure), file=sys.stderr)
 
 
 def worktree_activity(adapter, ctx, bus_dir, exclude=()):

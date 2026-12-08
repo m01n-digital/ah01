@@ -383,9 +383,13 @@ def _start_folder(rec, created):
     return candidate if ok else path
 
 
-def create(bus_dir, name, base_dir, base=None, branch=None, env=None):
+def create(bus_dir, name, base_dir, base=None, branch=None, env=None, pending=False):
     """Creates the worktree for worker `name` and notes it. In a dry run only the plan comes back.
     The caller holds the run lock (run_lock).
+
+    pending=True (a worker is about to be started in it): the note is written with spawn_uncertain from
+    the start, before the start is handed to Rex. Until confirm_spawn() lifts it, list, remove and prune
+    keep the worktree until --force, even if nothing can be written once the start went wrong.
 
     Returns the record: name, path, branch, repo, base_commit, subpath, cwd (start folder of the worker),
     created_at, and dry_run: true in a dry run."""
@@ -397,8 +401,8 @@ def create(bus_dir, name, base_dir, base=None, branch=None, env=None):
     if os.path.lexists(rec["path"]):
         raise WorktreeError(t("The folder {path} already exists. It is never overwritten: choose another worker "
                               "name or clean up that folder first.", path=rec["path"]))
-    # Right before the add: neither git's entry nor the branch may exist yet. Whatever is there after a
-    # failed add was therefore left by this add and nothing else.
+    # Right before the add: neither the folder, git's entry nor the branch may exist yet. Another git
+    # process can still create a branch or an entry before the add runs: see _failed_add.
     _refuse_known(rec["repo"], rec["path"])
     if _branch_head(rec["repo"], rec["branch"]) is not None:
         raise WorktreeError(t("The branch {branch!r} already exists. It is never overwritten: choose another "
@@ -418,6 +422,8 @@ def create(bus_dir, name, base_dir, base=None, branch=None, env=None):
                               "it is; check it by hand.", path=rec["path"]))
     rec["cwd"] = _start_folder(rec, created=True)
     rec["created_at"] = time.time()
+    if pending:
+        rec.update(spawn_uncertain=True, spawn_error=t("the start of its worker is not confirmed yet"))
     try:
         update(bus_dir, lambda data: data.__setitem__(name, rec))
     except BaseException:
@@ -428,21 +434,37 @@ def create(bus_dir, name, base_dir, base=None, branch=None, env=None):
 
 def _failed_add(bus_dir, rec, error, timed_out, env=None):
     """`git worktree add` failed or timed out, possibly after it had created folder and branch (a failing
-    post-checkout hook does exactly that). Looks at what is really there: nothing, then the plain error
-    follows. create() made sure right before the add that neither git's entry nor the branch existed, so
-    what is found now is this add's own leftover. A clean one is taken back. Anything else (and anything
-    after a timeout, when git may still have been at work) is noted in this run as incomplete, which only
-    --force removes, and named in the error."""
-    try:
-        folder = os.path.lexists(rec["path"])
-        branch = _branch_head(rec["repo"], rec["branch"]) is not None
-        known = rec["path"] in _git_worktrees(rec["repo"])
-    except WorktreeError:
-        folder = branch = known = True   # unknown: assume the worst, keep and note
-    if not (folder or branch or known):
+    post-checkout hook does exactly that). Only the folder proves that this add got that far: create()
+    made sure right before the add that it did not exist, and git creates it only after the branch.
+
+    No folder (or something else than a real folder at the path): a branch or git entry found now may
+    belong to another git process that created it right before the add (then git refuses the add with
+    exactly that collision, or git made the branch itself and then refused the path). Its owner is
+    unclear, so nothing is taken back, deleted or noted: the error names a branch that exists now, after
+    a timeout it says so.
+
+    A folder: a clean leftover that git knows as the worktree of its branch on the base commit is taken
+    back. Anything else (and anything after a timeout, when git may still have been at work) is noted in
+    this run as incomplete, which only --force removes, and named in the error."""
+    path = rec["path"]
+    if not (os.path.isdir(path) and not os.path.islink(path)):
+        if timed_out:
+            raise WorktreeError(t("git worktree add did not finish: {error}. The folder {path} does not exist, so "
+                                  "nothing was taken back or noted in this run. git may have created the branch "
+                                  "{branch} or an entry before it stopped: check `git worktree list` and "
+                                  "`git branch` by hand.", error=error, path=path, branch=rec["branch"]))
+        try:
+            branch = _branch_head(rec["repo"], rec["branch"]) is not None
+        except WorktreeError:
+            branch = False
+        if branch:
+            raise WorktreeError(t("git worktree add failed: {error}. The branch {branch} exists now; whether this "
+                                  "add or another git process created it is unclear, so it was left as it is. "
+                                  "Check it with `git branch` and delete it by hand if nobody needs it.",
+                                  error=error, branch=rec["branch"]))
         return
     if not timed_out:
-        undone = rollback(bus_dir, dict(rec, cwd=rec["path"]), env=env)
+        undone = rollback(bus_dir, dict(rec, cwd=rec["path"]), env=env, own_folder=True)
         if undone["removed"]:
             raise WorktreeError(t("git worktree add failed: {error}. What it had already created (folder or "
                                   "branch) was taken back.", error=error))
@@ -459,11 +481,12 @@ def _failed_add(bus_dir, rec, error, timed_out, env=None):
                           name=rec["name"]))
 
 
-def rollback(bus_dir, rec, active=False, env=None):
+def rollback(bus_dir, rec, active=False, env=None, own_folder=False):
     """Takes back a worktree that THIS call created: worktree, branch and note. Only if it is provably
     untouched: no live worker in it (`active` False), clean including ignored files, its HEAD still on the
-    base commit and on its own branch, and that branch still on the base commit. Otherwise it stays noted
-    and the result says why. Never a repository wide `git worktree prune`.
+    base commit and on its own branch, and that branch still on the base commit. With own_folder=True
+    (after a failed add) its folder must also exist and be the worktree git knows at that path. Otherwise
+    it stays noted and the result says why. Never a repository wide `git worktree prune`.
     Returns {"removed": bool, "reason": str|None}."""
     try:
         if active is None or active:
@@ -477,6 +500,8 @@ def rollback(bus_dir, rec, active=False, env=None):
         base = rec.get("base_commit")
         if state["registered_in_git"] is None:
             return {"removed": False, "reason": "; ".join(state["reasons"]) or t("state unknown")}
+        if own_folder and not (state["exists"] and state["registered_in_git"]):
+            return {"removed": False, "reason": t("the folder is not a worktree that git knows")}
         if (state["dirty"] or state["dirty"] is None or state["unmerged_unknown"] or state["unmerged"] is None
                 or (state["branch_head"] and state["branch_head"] != base)
                 or (state["worktree_head"] and state["worktree_head"] != base)
@@ -498,6 +523,23 @@ def rollback(bus_dir, rec, active=False, env=None):
         return {"removed": True, "reason": None}
     except (WorktreeError, OSError) as exc:
         return {"removed": False, "reason": str(exc)}
+
+
+def confirm_spawn(bus_dir, name, path):
+    """The worker of a worktree created with pending=True has started and is registered: lifts
+    spawn_uncertain from its note, but only if the note still belongs to `path`. Returns True if it did.
+    Raises WorktreeError or OSError when the note cannot be written; then the worktree stays protected."""
+    done = []
+
+    def clear(data):
+        rec = data.get(name)
+        if isinstance(rec, dict) and rec.get("path") == path:
+            rec.pop("spawn_uncertain", None)
+            rec.pop("spawn_error", None)
+            done.append(True)
+
+    update(bus_dir, clear)
+    return bool(done)
 
 
 def drop_admin_entry(repo, path):

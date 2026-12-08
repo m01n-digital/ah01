@@ -10,6 +10,19 @@ MESSAGES = {
     "git worktree list failed: {error}": "git worktree list ist gescheitert: {error}",
     "git status failed: {error}": "git status ist gescheitert: {error}",
     "git worktree add failed: {error}": "git worktree add ist gescheitert: {error}",
+    "git worktree add did not finish: {error}. The folder {path} does not exist, so nothing was taken back or "
+    "noted in this run. git may have created the branch {branch} or an entry before it stopped: check `git "
+    "worktree list` and `git branch` by hand.":
+        "git worktree add wurde nicht fertig: {error}. Der Ordner {path} existiert nicht, deshalb wurde nichts "
+        "zurückgenommen und nichts in diesem Lauf vermerkt. git hat vor dem Abbruch vielleicht den Branch {branch} "
+        "oder einen Eintrag angelegt: prüfe `git worktree list` und `git branch` von Hand.",
+    "the start of its worker is not confirmed yet": "der Start seines Workers ist noch nicht bestätigt",
+    "git worktree add failed: {error}. The branch {branch} exists now; whether this add or another git process "
+    "created it is unclear, so it was left as it is. Check it with `git branch` and delete it by hand if nobody "
+    "needs it.":
+        "git worktree add ist gescheitert: {error}. Der Branch {branch} existiert jetzt. Ob ihn dieser Aufruf oder "
+        "ein anderer git-Prozess angelegt hat, ist unklar, deshalb blieb er unverändert. Prüfe ihn mit `git branch` "
+        "und lösche ihn von Hand, falls ihn niemand braucht.",
     "git worktree remove failed: {error}": "git worktree remove ist gescheitert: {error}",
     "The worker name {name!r} gives no usable worktree folder name.":
         "Aus dem Worker-Namen {name!r} ergibt sich kein brauchbarer Worktree-Ordnername.",
