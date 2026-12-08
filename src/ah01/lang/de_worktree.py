@@ -27,10 +27,23 @@ MESSAGES = {
         "git worktree add ist gescheitert: {error}. Zurückgeblieben: {path} (Branch {branch}); das ließ sich in "
         "diesem Lauf nicht eintragen ({reason}). Prüfe es von Hand.",
     "git worktree add failed: {error}. Left behind and noted in this run: {path} (branch {branch}). Check it "
-    "with `ah01 --worktree list` and remove it with `ah01 --worktree remove {name}`.":
+    "with `ah01 --worktree list` and remove it with `ah01 --worktree remove {name} --force`.":
         "git worktree add ist gescheitert: {error}. Zurückgeblieben und in diesem Lauf eingetragen: {path} "
         "(Branch {branch}). Prüfe es mit `ah01 --worktree list` und entferne es mit `ah01 --worktree remove "
-        "{name}`.",
+        "{name} --force`.",
+    "git already has a worktree registered at {path} (its folder may be missing). It is never taken over or "
+    "removed: check it with `git worktree list` and clean it up by hand, or choose another worker name.":
+        "git hat unter {path} bereits einen Worktree eingetragen (sein Ordner fehlt womöglich). Er wird nie "
+        "übernommen oder entfernt: prüfe ihn mit `git worktree list` und räume ihn von Hand auf, oder wähle "
+        "einen anderen Worker-Namen.",
+    "the entries {names} are not records": "die Einträge {names} sind keine Datensätze",
+    "the start of its worker was unclear ({error}): a worker may still work in it; check that, then remove it "
+    "with --force":
+        "der Start seines Workers war unklar ({error}): womöglich arbeitet noch ein Worker darin; prüfe das und "
+        "entferne ihn dann mit --force",
+    "its creation failed half way ({error}); check it, then remove it with --force":
+        "seine Anlage ist auf halbem Weg gescheitert ({error}); prüfe ihn und entferne ihn dann mit --force",
+    "Error: --worktree {verb}: {error}": "Fehler: --worktree {verb}: {error}",
     "a live worker may already work in it": "ein lebender Worker arbeitet womöglich schon darin",
     "live workers unknown": "lebende Worker unbekannt",
     "{path} exists again; git's entry was left as it is.":

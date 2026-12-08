@@ -140,10 +140,16 @@ MESSAGES = {
         "Warnung: Der Worktree {path} (Branch {branch}) dieses Spawns bleibt erhalten: {reason}",
     "Warning: the worktree {path} (branch {branch}) was kept, because the worker may already work in it "
     "({error}). It stays noted: check it with `{prog} --worktree list` and remove it with `{prog} --worktree "
-    "remove {name}` once nobody works in it.":
+    "remove {name} --force` once nobody works in it.":
         "Warnung: Der Worktree {path} (Branch {branch}) bleibt erhalten, weil der Worker womöglich schon darin "
         "arbeitet ({error}). Er bleibt eingetragen: prüfe ihn mit `{prog} --worktree list` und entferne ihn mit "
-        "`{prog} --worktree remove {name}`, sobald niemand mehr darin arbeitet.",
+        "`{prog} --worktree remove {name} --force`, sobald niemand mehr darin arbeitet.",
+    "Warning: the unclear start could not be marked in the note of the worktree {path} ({error}). Do not "
+    "remove it before you have checked that no worker works in it.":
+        "Warnung: Der unklare Start ließ sich im Eintrag des Worktrees {path} nicht vermerken ({error}). Entferne "
+        "ihn nicht, bevor du geprüft hast, dass kein Worker darin arbeitet.",
+    "The run lock on {path} cannot be taken: {error}. Nothing is created or removed without it.":
+        "Die Laufsperre auf {path} lässt sich nicht setzen: {error}. Ohne sie wird nichts angelegt oder entfernt.",
     "a live block of the run cannot be assigned to a folder":
         "ein lebender Block des Laufs lässt sich keinem Ordner zuordnen",
     "The worktree was not used because an already running worker was adopted: {state}":

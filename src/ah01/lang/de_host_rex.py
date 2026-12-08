@@ -45,8 +45,6 @@ MESSAGES = {
     "With this split the conductor would fall below 60 % width. The worker was attached to {anchor} instead.":
         "Der Dirigent fiele bei diesem Split unter 60 % Breite. Der Worker wurde stattdessen an {anchor} "
         "angehängt.",
-    "Worker {name!r} was started in block {block}, but the block could not be labelled: {error}":
-        "Worker {name!r} wurde in Block {block} gestartet, aber der Block ließ sich nicht beschriften: {error}",
     "rex split for worker {name!r} failed: {error}":
         "rex split für Worker {name!r} ist fehlgeschlagen: {error}",
     "rex split without a clear result ({error}). The new block was found by its label and has reported "

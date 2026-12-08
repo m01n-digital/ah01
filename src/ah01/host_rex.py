@@ -895,12 +895,7 @@ class RexHost:
                               "reported itself in this run.", error=exc)}
         if tab is None:
             remember_tab(ctx.get("bus_dir"), "worker", title)
-            try:
-                self.label(ctx, block, name)  # `rex window new` names only the window, not the block
-            except core.HostError as exc:
-                # The worker runs already: this is not a failed start.
-                raise core.SpawnUncertain(t("Worker {name!r} was started in block {block}, but the block "
-                                            "could not be labelled: {error}", name=name, block=block, error=exc))
+            self.label(ctx, block, name)  # `rex window new` names only the window, not the block
         return out
 
     def _split_json(self, args, worker_cmd, answered):

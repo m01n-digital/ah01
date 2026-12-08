@@ -829,12 +829,19 @@ class ReviewStatus(GitCase):
         self.assertTrue(os.path.isdir(os.path.join(self.work, "wt-slow")))
 
     def test_finding9_failed_add_without_leftovers_is_a_plain_error(self):
-        self.sh("branch", "taken")
-        with mock.patch.object(wt, "check_branch", lambda repo, branch: branch), \
+        real = wt.git
+
+        def refused_add(args, cwd, timeout=wt.GIT_TIMEOUT_S):
+            if args[:2] == ["worktree", "add"]:
+                return subprocess.CompletedProcess(args, 128, "", "fatal: simulated refusal")
+            return real(args, cwd, timeout)
+
+        with mock.patch.object(wt, "git", refused_add), \
                 self.assertRaisesRegex(wt.WorktreeError, "git worktree add failed") as caught:
-            wt.create(self.bus, "dup", self.repo, branch="taken")
+            wt.create(self.bus, "dup", self.repo)
         self.assertNotIn("noted", str(caught.exception))
         self.assertNotIn("dup", wt.load(self.bus))
+        self.assertNotIn("ah01/dup", self.branches())
 
     # Finding 11 -----------------------------------------------------------------------------------
     def test_finding11_newline_in_the_work_path_is_recognised(self):
@@ -1077,3 +1084,299 @@ class ReviewHostRex(IsolatedCase):
         with self.assertRaises(core.HostError) as caught:
             self.spawn(Completed("", 1, "error: no such block"))
         self.assertNotIsInstance(caught.exception, core.SpawnUncertain)
+
+
+# ---------------------------------------------------------------------------
+# Regression tests of the second review of v0.2.12 (findings A to F of the re-review)
+# ---------------------------------------------------------------------------
+
+class RereviewStatus(GitCase):
+    """Findings A, B, E and F (a) on the worktree module, with real Git repositories."""
+
+    def setUp(self):
+        super().setUp()
+        self.rec = wt.create(self.bus, "builder", self.repo)
+        self.path = self.rec["path"]
+
+    def current(self):
+        return {item["name"]: item for item in wt.status(self.bus, set())}["builder"]
+
+    # Finding A ------------------------------------------------------------------------------------
+    def test_findingA_failing_merge_base_blocks_remove_and_keeps_the_commits(self):
+        # Two detached commits; the middle object is made unreadable, so the real `git merge-base`
+        # fails (exit 128) while HEAD, status and the git listing still work.
+        self.sh("checkout", "-q", "--detach", cwd=self.path)
+        self.commit_in(self.path, "one.txt")
+        middle = self.head(self.path)
+        self.commit_in(self.path, "two.txt")
+        last = self.head(self.path)
+        obj = os.path.join(self.repo, ".git", "objects", middle[:2], middle[2:])
+        self.assertTrue(os.path.isfile(obj), "the commit is a loose object")
+        res = subprocess.run(["git", "-C", self.repo, "merge-base", "--is-ancestor", last, "HEAD"],
+                             capture_output=True, text=True, env=wt.git_env())
+        self.assertEqual(res.returncode, 1, "intact history: not merged")
+        os.rename(obj, obj + ".hidden")
+        try:
+            res = subprocess.run(["git", "-C", self.repo, "merge-base", "--is-ancestor", last, "HEAD"],
+                                 capture_output=True, text=True, env=wt.git_env())
+            self.assertNotIn(res.returncode, (0, 1), "the counter-check needs a real merge-base failure")
+            state = self.current()
+            self.assertEqual((state["worktree_head"], state["unmerged"], state["unmerged_unknown"],
+                              state["safe_to_remove"]), (last, None, True, False))
+            self.assertIn("merge-base", " ".join(state["reasons"]))
+            removed = wt.remove(self.bus, "builder", active=set())
+            self.assertEqual(removed["status"], "refused")
+            self.assertIn("merge state unknown", removed["reason"])
+            self.assertEqual(wt.prune(self.bus, active=set())["removed"], [])
+        finally:
+            os.rename(obj + ".hidden", obj)
+        self.assertTrue(os.path.isdir(self.path))
+        self.assertEqual(self.head(self.path), last)
+        self.assertIn("builder", wt.load(self.bus))
+
+    def test_findingA_failing_merge_check_blocks_rollback_and_remove_of_an_untouched_worktree(self):
+        # Without the fix the untouched worktree passed: unmerged None was read as "merged".
+        with mock.patch.object(wt, "_is_ancestor", side_effect=wt.WorktreeError("git merge-base failed: exit 128")):
+            state = self.current()
+            self.assertEqual((state["unmerged"], state["unmerged_unknown"], state["safe_to_remove"]),
+                             (None, True, False))
+            undone = wt.rollback(self.bus, dict(self.rec))
+            self.assertFalse(undone["removed"])
+            self.assertEqual(wt.remove(self.bus, "builder", active=set())["status"], "refused")
+        self.assertTrue(os.path.isdir(self.path))
+        self.assertIn("ah01/builder", self.branches())
+        self.assertIn("builder", wt.load(self.bus))
+
+    # Finding B ------------------------------------------------------------------------------------
+    def foreign_missing_worktree(self, name):
+        """A worktree made by hand with git at $WORK_DIR/wt-<name>, whose folder was deleted since."""
+        target = os.path.join(os.path.realpath(self.work), "wt-" + name)
+        self.sh("worktree", "add", "-q", "--detach", target)
+        shutil.rmtree(target)
+        self.assertIn(target, self.git_worktrees())
+        return target
+
+    def test_findingB_foreign_git_entry_at_the_target_path_is_refused_and_kept(self):
+        target = self.foreign_missing_worktree("manual")
+        with self.assertRaisesRegex(wt.WorktreeError, "already has a worktree registered"):
+            wt.create(self.bus, "manual", self.repo)
+        self.assertIn(target, self.git_worktrees())
+        self.assertTrue(os.path.isdir(os.path.join(self.repo, ".git", "worktrees", "wt-manual")))
+        self.assertNotIn("ah01/manual", self.branches())
+        self.assertNotIn("manual", wt.load(self.bus))
+
+    def test_findingB_entry_or_branch_that_appears_after_the_plan_is_never_taken_back(self):
+        real_plan = wt.plan
+
+        def plan_then_foreign_entry(*args, **kwargs):
+            rec = real_plan(*args, **kwargs)
+            self.foreign_missing_worktree("late")
+            return rec
+
+        with mock.patch.object(wt, "plan", plan_then_foreign_entry), \
+                self.assertRaisesRegex(wt.WorktreeError, "already has a worktree registered"):
+            wt.create(self.bus, "late", self.repo)
+        self.assertIn(os.path.join(os.path.realpath(self.work), "wt-late"), self.git_worktrees())
+        self.assertNotIn("late", wt.load(self.bus))
+        # A foreign branch of the same name: refused before the add, and it stays where it was.
+        self.sh("branch", "taken", "HEAD~1")
+        before = self.head(ref="taken")
+        with mock.patch.object(wt, "check_branch", lambda repo, branch: branch), \
+                self.assertRaisesRegex(wt.WorktreeError, "already exists"):
+            wt.create(self.bus, "dup", self.repo, branch="taken")
+        self.assertEqual(self.head(ref="taken"), before)
+        self.assertFalse(os.path.exists(os.path.join(self.work, "wt-dup")))
+        self.assertNotIn("dup", wt.load(self.bus))
+
+    # Finding E ------------------------------------------------------------------------------------
+    def test_findingE_admin_folder_behind_a_symlink_is_never_followed(self):
+        admin = os.path.join(self.repo, ".git", "worktrees")
+        moved = os.path.join(self.tmp, "moved-admin")
+        for locked in (False, True):
+            with self.subTest(locked=locked):
+                name = f"gone{int(locked)}"
+                rec = wt.create(self.bus, name, self.repo)
+                if locked:
+                    self.sh("worktree", "lock", rec["path"])
+                shutil.rmtree(rec["path"])
+                os.rename(admin, moved)
+                os.symlink(moved, admin)
+                try:
+                    with self.assertRaisesRegex(wt.WorktreeError, "symlink"):
+                        wt.drop_admin_entry(self.repo, rec["path"])
+                    res = wt.remove(self.bus, name, force=True, active=set())
+                    self.assertEqual(res["status"], "failed")
+                    self.assertIn("symlink", res["reason"])
+                    self.assertTrue(os.path.isdir(os.path.join(moved, "wt-" + name)))
+                    self.assertIn(name, wt.load(self.bus))
+                finally:
+                    os.remove(admin)
+                    os.rename(moved, admin)
+                if locked:
+                    self.sh("worktree", "unlock", rec["path"])
+                self.assertEqual(wt.remove(self.bus, name, active=set())["status"], "removed")
+
+    # Finding F (a) --------------------------------------------------------------------------------
+    def test_findingF_strict_load_refuses_entries_that_are_not_records(self):
+        target = wt.registry_path(self.bus)
+        with open(target, encoding="utf-8") as handle:
+            data = json.load(handle)
+        data["broken"] = None
+        with open(target, "w", encoding="utf-8") as handle:
+            json.dump(data, handle)
+        with open(target, encoding="utf-8") as handle:
+            before = handle.read()
+        with self.assertRaisesRegex(wt.WorktreeError, "not records"):
+            wt.load(self.bus, strict=True)
+        with self.assertRaises(wt.WorktreeError):
+            wt.update(self.bus, lambda reg: reg.__setitem__("other", {"path": "/x"}))
+        with self.assertRaises(wt.WorktreeError):
+            wt.create(self.bus, "other", self.repo)
+        with self.assertRaises(wt.WorktreeError):
+            wt.status(self.bus, set())
+        self.assertEqual(wt.remove(self.bus, "builder", active=set())["status"], "failed")
+        with open(target, encoding="utf-8") as handle:
+            self.assertEqual(handle.read(), before, "the registry is never rewritten")
+        self.assertEqual(set(wt.load(self.bus)), {"builder"}, "a tolerant read only shows the records")
+        self.assertFalse(os.path.exists(os.path.join(self.work, "wt-other")))
+        self.assertTrue(os.path.isdir(self.path))
+
+
+class RereviewCore(CoreWorktreeBase):
+    """Findings C, D and F (b) through core with a FakeAdapter; Git and the file system are real."""
+
+    def worktree_json(self, *verb):
+        return self.run_json(core.main, ["--worktree", *verb, "--json"], adapter=self.adapter)
+
+    # Finding C ------------------------------------------------------------------------------------
+    def test_findingC_uncertain_start_is_marked_and_only_force_removes_it(self):
+        def unclear(ctx, **kwargs):
+            raise core.SpawnUncertain("rex split timed out after 5 s")
+        self.adapter.spawn = unclear
+        err = self.spawn_raising(core.SpawnUncertain, "--worktree")
+        self.assertIn("--worktree remove builder --force", err)
+        path = os.path.join(os.path.realpath(self.work), "wt-builder")
+        noted = wt.load(self.bus)["builder"]
+        self.assertEqual((noted["spawn_uncertain"], noted["spawn_error"]), (True, "rex split timed out after 5 s"))
+        # The next live snapshot shows the new block, but it has no entry in workers.json.
+        self.adapter.live = {"block:new"}
+        code, out, _ = self.worktree_json("list")
+        item = out["worktrees"][0]
+        self.assertEqual((item["spawn_uncertain"], item["active_worker"], item["safe_to_remove"]), (True, False, False))
+        self.assertIn("unclear", " ".join(item["reasons"]))
+        code, out, _ = self.worktree_json("prune")
+        self.assertEqual((code, out["removed"], [r["name"] for r in out["skipped"]]), (0, [], ["builder"]))
+        code, out, _ = self.worktree_json("remove", "builder")
+        self.assertEqual((code, out["results"][0]["status"]), (1, "refused"))
+        self.assertIn("--force", out["results"][0]["reason"])
+        self.assertTrue(os.path.isdir(path))
+        self.assertIn("ah01/builder", self.branches())
+        code, out, _ = self.worktree_json("remove", "builder", "--force")
+        self.assertEqual((code, out["results"][0]["status"]), (0, "removed"))
+        self.assertFalse(os.path.exists(path))
+        self.assertEqual(wt.load(self.bus), {})
+
+    def test_findingC_interrupt_and_failed_registration_mark_the_worktree_too(self):
+        for name, patcher, exc_type in (
+                ("interrupt", mock.patch.object(self.adapter, "spawn", side_effect=KeyboardInterrupt), KeyboardInterrupt),
+                ("registry", mock.patch.object(core, "registry_update", side_effect=OSError("disk full")), OSError)):
+            with self.subTest(name=name):
+                with patcher:
+                    self.spawn_raising(exc_type, "--worktree")
+                self.assertTrue(wt.load(self.bus)["builder"]["spawn_uncertain"])
+                self.adapter.live = set()
+                self.assertEqual(self.worktree_json("prune")[1]["removed"], [])
+                self.assertEqual(self.worktree_json("prune", "--force")[1]["removed"][0]["name"], "builder")
+
+    def test_findingC_mark_that_cannot_be_written_is_a_second_warning(self):
+        def unclear(ctx, **kwargs):
+            raise core.SpawnUncertain("unclear")
+        self.adapter.spawn = unclear
+        real, calls = wt.update, []
+
+        def update_once(bus_dir, mutate):
+            calls.append(1)
+            if len(calls) > 1:
+                raise wt.WorktreeError("worktrees.json cannot be written")
+            return real(bus_dir, mutate)
+
+        with mock.patch.object(wt, "update", update_once):
+            err = self.spawn_raising(core.SpawnUncertain, "--worktree")
+        self.assertIn("could not be marked", err)
+        self.assertIn("builder", wt.load(self.bus))
+
+    # Finding D ------------------------------------------------------------------------------------
+    def test_findingD_run_lock_that_cannot_be_taken_stops_every_removal(self):
+        if hasattr(os, "geteuid") and os.geteuid() == 0:
+            self.skipTest("root ignores folder permissions")
+        path = self.started()
+        runtime = os.path.join(self.bus, ".runtime")
+        registry = wt.registry_path(self.bus)
+        os.chmod(runtime, 0o300)   # names can be looked up and written, the folder cannot be opened
+        try:
+            with self.assertRaises(core.RunLockError):
+                with core.spawn_lock(self.bus, strict=True):
+                    self.fail("entered the protected section without the lock")
+            entered = []
+            with core.spawn_lock(self.bus):
+                entered.append(True)   # a plain spawn goes on as before
+            self.assertEqual(entered, [True])
+            with self.assertRaisesRegex(wt.WorktreeError, "run lock"):
+                with wt.run_lock(self.bus):
+                    self.fail("entered the protected section without the lock")
+            err = io.StringIO()
+            with mock.patch("sys.stdout", io.StringIO()), mock.patch("sys.stderr", err):
+                lock = lambda: wt.run_lock(self.bus)   # noqa: E731
+                self.assertEqual(wt.main(["remove", "builder"], self.bus, set(), lock=lock), 1)
+                self.assertEqual(wt.main(["prune", "--force"], self.bus, set(), lock=lock), 1)
+            self.assertIn("run lock", err.getvalue())
+            self.adapter.live = set()
+            code, out, _ = self.worktree_json("prune", "--force")
+            self.assertEqual((code, out["ok"]), (1, False))
+            self.adapter.live = None
+            code, out, err = self.run_json(core.cmd_close, self.adapter, "ah01", ["builder", "--remove-worktree"])
+            self.assertEqual((code, out["ok"], out["closed"]), (1, False, ["block:new"]))
+            self.assertEqual(out["worktrees"][0]["status"], "failed")
+            self.assertIn("run lock", err)
+            err = io.StringIO()
+            with mock.patch("sys.stdout", io.StringIO()), mock.patch("sys.stderr", err), \
+                    self.assertRaises(core.RunLockError):
+                core.cmd_spawn(self.adapter, "ah01", ["second", "--claude", "--cwd", self.repo, "--worktree"])
+            self.assertFalse(os.path.exists(os.path.join(self.work, "wt-second")))
+        finally:
+            os.chmod(runtime, 0o700)
+        self.assertTrue(os.path.isdir(path))
+        self.assertIn("builder", wt.load(self.bus))
+        self.assertTrue(os.path.isfile(registry))
+
+    def test_findingD_failing_flock_is_a_lock_error_and_closes_the_folder(self):
+        opened = []
+        real_open = os.open
+
+        def tracking_open(*args, **kwargs):
+            fd = real_open(*args, **kwargs)
+            opened.append(fd)
+            return fd
+
+        with mock.patch.object(core.os, "open", tracking_open), \
+                mock.patch.object(core.fcntl, "flock", side_effect=OSError(37, "No locks available")), \
+                self.assertRaises(core.RunLockError):
+            with core.spawn_lock(self.bus, strict=True):
+                self.fail("entered the protected section without the lock")
+        self.assertTrue(opened)
+        for fd in opened:
+            with self.assertRaises(OSError):
+                os.fstat(fd)
+
+    # Finding F (b) --------------------------------------------------------------------------------
+    def test_findingF_close_remove_worktree_with_a_broken_registry_fails(self):
+        path = self.started()
+        with open(wt.registry_path(self.bus), "w", encoding="utf-8") as handle:
+            handle.write("{broken")
+        code, out, err = self.run_json(core.cmd_close, self.adapter, "ah01", ["builder", "--remove-worktree"])
+        self.assertEqual((code, out["ok"], out["closed"]), (1, False, ["block:new"]))
+        self.assertEqual((out["worktrees"][0]["name"], out["worktrees"][0]["status"]), (wt.REGISTRY, "failed"))
+        self.assertIn("cannot be read", err)
+        self.assertTrue(os.path.isdir(path))
+        with open(wt.registry_path(self.bus), encoding="utf-8") as handle:
+            self.assertEqual(handle.read(), "{broken")
