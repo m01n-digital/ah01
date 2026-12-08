@@ -18,6 +18,10 @@ MESSAGES = {
         "✓ Bewertung an den Dirigenten gesendet ({up} ▲, {down} ▼)",
     "Note saved.":
         "Notiz gespeichert.",
+    "Gallery updated; unsaved note discarded.":
+        "Galerie aktualisiert; ungespeicherte Notiz verworfen.",
+    "Gallery changed; note not saved.":
+        "Galerie hat sich geändert; Notiz nicht gespeichert.",
     "Removed from gallery (file kept).":
         "Aus Galerie entfernt (Datei bleibt erhalten).",
     "▲ Upvote saved.":

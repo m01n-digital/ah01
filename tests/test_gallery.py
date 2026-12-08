@@ -383,6 +383,143 @@ class ViewerTests(IsolatedCase):
         self.assertFalse(Path(gallery.state_file("block:test")).exists())
 
 
+class NoteModeTests(IsolatedCase):
+    """The open note prompt (c) must never block new manifests, target switches or resizes."""
+    DISCARDED = b"Gallery updated; unsaved note discarded."
+
+    def start(self, names=("first.png", "second.png")):
+        files = [Path(self.tmp).resolve() / name for name in names]
+        for path in files:
+            path.write_bytes(png())
+        manifest = gallery.resolve_path()
+        gallery.update_manifest(manifest, gallery.media_paths(files))
+        master, slave = pty.openpty()
+        self.addCleanup(os.close, master)
+        self.addCleanup(os.close, slave)
+        fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("4H", 24, 80, 640, 384))
+        proc = subprocess.Popen([sys.executable, "-m", "ah01", "--gallery", manifest], stdin=slave,
+                                stdout=slave, stderr=slave, env=self.clean_env(REX_BLOCK="block:note"))
+        self.addCleanup(lambda: (proc.kill(), proc.wait()) if proc.poll() is None else None)
+        self.master, self.slave, self.proc = master, slave, proc
+        self.until(b"first.png")
+        return manifest, files
+
+    def until(self, *markers):
+        """Reads until every marker has appeared; returns all output read for them."""
+        data = bytearray()
+        deadline = time.monotonic() + 4
+        while not all(m in data for m in markers) and time.monotonic() < deadline:
+            if select.select([self.master], [], [], 0.1)[0]:
+                data.extend(os.read(self.master, 65536))
+        for marker in markers:
+            self.assertIn(marker, data)
+        return data
+
+    def open_note(self, text):
+        os.write(self.master, b"c" + text.encode())
+        output = self.until(f"Note: {text}".encode())
+        self.assertIn(b"\x1b[?25h", output)
+
+    def quit(self):
+        os.write(self.master, b"q")
+        self.until(gallery.DELETE + b"\x1b[0m\x1b[?25h\x1b[?1049l")
+        self.assertEqual(self.proc.wait(timeout=2), 0)
+
+    def test_replace_during_open_note_discards_draft_and_shows_new_images(self):
+        manifest, _ = self.start()
+        self.open_note("Entwurf")
+        fresh = Path(self.tmp).resolve() / "fresh.png"
+        fresh.write_bytes(png(90))
+        gallery.update_manifest(manifest, gallery.media_paths([fresh]), replace=True)
+        output = self.until(b"fresh.png", self.DISCARDED)
+        self.assertIn(b"\x1b[?25l", output)
+        self.assertIn(base64.b64encode(png(90)), output)
+        data = gallery.read_manifest(manifest)
+        self.assertEqual([Path(item["path"]).name for item in data["items"]], ["fresh.png"])
+        self.assertNotIn("note", data["items"][0])
+        os.write(self.master, b"\r")  # Enter now finishes the review, it is no longer a stale note.
+        self.until(b"Review saved")
+        self.assertTrue(all("note" not in item for item in gallery.read_manifest(manifest)["items"]))
+        self.quit()
+
+    def test_append_during_open_note_shows_new_image_and_unchanged_draft_is_silent(self):
+        manifest, files = self.start()
+        self.open_note("Skizze")
+        third = Path(self.tmp).resolve() / "third.png"
+        third.write_bytes(png())
+        gallery.update_manifest(manifest, gallery.media_paths([third]))
+        output = self.until(b"[3/3]", self.DISCARDED)
+        self.assertIn(b"third.png", output)
+        self.assertIn(b"\x1b[?25l", output)
+        self.assertTrue(all("note" not in item for item in gallery.read_manifest(manifest)["items"]))
+        os.write(self.master, b"c")  # Unchanged draft: reload without a discard message.
+        self.until(b"\x1b[?25h")
+        fourth = Path(self.tmp).resolve() / "fourth.png"
+        fourth.write_bytes(png())
+        gallery.update_manifest(manifest, gallery.media_paths([fourth]))
+        output = self.until(b"[4/4]", b"q close")
+        self.assertIn(b"\x1b[?25l", output)
+        self.assertNotIn(self.DISCARDED, output)
+        self.quit()
+
+    def test_target_switch_during_open_note_loads_other_manifest(self):
+        manifest, _ = self.start()
+        self.open_note("Alt")
+        other_file = Path(self.tmp).resolve() / "elsewhere.png"
+        other_file.write_bytes(png())
+        other = str(Path(self.tmp).resolve() / "other.json")
+        gallery.update_manifest(other, gallery.media_paths([other_file]))
+        gallery.runs.write_atomic(gallery.state_file("block:note", suffix="target"), json.dumps({"file": other}))
+        output = self.until(b"elsewhere.png", self.DISCARDED)
+        self.assertIn(b"\x1b[?25l", output)
+        self.assertEqual(json.loads(Path(gallery.state_file("block:note")).read_text())["file"], other)
+        for path in (manifest, other):
+            self.assertTrue(all("note" not in item for item in gallery.read_manifest(path)["items"]))
+        self.quit()
+
+    def test_resize_during_open_note_redraws_image_info_and_prompt(self):
+        manifest, _ = self.start()
+        self.open_note("Halb")
+        fcntl.ioctl(self.slave, termios.TIOCSWINSZ, struct.pack("4H", 30, 100, 800, 480))
+        output = self.until(b"\x1b[30;1H\x1b[2KNote: Halb\x1b[?25h")
+        self.assertIn(b"\x1b_Ga=T", output)  # Image sent again for the new size.
+        self.assertIn(b"\x1b[29;1H[1/2]", output)  # Info row at the new bottom.
+        self.assertIn(b"first.png", output)
+        os.write(self.master, b"fertig\r")
+        self.until(b"Note saved")
+        self.assertEqual(gallery.read_manifest(manifest)["items"][0]["note"], "Halbfertig")
+        self.quit()
+
+    def test_conflict_right_before_save_keeps_new_gallery_and_drops_note(self):
+        manifest = gallery.resolve_path()
+        one, late = Path(self.tmp).resolve() / "one.png", Path(self.tmp).resolve() / "late.png"
+        for path in (one, late):
+            path.write_bytes(png())
+        gallery.update_manifest(manifest, gallery.media_paths([one]))
+        slave = QuitTests.open_pty(self)
+        original = gallery.set_note
+
+        def racing(*args, **kwargs):  # Another --show lands between the last tick and the save.
+            gallery.update_manifest(manifest, gallery.media_paths([late]))
+            return original(*args, **kwargs)
+        script = iter([("key", "c"), ("key", "N"), ("key", "\r"), ("key", "q")])
+        with open(slave, "r", closefd=False) as stdin, open(slave, "w", closefd=False) as stdout, \
+                mock.patch.object(sys, "stdin", stdin), mock.patch.object(sys, "stdout", stdout), \
+                mock.patch.object(gallery.board, "read_key_or_mouse", side_effect=lambda fd, buf: next(script)), \
+                mock.patch.object(gallery.board, "InputBuffer") as buffer, \
+                mock.patch.object(gallery.board, "own_block", return_value=None), \
+                mock.patch.object(gallery, "set_note", side_effect=racing) as saver, \
+                mock.patch.object(gallery, "draw") as draw:
+            buffer.return_value.pending.return_value = True
+            self.assertEqual(gallery.view(manifest), 0)
+        self.assertEqual(saver.call_args.kwargs["expected_revision"], 1)
+        data = gallery.read_manifest(manifest)
+        self.assertEqual([Path(item["path"]).name for item in data["items"]], ["one.png", "late.png"])
+        self.assertTrue(all("note" not in item for item in data["items"]))
+        self.assertEqual(draw.call_args.args[3], "Gallery changed; note not saved.")
+        self.assertEqual(len(draw.call_args.args[0].items), 2)
+
+
 class QuitTests(IsolatedCase):
     """In-process view() on a pty with scripted keys: Esc handling and closing the own gallery pane."""
 

@@ -401,42 +401,16 @@ def open_external(path):
                             stderr=subprocess.DEVNULL, start_new_session=True)
 
 
-def edit_note(fd, keys, out, initial, stopped):
-    note = initial or ""
+def note_line(note, rows, cols):
+    """The open note prompt on the bottom row. Long notes scroll so the end stays visible."""
     label = t("Note: {note}", note="")
-    previous = None
-    out.write(b"\x1b[?25h")
-    try:
-        while not stopped():
-            rows, cols = struct.unpack("4H", fcntl.ioctl(fd, termios.TIOCGWINSZ, bytes(8)))[:2]
-            if (rows, cols, note) != previous:
-                previous = rows, cols, note
-                start = 0
-                width = board.width(label + note)
-                while width >= cols and start < len(note):
-                    width -= board.width(note[start])
-                    start += 1
-                visible = board.fit(label + note[start:], max(1, cols - 1))
-                out.write(f"\x1b[{max(1, rows)};1H\x1b[2K{visible}".encode())
-                out.flush()
-            if not keys.pending() and not select.select([fd], [], [], 0.25)[0]:
-                continue
-            event, key = board.read_key_or_mouse(fd, keys)
-            if event == "eof" or key in ("ESC", "\x03"):
-                return None
-            if event != "key":
-                continue
-            if key in ("\r", "\n"):
-                return note
-            if key in ("\x08", "\x7f"):
-                note = note[:-1]
-            elif key == "\x15":
-                note = ""
-            elif len(key) == 1 and key.isprintable() and len(note) < 300:
-                note += key
-    finally:
-        out.write(b"\x1b[?25l")
-        out.flush()
+    start = 0
+    width = board.width(label + note)
+    while width >= cols and start < len(note):
+        width -= board.width(note[start])
+        start += 1
+    visible = board.fit(label + note[start:], max(1, cols - 1))
+    return f"\x1b[{max(1, rows)};1H\x1b[2K{visible}".encode()
 
 
 def review_trigger(path, summary):
@@ -511,6 +485,13 @@ def view(path, host=None, env=None):
     manifest, file_stamp, size = None, None, None
     dirty, message, stopped, quit_by_user = True, "", False, False
     opening = []
+    # Open note prompt: never blocks the loop, so new manifests and resizes still arrive.
+    note_edit = None
+
+    def close_note():
+        nonlocal note_edit
+        note_edit = None
+        out.write(b"\x1b[?25l")
 
     def sync():
         nonlocal manifest, file_stamp
@@ -551,6 +532,13 @@ def view(path, host=None, env=None):
                         manifest = {"revision": None, "items": [], "current": 0}
                         selection, message = Selection(), str(exc)
                     file_stamp, dirty = stamp, True
+                if note_edit and (path != note_edit["manifest"] or manifest["revision"] != note_edit["revision"]):
+                    # A stale draft must never land on a changed gallery: drop it and show the new state.
+                    if note_edit["text"] != note_edit["initial"]:
+                        discarded = t("Gallery updated; unsaved note discarded.")
+                        message = f"{discarded} {message}" if message else discarded
+                    close_note()
+                    dirty = True
                 dirty = selection.refresh(manifest) or dirty
                 rows, cols, px, py = struct.unpack("4H", fcntl.ioctl(fd, termios.TIOCGWINSZ, bytes(8)))
                 geometry = max(1, rows), max(1, cols), px, py
@@ -562,9 +550,43 @@ def view(path, host=None, env=None):
                 if dirty or geometry != size:
                     draw(selection, geometry, cache, message, out)
                     dirty, size = False, geometry
+                    if note_edit:
+                        note_edit["drawn"] = None
+                if note_edit and note_edit["drawn"] != (geometry, note_edit["text"]):
+                    # Typing redraws only this row; the image is sent again only by draw() above.
+                    note_edit["drawn"] = geometry, note_edit["text"]
+                    out.write(note_line(note_edit["text"], *geometry[:2]) + b"\x1b[?25h")
+                    out.flush()
                 if not keys.pending() and not select.select([fd], [], [], 0.25)[0]:
                     continue
                 event, key = board.read_key_or_mouse(fd, keys)
+                if note_edit and event != "eof":
+                    if event != "key":
+                        continue
+                    text = note_edit["text"]
+                    if key in ("ESC", "\x03"):  # Cancels only the note, never the gallery.
+                        close_note()
+                        message, dirty = "", True
+                    elif key in ("\r", "\n"):
+                        try:
+                            set_note(path, note_edit["path"], text, selection.index,
+                                     expected_revision=note_edit["revision"])
+                            feedback = t("Note saved.")
+                        except RevisionConflict:
+                            feedback = t("Gallery changed; note not saved.")
+                        except (OSError, ValueError) as exc:
+                            feedback = str(exc)
+                        close_note()
+                        with contextlib.suppress(OSError, ValueError):
+                            sync()
+                        message, dirty = feedback, True
+                    elif key in ("\x08", "\x7f"):
+                        note_edit["text"] = text[:-1]
+                    elif key == "\x15":
+                        note_edit["text"] = ""
+                    elif len(key) == 1 and key.isprintable() and len(text) < 300:
+                        note_edit["text"] = text + key
+                    continue
                 if event == "eof" or key in ("q", "\x03"):
                     quit_by_user = event != "eof"
                     break
@@ -587,14 +609,14 @@ def view(path, host=None, env=None):
                     selection.index = 0
                 elif key in ("END", "G"):
                     selection.index = count - 1
-                elif key in ("UP", "+", "u", "DOWN", "-", "d", "c", "x", "\r", "\n", "s"):
+                elif key == "c":
+                    initial = selection.item.get("note") or ""
+                    note_edit = {"manifest": path, "path": path_now, "revision": selection.revision,
+                                 "initial": initial, "text": initial, "drawn": None}
+                    continue
+                elif key in ("UP", "+", "u", "DOWN", "-", "d", "x", "\r", "\n", "s"):
                     try:
-                        if key == "c":
-                            note = edit_note(fd, keys, out, selection.item.get("note"), lambda: stopped)
-                            if note is not None:
-                                set_note(path, path_now, note, selection.index)
-                                feedback = t("Note saved.")
-                        elif key == "x":
+                        if key == "x":
                             if remove_items(path, [path_now], selection.index):
                                 feedback = t("Removed from gallery (file kept).")
                         elif key in ("\r", "\n", "s"):
