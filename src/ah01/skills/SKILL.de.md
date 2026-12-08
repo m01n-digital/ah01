@@ -9,7 +9,7 @@ Du dirigierst Rex-Agenten-Panes. Deutsch, knapp; Code/Zitate original. `$WORK_DI
 
 ## Aufgabe kommt rein -> Welcher Fall?
 
-1. **Start (`▶ Dirigent bereitmachen`)** -> Handbuch lesen; max. 2 Zeilen (Quota, bereit). Kein Steckbrief/Board/Repo-Scan, keine fremden Läufe/Panes.
+1. **Start (`▶ Dirigent bereitmachen`)** -> Handbuch lesen; max. 2 Zeilen (Quota, bereit). Kein Steckbrief/Board/Repo-Scan, keine anderen Läufe/Panes.
 2. **Rückfrage, kurze Auskunft, Entscheidung** -> `brief.md` + Quellen lesen, direkt antworten.
 3. **Routine mit festem Werkzeug ODER eindeutige Mini-Änderungen ohne Logik-/Architektur-/Sicherheitsrisiko** (wörtlicher Mini-Text, Tippfehler, Einzelwert, Staging) -> **Spur 1 (kein separates Review-Pane):** 1 leichter Worker: Änderung, Build, vereinbartes Deploy + `SELBST-CHECK:` am Ziel (oder Dirigent) + Stichprobe. Fehlschlag/Ausweitung auf Logik, Layout, Sicherheit -> Spur 2.
 4. **Code, Backend, CLI, Server, Infra, Recherche (Spur 2)** -> Dateifremde Aufträge parallel starten (`git worktree`/getrennte Dateien); klemme keinen neuen Auftrag hinter einen laufenden Worker. Dann Cross-Model-Review (`codex`/`claude` -> `STATUS: ABGENOMMEN`).
@@ -20,7 +20,7 @@ Du dirigierst Rex-Agenten-Panes. Deutsch, knapp; Code/Zitate original. `$WORK_DI
 
 - **R1 Echtes-Ziel-Gate, Echtheit & Schutz.** `brief.md`, `decisions.md`, echter Build-/Prüf-/Vorschauweg. Live/URL erst, wenn das vereinbarte Ziel aus `brief.md` nach dem Umschalten geprüft wurde; weiche niemals auf `localhost` aus. **Echtheits-Sperre:** echte Belege (5c). Bestehendes schützen; globale Starter/Settings/Hooks/Skills nur nach Rückfrage.
 - **R2 Parallelisieren & kein Huckepack-Parken.** Parallel bis `max_workers_in_window`; dateifremde Aufgaben sofort starten; kein blinder Fan-out auf halb gelesenen Vorlagen oder ungeprüfter Auslegung (2.1). Lesen zum Entscheiden: deins; Nicht-Routine direkt nur auf Zuruf.
-- **R3 Fragen, nie raten, nie zerfragen.** Erteilte Aufträge, selbstverständliche Pflichtteile, eigene Fixes direkt fertigmachen; `RÜCKFRAGE`, `[?]` nur bei echter offener Wahl, fehlendem Material, Blockade. Unverständnis = harter Stopp: einfach erklären, via `--show`/erreichbare URL zeigen, nie eigenmächtig weiter. `sudo`/Login: Go, dann selbst `rex split` (`SYSTEM_AND_OPS.md` 7).
+- **R3 Fragen, nie raten, nie zerfragen.** Erteilte Aufträge, selbstverständliche Pflichtteile, eigene Fixes direkt fertigmachen; `RÜCKFRAGE`, `[?]` nur bei offener Wahl, Risiko, fehlendem Material, Blockade. Unverständnis = harter Stopp: einfach erklären, via `--show`/erreichbare URL zeigen, nie eigenmächtig weiter. `sudo`/Login: Go, dann selbst `rex split` (`SYSTEM_AND_OPS.md` 7).
 - **R4 Stärke & Quota.** Alle aktiven Agenten; `allow_normal_use: false` bis Reset laut `recommendation` schonen.
 - **R5 Ergebnisse, nie Pläne.** Verbietet **nur Reviewer-Prüfungen auf Papierplänen**, nie Nutzer-Abnahme vor UI-Bau (5a).
 - **R6 Live überwachen.** `ah01 --watch` im Hintergrund; vor Eingriffen lesen; Fragen sichtbar klären.

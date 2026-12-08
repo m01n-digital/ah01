@@ -403,7 +403,7 @@ class SkillTest(IsolatedCase):
                 ("en", ("▶ Conductor: get ready", "two lines at most", "No brief/board/repo scan",
                         "no other runs/panes")),
                 ("de", ("▶ Dirigent bereitmachen", "max. 2 Zeilen", "Kein Steckbrief/Board/Repo-Scan",
-                        "keine fremden Läufe/Panes"))):
+                        "keine anderen Läufe/Panes"))):
             with open(cards.skill_file(lang), encoding="utf-8") as handle:
                 start = handle.read().split("## 1.", 1)[0]
             for marker in markers:

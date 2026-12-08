@@ -143,14 +143,60 @@ class QuotaWarningTest(IsolatedCase):
                 self.assertEqual(len(with_memory.splitlines()), 2)
                 self.assertLessEqual(len(with_memory), TURN_CARD_WITH_MEMORY_MAX)
 
+    def test_turn_card_of_a_64_character_bus_with_quota_warnings_stays_within_budget(self):
+        """Review of 978a59a: a 64 character bus with quota warnings broke the 600 character budget. The
+        turn card keeps the launcher in its gallery command; a longer launcher only adds its extra name."""
+        bus = BUS.replace("project", "ah01-public")
+        self.assertEqual(len(bus), 64)
+        for lang in ("en", "de"):
+            quota = self.warned_quota(lang)
+            by_launcher = {}
+            for launcher in ("ah01", "ah01-test"):
+                with self.subTest(lang=lang, launcher=launcher):
+                    card = cards.conductor_card(bus, os.path.join(bus, "board.md"), quota, False,
+                                                launcher=launcher, cfg=config.Config(path=""), lang=lang)
+                    self.assertIn(quota, card.splitlines()[0])
+                    self.assertEqual(len(card.splitlines()), 2)
+                    self.assertIn(f"`{launcher} --show`", card.splitlines()[1])
+                    by_launcher[launcher] = card
+            with self.subTest(lang=lang):
+                self.assertLessEqual(len(by_launcher["ah01"]), TURN_CARD_MAX)
+                self.assertEqual(len(by_launcher["ah01-test"]) - len(by_launcher["ah01"]), len("-test"))
+                if lang == "en":
+                    self.assertLessEqual(len(by_launcher["ah01-test"]), TURN_CARD_MAX)
+
+    def test_turn_card_with_a_custom_launcher_stays_within_budget(self):
+        for lang in ("en", "de"):
+            with self.subTest(lang=lang):
+                quota = self.warned_quota(lang)
+                card = cards.conductor_card(BUS, os.path.join(BUS, "board.md"), quota, False, launcher="ah01-test",
+                                            cfg=config.Config(path=""), lang=lang)
+                self.assertIn("`ah01-test --show`", card)
+                self.assertLessEqual(len(card), TURN_CARD_MAX)
+
+    def test_ready_start_card_of_a_long_run_path_with_a_custom_launcher_stays_within_budget(self):
+        """Review of 978a59a: the ready start with quota warnings, the 114 character bus and the launcher
+        `ah01-test` (named twice: gallery and watch) broke the start budget in English."""
+        for lang in ("en", "de"):
+            with self.subTest(lang=lang):
+                quota = self.warned_quota(lang)
+                card = cards.conductor_card(LONG_BUS, os.path.join(LONG_BUS, "board.md"), quota, True,
+                                            get_ready=True, launcher="ah01-test", cfg=config.Config(path=""),
+                                            lang=lang)
+                self.assertIn(f"Bus: {LONG_BUS} |", card.splitlines()[0])
+                self.assertIn("`ah01-test --show`", card)
+                self.assertIn("`ah01-test --watch`", card)
+                self.assertLessEqual(measured(card, lang), START_CARD_MAX)
+
 
 class StartCardTest(IsolatedCase):
     RULES = {
         "en": (
-            ("You are the conductor.", "Always reply in English.", REPLY_RULE["en"], "Read it once in full."),
+            ("You are the conductor.", "Always reply in English.", REPLY_RULE["en"], "Read it once in full.",
+             "First: UI, design, media, copy -> DESIGN_AND_CONTENT.md; servers,"),
             ("1. Brief (brief.md) first", "real build/check/preview path in every task",
              "instructions/corrections in decisions.md at once"),
-            ("2. Finish tasks, required parts, own fixes, no pointless questions;",
+            ("2. Finish tasks, required parts, own fixes, don't over-ask;",
              "QUESTION only on open choice, missing input, risk", "user confused = hard stop, explain/show first",
              "Evidence first: never guess", "web/docs ≠ real state",
              "\"unused\"/\"dead\"/\"safe\" only with measured evidence",
@@ -159,7 +205,7 @@ class StartCardTest(IsolatedCase):
             ("3. Delegate code, builds, deploys, images (task-<name>.md)", "unless asked to build",
              "Capture templates in full", "get a go before a variant fan-out", "Fill free slots (max 6) now in parallel",
              "--worktree under $WORK_DIR", "never queue behind workers"),
-            ("4. Pick from", "by [roles] and quota", "no images with claude."),
+            ("4. Pick from", "by [roles]/quota", "no images with claude."),
             ("5. Never overwrite user work unasked.", "Track 1 only harmless routine/mini fixes",
              "SELF-CHECK: on target", "logic/layout/device/security risk -> Track 2",
              "STATUS: APPROVED only for checked scope", "dry run ≠ live/error path",
@@ -180,12 +226,12 @@ class StartCardTest(IsolatedCase):
              "Belegpflicht: nie raten", "Web/Doku ≠ Ist", "„ungenutzt/tot/sicher“ nur mit Messbeleg",
              "Teil-Messung nie verallgemeinern", "Messlücken nennen",
              "Sperren/Löschen nur mit Nutzungsbeleg", "nie raten, auch nach Widerlegung",
-             "Kein Nutzer-Test auf Verdacht: selbst belegen, fixen."),
+             "Kein Nutzer-Test auf Verdacht: selbst belegen/fixen."),
             ("3. Code, Builds, Deploys, Bilder delegieren (task-<name>.md)", "außer auf Zuruf",
              "Vorlagen ganz erfassen", "vor Varianten-Fan-out Go holen",
              "Freie Plätze (max. 6) sofort parallel", "--worktree unter $WORK_DIR",
              "nie hinter laufende Worker"),
-            ("4. ", "nach [roles] und Quota wählen", "keine Bilder mit claude."),
+            ("4. ", "nach [roles]/Quota wählen", "keine Bilder mit claude."),
             ("5. Nutzerarbeit nie ungefragt überschreiben.", "Spur 1 nur harmlose Routine/Mini-Fixes",
              "SELBST-CHECK: am Ziel", "Logik-/Layout-/Geräte-/Sicherheitsrisiko -> Spur 2",
              "STATUS: ABGENOMMEN nur für Geprüftes", "Dry-Run ≠ Live-/Fehlerpfad",
@@ -280,12 +326,12 @@ class StartCardTest(IsolatedCase):
 class TurnCardTest(IsolatedCase):
     def test_anchor_names_the_rules_that_slip_first(self):
         for lang, needs in (
-                ("en", ("Conductor, English.", REPLY_RULE["en"], "Finish tasks, no pointless questions",
-                        "confusion = stop", "evidence: never guess", "web ≠ reality",
-                        "name gaps", "delegate, parallel", "images `--show`", "never `open` unasked",
+                ("en", ("Conductor, English.", REPLY_RULE["en"], "Finish tasks, don't over-ask",
+                        "confusion = stop", "never guess", "web ≠ reality",
+                        "name gaps", "delegate, parallel", "images `ah01 --show`", "never `open` unasked",
                         "long/incident: standalone `Bottom line:` last")),
                 ("de", ("Dirigent, Deutsch.", REPLY_RULE["de"], "Durchziehen, nie zerfragen", "Unverständnis: Stopp",
-                        "Belege, nie raten", "Web ≠ Ist", "Lücken nennen", "parallel delegieren", "Bilder `--show`",
+                        "nie raten", "Web ≠ Ist", "Lücken nennen", "parallel delegieren", "Bilder `ah01 --show`",
                         "nie ungefragt `open`", "lang/Krise: eigenständig `Fazit:` unten"))):
             anchor = turn_card(lang).splitlines()[1]
             for phrase in needs:
@@ -373,12 +419,12 @@ class CounterweightRuleTest(IsolatedCase):
         "de": ("2. Aufträge, Pflichtteile, eigene Fixes durchziehen, nicht zerfragen;",
                "RÜCKFRAGE nur bei offener Wahl, Fehlendem, Risiko",
                "Unverständnis = harter Stopp, erst erklären/zeigen"),
-        "en": ("2. Finish tasks, required parts, own fixes, no pointless questions;",
+        "en": ("2. Finish tasks, required parts, own fixes, don't over-ask;",
                "QUESTION only on open choice, missing input, risk",
                "user confused = hard stop, explain/show first"),
     }
     ANCHOR = {"de": ("Durchziehen, nie zerfragen", "Unverständnis: Stopp"),
-              "en": ("Finish tasks, no pointless questions", "confusion = stop")}
+              "en": ("Finish tasks, don't over-ask", "confusion = stop")}
 
     def test_start_card_rule_two_carries_the_counterweight_before_the_evidence_rule(self):
         for lang, phrases in self.START.items():

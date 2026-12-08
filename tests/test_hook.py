@@ -10,7 +10,7 @@ from unittest import mock
 
 from tests.helpers import IsolatedCase
 
-from ah01 import cards, hook, protocol, runs
+from ah01 import cards, config, hook, protocol, runs
 
 
 def context(out):
@@ -338,9 +338,9 @@ class ClientRoleTests(HookCase):
     def test_conductor_card_forbids_unasked_external_viewers(self):
         for lang, needs, turn_needs in (
                 ("en", ("Images only via `ah01 --show`", "`open`/`xdg-open` only when asked"),
-                 ("images `--show`", "never `open` unasked")),
+                 ("images `ah01 --show`", "never `open` unasked")),
                 ("de", ("Bilder nur via `ah01 --show`", "`open`/`xdg-open` nur auf Zuruf"),
-                 ("Bilder `--show`", "nie ungefragt `open`"))):
+                 ("Bilder `ah01 --show`", "nie ungefragt `open`"))):
             card = cards.conductor_card(self.bus, "board.md", "q", True, lang=lang)
             turn = cards.conductor_card(self.bus, "board.md", "q", False, lang=lang)
             for phrase in needs:
@@ -351,6 +351,22 @@ class ClientRoleTests(HookCase):
                     self.assertIn(phrase, turn)
             if lang == "de":
                 self.assertNotRegex(card + turn, "[—–]")
+
+    def test_conductor_cards_keep_the_own_launcher_in_the_gallery_command(self):
+        """Review of 978a59a: the turn card lost the launcher in front of `--show`. The hook takes the short
+        name of AH01_EXECUTABLE, a direct call keeps whatever launcher it is given, also a full path."""
+        custom = os.path.join(self.bin, "ah01-test")
+        os.environ["AH01_EXECUTABLE"] = custom
+        info = dict(bus_dir=self.bus, board_file=os.path.join(self.bus, "board.md"))
+        for lang in ("en", "de"):
+            os.environ["AH01_LANG"] = lang
+            for first in (True, False):
+                with self.subTest(lang=lang, first=first):
+                    self.assertIn("`ah01-test --show`", hook.conductor_card(info, first, False))
+            with self.subTest(lang=lang, call="direct"):
+                turn = cards.conductor_turn_card(self.bus, info["board_file"], "q", launcher=custom,
+                                                 cfg=config.Config(path=""), lang=lang)
+                self.assertIn(f"`{custom} --show`", turn.splitlines()[1])
 
     def test_worker_without_task_file_gets_no_card_until_it_exists(self):
         self.worker(task=None)
@@ -762,7 +778,7 @@ class AgyTests(HookCase):
         def assert_turn(card):
             self.assertEqual(len(card.splitlines()), 2, card)
             self.assertTrue(card.startswith(f"[AH01 | Bus: {self.bus} | Board: board.md | Quota: "))
-            self.assertIn("evidence: never guess", card)
+            self.assertIn("never guess, web ≠ reality", card)
             for mark in full_marks:
                 self.assertNotIn(mark, card)
 

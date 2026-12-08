@@ -62,17 +62,17 @@ class SkillBudgetTest(unittest.TestCase):
                     self.assertIn(token, text)
 
     def test_handbooks_carry_the_counterweight_in_r3(self):
-        """v0.2.13: R3 asks only on a real open choice, finishes given tasks and stops hard on user confusion."""
+        """v0.2.13: R3 asks only on an open choice or risk (as the start card), finishes given tasks and stops hard on user confusion."""
         for name, needs in (
                 ("SKILL.de.md", ("**R3 Fragen, nie raten, nie zerfragen.**",
                                  "Erteilte Aufträge, selbstverständliche Pflichtteile, eigene Fixes direkt fertigmachen",
-                                 "`RÜCKFRAGE`, `[?]` nur bei echter offener Wahl, fehlendem Material, Blockade",
+                                 "`RÜCKFRAGE`, `[?]` nur bei offener Wahl, Risiko, fehlendem Material, Blockade",
                                  "Unverständnis = harter Stopp: einfach erklären",
                                  "via `--show`/erreichbare URL zeigen", "nie eigenmächtig weiter",
                                  "`sudo`/Login: Go, dann selbst `rex split` (`SYSTEM_AND_OPS.md` 7)")),
                 ("SKILL.md", ("**R3 Ask, never guess, never over-ask.**",
                               "Finish given tasks, obvious required parts and your own fixes directly",
-                              "`QUESTION`, `[?]` only for a real open choice, missing material or a blocked run",
+                              "`QUESTION`, `[?]` only for an open choice, risk, missing material or a blocked run",
                               "User confused = hard stop: explain simply",
                               "show via `--show`/reachable URL", "never push on alone",
                               "`sudo`/login: get a go, then open the pane yourself with `rex split`"))):

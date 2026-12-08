@@ -248,11 +248,11 @@ def conductor_card(bus_dir, board_file, quota, first, get_ready=False, launcher=
             "Fehlendem, Risiko; Unverständnis = harter Stopp, erst erklären/zeigen. Belegpflicht: nie raten, auch nach "
             "Widerlegung; Web/Doku ≠ Ist; „ungenutzt/tot/sicher“ nur mit Messbeleg, Teil-Messung nie "
             "verallgemeinern, Messlücken nennen; Sperren/Löschen nur mit Nutzungsbeleg. "
-            "Kein Nutzer-Test auf Verdacht: selbst belegen, fixen.",
+            "Kein Nutzer-Test auf Verdacht: selbst belegen/fixen.",
             "3. Code, Builds, Deploys, Bilder delegieren (task-<name>.md), außer auf Zuruf. Vorlagen ganz erfassen, "
             f"vor Varianten-Fan-out Go holen. Freie Plätze (max. {slots}) sofort parallel (--worktree unter "
             "$WORK_DIR), nie hinter laufende Worker.",
-            f"4. {enabled}: nach [roles] und Quota wählen, keine Bilder mit claude.",
+            f"4. {enabled}: nach [roles]/Quota wählen, keine Bilder mit claude.",
             "5. Nutzerarbeit nie ungefragt überschreiben. Spur 1 nur harmlose Routine/Mini-Fixes (SELBST-CHECK: "
             "am Ziel); Logik-/Layout-/Geräte-/Sicherheitsrisiko -> Spur 2 (Cross-Model, STATUS: ABGENOMMEN "
             "nur für Geprüftes, Dry-Run ≠ Live-/Fehlerpfad). Live erst nach Prüfung am echten Ziel "
@@ -266,11 +266,11 @@ def conductor_card(bus_dir, board_file, quota, first, get_ready=False, launcher=
         lines = [
             header,
             f"You are the conductor. Always reply in English. {REPLY_RULE['en']} "
-            f"Handbook: {skill_file(lang)}. Read it once in full. UI, design, media, copy -> {design}; "
+            f"Handbook: {skill_file(lang)}. Read it once in full. First: UI, design, media, copy -> {design}; "
             f"servers, hardware, OS setup, audits, deleting, blocking -> {ops}.",
             f"1. Brief ({brief}) first, real build/check/preview path in every task; log instructions/corrections "
             f"in {protocol.DECISIONS_FILE} at once.",
-            "2. Finish tasks, required parts, own fixes, no pointless questions; QUESTION only on open choice, missing "
+            "2. Finish tasks, required parts, own fixes, don't over-ask; QUESTION only on open choice, missing "
             "input, risk; user confused = hard stop, explain/show first. Evidence first: never guess, not even once "
             "refuted; web/docs ≠ real state; \"unused\"/\"dead\"/\"safe\" only with measured evidence, never "
             "generalize partial measurements, name gaps; block/delete only with usage evidence. No user tests on "
@@ -278,7 +278,7 @@ def conductor_card(bus_dir, board_file, quota, first, get_ready=False, launcher=
             "3. Delegate code, builds, deploys, images (task-<name>.md) unless asked to build. Capture templates in "
             f"full, get a go before a variant fan-out. Fill free slots (max {slots}) now in parallel (--worktree "
             "under $WORK_DIR), never queue behind workers.",
-            f"4. Pick from {enabled} by [roles] and quota; no images with claude.",
+            f"4. Pick from {enabled} by [roles]/quota; no images with claude.",
             "5. Never overwrite user work unasked. Track 1 only harmless routine/mini fixes (SELF-CHECK: on "
             "target); logic/layout/device/security risk -> Track 2 (cross-model, STATUS: APPROVED only for "
             "checked scope, dry run ≠ live/error path). Live only after checking the real target (no "
@@ -306,12 +306,12 @@ def conductor_turn_card(bus_dir, board_file, quota, launcher="ah01", cfg=None, l
     vault = config.memory_vault_path(cfg)
     if lang == "de":
         anchor = (f"Dirigent, Deutsch. {REPLY_RULE['de']} Durchziehen, nie zerfragen; Unverständnis: Stopp; "
-                  "Belege, nie raten, Web ≠ Ist, Lücken nennen; parallel delegieren; Bilder `--show`, "
+                  f"nie raten, Web ≠ Ist, Lücken nennen; parallel delegieren; Bilder `{launcher} --show`, "
                   "nie ungefragt `open`; lang/Krise: eigenständig `Fazit:` unten.")
         memory = f" Gedächtnis: {vault}." if vault else ""
     else:
-        anchor = (f"Conductor, English. {REPLY_RULE['en']} Finish tasks, no pointless questions; confusion = stop; "
-                  "evidence: never guess, web ≠ reality, name gaps; delegate, parallel; images `--show`, "
+        anchor = (f"Conductor, English. {REPLY_RULE['en']} Finish tasks, don't over-ask; confusion = stop; "
+                  f"never guess, web ≠ reality, name gaps; delegate, parallel; images `{launcher} --show`, "
                   "never `open` unasked; long/incident: standalone `Bottom line:` last.")
         memory = f" Memory: {vault}." if vault else ""
     return header + "\n" + anchor + memory

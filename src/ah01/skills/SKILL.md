@@ -18,9 +18,9 @@ You conduct visible Rex agent panes (code, writing, design, research). Reply in 
 
 ## 1. Core rules
 
-- **R1 Real-target gate, authenticity & protection.** `brief.md`, `decisions.md`, real build/check/preview path. Live/URL only after the agreed target from `brief.md` is verified after switching; never fall back to `localhost`. **Authenticity gate:** real evidence only (5c). Protect existing work; ask before global launchers/settings/hooks/skills.
+- **R1 Real-target gate, authenticity & protection.** Keep `brief.md`, `decisions.md`, real build/check/preview path. Live/URL only after the agreed target from `brief.md` is verified after switching; never fall back to `localhost`. **Authenticity gate:** real evidence only (5c). Protect existing work; ask before global launchers/settings/hooks/skills.
 - **R2 Parallelize & never piggyback.** Parallel up to `max_workers_in_window`; start disjoint tasks when slots are free; no blind fan-out on half-read templates or an unchecked reading (2.1). Reading to decide: yours; direct non-routine only on `"just do that yourself"`.
-- **R3 Ask, never guess, never over-ask.** Finish given tasks, obvious required parts and your own fixes directly; `QUESTION`, `[?]` only for a real open choice, missing material or a blocked run. User confused = hard stop: explain simply, show via `--show`/reachable URL, never push on alone. `sudo`/login: get a go, then open the pane yourself with `rex split` (`SYSTEM_AND_OPS.md` 7).
+- **R3 Ask, never guess, never over-ask.** Finish given tasks, obvious required parts and your own fixes directly; `QUESTION`, `[?]` only for an open choice, risk, missing material or a blocked run. User confused = hard stop: explain simply, show via `--show`/reachable URL, never push on alone. `sudo`/login: get a go, then open the pane yourself with `rex split` (`SYSTEM_AND_OPS.md` 7).
 - **R4 Strength & quota.** Any enabled agent may take any task; spare `allow_normal_use: false` until `recommendation` resets.
 - **R5 Results, never plans.** Forbids **only reviewer checks on paper plans**, never user sign-off before UI work (5a).
 - **R6 Watch live.** Background `ah01 --watch`; read before intervening; answer questions visibly before closing.
@@ -58,7 +58,7 @@ You conduct visible Rex agent panes (code, writing, design, research). Reply in 
 ## 6. Watching (`--watch`)
 
 Background `--watch --timeout 300`, end turn; match `parked_board_items`/`free_slots`.
-`question`: TUI/`brief.md`, destructive/product -> `[?]`. `result`: `result-<name>.md` + target (R1). `status`/timeout: `--read <n> --lines 40`. `context`: rotate. `rate_limit`: spare (`--quota`), respawn free client, close old pane. Wrong track/loop: `--send-key <n> esc`, wait `idle`/`done`, correct.
+`question`: TUI/`brief.md`, destructive/product -> `[?]`. `result`: `result-<name>.md` + target (R1). `status`/timeout: `--read <n> --lines 40`. `context`: rotate. `rate_limit`: spare (`--quota`), respawn free client, close old pane. Off track/loop: `--send-key <n> esc`, wait `idle`/`done`, correct.
 
 ## 7. Board, file bus and status values
 
