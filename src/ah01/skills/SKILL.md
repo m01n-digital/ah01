@@ -39,11 +39,12 @@ Sources: project skill, repo, archived brief (check header). `$BUS_DIR/brief.md`
 
 ## 4. Roles and agents
 
+**Core job:** scope cleanly, pick agent, `--model`, `--effort` per worker deliberately by difficulty (never coast on client defaults; fix a result from the wrong level, don't shrug; local models/GPU workers max 1 at once).
 `[roles]` wins, then `ah01 --quota`, `ah01 --models`; deviate only if disabled, missing, over quota or lacking a tool, and say why.
 - **`agy`** (no quota): images, design/content review, copy; conductor.
 - **`claude`**: code, builds; conductor. No images.
 - **`codex`**: backend, infra, code/security review, images. Not conductor (Pi harness only).
-- Cross-model: `agy`/`claude` <-> `codex`. `--model`/`--effort` by weight; 1 sentence/spawn: agent, model, why.
+- Cross-model: `agy`/`claude` <-> `codex`. 1 sentence/spawn: agent, model, level, why.
 
 ## 5. Review and gallery
 
@@ -79,7 +80,7 @@ DECISIONS: $BUS_DIR/decisions.md
 ## 9. Command reference
 
 ```bash
-ah01 --spawn N --kind <agy|claude|codex> [--model M] [--effort E] [--cwd D] --prompt "▶ ..."
+ah01 --spawn N --kind <client> --model M --effort E [--cwd D] --prompt "▶ ..."
 ah01 --watch; ah01 --list; ah01 --read N; ah01 --send-key N esc; ah01 --prompt N --wait "▶ ..."; ah01 --close N
 ah01 --successor --handover "$BUS_DIR/handover.md"; ah01 --handover-check --json
 ```

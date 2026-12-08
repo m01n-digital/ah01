@@ -231,7 +231,7 @@ class ClientRoleTests(HookCase):
     def test_language_on_full_card_and_followup(self):
         self.conductor()
         for lang, rule, reminder in (
-                ("de", "Antworte immer auf Deutsch.", "[AH01 | Sprache: Antworte dem Nutzer auf Deutsch.]"),
+                ("de", "Antworte immer Deutsch.", "[AH01 | Sprache: Antworte dem Nutzer auf Deutsch.]"),
                 ("en", "Always reply in English.", "[AH01 | Language: Reply to the user in English.]")):
             os.environ["AH01_LANG"] = lang
             for client in ("claude", "codex"):
@@ -289,16 +289,16 @@ class ClientRoleTests(HookCase):
     def test_conductor_card_requires_evidence_before_claims_and_recommendations(self):
         for lang, bottom, rule_needs in (
                 ("en", "advice only with evidence",
-                 ("QUESTION only on open choice, missing input, risk", "Evidence first: never guess", "never guess",
+                 ("QUESTION only on open choice, missing input, risk", "never guess", "never guess",
                   "web/docs ≠ real state",
                   "\"unused\"/\"dead\"/\"safe\" only with measured evidence",
                   "never generalize partial measurements", "name gaps",
                   "block/delete only with usage evidence", "never guess, not even once refuted")),
                 ("de", "Vorschlag nur belegt",
-                 ("RÜCKFRAGE nur bei offener Wahl, Fehlendem, Risiko", "Belegpflicht: nie raten", "nie raten",
+                 ("RÜCKFRAGE nur bei offener Wahl, Fehlendem, Risiko", "nie raten", "nie raten",
                   "Web/Doku ≠ Ist",
                   "„ungenutzt/tot/sicher“ nur mit Messbeleg",
-                  "Teil-Messung nie verallgemeinern", "Messlücken nennen",
+                  "Teil-Messung nie verallgemeinern", "Lücken nennen",
                   "Sperren/Löschen nur mit Nutzungsbeleg", "nie raten, auch nach Widerlegung"))):
             card = cards.conductor_card(self.bus, "board.md", "q", True, lang=lang)
             lines = card.split("\n")
@@ -336,9 +336,9 @@ class ClientRoleTests(HookCase):
 
     def test_conductor_card_forbids_unasked_external_viewers(self):
         for lang, needs, turn_needs in (
-                ("en", ("Images only via `ah01 --show`", "`open`/`xdg-open` only when asked"),
+                ("en", ("Images only `ah01 --show`", "`open`/`xdg-open` only when asked"),
                  ("images `ah01 --show`", "never `open` unasked")),
-                ("de", ("Bilder nur via `ah01 --show`", "`open`/`xdg-open` nur auf Zuruf"),
+                ("de", ("Bilder nur `ah01 --show`", "`open`/`xdg-open` nur auf Zuruf"),
                  ("Bilder `ah01 --show`", "nie ungefragt `open`"))):
             card = cards.conductor_card(self.bus, "board.md", "q", True, lang=lang)
             turn = cards.conductor_card(self.bus, "board.md", "q", False, lang=lang)
@@ -802,7 +802,7 @@ class AgyTests(HookCase):
         self.assertIn("Conductor, English.", again)
         self.assertNotIn(cards.language_reminder("en"), again)
         self.assertNotIn("You are the conductor.", again)
-        self.assertNotIn("Read it once in full.", again)  # a turn card, not the first card of the session
+        self.assertNotIn("Read it in full.", again)  # a turn card, not the first card of the session
 
     def test_full_start_card_only_at_start_compaction_handover_and_policy_change(self):
         """agy repeats the card in every turn: the full start card comes with the session start, a
@@ -810,7 +810,7 @@ class AgyTests(HookCase):
         line turn card."""
         self.conductor()
         guide = self.write(os.path.join(self.tmp, "SYSTEM_AND_OPS.md"), "# Guide\n")
-        full_marks = ("Read it once in full.", "SYSTEM_AND_OPS.md", "1. Brief (", "6. Run `ah01 --watch`")
+        full_marks = ("Read it in full.", "SYSTEM_AND_OPS.md", "1. Brief (", "6. Run `ah01 --watch`")
 
         def turn(number, path, text="go"):
             return message(hook.run_agy(self.call(text=text, invocation=0, transcriptPath=path,
@@ -865,7 +865,7 @@ class AgyTests(HookCase):
     def test_first_card_asks_to_read_the_handbook_and_get_ready(self):
         self.conductor()
         text = message(hook.run_agy(self.call(text=protocol.START_PROMPTS["en"], transcriptPath=self.transcript(self.USER))))
-        self.assertIn("Read it once in full.", text)
+        self.assertIn("Read it in full.", text)
         self.assertIn("2 lines only", text)
         later = message(hook.run_agy(self.call(text=protocol.START_PROMPTS["en"], transcriptPath=self.transcript(self.USER))))
         self.assertNotIn("2 lines only", later)
@@ -917,7 +917,7 @@ class AgyTests(HookCase):
         compacted = self.transcript(self.USER, high, {"type": "CHECKPOINT"})
         text = message(hook.run_agy(self.call(invocation=1, transcriptPath=compacted)))
         self.assertIn("compaction #1", text)
-        self.assertIn("Read it once in full.", text)  # the card comes again after a compaction
+        self.assertIn("Read it in full.", text)  # the card comes again after a compaction
         self.assertEqual(hook.run_agy(self.call(invocation=2, transcriptPath=compacted)), {})
         refilled = self.transcript(self.USER, high, {"type": "CHECKPOINT"},
                                    {"type": "PLANNER_RESPONSE", "input_tokens": 420000})

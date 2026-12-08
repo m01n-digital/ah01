@@ -435,9 +435,11 @@ class SkillTest(IsolatedCase):
 
     def test_handbook_teaches_roles_model_levels_and_transparency_in_both_languages(self):
         for lang, words in (
-                ("en", ("`[roles]` wins", "`--model`/`--effort` by weight", "1 sentence/spawn: agent, model, why",
+                ("en", ("`[roles]` wins", "`--model`, `--effort` per worker deliberately by difficulty", "local models/GPU workers max 1 at once",
+                        "1 sentence/spawn: agent, model, level, why",
                         "deviate only if disabled, missing, over quota or lacking a tool")),
-                ("de", ("`[roles]` hat Vorrang", "`--model`/`--effort` nach Schwere", "1 Satz/Start: Agent, Modell, Grund",
+                ("de", ("`[roles]` hat Vorrang", "`--model`, `--effort` bewusst nach Schwere", "lokale/GPU-Worker max. 1 gleichzeitig",
+                        "1 Satz/Start: Agent, Modell, Stufe, Grund",
                         "abweichen nur begründet (deaktiviert, fehlt, Quota, Werkzeug)"))):
             target = os.path.join(self.tmp, f"skill-roles-{lang}")
             self.cli("--lang", lang, "--install-skill", "--dir", target)

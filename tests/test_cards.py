@@ -192,51 +192,53 @@ class QuotaWarningTest(IsolatedCase):
 class StartCardTest(IsolatedCase):
     RULES = {
         "en": (
-            ("You are the conductor.", "Always reply in English.", REPLY_RULE["en"], "Read it once in full.",
+            ("You are the conductor.", "Always reply in English.", REPLY_RULE["en"], "Read it in full.",
              "First: UI, design, media, copy -> DESIGN_AND_CONTENT.md; servers,"),
             ("1. Brief (brief.md) first", "real build/check/preview path in every task",
              "instructions/corrections in decisions.md at once", "Never overwrite user work unasked."),
             ("2. Finish tasks, required parts, own fixes, don't over-ask;",
              "QUESTION only on open choice, missing input, risk", "user confused = hard stop, explain/show first",
-             "Evidence first: never guess", "web/docs ≠ real state",
+             "never guess", "web/docs ≠ real state",
              "\"unused\"/\"dead\"/\"safe\" only with measured evidence", "never generalize partial measurements",
              "name gaps", "block/delete only with usage evidence",
              "never guess, not even once refuted", "No user tests on guesses: verify, fix yourself first."),
-            ("3. Delegate code, builds, deploys, images (task-<name>.md)", "unless asked to build",
+            ("3. Delegate code, builds, deploys, images (never claude)", "unless asked to build",
              "Capture templates in full", "get a go before a variant fan-out", "Fill free slots (max 6) now in parallel",
              "--worktree under $WORK_DIR", "never queue behind workers"),
-            ("4. Pick from", "by [roles]/quota", "no images with claude."),
+            ("4. Core job:", "--model, --effort deliberately by task/[roles]/quota", "never defaults",
+             "local max 1 worker"),
             ("5. Review proportionately (no review circus, no monster tasks; trifles never block; "
              "\"try it out\" = local first, no release reflex).",
              "Track 1: routine, mini fixes, takeover with backup", "SELF-CHECK: on target",
              "logic/layout/device/security risk -> Track 2 (cross-model)",
              "Live only after checking the real target", "(no localhost)",
-             "Images only via `ah01 --show`", "`open`/`xdg-open` only when asked"),
+             "Images only `ah01 --show`", "`open`/`xdg-open` only when asked"),
             ("6. Run `ah01 --watch` after the batch", "parked items/free slots even on timeout",
              "self-contained `Bottom line:` at the bottom", "1-2 status sentences + URL", "open decisions numbered",
              "advice only with evidence"),
         ),
         "de": (
-            ("Du bist der Dirigent.", "Antworte immer auf Deutsch.", REPLY_RULE["de"], "Lies es einmal ganz."),
+            ("Du bist der Dirigent.", "Antworte immer Deutsch.", REPLY_RULE["de"], "Lies es ganz."),
             ("1. Erst Steckbrief (brief.md)", "echter Build-/Prüf-/Vorschauweg in jeden Auftrag",
-             "Vorgaben/Korrekturen sofort in decisions.md", "Nutzerarbeit nie ungefragt überschreiben."),
+             "Vorgaben sofort in decisions.md", "Nutzerarbeit nie ungefragt überschreiben."),
             ("2. Aufträge, Pflichtteile, eigene Fixes durchziehen, nicht zerfragen;",
              "RÜCKFRAGE nur bei offener Wahl, Fehlendem, Risiko", "Unverständnis = harter Stopp, erst erklären/zeigen",
-             "Belegpflicht: nie raten", "Web/Doku ≠ Ist", "„ungenutzt/tot/sicher“ nur mit Messbeleg",
+             "nie raten", "Web/Doku ≠ Ist", "„ungenutzt/tot/sicher“ nur mit Messbeleg",
              "Teil-Messung nie verallgemeinern", "Sperren/Löschen nur mit Nutzungsbeleg",
-             "Messlücken nennen", "nie raten, auch nach Widerlegung",
+             "Lücken nennen", "nie raten, auch nach Widerlegung",
              "Kein Nutzer-Test auf Verdacht: selbst belegen/fixen."),
-            ("3. Code, Builds, Deploys, Bilder delegieren (task-<name>.md)", "außer auf Zuruf",
+            ("3. Code, Builds, Deploys, Bilder (nie claude) delegieren", "außer auf Zuruf",
              "Vorlagen ganz erfassen", "vor Varianten-Fan-out Go holen",
              "Freie Plätze (max. 6) sofort parallel", "--worktree unter $WORK_DIR",
              "nie hinter laufende Worker"),
-            ("4. ", "nach [roles]/Quota wählen", "keine Bilder mit claude."),
+            ("4. Hauptaufgabe:", "--model, --effort bewusst nach Aufgabe/[roles]/Quota wählen", "nie Defaults",
+             "lokal max. 1 Worker"),
             ("5. Verhältnismäßig prüfen (kein Prüf-Zirkus, keine Monster-Aufträge; Kleinkram blockiert nicht; "
              "„Ausprobieren“ = erst lokal, kein Release-Reflex).",
              "Spur 1: Routine, Mini-Fixes, Übernahme mit Backup", "SELBST-CHECK: am Ziel",
              "Logik-/Layout-/Geräte-/Sicherheitsrisiko -> Spur 2 (Cross-Model)",
              "Live erst nach Prüfung am echten Ziel", "(kein localhost)",
-             "Bilder nur via `ah01 --show`", "`open`/`xdg-open` nur auf Zuruf"),
+             "Bilder nur `ah01 --show`", "`open`/`xdg-open` nur auf Zuruf"),
             ("6. Nach dem Batch `ah01 --watch`", "auch bei Timeout Geparktes/freie Plätze prüfen",
              "eigenständiges `Fazit:` unten", "1-2 Sätze Stand + URL", "offene Entscheidungen nummeriert",
              "Vorschlag nur belegt"),
@@ -429,7 +431,7 @@ class CounterweightRuleTest(IsolatedCase):
                 rule = start_card(lang).splitlines()[3]
                 for phrase in phrases:
                     self.assertIn(phrase, rule)
-                evidence = "Belegpflicht" if lang == "de" else "Evidence first"
+                evidence = "nie raten" if lang == "de" else "never guess"
                 self.assertLess(rule.index(phrases[-1]), rule.index(evidence))
                 self.assertNotIn("Unklar? RÜCKFRAGE." if lang == "de" else "Unclear? Ask", rule)
 

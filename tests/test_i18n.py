@@ -174,14 +174,14 @@ class LanguageTest(IsolatedCase):
         result = os.path.join(bus, "result-builder.md")
         cases = (
             ("en",
-             ("SKILL.md. Read it once in full.", "UI, design, media, copy -> DESIGN_AND_CONTENT.md",
+             ("SKILL.md. Read it in full.", "UI, design, media, copy -> DESIGN_AND_CONTENT.md",
               "servers, hardware, OS setup, audits, deleting, blocking -> SYSTEM_AND_OPS.md"),
              ("Never ship an unseen design, UI or content package live", "tech-only APPROVED", "decisions.md"),
              ("real material is missing", "unrelated industries", "no-tools shortcuts", "QUESTION"),
              ("stay faithful to the approved template", "no blind task box-ticking",
               "even if the task asked for them", "STATUS: REVISION NEEDED")),
             ("de",
-             ("SKILL.de.md. Lies es einmal ganz.", "UI, Design, Medien, Texte -> DESIGN_AND_CONTENT.de.md",
+             ("SKILL.de.md. Lies es ganz.", "UI, Design, Medien, Texte -> DESIGN_AND_CONTENT.de.md",
               "Server, Hardware, OS-Setup, Audits, Löschen, Sperren -> SYSTEM_AND_OPS.de.md"),
              ("niemals ein ungesehenes Design-, UI- oder Inhalts-Paket", "Technik-ABGENOMMEN", "decisions.md"),
              ("echtes Material fehlt", "fremden Branchen", "No-Tools-Abkürzungen", "RÜCKFRAGE"),
