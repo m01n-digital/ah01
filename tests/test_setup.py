@@ -400,10 +400,10 @@ class SkillTest(IsolatedCase):
 
     def test_handbook_starts_with_the_get_ready_rule(self):
         for lang, markers in (
-                ("en", ("▶ Conductor: get ready", "two lines at most", "brief or board", "repository",
-                        "other runs or panes")),
-                ("de", ("▶ Dirigent bereitmachen", "höchstens zwei Zeilen", "Steckbrief und kein Board",
-                        "Repository", "anderen Läufe oder Panes"))):
+                ("en", ("▶ Conductor: get ready", "two lines at most", "No brief/board/repo scan",
+                        "no other runs/panes")),
+                ("de", ("▶ Dirigent bereitmachen", "max. 2 Zeilen", "Kein Steckbrief/Board/Repo-Scan",
+                        "keine fremden Läufe/Panes"))):
             with open(cards.skill_file(lang), encoding="utf-8") as handle:
                 start = handle.read().split("## 1.", 1)[0]
             for marker in markers:
@@ -442,10 +442,10 @@ class SkillTest(IsolatedCase):
         for lang, words in (
                 ("en", ("`[roles]`", "**`[roles]` wins**", "**1. Light**", "**2. Standard**", "**3. Heavy**",
                         "`high`/`xhigh`/`ultra`", "**Say what you chose:**",
-                        "agent, model, effort and why")),
+                        "agent, model, effort, why")),
                 ("de", ("`[roles]`", "**`[roles]` hat Vorrang**", "**1. Leicht**", "**2. Standard**", "**3. Schwer**",
                         "`high`/`xhigh`/`ultra`", "**Sag, was du gewählt hast:**",
-                        "Agent, Modell, Denkstufe und Grund"))):
+                        "Agent, Modell, Denkstufe, Grund"))):
             target = os.path.join(self.tmp, f"skill-roles-{lang}")
             self.cli("--lang", lang, "--install-skill", "--dir", target)
             with open(os.path.join(target, "SKILL.md"), encoding="utf-8") as handle:
@@ -484,9 +484,9 @@ class SkillTest(IsolatedCase):
 
     def test_handbook_and_profiles_teach_change_scoped_checks_in_both_languages(self):
         expected = {
-            "en": {"cycle": "touched areas and targeted checks (+ quick base check)",
+            "en": {"cycle": "touched areas, targeted checks (+ base check)",
                    "levels": ("**Base check**", "**Area checks**", "**Full run**",
-                              "only when an area was touched", "before a release"),
+                              "touched areas only", "before release"),
                    "review": ("**Test and review what the change touches**",
                               "untouched approved suites"),
                    "template": "touched areas and targeted checks)",
@@ -498,11 +498,11 @@ class SkillTest(IsolatedCase):
                                  "untouched views or wizards", "add an area filter"),
                    "web-ui": ("exactly those views and any directly affected neighbours",
                               "filter recurring check scripts")},
-            "de": {"cycle": "berührten Bereichen und gezielten Prüfungen (+ Basis-Check)",
+            "de": {"cycle": "berührte Bereiche, gezielte Prüfungen (+ Basis-Check)",
                    "levels": ("**Basis-Check**", "**Bereichs-Checks**", "**Gesamtlauf**",
-                              "nur wenn ein Bereich berührt wurde", "vor einem Release"),
-                   "review": ("**Änderungsbezogen testen und prüfen**",
-                              "unberührte, bereits abgenommene Alt-Suiten"),
+                              "nur berührte Bereiche", "vor Release"),
+                   "review": ("**Änderungsbezogen testen/prüfen**",
+                              "unberührte, abgenommene Alt-Suiten"),
                    "template": "berührte Bereiche und gezielte Prüfungen)",
                    "preamble": ("**Umfang (änderungsbezogen prüfen):**", "`git diff` und Auftrag",
                                 "schnelle Basis-Check aus `brief.md`", "vor einem Release"),
@@ -910,6 +910,23 @@ class SkillTest(IsolatedCase):
             self.assertIn(hashlib.sha256(proc.stdout).hexdigest(), known)
             with open(os.path.join(repo, "src", "ah01", "skills", f"SKILL{suffix}"), "rb") as handle:
                 self.assertNotIn(hashlib.sha256(handle.read()).hexdigest(), known, "the current handbook is not legacy")
+
+    def test_c059700_handbooks_are_known_packaged_versions(self):
+        """The handbooks of v0.2.12 (built-in --worktree, before the R3 counterweight) stay recognised for
+        upgrade and uninstall."""
+        repo = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        known = installer._PREVIOUS_PACKAGED_SHA256["SKILL.md"]
+        for digest in ("186dcae99faf73ef2eb4cb7cf445625925c46e9e5954caa70e8311ec6e79d4ba",
+                       "0bd34e08f34bd5db7950fea53f0ac7065fd65bb3c563b1e194ea5b9a313b00fe"):
+            self.assertIn(digest, known)
+        for suffix in (".md", ".de.md"):
+            with open(os.path.join(repo, "src", "ah01", "skills", f"SKILL{suffix}"), "rb") as handle:
+                self.assertNotIn(hashlib.sha256(handle.read()).hexdigest(), known, "the current handbook is not legacy")
+            proc = subprocess.run(["git", "-C", repo, "show", f"c059700:src/ah01/skills/SKILL{suffix}"],
+                                  capture_output=True, check=False)
+            if proc.returncode != 0 or not proc.stdout:
+                continue            # no history available (for example an unpacked sdist)
+            self.assertIn(hashlib.sha256(proc.stdout).hexdigest(), known)
 
     def test_33a950c_review_profiles_are_known_packaged_versions(self):
         """The profiles shipped before the host-safety paragraph stay recognised for upgrade and uninstall."""

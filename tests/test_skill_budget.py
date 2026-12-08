@@ -61,6 +61,30 @@ class SkillBudgetTest(unittest.TestCase):
                 with self.subTest(file=name, token=token):
                     self.assertIn(token, text)
 
+    def test_handbooks_carry_the_counterweight_in_r3(self):
+        """v0.2.13: R3 asks only on a real open choice, finishes given tasks and stops hard on user confusion."""
+        for name, needs in (
+                ("SKILL.de.md", ("**R3 Fragen, nie raten, nie zerfragen.**",
+                                 "Erteilte Aufträge, selbstverständliche Pflichtteile, eigene Fixes direkt fertigmachen",
+                                 "`RÜCKFRAGE`, `[?]` nur bei echter offener Wahl, fehlendem Material, Blockade",
+                                 "Unverständnis = harter Stopp: einfach erklären",
+                                 "via `--show`/erreichbare URL zeigen", "nie eigenmächtig weiter",
+                                 "`sudo`/Login: Go, dann selbst `rex split` (`SYSTEM_AND_OPS.md` 7)")),
+                ("SKILL.md", ("**R3 Ask, never guess, never over-ask.**",
+                              "Finish given tasks, obvious required parts and your own fixes directly",
+                              "`QUESTION`, `[?]` only for a real open choice, missing material or a blocked run",
+                              "User confused = hard stop: explain simply",
+                              "show via `--show`/reachable URL", "never push on alone",
+                              "`sudo`/login: get a go, then open the pane yourself with `rex split`"))):
+            line = [row for row in read_skill(name).splitlines() if row.startswith("- **R3 ")]
+            with self.subTest(file=name):
+                self.assertEqual(len(line), 1)
+                for phrase in needs:
+                    with self.subTest(file=name, phrase=phrase):
+                        self.assertIn(phrase, line[0])
+                self.assertLessEqual(os.path.getsize(os.path.join(SKILLS_DIR, name)), MAX_HANDBOOK_BYTES)
+        self.assertNotRegex(read_skill("SKILL.de.md"), "[–—]")
+
     def test_handbooks_use_the_built_in_worktree_commands(self):
         for name in ("SKILL.md", "SKILL.de.md"):
             text = read_skill(name)
@@ -544,7 +568,7 @@ class SkillBudgetTest(unittest.TestCase):
                     r"fixed tool",
                     r"without logic, architecture or security risk",
                     r"deploys as agreed",
-                    r"Escalate to Track 2 on failure or logic/layout/safety scope",
+                    r"Failure or logic/layout/safety scope -> Track 2",
                     r"disabled, missing, over quota or lacking a tool",
                     r"drop when done/waiting",
                     r"end turn without timer",
@@ -563,11 +587,11 @@ class SkillBudgetTest(unittest.TestCase):
                 "tech_vs_design_review": (
                     r"scrollWidth",
                     r"design_and_copy",
-                    r"echte gerenderte Ansichten neuer/geänderter Seiten",
+                    r"neue/geänderte Seiten echt gerendert selbst sichten",
                 ),
                 "post_handover_visual_gate": (
                     r"Sichtprüfungs-Sperre nach Handover",
-                    r"niemals ein ungesehenes Design-, UI- oder Inhalts-Paket",
+                    r"nie Ungesehenes \(Design/UI/Inhalt\) nur auf",
                     r"Technik-`ABGENOMMEN`",
                 ),
                 "template_fidelity": (
@@ -585,10 +609,10 @@ class SkillBudgetTest(unittest.TestCase):
                     r"Kopf prüfen",
                     r"R1 & zeigen",
                     r"festem Werkzeug",
-                    r"ohne Logik-, Architektur- oder Sicherheitsrisiko",
+                    r"ohne Logik-/Architektur-/Sicherheitsrisiko",
                     r"vereinbartes Deploy",
-                    r"Bei Fehlschlag oder Ausweitung auf Logik, Layout oder Sicherheit -> Spur 2",
-                    r"deaktiviert, fehlt, Quota oder Werkzeug",
+                    r"Fehlschlag/Ausweitung auf Logik, Layout, Sicherheit -> Spur 2",
+                    r"deaktiviert, fehlt, Quota, Werkzeug",
                     r"bei Abschluss/Warten weg",
                     r"Turn ohne Timer beenden",
                     r"letzte Frage \+ Antwort",
@@ -873,12 +897,12 @@ class SkillBudgetTest(unittest.TestCase):
             ),
             "SKILL.de.md": (
                 "oder auf Wunsch",
-                "Rückfrage, kurze Auskunft oder Entscheidung",
-                "wörtliche Mini-Textänderung",
+                "Rückfrage, kurze Auskunft, Entscheidung",
+                "wörtlicher Mini-Text",
                 "1 leichter Worker",
                 "Recherche (Spur 2)",
                 "größere Texte (Spur 2)",
-                "im Paket `DESIGN_AND_CONTENT.de.md`, Pfad steht in der Dirigentenkarte",
+                "(Paket: `DESIGN_AND_CONTENT.de.md`)",
                 "selbst sichten",
                 "das vereinbarte Ziel aus `brief.md`",
                 "globale Starter/Settings/Hooks/Skills nur nach Rückfrage",
