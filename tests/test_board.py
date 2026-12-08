@@ -2873,16 +2873,20 @@ class RuntimeRefreshTest(BoardCase):
             self.assertEqual(board.main(["add", "isolated change"]), 0)
         self.assertFalse(os.path.exists(self.activity))
 
-    def test_the_last_moment_of_work_between_two_writes_is_kept(self):
+    def test_every_moment_of_work_is_written_at_once_for_every_other_source(self):
+        # The board sees work at 0 and 14 seconds, then stops polling; a single sign follows at 305: 305 s.
         ui, box = board.new_ui(self.path), {}
-        for at, views in ((0, [live_view(quiet_s=1.0)]), (1.5, [live_view(quiet_s=1.0)]),
-                          (3, [live_view(status="idle")])):
-            with mock.patch.object(progress.WorkerTracker, "poll", return_value=views):
+        for at in (0, 14):
+            with mock.patch.object(progress.WorkerTracker, "poll", return_value=[live_view(quiet_s=1.0)]):
                 board.refresh_live(ui, box, LIVE_NOW + at)
         stored = json.loads(self.read(self.activity))
-        self.assertEqual((stored["active_seconds"], stored["last_ts"]), (1.5, LIVE_NOW + 1.5))
-        self.assertTrue(runs.record_activity(self.bus, LIVE_NOW + 1.5 + 299))
-        self.assertEqual(json.loads(self.read(self.activity))["active_seconds"], 300.5)
+        self.assertEqual((stored["active_seconds"], stored["last_ts"]), (14.0, LIVE_NOW + 14))
+        self.assertTrue(runs.record_activity(self.bus, LIVE_NOW + 305))
+        self.assertEqual(json.loads(self.read(self.activity))["active_seconds"], 305.0)
+        before = os.stat(self.activity).st_mtime_ns
+        with mock.patch.object(progress.WorkerTracker, "poll", return_value=[live_view(status="idle")]):
+            board.refresh_live(ui, box, LIVE_NOW + 306)                           # idle: not one write
+        self.assertEqual(os.stat(self.activity).st_mtime_ns, before)
 
     def test_an_archived_run_and_a_run_without_runtime_folder_still_show_both_times(self):
         # Codex' counter-check: after the real archive the board showed no times at all.

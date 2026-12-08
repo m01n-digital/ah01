@@ -203,6 +203,12 @@ class ContextStateTest(IsolatedCase):
         self.assertFalse(runs.write_ctx(run_dir, "w", entry))  # an archived run takes no runtime state
 
 
+def board_note(bus):
+    """A board change in the run, as the board and --show report it."""
+    from ah01 import board
+    return board.note_activity(os.path.join(bus, protocol.BOARD_FILE))
+
+
 class ActivityTest(IsolatedCase):
     """The time of a run: since its start, and the time that was really worked (without breaks and nights)."""
 
@@ -234,40 +240,18 @@ class ActivityTest(IsolatedCase):
         self.assertEqual(self.stored()["active_seconds"], 360.0)
         self.assertEqual(self.active(), 360.0)
 
-    def test_a_poller_within_fifteen_seconds_writes_nothing_and_loses_no_time(self):
-        runs.record_activity(self.bus, self.START)
-        before = os.stat(self.file).st_mtime_ns
-        for step in (1, 5, 14.9):
-            self.assertFalse(runs.record_activity(self.bus, self.START + step, min_interval=15.0))
-        self.assertEqual(os.stat(self.file).st_mtime_ns, before)
-        self.assertEqual(self.stored()["last_ts"], self.START)
-        with mock.patch.object(runs, "_activity_lock") as lock:
-            self.assertFalse(runs.record_activity(self.bus, self.START + 10, min_interval=15.0))
-        lock.assert_not_called()                                               # the quick way out takes no lock
-        self.assertTrue(runs.record_activity(self.bus, self.START + 40, min_interval=15.0))
-        self.assertEqual(self.stored()["active_seconds"], 40.0)                # the skipped seconds still count
+    def test_every_sign_is_written_at_once_also_close_together(self):
+        for step in (0, 1, 5, 14.9):
+            self.assertTrue(runs.record_activity(self.bus, self.START + step))
+        self.assertEqual((self.stored()["active_seconds"], self.stored()["last_ts"]), (14.9, self.START + 14.9))
+        self.assertFalse(runs.record_activity(self.bus, self.START + 14.9))     # the same moment: nothing twice
+        self.assertFalse(hasattr(runs, "ActivityPoller"))                       # no source keeps a moment back
 
     def test_every_single_sign_is_written_so_none_is_lost_at_the_five_minute_border(self):
         # Codex' counter-check: signs at 0, 14 and 305 seconds are 305 active seconds, not 0.
         for step in (0, 14, 305):
             self.assertTrue(runs.record_activity(self.bus, self.START + step))
         self.assertEqual((self.stored()["active_seconds"], self.stored()["last_ts"]), (305.0, self.START + 305))
-
-    def test_a_poller_keeps_the_moment_it_skipped(self):
-        poller = runs.ActivityPoller()
-        self.assertTrue(poller.seen(self.bus, self.START, True))
-        self.assertFalse(poller.seen(self.bus, self.START + 14, True))           # skipped, but kept
-        self.assertEqual(self.stored()["last_ts"], self.START)
-        self.assertTrue(poller.seen(self.bus, self.START + 305, True))           # 291 s after the kept moment
-        self.assertEqual(self.stored()["active_seconds"], 305.0)
-        self.assertFalse(poller.seen(self.bus, self.START + 310, True))
-        self.assertFalse(poller.seen(self.bus, self.START + 311.5, False))       # the work stopped: written now
-        self.assertEqual((self.stored()["active_seconds"], self.stored()["last_ts"]), (310.0, self.START + 310))
-        self.assertIsNone(poller.pending)
-        self.assertTrue(runs.record_activity(self.bus, self.START + 310 + 299))  # a hook just before the border
-        self.assertEqual(self.stored()["active_seconds"], 609.0)
-        self.assertFalse(poller.seen(None, self.START + 700, True))              # no run: nothing kept
-        self.assertIsNone(poller.pending)
 
     def test_a_briefly_busy_lock_is_waited_for(self):
         # Codex' counter-check: a lock held for about 0.3 s at 299 s must not cost the sign.
@@ -287,7 +271,6 @@ class ActivityTest(IsolatedCase):
     def test_an_isolated_session_never_counts(self):
         os.environ["AH01_ISOLATED"] = "1"
         self.assertFalse(runs.record_activity(self.bus, self.START))
-        self.assertFalse(runs.ActivityPoller().seen(self.bus, self.START, True))
         self.assertFalse(os.path.exists(self.file))
         self.assertFalse(runs.record_activity(self.bus, self.START, env={"AH01_ISOLATED": " 1 "}))
         del os.environ["AH01_ISOLATED"]
@@ -382,7 +365,6 @@ class ActivityTest(IsolatedCase):
         self.assertEqual(runs.read_run_timing(self.bus, self.START + 600)["active_s"], 0.0)   # not read
         for step in (100, 160, 400):
             self.assertFalse(runs.record_activity(self.bus, self.START + step))                # not written
-        self.assertFalse(runs.ActivityPoller().seen(self.bus, self.START + 500, True))
         self.assertEqual(sorted(os.listdir(outside)), before)
         with open(os.path.join(outside, runs.ACTIVITY_FILE), encoding="utf-8") as handle:
             self.assertEqual(json.load(handle)["active_seconds"], 5000)
@@ -436,6 +418,9 @@ class ActivityTest(IsolatedCase):
         self.assertEqual((manifest["status"], manifest["active_seconds"]), ("archived", 240.0))
         self.assertEqual(runs.read_run_timing(self.bus, self.START + 9000), {"total_s": 600.0, "active_s": 240.0})
         self.assertFalse(runs.record_activity(self.bus, self.START + 700))      # an archived run takes nothing
+        self.assertFalse(os.path.lexists(os.path.join(self.bus, runs.RUNTIME)))  # and gets no new .runtime/
+        self.assertFalse(board_note(self.bus))
+        self.assertFalse(os.path.lexists(os.path.join(self.bus, runs.RUNTIME)))
         # --continue: the same fields as core.start sets them.
         runs.update_manifest(self.bus, status="active", archived_at=None, archived_ts=None)
         self.assertEqual(runs.read_run_timing(self.bus, self.START + 1000)["active_s"], 240.0)

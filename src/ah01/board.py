@@ -1237,16 +1237,13 @@ def refresh_live(ui, box, now=None, size=None):
             sig = live_signature(ui, views, now, size)
         except Exception:   # a board file that cannot be laid out: the wide signature still tells changes
             sig = progress.live_sig(views, now)
-    working = False
     if bus_dir and views:
         try:
             registry = runs.read_registry(bus_dir)
-            working = any(counts_as_work(view, registry) for view in views)
+            if any(counts_as_work(view, registry) for view in views):
+                runs.record_activity(bus_dir, now)   # written at once, so every other source sees the moment
         except Exception:
-            working = False
-    if "activity" not in box:
-        box["activity"] = runs.ActivityPoller()
-    box["activity"].seen(bus_dir, now, working)   # at most every 15 s, the last moment of work is kept
+            pass
     timing = None
     run_dir = run_dir_for_board(ui["path"])   # the times need only .session.json, not .runtime/
     if run_dir:

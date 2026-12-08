@@ -1359,20 +1359,61 @@ class StatusTest(HostCase):
         collector._store(self.clock[0] + 300, [dict(workers[0], registered=True)], None)
         self.assertTrue(os.path.exists(activity))
 
-    def test_the_collector_writes_at_most_every_fifteen_seconds_and_keeps_the_last_moment(self):
+    def working_collector(self):
+        """A collector over a registered worker that the real evaluator classifies as working."""
         runs.write_manifest(self.bus, runs.new_manifest("20260101-1200-demo-abcd", "demo", "demo", None,
                                                         self.ctx(), self.tmp, "claude", 1.0))
         self.registry({"block:w1": {"name": "builder", "agent": "claude"}})
         host = self.host(self.answers(), popen=self.no_stream)
         collector = RexCollector(host, host.context())
-        working = [{"block_id": "block:w1", "registered": True, "agent_status": "working"}]
+        collector.tick()
+        workers = collector.workers()
+        self.assertEqual([(w["agent_status"], w["registered"]) for w in workers], [("working", True)])
+        return collector, workers
+
+    def active_seconds(self):
+        with open(runs.runtime_path(self.bus, runs.ACTIVITY_FILE), encoding="utf-8") as handle:
+            return json.load(handle)["active_seconds"]
+
+    def test_every_working_snapshot_is_written_and_an_idle_one_is_not(self):
+        collector, workers = self.working_collector()
         start = 1_900_000_000.0
         for at in (0, 1.5, 3):
-            collector._store(start + at, working, None)
-        collector._store(start + 4.5, [dict(working[0], agent_status="idle")], None)
+            collector._store(start + at, workers, None)
+        before = os.stat(runs.runtime_path(self.bus, runs.ACTIVITY_FILE)).st_mtime_ns
+        collector._store(start + 4.5, [dict(workers[0], agent_status="idle")], None)
+        self.assertEqual(os.stat(runs.runtime_path(self.bus, runs.ACTIVITY_FILE)).st_mtime_ns, before)
         with open(runs.runtime_path(self.bus, runs.ACTIVITY_FILE), encoding="utf-8") as handle:
             stored = json.load(handle)
         self.assertEqual((stored["active_seconds"], stored["last_ts"]), (3.0, start + 3))
+
+    # Codex' three counter-checks at the five-minute border: work seen at 0, 14 and 305 seconds (gaps of 14 and
+    # 291 seconds) are 305 active seconds, whichever source reports the last moment.
+    START = 1_900_000_000.0
+
+    def test_border_the_same_collector_at_0_14_and_305(self):
+        collector, workers = self.working_collector()
+        for at in (0, 14, 305):
+            collector._store(self.START + at, workers, None)
+        self.assertEqual(self.active_seconds(), 305.0)
+
+    def test_border_the_collector_closes_after_14_and_a_single_sign_comes_at_305(self):
+        collector, workers = self.working_collector()
+        for at in (0, 14):
+            collector._store(self.START + at, workers, None)
+        collector.close()
+        self.assertTrue(runs.record_activity(self.bus, self.START + 305))
+        self.assertEqual(self.active_seconds(), 305.0)
+
+    def test_border_a_single_sign_at_305_comes_before_the_running_collector(self):
+        collector, workers = self.working_collector()
+        for at in (0, 14):
+            collector._store(self.START + at, workers, None)
+        self.assertTrue(runs.record_activity(self.bus, self.START + 305))
+        collector._store(self.START + 305, workers, None)                       # the same moment: nothing twice
+        self.assertEqual(self.active_seconds(), 305.0)
+        collector._store(self.START + 320, workers, None)
+        self.assertEqual(self.active_seconds(), 320.0)
 
     def test_collector_polls_without_stream_and_writes_the_snapshot(self):
         self.registry({"block:w1": {"name": "builder", "agent": "claude"}})

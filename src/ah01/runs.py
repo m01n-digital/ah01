@@ -300,7 +300,6 @@ def _record_ctx_activity(bus_dir):
 ACTIVITY_FILE = "activity.json"
 ACTIVITY_LOCK = "activity.lock"
 ACTIVITY_IDLE_GAP_S = 300          # a longer gap between two signals is a break or a night: it never counts
-ACTIVITY_POLL_INTERVAL_S = 15.0    # a poller (board, collector) writes at most this often, see ActivityPoller
 ACTIVITY_MAX_BYTES = 4096
 ACTIVITY_LOCK_PAUSES_S = (0.01, 0.02, 0.04, 0.08, 0.1, 0.1, 0.1, 0.1, 0.1, 0.1, 0.1, 0.1)   # about one second
 _DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_NONBLOCK | getattr(os, "O_CLOEXEC", 0)
@@ -424,52 +423,49 @@ def _write_activity_in(rt_fd, text):
         raise
 
 
-def record_activity(bus_dir, now=None, min_interval=0.0, env=None):
+def record_activity(bus_dir, now=None, env=None):
     """A sign of real work in the run (a hook, a status line with progress, a command, a working worker):
     adds the time since the last sign, if it is at most ACTIVITY_IDLE_GAP_S. A longer gap starts a new
     stretch and adds nothing, so breaks and nights never count. The sum only grows, also when the clock
     goes back. A run that was archived and continued goes on from the active time its manifest kept.
 
-    Every single sign is written, so none is lost at the five-minute border. Only a poller that sees work
-    every few seconds passes min_interval: a sign that soon after the last write writes nothing (see
-    ActivityPoller, which keeps such a sign for later).
+    Every sign is written at once, from every source alike (the board and the collector too, while a
+    registered worker works): no source keeps a moment to itself that another one could not see, so none is
+    lost at the five-minute border.
 
     Returns True if the file was written. Never raises: False in a session with AH01_ISOLATED=1, in a dry
-    run, without a run folder, for an archived run, within min_interval, and on any error."""
+    run, without a run folder, for an archived run (which never gets a new .runtime/), and on any error."""
     try:
-        return _record_activity(bus_dir, now, min_interval, os.environ if env is None else env)
+        return _record_activity(bus_dir, now, os.environ if env is None else env)
     except Exception:
         return False
 
 
-def _record_activity(bus_dir, now, min_interval, env):
+def _record_activity(bus_dir, now, env):
     if (env.get("AH01_ISOLATED") or "").strip() == "1":
         return False   # an isolated session never counts for the run it happens to sit in
     now = time.time() if now is None else _seconds(now)
     if not bus_dir or not now or dry_run(env):
         return False
-    min_interval = _seconds(min_interval) or 0.0
     fds = _open_runtime(bus_dir)
     if fds is None:
-        # .runtime/ is only made next to a readable manifest: without a run not one bit is written.
+        # .runtime/ is only made next to the readable manifest of a run that is not archived: without a run,
+        # and for a refused sign in an archived run, not one bit is written.
         try:
             bus_fd = os.open(bus_dir, _DIR_FLAGS)
         except OSError:
             return False
         try:
-            if read_manifest(bus_dir, dir_fd=bus_fd) is None:
-                return False
+            manifest = read_manifest(bus_dir, dir_fd=bus_fd)
         finally:
             os.close(bus_fd)
+        if manifest is None or manifest.get("status") == "archived":
+            return False
         fds = _open_runtime(bus_dir, create=True)
         if fds is None:
             return False
     bus_fd, rt_fd = fds
     try:
-        if min_interval:
-            _, last = _read_activity_in(rt_fd)
-            if last is not None and 0 <= now - last < min_interval:
-                return False   # the quick way out of a poller: no manifest, no lock, no write
         manifest = read_manifest(bus_dir, dir_fd=bus_fd)
         if manifest is None or manifest.get("status") == "archived":
             return False
@@ -477,12 +473,12 @@ def _record_activity(bus_dir, now, min_interval, env):
         if lock is None:
             return False
         try:
-            active, last = _read_activity_in(rt_fd)   # again, under the lock: another process may have written
+            active, last = _read_activity_in(rt_fd)   # under the lock: another process may have written
             active = max(active, _manifest_active(manifest))   # continued after an archive: go on from there
             if last is not None:
                 delta = now - last
-                if delta <= 0 or delta < min_interval:
-                    return False   # the clock went back (never count backwards) or someone wrote just now
+                if delta <= 0:
+                    return False   # the same moment again, or the clock went back: never count backwards
                 if delta <= ACTIVITY_IDLE_GAP_S:
                     active += delta
             state = {"schema_version": 1, "active_seconds": round(active, 3), "last_ts": now,
@@ -494,37 +490,6 @@ def _record_activity(bus_dir, now, min_interval, env):
     finally:
         os.close(rt_fd)
         os.close(bus_fd)
-
-
-class ActivityPoller:
-    """record_activity for a poller (the board, the collector) that sees a working worker every few seconds:
-    it writes at most every `interval` seconds, and never loses the last moment it saw work. That moment is
-    written as soon as the work stops, or before a sign that comes more than ACTIVITY_IDLE_GAP_S after the
-    last write, so a skipped write never looks like a long break."""
-
-    def __init__(self, interval=ACTIVITY_POLL_INTERVAL_S):
-        self.interval = interval
-        self.pending = None   # (bus_dir, moment) of work that was seen but not written
-        self.written = 0.0    # moment of the last write of this poller
-
-    def flush(self, env=None):
-        pending, self.pending = self.pending, None
-        if pending and record_activity(pending[0], pending[1], env=env):
-            self.written = pending[1]
-            return True
-        return False
-
-    def seen(self, bus_dir, now, working, env=None):
-        """One poll: working is True if work of the run was seen at `now`. Returns True if it wrote."""
-        if self.pending and (not working or self.pending[0] != bus_dir or now - self.written > ACTIVITY_IDLE_GAP_S):
-            self.flush(env)
-        if not working or not bus_dir:
-            return False
-        if record_activity(bus_dir, now, min_interval=self.interval, env=env):
-            self.pending, self.written = None, now
-            return True
-        self.pending = (bus_dir, now)
-        return False
 
 
 def read_run_timing(bus_dir, now=None):
