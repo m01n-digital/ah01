@@ -10,7 +10,7 @@ import shutil
 import subprocess
 import sys
 
-from . import __version__, agents, config, i18n, installer, runs
+from . import __version__, agents, config, i18n, installer, pi_agent, runs
 from .i18n import t
 
 MIN_PYTHON = (3, 10)
@@ -100,7 +100,7 @@ def collect(env=None):
     found = agents.installed_agents(env)
     agent_info = {}
     usable = []
-    for kind in agents.VALID_AGENTS:
+    for kind in cfg.listed_agents():   # pi only once it is enabled or configured
         enabled = cfg.is_enabled(kind)
         agent_info[kind] = {"title": agents.AGENT_TITLES[kind], "installed": bool(found[kind]),
                             "path": found[kind], "enabled": enabled, "quota_limit": cfg.quota_limit(kind),
@@ -149,8 +149,11 @@ def collect(env=None):
         checks.append(_check("config", INFO, t("No config file, defaults in use ({path}).", path=cfg.path),
                              t("Create one with `ah01 --init`.")))
 
+    if cfg.is_enabled("pi"):
+        checks += _pi_checks(cfg, env)
+
     skills, hooks = {}, {}
-    for kind in agents.VALID_AGENTS:
+    for kind in agents.SKILL_HOOK_AGENTS:   # pi has no skill and no hook
         if not cfg.is_enabled(kind):
             continue
         skill = installer.skill_status(kind, env)
@@ -206,6 +209,41 @@ def collect(env=None):
             "config": cfg.as_dict(), "skills": skills, "hooks": hooks,
             "launcher": installer.launcher_command(), "state_dir": state,
             "failed": failed, "warnings": warned, "checks": checks}
+
+
+def _pi_checks(cfg, env):
+    """The Pi worker: whether models.json can be read and whether [pi] default_model resolves there.
+    Only models.json is opened, never auth.json, and only model names and windows are shown."""
+    checks = []
+    path = pi_agent.models_path(env)
+    models, problem = pi_agent.read_models(env)
+    if problem == "missing":
+        checks.append(_check("pi_models", INFO, t("Pi: no models.json at {path}.", path=path),
+                             t("Only Pi's built-in providers are known. Name models as provider/model.")))
+    elif problem:
+        checks.append(_check("pi_models", WARN, t("Pi: {path} cannot be read as a model list.", path=path),
+                             t("Check the file. Name models as provider/model until it can be read.")))
+    else:
+        checks.append(_check("pi_models", OK, t("Pi: {count} model(s) in {path}.", count=len(models), path=path)))
+    if not cfg.pi_default_model:
+        checks.append(_check("pi_default_model", INFO, t("Pi: no default model ([pi] default_model)."),
+                             t("Name the model at the spawn: --kind pi --model provider/model.")))
+        return checks
+    try:
+        provider, model_id = pi_agent.resolve(cfg.pi_default_model, models, path)
+    except ValueError as exc:
+        checks.append(_check("pi_default_model", WARN, str(exc),
+                             t("Pi workers without --model do not start until [pi] default_model is fixed.")))
+        return checks
+    window = pi_agent.context_window(provider, model_id, models)
+    if window:
+        checks.append(_check("pi_default_model", OK, t("Pi default model: {model} ({window} tokens context).",
+                                                       model=f"{provider}/{model_id}", window=window)))
+    else:
+        checks.append(_check("pi_default_model", INFO, t("Pi default model: {model}.", model=f"{provider}/{model_id}"),
+                             t("models.json states no context window for it: the context level of its workers "
+                               "stays unknown.")))
+    return checks
 
 
 def report(result):

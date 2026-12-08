@@ -154,8 +154,9 @@ def cmd_init(argv, lang=None):
     if opts.get("--agents") is not None:
         enabled = [part for part in opts["--agents"].replace(" ", ",").split(",") if part]
     elif not current.exists:
-        # First setup without a wish list: enable what is installed. With nothing installed all stay on.
-        enabled = [kind for kind in agents.VALID_AGENTS if found[kind]] or None
+        # First setup without a wish list: enable what is installed. With nothing installed the defaults
+        # stay on. Pi is optional and never switched on unasked: --agents agy,claude,codex,pi does that.
+        enabled = [kind for kind in agents.DEFAULT_ENABLED_AGENTS if found[kind]] or None
     else:
         enabled = None
     threshold = opts.get("--handover-threshold", opts.get("--handoff-threshold"))
@@ -200,9 +201,10 @@ def cmd_init(argv, lang=None):
         notes.append(t("Enabled but not installed on this machine: {kinds}.", kinds=", ".join(missing)))
     if len([kind for kind in cfg.enabled_agents if found[kind]]) < 2:
         notes.append(t("Fewer than two usable agents: cross-model review needs two."))
-    skills = _install_skills(cfg.enabled_agents, cfg.language) if opts.get("--install-skill") else None
-    hooks = (_install_hooks(cfg.enabled_agents, bool(opts.get("--wrap-statusline")))
-             if opts.get("--install-hooks") else None)
+    # Pi has neither a skill nor a hook: it gets its role card from the launcher.
+    own = [kind for kind in cfg.enabled_agents if kind in agents.SKILL_HOOK_AGENTS]
+    skills = _install_skills(own, cfg.language) if opts.get("--install-skill") else None
+    hooks = _install_hooks(own, bool(opts.get("--wrap-statusline"))) if opts.get("--install-hooks") else None
     # The config is written at this point. A skill or hook target that failed still makes the whole
     # call fail: an agent that automates the setup must see it in "ok" and in the exit code.
     failed = _failed_installs(skills, hooks)
@@ -256,6 +258,11 @@ def _config_text(cfg, conductor):
 
     mode = "auto" if cfg.conductor == "auto" else "config"
     width = max(len(name) for name in cfg.roles) + 1
+    pi = [] if not cfg.shows_pi() else [
+        t("  pi worker (only workers): model {model}, effort {effort}, offline {offline}, extra args {extra}",
+          model=cfg.pi_default_model or t("none (--model provider/model at the spawn)"),
+          effort=cfg.pi_default_effort or "-", offline="true" if cfg.pi_offline else "false",
+          extra=" ".join(cfg.pi_extra_args) or "-")]
     return "\n".join([
         t("  language:                {value}", value=cfg.language),
         t("  enabled agents:          {value}", value=", ".join(cfg.enabled_agents)),
@@ -271,6 +278,7 @@ def _config_text(cfg, conductor):
         t("  board editor:            {value}",
           value=" ".join(cfg.board_editor) or t("$VISUAL or $EDITOR, otherwise the system default")),
         t("  memory vault:            {value}", value=_memory_text(cfg)),
+        *pi,
         t("  roles (preferred agent per kind of task, edit [roles] in config.toml):"),
         *(f"    {name + ':':<{width}} {value}" for name, value in cfg.roles.items()),
     ])

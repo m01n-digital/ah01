@@ -594,8 +594,9 @@ def conversation_guess(situation, agent, cwd, start, taken):
 
     With two or more such conversations nothing tells which of them runs in this block: then there is
     no hit, and never the youngest one. Without a known process start there is no hit either: rather
-    no id than the conversation of another window."""
-    if start is None or not cwd:
+    no id than the conversation of another window. Pi keeps no history ah01 reads: never a hit (and
+    never the history of another client)."""
+    if start is None or not cwd or agent not in ("agy", "claude", "codex"):
         return None, None
     limit = start - FRESH_TOLERANCE_S
     candidates = []
@@ -624,7 +625,7 @@ def conversation_guess(situation, agent, cwd, start, taken):
             except OSError:
                 pass
         source = "claude-history"
-    else:
+    elif agent == "codex":
         db = os.path.join(situation.codex_dir(), "state_5.sqlite")
         rows = sqlite_read(db, "SELECT id, updated_at FROM threads WHERE cwd = ? AND archived = 0 "
                                "ORDER BY updated_at DESC LIMIT 20", (cwd,))

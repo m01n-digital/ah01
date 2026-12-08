@@ -1,5 +1,5 @@
 """config.toml: which agents are used, who conducts, weekly and 5 hour quota limits, roles, context
-thresholds, language.
+thresholds, language, and the optional Pi worker ([pi]).
 
 Location: $AH01_CONFIG, otherwise $XDG_CONFIG_HOME/ah01/config.toml, otherwise ~/.config/ah01/config.toml.
 A missing file means defaults. A broken file never stops ah01: the defaults apply and the problem is
@@ -21,9 +21,10 @@ except ImportError:  # Python 3.10
 
 DEFAULT_CONDUCTOR_PREFIX = "ah01"
 DEFAULT_LANGUAGE = "en"
-DEFAULT_QUOTA_LIMITS = {"claude": 70, "codex": 85, "agy": None}  # weekly usage in percent, None = no limit
-# Usage of the rolling 5 hour window in percent, None = no limit. Antigravity reports no such value.
-DEFAULT_SESSION_LIMITS = {"claude": 90, "codex": 90, "agy": None}
+# Weekly usage in percent, None = no limit. Pi runs local or own models: no usage source, no limit.
+DEFAULT_QUOTA_LIMITS = {"claude": 70, "codex": 85, "agy": None, "pi": None}
+# Usage of the rolling 5 hour window in percent, None = no limit. Antigravity and Pi report no such value.
+DEFAULT_SESSION_LIMITS = {"claude": 90, "codex": 90, "agy": None, "pi": None}
 # Which agent is preferred for which kind of task. A proposal: [roles] in config.toml replaces it, with
 # any role names the user likes. Values are free text, the conductor reads them with `ah01 --config`.
 DEFAULT_ROLES = {
@@ -70,6 +71,14 @@ DEFAULT_AGY_WINDOW_TOKENS = 512000
 DEFAULT_MAX_WORKERS_IN_WINDOW = 6
 AUTO = "auto"
 _NO_LIMIT = ("", "none", "off", "no", "null", "unlimited")
+# [pi] extra_args: what ah01 itself passes to Pi, or what would turn the visible worker into something
+# else (a one-shot run, another output mode, a session ah01 does not follow), is not accepted there.
+PI_RESERVED_ARGS = ("--", "--provider", "--model", "--thinking", "--tui-mode", "--offline", "--append-system-prompt",
+                    "--system-prompt", "--session", "--session-id", "--session-dir", "--no-session", "--fork",
+                    "--continue", "-c", "--resume", "-r", "--name", "-n", "--mode", "--print", "-p", "--export",
+                    "--list-models", "--help", "-h", "--version", "-v", "--api-key")
+PI_EXTRA_ARGS_MAX = 32
+PI_TEXT_MAX = 200
 
 
 def default_roles(lang=DEFAULT_LANGUAGE):
@@ -85,7 +94,7 @@ class Config:
     path: str
     exists: bool = False
     language: str = DEFAULT_LANGUAGE
-    enabled_agents: tuple = agents.VALID_AGENTS
+    enabled_agents: tuple = agents.DEFAULT_ENABLED_AGENTS
     conductor: str = AUTO                      # "auto" or one of the agents
     quota_limits: dict = field(default_factory=lambda: dict(DEFAULT_QUOTA_LIMITS))
     session_limits: dict = field(default_factory=lambda: dict(DEFAULT_SESSION_LIMITS))
@@ -101,6 +110,11 @@ class Config:
     max_workers_in_window: int = DEFAULT_MAX_WORKERS_IN_WINDOW
     conductor_prefix: str = DEFAULT_CONDUCTOR_PREFIX
     memory_vault: str = ""                     # folder of the shared Obsidian memory, "" = off
+    pi_default_model: str = ""                 # [pi] model of Pi workers without --model, "provider/id"
+    pi_default_effort: str = ""                # [pi] effort of Pi workers without --effort, "" = Pi's own
+    pi_offline: bool = True                    # [pi] start Pi with --offline (no update or catalog checks)
+    pi_extra_args: tuple = ()                  # [pi] further Pi options, passed on as they are
+    pi_configured: bool = False                # the file has a [pi] table
 
     def is_enabled(self, kind):
         return kind in self.enabled_agents
@@ -113,19 +127,36 @@ class Config:
         """Limit of the rolling 5 hour window in percent above which an agent should be spared, or None."""
         return self.session_limits.get(kind)
 
+    def shows_pi(self):
+        """Pi appears in the file, in --config and in reports only once it is enabled or configured."""
+        return "pi" in self.enabled_agents or self.pi_configured
+
+    def listed_agents(self):
+        """The agents of the limit tables: the default ones, and pi when it shows (see shows_pi)."""
+        return agents.listed_agents(("pi",) if self.shows_pi() else ())
+
+    def pi_settings(self):
+        return {"default_model": self.pi_default_model, "default_effort": self.pi_default_effort,
+                "offline": self.pi_offline, "extra_args": list(self.pi_extra_args)}
+
     def as_dict(self):
-        return {"path": self.path, "exists": self.exists, "language": self.language,
-                "enabled_agents": list(self.enabled_agents), "default_conductor": self.conductor,
-                "quota_limits": dict(self.quota_limits), "session_limits": dict(self.session_limits),
-                "roles": dict(self.roles),
-                "conductor_prefix": self.conductor_prefix,
-                "max_workers_in_window": self.max_workers_in_window,
-                "handover_percent": self.handover_percent,
-                "worker_rotation_percent": self.worker_rotation_percent,
-                "agy_window_tokens": self.agy_window_tokens, "fetch_claude_usage": self.fetch_claude_usage,
-                "board_auto_open": self.board_auto_open, "board_editor_command": list(self.board_editor),
-                "board_viewer_command": list(self.board_viewer), "memory_vault": self.memory_vault,
-                "warnings": list(self.warnings)}
+        listed = self.listed_agents()
+        out = {"path": self.path, "exists": self.exists, "language": self.language,
+               "enabled_agents": list(self.enabled_agents), "default_conductor": self.conductor,
+               "quota_limits": {kind: self.quota_limits.get(kind) for kind in listed},
+               "session_limits": {kind: self.session_limits.get(kind) for kind in listed},
+               "roles": dict(self.roles),
+               "conductor_prefix": self.conductor_prefix,
+               "max_workers_in_window": self.max_workers_in_window,
+               "handover_percent": self.handover_percent,
+               "worker_rotation_percent": self.worker_rotation_percent,
+               "agy_window_tokens": self.agy_window_tokens, "fetch_claude_usage": self.fetch_claude_usage,
+               "board_auto_open": self.board_auto_open, "board_editor_command": list(self.board_editor),
+               "board_viewer_command": list(self.board_viewer), "memory_vault": self.memory_vault,
+               "warnings": list(self.warnings)}
+        if self.shows_pi():
+            out["pi"] = self.pi_settings()
+        return out
 
 
 # ---------------------------------------------------------------------------
@@ -419,6 +450,71 @@ def _prefix(value):
     return prefix
 
 
+def _pi_text(value):
+    """A model name from [pi]: one word of printable characters that is no option, otherwise None."""
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    if (len(text) > PI_TEXT_MAX or text.startswith("-") or any(char.isspace() for char in text)
+            or any(unicodedata.category(char) in {"Cc", "Cf", "Cs", "Zl", "Zp"} for char in text)):
+        return None
+    return text
+
+
+def pi_extra_arg_problem(arg):
+    """Why an entry of [pi] extra_args is refused, or "" when it is fine."""
+    if not isinstance(arg, str) or not arg.strip() or len(arg) > PI_TEXT_MAX:
+        return "not a non-empty string"
+    if any(unicodedata.category(char) in {"Cc", "Cf", "Cs", "Zl", "Zp"} for char in arg):
+        return "has control characters"
+    if arg.split("=", 1)[0] in PI_RESERVED_ARGS:
+        return "is set by ah01 itself or would change how the worker runs"
+    return ""
+
+
+def _pi(data, warnings):
+    """The fields of the optional [pi] table. Pi is only used for workers, so a bad value is reported
+    and replaced by its default; it never touches the other agents."""
+    found = {}
+    if "pi" not in data:
+        return found
+    table = _table(data, "pi", warnings)
+    found["pi_configured"] = True
+    model = table.get("default_model", "")
+    if model in ("", None):
+        model = ""
+    elif _pi_text(model) is None:
+        warnings.append(f"pi.default_model = {model!r} is not a model name (provider/model), ignored.")
+        model = ""
+    found["pi_default_model"] = _pi_text(model) or ""
+    raw_effort = table.get("default_effort")
+    effort = _word(raw_effort, "")
+    if (raw_effort not in (None, "") and not effort) or (effort and effort not in agents.EFFORTS):
+        warnings.append(f"pi.default_effort = {table.get('default_effort')!r} is unknown "
+                        f"({', '.join(agents.EFFORTS)}), ignored.")
+        effort = ""
+    found["pi_default_effort"] = effort
+    offline = table.get("offline", True)
+    if not isinstance(offline, bool):
+        warnings.append(f"pi.offline = {offline!r} is not true or false, using true.")
+        offline = True
+    found["pi_offline"] = offline
+    extra = table.get("extra_args", [])
+    if extra in ((), [], None):
+        extra = ()
+    elif not isinstance(extra, (list, tuple)) or len(extra) > PI_EXTRA_ARGS_MAX:
+        warnings.append(f"pi.extra_args must be a list of at most {PI_EXTRA_ARGS_MAX} strings, "
+                        f'e.g. ["--no-mcp"]. Ignored.')
+        extra = ()
+    else:
+        bad = [(arg, pi_extra_arg_problem(arg)) for arg in extra if pi_extra_arg_problem(arg)]
+        if bad:
+            warnings.append("pi.extra_args ignored: " + "; ".join(f"{arg!r} {why}" for arg, why in bad) + ".")
+            extra = ()
+    found["pi_extra_args"] = tuple(extra)
+    return found
+
+
 def from_data(data, path, exists=True):
     """Builds a validated Config from parsed TOML. Unknown keys are ignored, bad values are replaced
     by the default and reported in warnings. Every value is checked for its type before it is used:
@@ -432,12 +528,13 @@ def from_data(data, path, exists=True):
         language = DEFAULT_LANGUAGE
 
     raw_agents = data.get("enabled_agents")
+    defaults = ", ".join(agents.DEFAULT_ENABLED_AGENTS)
     if raw_agents is None:
-        enabled = agents.VALID_AGENTS
+        enabled = agents.DEFAULT_ENABLED_AGENTS
     elif not isinstance(raw_agents, (str, list, tuple)):
         warnings.append(f"enabled_agents = {raw_agents!r} is not a list of agent names, "
-                        f"all three agents stay enabled.")
-        enabled = agents.VALID_AGENTS
+                        f"the default agents stay enabled ({defaults}).")
+        enabled = agents.DEFAULT_ENABLED_AGENTS
     else:
         names = [raw_agents] if isinstance(raw_agents, str) else list(raw_agents)
 
@@ -450,11 +547,17 @@ def from_data(data, path, exists=True):
             warnings.append(f"enabled_agents: unknown agent(s) {', '.join(unknown)} ignored "
                             f"(allowed: {', '.join(agents.VALID_AGENTS)}).")
         if not enabled:
-            warnings.append("enabled_agents is empty, all three agents stay enabled.")
-            enabled = agents.VALID_AGENTS
+            warnings.append(f"enabled_agents is empty, the default agents stay enabled ({defaults}).")
+            enabled = agents.DEFAULT_ENABLED_AGENTS
+        elif not any(kind in agents.CONDUCTOR_AGENTS for kind in enabled):
+            warnings.append(f"enabled_agents names no agent that can conduct ({', '.join(agents.CONDUCTOR_AGENTS)}): "
+                            f"{', '.join(enabled)} only work(s) as a worker. Enable at least one of them.")
 
     conductor = _word(data.get("default_conductor"), AUTO)
-    if conductor != AUTO and conductor not in agents.VALID_AGENTS:
+    if conductor in agents.WORKER_ONLY_AGENTS:
+        warnings.append(f"default_conductor = {conductor!r} only works as a worker, using auto.")
+        conductor = AUTO
+    elif conductor != AUTO and conductor not in agents.CONDUCTOR_AGENTS:
         warnings.append(f"default_conductor = {data.get('default_conductor')!r} is unknown, using auto.")
         conductor = AUTO
     elif conductor != AUTO and conductor not in enabled:
@@ -516,13 +619,15 @@ def from_data(data, path, exists=True):
         vault = ""
     vault = "" if vault.strip().lower() in _NO_LIMIT else vault.strip()
 
+    pi = _pi(data, warnings)
+
     return Config(path=path, exists=exists, language=language, enabled_agents=tuple(enabled),
                   conductor=conductor, quota_limits=limits, session_limits=session_limits, roles=roles,
                   handover_percent=handover,
                   worker_rotation_percent=rotation, agy_window_tokens=window, fetch_claude_usage=fetch,
                   board_auto_open=auto_open, board_editor=editor, board_viewer=viewer,
                   conductor_prefix=prefix, warnings=tuple(warnings), max_workers_in_window=workers,
-                  memory_vault=vault)
+                  memory_vault=vault, **pi)
 
 
 _cache = {}
@@ -583,11 +688,15 @@ def default_conductor(cfg=None, env=None):
     """The agent that conducts when none is named.
 
     A configured default_conductor wins. With "auto" it is the first enabled and installed agent in the
-    order agy, claude, codex: Codex is a strong worker and reviewer but not recommended as conductor."""
+    order agy, claude, codex: Codex is a strong worker and reviewer but not recommended as conductor.
+    Pi never conducts. If no agent that can conduct is enabled (enabled_agents = ["pi"]), the answer is
+    still one of them, the first one installed: the start then says that it is not enabled, instead of
+    failing here."""
     cfg = load(env) if cfg is None else cfg
     if cfg.conductor != AUTO:
         return cfg.conductor
-    order = [kind for kind in agents.CONDUCTOR_PREFERENCE if kind in cfg.enabled_agents]
+    order = ([kind for kind in agents.CONDUCTOR_PREFERENCE if kind in cfg.enabled_agents]
+             or list(agents.CONDUCTOR_PREFERENCE))
     for kind in order:
         if agents.find_agent_binary(kind, env):
             return kind
@@ -610,10 +719,29 @@ def _toml_key(name):
 
 
 def render(cfg):
-    """config.toml in its canonical form, with a comment for every setting."""
+    """config.toml in its canonical form, with a comment for every setting. Pi (its limits and the [pi]
+    table) is only written once it is enabled or configured: a file without it stays as it was."""
+    listed = cfg.listed_agents()
+
     def table(values):
         return [f"{kind} = {values.get(kind)}" if values.get(kind) is not None else f'{kind} = "none"'
-                for kind in agents.VALID_AGENTS]
+                for kind in listed]
+
+    pi = [] if not cfg.shows_pi() else [
+        "[pi]",
+        "# Pi (https://pi.dev) as an optional worker for local or own models, never a conductor. It is used",
+        '# once enabled_agents names "pi": `ah01 --spawn NAME --kind pi`.',
+        '# Model of Pi workers without --model, as "provider/model", e.g. "ollama/qwen3:32b". A name without',
+        "# provider must be unique in Pi's models.json.",
+        f"default_model = {_toml_string(cfg.pi_default_model)}",
+        '# Effort of Pi workers without --effort: low, medium, high, xhigh, max (ultra becomes max). Empty = Pi\'s own.',
+        f"default_effort = {_toml_string(cfg.pi_default_effort)}",
+        "# Start Pi with --offline: no update and catalog checks at the start. Requests to the model still work.",
+        f"offline = {'true' if cfg.pi_offline else 'false'}",
+        '# Further Pi options, passed on as they are, e.g. ["--no-mcp"] or ["--no-extensions"].',
+        "extra_args = [" + ", ".join(_toml_string(part) for part in cfg.pi_extra_args) + "]",
+        "",
+    ]
 
     return "\n".join([
         "# ah01 configuration. Written by `ah01 --init`, safe to edit by hand.",
@@ -683,6 +811,7 @@ def render(cfg):
         "# ({file} is replaced by the path of board.md), and the built-in board block is not opened.",
         "viewer_command = [" + ", ".join(_toml_string(part) for part in cfg.board_viewer) + "]",
         "",
+        *pi,
     ])
 
 
@@ -709,13 +838,19 @@ def init(env=None, language=None, enabled=None, conductor=None, quota_limits=Non
         enabled = tuple(dict.fromkeys(str(kind).strip().lower() for kind in enabled if str(kind).strip()))
         unknown = [kind for kind in enabled if kind not in agents.VALID_AGENTS]
         if unknown or not enabled:
-            raise ValueError(t("Unknown agent(s) {names} (allowed: agy, claude, codex).",
+            raise ValueError(t("Unknown agent(s) {names} (allowed: agy, claude, codex, pi).",
                                names=", ".join(unknown) or "-"))
+        if not any(kind in agents.CONDUCTOR_AGENTS for kind in enabled):
+            raise ValueError(t("Pi only works as a worker: enable at least one agent that can conduct as well "
+                               "(agy, claude, codex)."))
     if conductor is None:
         conductor = current.conductor if current.conductor in enabled else AUTO
     else:
         conductor = str(conductor).strip().lower()
-        if conductor != AUTO and conductor not in agents.VALID_AGENTS:
+        if conductor in agents.WORKER_ONLY_AGENTS:
+            raise ValueError(t("{value!r} only works as a worker and cannot conduct (auto, agy, claude, codex).",
+                               value=conductor))
+        if conductor != AUTO and conductor not in agents.CONDUCTOR_AGENTS:
             raise ValueError(t("Unknown conductor {value!r} (auto, agy, claude, codex).", value=conductor))
         if conductor != AUTO and conductor not in enabled:
             raise ValueError(t("The conductor {value!r} is not among the enabled agents ({names}).",
@@ -764,7 +899,10 @@ def init(env=None, language=None, enabled=None, conductor=None, quota_limits=Non
                  agy_window_tokens=agy_window_tokens, fetch_claude_usage=current.fetch_claude_usage,
                  board_auto_open=current.board_auto_open, board_editor=current.board_editor,
                  board_viewer=current.board_viewer,
-                 memory_vault=current.memory_vault if memory_vault is None else clean_memory_vault(memory_vault))
+                 memory_vault=current.memory_vault if memory_vault is None else clean_memory_vault(memory_vault),
+                 pi_default_model=current.pi_default_model, pi_default_effort=current.pi_default_effort,
+                 pi_offline=current.pi_offline, pi_extra_args=current.pi_extra_args,
+                 pi_configured=current.pi_configured)
     data = render(new).encode("utf-8")
     old = None
     if os.path.lexists(path):

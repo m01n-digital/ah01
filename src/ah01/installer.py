@@ -177,7 +177,7 @@ def own_hook_client(command):
     arguments = _own_arguments(command)
     if arguments is None or len(arguments) != 3 or arguments[:2] != ["--hook", "--client"]:
         return None
-    return arguments[2] if arguments[2] in agents.VALID_AGENTS else None
+    return arguments[2] if arguments[2] in agents.SKILL_HOOK_AGENTS else None
 
 
 def own_statusline(command):
@@ -195,8 +195,17 @@ def own_statusline(command):
 # Skill
 # ---------------------------------------------------------------------------
 
+def _own_client(kind):
+    """kind, if ah01 installs a skill and a hook for it (agy, claude, codex). Pi has neither: it gets
+    its role card from the launcher, so nothing of it may ever land in another client's files."""
+    if kind not in agents.SKILL_HOOK_AGENTS:
+        raise ValueError(t("{kind} has no skill and no hook: ah01 gives it its role card at the start "
+                           "(skill and hooks: {allowed}).", kind=kind, allowed=", ".join(agents.SKILL_HOOK_AGENTS)))
+    return kind
+
+
 def skill_dir(kind, env=None):
-    base = {"claude": claude_dir, "codex": codex_home, "agy": agy_config_dir}[kind](env)
+    base = {"claude": claude_dir, "codex": codex_home, "agy": agy_config_dir}[_own_client(kind)](env)
     return os.path.join(base, "skills", SKILL_NAME)
 
 
@@ -418,7 +427,7 @@ def read_receipt(env=None):
         return {}
     return {folder: entry.get("agent") for folder, entry in skills.items()
             if isinstance(folder, str) and os.path.isabs(folder) and isinstance(entry, dict)
-            and entry.get("agent") in agents.VALID_AGENTS}
+            and entry.get("agent") in agents.SKILL_HOOK_AGENTS}
 
 
 def _write_receipt(noted, env=None):
@@ -527,6 +536,7 @@ def uninstall_skills(kinds=None, env=None):
 # ---------------------------------------------------------------------------
 
 def hook_file(kind, env=None):
+    _own_client(kind)
     if kind == "claude":
         return os.path.join(claude_dir(env), "settings.json")
     if kind == "codex":
@@ -693,8 +703,8 @@ def codex_hooks_enabled(env=None):
 
 def hook_active(kind, env=None):
     """True if the client's hook is registered and will run. Codex only runs hooks with `hooks = true`
-    under [features]: a registered hook with the feature off or not stated does nothing."""
-    if not hook_registered(kind, env):
+    under [features]: a registered hook with the feature off or not stated does nothing. Pi has no hook."""
+    if kind not in agents.SKILL_HOOK_AGENTS or not hook_registered(kind, env):
         return False
     return kind != "codex" or codex_hooks_enabled(env) is True
 
@@ -798,11 +808,15 @@ def uninstall_hooks_for(kind, env=None):
     return {"file": path, "status": "removed", "notes": notes}
 
 
-def targets(value, enabled=agents.VALID_AGENTS):
-    """Agents named by a --target value: one agent, a comma separated list, or "all" (= enabled)."""
+def targets(value, enabled=agents.SKILL_HOOK_AGENTS):
+    """Agents named by a --target value: one agent, a comma separated list, or "all" (= the enabled ones
+    that have a skill and a hook). Pi is no target: it has neither."""
     names = [part.strip().lower() for part in str(value or "all").split(",") if part.strip()]
     if not names or "all" in names:
-        return list(enabled)
+        return [kind for kind in enabled if kind in agents.SKILL_HOOK_AGENTS]
+    for name in names:
+        if name in agents.VALID_AGENTS:
+            _own_client(name)
     unknown = [name for name in names if name not in agents.VALID_AGENTS]
     if unknown:
         raise ValueError(t("Unknown target {names} (allowed: claude, codex, agy, all).", names=", ".join(unknown)))
