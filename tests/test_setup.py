@@ -476,7 +476,8 @@ class SkillTest(IsolatedCase):
                 text = handle.read()
             profile = text[text.index(": web-ui\n"):]
             profile = profile[:profile.index("\n## ")]
-            self.assertEqual(len(re.findall(r"^- ", profile, re.M)), 9, lang)
+            # 9 image and UX points plus the v0.2.14 point "user look first, hardening second".
+            self.assertEqual(len(re.findall(r"^- ", profile, re.M)), 10, lang)
             for phrase in kept:
                 self.assertIn(phrase, profile, (lang, phrase))
             for phrase in gone:
@@ -927,6 +928,30 @@ class SkillTest(IsolatedCase):
             if proc.returncode != 0 or not proc.stdout:
                 continue            # no history available (for example an unpacked sdist)
             self.assertIn(hashlib.sha256(proc.stdout).hexdigest(), known)
+
+    def test_1a35968_guide_and_profiles_are_known_packaged_versions(self):
+        """The design guide and review profiles of v0.2.10 to v0.2.13 (before the two-stage motion rule and the
+        honest AI review limit) stay recognised for upgrade and uninstall."""
+        repo = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        for name, digests in (
+                ("DESIGN_AND_CONTENT", ("3576af37622874ad0b082b8452808726f576853cb3719718a2199291e9aa6a0d",
+                                        "87ed29c0cfea2caf7ea768c4344efc2273b1877746ee06a25588ce4143abfc4b")),
+                ("REVIEW_PROFILES", ("351180aaf20b5baa4bf78a9597720b5010802a2ce5c10fab017830ffe3136012",
+                                     "3b8b11dc4f01d1ffc04046b38cced7c7238ae8f58a4e7e5778c4a6a26001e4b2"))):
+            known = installer._PREVIOUS_PACKAGED_SHA256[f"{name}.md"]
+            for digest in digests:
+                with self.subTest(file=name, digest=digest):
+                    self.assertIn(digest, known)
+            for suffix in (".md", ".de.md"):
+                with open(os.path.join(repo, "src", "ah01", "skills", f"{name}{suffix}"), "rb") as handle:
+                    self.assertNotIn(hashlib.sha256(handle.read()).hexdigest(), known, "the current file is not legacy")
+                for commit in ("1a35968", "373923c"):
+                    proc = subprocess.run(["git", "-C", repo, "show", f"{commit}:src/ah01/skills/{name}{suffix}"],
+                                          capture_output=True, check=False)
+                    if proc.returncode != 0 or not proc.stdout:
+                        continue    # no history available (for example an unpacked sdist)
+                    with self.subTest(file=f"{name}{suffix}", commit=commit):
+                        self.assertIn(hashlib.sha256(proc.stdout).hexdigest(), known)
 
     def test_33a950c_review_profiles_are_known_packaged_versions(self):
         """The profiles shipped before the host-safety paragraph stay recognised for upgrade and uninstall."""

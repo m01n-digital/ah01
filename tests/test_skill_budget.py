@@ -432,6 +432,94 @@ class SkillBudgetTest(unittest.TestCase):
                 text = read_skill(name)
                 self.assertNotIn("/Users/", text)
 
+    def test_motion_work_gets_user_look_before_hardening_and_an_honest_ai_review_limit(self):
+        """v0.2.14: animation, 3D, look, game feel, sound and creative prototypes go to the user after a base check;
+        heavy Track 2 hardening waits for the user's go, and reviewers never sign off motion feel or taste from stills."""
+        guides = {
+            "DESIGN_AND_CONTENT.md": (
+                "**User look first, hardening second:**", "**Blind review for visuals",
+                ("animation, 3D motion, shader/look, game feel, sound or creative prototypes",
+                 "the user feels live in seconds", "AI cannot judge them reliably from stills, 1-fps video or metrics",
+                 "basic check (builds, no crash, preview runs), show at once",
+                 "before the user's go on direction/motion no performance, CSP, reduced-motion or review loops",
+                 "full Track 2 hardening only after it")),
+            "DESIGN_AND_CONTENT.de.md": (
+                "**Erst Nutzer-Sichtung, dann Härtung:**", "**Blind-Review bei Visuellem",
+                ("Animation, 3D-Bewegung, Shader/Look, Spielgefühl, Sound, Kreativ-Prototypen",
+                 "spürt der Nutzer live in Sekunden", "KI per Standbild/1-fps-Video/Metrik nie sicher",
+                 "Basis-Check (baut, kein Crash, Vorschau läuft), sofort zeigen",
+                 "vor Nutzer-Go auf Richtung/Bewegung keine Performance-, CSP-, Reduced-Motion- oder Review-Schleifen",
+                 "volle Spur-2-Härtung danach")),
+        }
+        for name, (lead, blind, phrases) in guides.items():
+            text = read_skill(name)
+            self.assertLessEqual(os.path.getsize(os.path.join(SKILLS_DIR, name)), 5000, name)
+            self.assertNotIn("/Users/", text)
+            section = text[text.index("## 5."):text.index("## 6.")]
+            rule = [line for line in section.splitlines() if line.startswith("- " + lead)]
+            self.assertEqual(len(rule), 1, name)
+            with self.subTest(file=name, order="own point before the blind review"):
+                self.assertLess(section.index(lead), section.index(blind))
+            for phrase in phrases:
+                with self.subTest(file=name, phrase=phrase):
+                    self.assertIn(phrase, rule[0])
+        profiles = {
+            "REVIEW_PROFILES.md": (
+                "\n## Profile", ("## Profile: web-ui", "## Profile: app-build"),
+                ("**User look first, hardening second (motion, 3D, look, game feel, sound and experiments):**",
+                 "No heavy final hardening (performance benchmarks, CSP, reduced motion, detail metrics, multi-round "
+                 "review loops) on unseen animation, 3D, shader, game-feel, sound or creative prototypes before the user "
+                 "has approved direction and motion live.",
+                 "a quick base check (build, no crash, running preview) and showing it right away are enough",
+                 "full Track 2 hardening runs only after the user's go.",
+                 "**Honest AI review limit (no fake sign-off on motion feel and taste):**",
+                 "Real motion feel, timing, weight, game flow, sound impact and subjective aesthetics cannot be reliably "
+                 "signed off from stills, 1-fps video sampling or isolated tech metrics.",
+                 "Reviewers never wave these dimensions through as passed",
+                 "name them explicitly as an open review gap for the user's live look."),
+                ("user look first, hardening second", "only a base check and showing it right away",
+                 "never report motion feel, timing, game flow, sound or taste as passed from stills or 1-fps video",
+                 "open review gap for the user's live look")),
+            "REVIEW_PROFILES.de.md": (
+                "\n## Profil", ("## Profil: web-ui", "## Profil: app-build"),
+                ("**Erst Nutzer-Sichtung, dann Härtung (Bewegung, 3D, Look, Spielgefühl, Sound und Experimente):**",
+                 "Keine schweren Abschluss-Härtungen (Performance-Benchmarks, CSP, Reduced Motion, Detail-Metriken, "
+                 "mehrstufige Review-Schleifen) auf ungesichteten Animations-, 3D-, Shader-, Spielgefühl-, Sound- oder "
+                 "Kreativ-Prototypen, bevor der Nutzer Richtung und Bewegung live freigegeben hat.",
+                 "Vor diesem Go reicht ein schneller Basis-Check (Build, kein Absturz, laufende Vorschau) und das "
+                 "sofortige Zeigen",
+                 "volle Spur-2-Härtung läuft erst nach dem Nutzer-Go.",
+                 "**Ehrliche KI-Prüfgrenze (keine Schein-Abnahme von Bewegungsgefühl und Geschmack):**",
+                 "Echtes Bewegungsgefühl, Timing, Gewicht, Spielflow, Klangwirkung und subjektive Ästhetik lassen sich "
+                 "über Standbilder, 1-fps-Video-Sampling oder isolierte Technik-Metriken nicht verlässlich abnehmen.",
+                 "Reviewer winken diese Dimensionen niemals pauschal als bestanden durch",
+                 "benennen sie ausdrücklich als offene Prüflücke für die Live-Sichtung des Nutzers."),
+                ("erst Nutzer-Sichtung, dann Härtung", "nur Basis-Check und sofort zeigen",
+                 "nie aus Standbildern oder 1-fps-Video als bestanden melden",
+                 "offene Prüflücke für die Live-Sichtung des Nutzers")),
+        }
+        for name, (split, heads, phrases, bullet_phrases) in profiles.items():
+            text = read_skill(name)
+            self.assertNotIn("/Users/", text)
+            preamble = text[:text.index(split)]
+            paragraphs = [p for p in preamble.split("\n\n") if p.startswith(phrases[0])]
+            self.assertEqual(len(paragraphs), 1, name)
+            for phrase in phrases:
+                with self.subTest(file=name, phrase=phrase):
+                    self.assertIn(phrase, paragraphs[0])
+            for head in heads:
+                start = text.index(head)
+                section = text[start:text.index("\n## ", start + 1)]
+                bullets = [line for line in section.splitlines() if bullet_phrases[0] in line]
+                self.assertEqual(len(bullets), 1, (name, head))
+                for phrase in bullet_phrases:
+                    with self.subTest(file=name, profile=head, phrase=phrase):
+                        self.assertIn(phrase, bullets[0])
+        for name in ("DESIGN_AND_CONTENT.de.md", "REVIEW_PROFILES.de.md"):
+            with self.subTest(file=name, check="no typographic dashes"):
+                self.assertNotIn("\u2013", read_skill(name))
+                self.assertNotIn("\u2014", read_skill(name))
+
     def test_review_profiles_preamble_limits_acceptance_and_routes_safety_checks_to_track_2(self):
         for name, split, needs in (
                 ("REVIEW_PROFILES.md", "\n## Profile",

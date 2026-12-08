@@ -39,7 +39,7 @@ from .i18n import t
 SKILL_NAME = "ah01"
 INSTALLED_FILES = ("SKILL.md", "DESIGN_AND_CONTENT.md", "REVIEW_PROFILES.md", "SYSTEM_AND_OPS.md")
 # SHA-256 digests of unmodified previous packaged skill files (cf11691, 1113b14, 33a950c, 750e5c3, 1f52652, 04c2689,
-# a659868, 9901a72, 51f2d3f, 0b7c028, ba956a1, 4bf74e5, eea4dd3; EN & DE), so upgrades preserve existing user backups and --uninstall-skill removes clean legacy installs.
+# a659868, 9901a72, 51f2d3f, 0b7c028, ba956a1, 4bf74e5, eea4dd3, 1a35968; EN & DE), so upgrades preserve existing user backups and --uninstall-skill removes clean legacy installs.
 _PREVIOUS_PACKAGED_SHA256 = {
     "SKILL.md": frozenset({
         "c67cadf3a1293a6f3b40a58d6c71500f26e087d408574a064a99d11abd273e55",  # cf11691 EN
@@ -66,6 +66,8 @@ _PREVIOUS_PACKAGED_SHA256 = {
         "86df41e6b71679d610cb6d5970175b9dfe6a91fd7703268e911009de07849ec2",  # ba956a1 DE (v0.2.1)
         "8eb60ca1a7c19166699ec5997b9b902cda80da88b6241807bef7ecd3a30597e9",  # 4bf74e5 EN (v0.2.2-v0.2.9)
         "465900fd6ac1ec03c5359cd46d2c259b2306ebb9decb64ee0fbee6e0dfb2e997",  # 4bf74e5 DE (v0.2.2-v0.2.9)
+        "3576af37622874ad0b082b8452808726f576853cb3719718a2199291e9aa6a0d",  # 1a35968 EN (v0.2.10-v0.2.13)
+        "87ed29c0cfea2caf7ea768c4344efc2273b1877746ee06a25588ce4143abfc4b",  # 1a35968 DE (v0.2.10-v0.2.13)
     }),
     "REVIEW_PROFILES.md": frozenset({
         "d5f1f6a92b028f1d29b4bdd083d5bb3677e1d422e6436370f52248e4610e47a7",  # cf11691 EN
@@ -92,6 +94,8 @@ _PREVIOUS_PACKAGED_SHA256 = {
         "5a700ba37e4d6a2552b838aef4e969da3faf63793aa0bab52fc9b2b649147f00",  # eea4dd3 DE (v0.2.6)
         "8e410128824841fe990d03467821f5811506b89446526b499012fa816db331b7",  # ed2e495 EN (v0.2.7-v0.2.9)
         "6276aca9f8c1592094d5f8b9715c0eac7672c3f493860b6bdaa89b9d55b12776",  # ed2e495 DE (v0.2.7-v0.2.9)
+        "351180aaf20b5baa4bf78a9597720b5010802a2ce5c10fab017830ffe3136012",  # 1a35968 EN (v0.2.10-v0.2.13)
+        "3b8b11dc4f01d1ffc04046b38cced7c7238ae8f58a4e7e5778c4a6a26001e4b2",  # 1a35968 DE (v0.2.10-v0.2.13)
     }),
     "SYSTEM_AND_OPS.md": frozenset({
         "5f3e446e8b3b100f3509eae2aa746d03c09ca3195bc3244193a7d66575d971ea",  # 04c2689 EN
