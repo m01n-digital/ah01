@@ -1190,6 +1190,7 @@ class RexCollector:
         self._next_start, self._failures = 0.0, 0
         self._ctx_cache = {}
         self._written = None
+        self._activity = runs.ActivityPoller()   # working workers as active time of the run (_store)
 
     # -- Event stream --------------------------------------------------------------
 
@@ -1447,8 +1448,11 @@ class RexCollector:
                 self._written = target
         except OSError:
             return
-        if any(isinstance(w, dict) and w.get("agent_status") == "working" for w in workers or ()):
-            runs.record_activity(bus_dir, now)   # only a worker at work counts, never an idle snapshot
+        # Only a registered worker of this run at work counts, never an idle snapshot and never another
+        # agent that merely sits in the same tab. The poller writes at most every 15 s and keeps the rest.
+        working = any(isinstance(w, dict) and w.get("registered") is True and not w.get("is_foreign")
+                      and w.get("agent_status") == "working" for w in workers or ())
+        self._activity.seen(bus_dir, now, working)
 
     # -- State for label and tab names ---------------------------------------------
 

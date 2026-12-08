@@ -108,7 +108,7 @@ Do not start a conductor and do not run `ah01 --park`. Ask me before anything th
 
 Isolated Git worktrees need no setup either: `ah01 --spawn NAME --worktree` gives a worker its own branch and folder under `$WORK_DIR`, and `ah01 --worktree list|remove|prune` shows and cleans them up safely (see `ah01 --worktree --help`). Only `git` has to be installed.
 
-The live board needs no setup: it opens at the top right of the window when a conductor starts, and it shows live worker progress by itself. To stop it from opening, or to name the Markdown editor behind its key `e`, edit `[board]` in the config file (`auto_open`, `editor_command`, `viewer_command`); the README describes the three settings.
+The live board needs no setup: it opens at the top right of the window when a conductor starts, and it shows live worker progress plus the run's uptime and active time by itself. To stop it from opening, or to name the Markdown editor behind its key `e`, edit `[board]` in the config file (`auto_open`, `editor_command`, `viewer_command`); the README describes the three settings.
 
 `ah01 --init` never asks a question and can be repeated: values you do not pass keep what the config file says, and a changed file is kept as `config.toml.bak`. The rewritten file keeps the permission bits of your config and the backup is readable by you only (at most mode 0600), so a private file stays private under any umask. `--json` prints the result as JSON.
 

@@ -9,7 +9,9 @@ label and the handover threshold of the hook read it from there.
     ah01 --statusline --pass-to '<command>' feeds the same JSON to your status line command and
                                             passes its output and exit code through
 
-Only identity and numbers are stored: session id, transcript path, block, used, limit, percent.
+Only identity and numbers are stored: session id, transcript path with its size and change time, block,
+used, limit, percent. A call counts as work in the run only when the session, the numbers or the
+transcript changed since the last one (see shows_progress).
 `used` is input + cache creation + cache read tokens of context_window.current_usage, `limit` is
 context_window.context_window_size. If Claude names used_percentage, that value counts. Without a
 denominator or a session id the entry says "unknown". Nothing is ever estimated, and a failure to
@@ -18,6 +20,7 @@ store never disturbs the status line.
 import json
 import math
 import os
+import stat
 import subprocess
 import sys
 import threading
@@ -76,7 +79,34 @@ def store(data, env):
     entry = runs.ctx_entry("claude", session_role, name, block_id, session_id, used=used, limit=limit,
                            percent=percent, source="claude_statusline",
                            transcript_path=str(data.get("transcript_path") or ""))
-    return entry if runs.write_ctx(bus_dir, key, entry) else None
+    stamp = transcript_stamp(entry.get("transcript_path"))
+    if stamp is not None:
+        entry["transcript_mtime_ns"], entry["transcript_size"] = stamp
+    prev = runs.read_ctx(bus_dir, key)
+    return entry if runs.write_ctx(bus_dir, key, entry, record_activity=shows_progress(prev, entry)) else None
+
+
+def transcript_stamp(path):
+    """(mtime_ns, size) of the regular transcript file, or None."""
+    if not isinstance(path, str) or not os.path.isabs(path):
+        return None
+    try:
+        st = os.stat(path)
+    except (OSError, ValueError):
+        return None
+    return (st.st_mtime_ns, st.st_size) if stat.S_ISREG(st.st_mode) else None
+
+
+def shows_progress(prev, entry):
+    """True if this status line call proves work since the last one: a first entry, another session, other
+    token numbers, or a transcript that grew or changed. Claude Code may run the status line on a timer in
+    an idle session as well; such a call repeats itself and does not count as work in the run."""
+    if not isinstance(prev, dict):
+        return True
+    if any(prev.get(name) != entry.get(name) for name in ("session_id", "used", "limit", "percent_used")):
+        return True
+    stamp = (entry.get("transcript_mtime_ns"), entry.get("transcript_size"))
+    return stamp != (None, None) and stamp != (prev.get("transcript_mtime_ns"), prev.get("transcript_size"))
 
 
 def own_line(data, env):

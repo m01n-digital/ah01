@@ -134,9 +134,13 @@ def epoch(value):
             return moment.timestamp() if moment.tzinfo is not None else None
         except (ValueError, OverflowError):
             return None
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value <= 0:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
-    return float(value)
+    try:
+        value = float(value)
+    except (TypeError, ValueError, OverflowError):   # an integer too large for a float
+        return None
+    return value if math.isfinite(value) and value > 0 else None
 
 
 def clock(ts, now=None):
@@ -223,9 +227,12 @@ def ctx_path(bus_dir, key):
 
 
 def _number(value):
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
-    return value
+    try:
+        return value if math.isfinite(value) else None
+    except OverflowError:   # an integer too large for a float
+        return None
 
 
 def ctx_entry(agent, role, name, block_id, session_id, used=None, limit=None, percent=None, source="none",
@@ -265,9 +272,10 @@ def read_ctx(bus_dir, key):
     return data if isinstance(data, dict) else None
 
 
-def write_ctx(bus_dir, key, entry):
+def write_ctx(bus_dir, key, entry, record_activity=True):
     """Writes the context state atomically. False in a dry run, without a bus directory and for
-    archived runs."""
+    archived runs. record_activity=False keeps the write from counting as work in the run: a status line
+    that only repeats itself in an idle session."""
     if not bus_dir or not key or dry_run() or not os.path.isdir(bus_dir):
         return False
     if (read_manifest(bus_dir) or {}).get("status") == "archived":
@@ -276,34 +284,75 @@ def write_ctx(bus_dir, key, entry):
         write_atomic(ctx_path(bus_dir, key), json.dumps(entry, ensure_ascii=False) + "\n")
     except OSError:
         return False
-    record_activity(bus_dir)   # a hook or a status line of a session in the run: real work
+    if record_activity:
+        _record_ctx_activity(bus_dir)   # a hook or a status line with progress in the run: real work
     return True
 
 
+def _record_ctx_activity(bus_dir):
+    return record_activity(bus_dir)   # write_ctx's parameter of the same name hides the function there
+
+
 # ---------------------------------------------------------------------------
-# Time of a run: since its start and the time it was really worked on (.runtime/activity.json)
+# Time of a run: since its start and the time it was actively worked on (.runtime/activity.json)
 # ---------------------------------------------------------------------------
 
 ACTIVITY_FILE = "activity.json"
 ACTIVITY_LOCK = "activity.lock"
 ACTIVITY_IDLE_GAP_S = 300          # a longer gap between two signals is a break or a night: it never counts
-ACTIVITY_WRITE_INTERVAL_S = 15.0   # a signal this soon after the last one writes nothing; the next one counts it
+ACTIVITY_POLL_INTERVAL_S = 15.0    # a poller (board, collector) writes at most this often, see ActivityPoller
 ACTIVITY_MAX_BYTES = 4096
-ACTIVITY_LOCK_TRIES = 25           # a busy lock is tried this often, ACTIVITY_LOCK_PAUSE_S apart, then skipped
-ACTIVITY_LOCK_PAUSE_S = 0.01
+ACTIVITY_LOCK_PAUSES_S = (0.01, 0.02, 0.04, 0.08, 0.1, 0.1, 0.1, 0.1, 0.1, 0.1, 0.1, 0.1)   # about one second
+_DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_NONBLOCK | getattr(os, "O_CLOEXEC", 0)
 
 
 def _seconds(value):
-    """A finite, non-negative number of seconds, otherwise None (bool, NaN, inf and text included)."""
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value < 0:
+    """A finite, non-negative number of seconds, otherwise None (bool, NaN, inf, numbers too large for a
+    float and text included)."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
-    return float(value)
+    try:
+        value = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return value if math.isfinite(value) and value >= 0 else None
 
 
-def _read_activity(bus_dir):
-    """(active seconds, moment of the last signal or None) of the run. Missing, unreadable or broken values
-    count as nothing: 0.0 seconds and no last signal. Read only, never through a symlink."""
-    data = read_regular(runtime_path(bus_dir, ACTIVITY_FILE), ACTIVITY_MAX_BYTES)
+def _open_runtime(bus_dir, create=False):
+    """(fd of the run folder, fd of its .runtime/) or None. Neither is ever a symlink: both are opened with
+    O_NOFOLLOW | O_DIRECTORY, and everything in .runtime/ is then reached through its descriptor only, so a
+    link cannot lead a read or a write out of the run. create=True makes .runtime/ (0700) if it is missing.
+    The caller closes both descriptors."""
+    try:
+        bus_fd = os.open(bus_dir, _DIR_FLAGS)
+    except (OSError, TypeError, ValueError):
+        return None
+    try:
+        try:
+            rt_fd = os.open(RUNTIME, _DIR_FLAGS, dir_fd=bus_fd)
+        except FileNotFoundError:
+            if not create:
+                raise
+            try:
+                os.mkdir(RUNTIME, 0o700, dir_fd=bus_fd)
+            except FileExistsError:
+                pass   # made just now by another process, or a symlink: the open below decides
+            rt_fd = os.open(RUNTIME, _DIR_FLAGS, dir_fd=bus_fd)
+    except OSError:
+        os.close(bus_fd)
+        return None
+    return bus_fd, rt_fd
+
+
+def _manifest_active(manifest):
+    """The active seconds an archived run keeps in its manifest (see archive), otherwise 0.0."""
+    return _seconds((manifest or {}).get("active_seconds")) or 0.0
+
+
+def _read_activity_in(rt_fd):
+    """(active seconds, moment of the last signal or None) from activity.json in the open .runtime/.
+    Missing, unreadable or broken values count as nothing: 0.0 seconds and no last signal."""
+    data = read_regular(ACTIVITY_FILE, ACTIVITY_MAX_BYTES, dir_fd=rt_fd)
     try:
         parsed = json.loads(data.decode("utf-8")) if data is not None else None
     except ValueError:
@@ -314,21 +363,37 @@ def _read_activity(bus_dir):
     return _seconds(parsed.get("active_seconds")) or 0.0, last if last else None
 
 
-def _activity_lock(bus_dir):
-    """An open, locked descriptor of .runtime/activity.lock, or None (a symlink, no regular file, busy)."""
-    path = runtime_path(bus_dir, ACTIVITY_LOCK)
-    os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
-    fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK | getattr(os, "O_CLOEXEC", 0), 0o600)
+def _read_activity(bus_dir):
+    """(active seconds, moment of the last signal or None) of .runtime/activity.json. Read only, never
+    through a symlink; without the file or its folder 0.0 and None."""
+    fds = _open_runtime(bus_dir) if bus_dir else None
+    if fds is None:
+        return 0.0, None
     try:
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
-            raise OSError(errno.EINVAL, "not a regular file", path)
-        for attempt in range(ACTIVITY_LOCK_TRIES):
+        return _read_activity_in(fds[1])
+    finally:
+        for fd in fds:
+            os.close(fd)
+
+
+def _activity_lock(rt_fd):
+    """An open, locked descriptor of activity.lock in the open .runtime/, or None when it stays busy for
+    about a second. Never a symlink or anything but a regular file, and always mode 0600."""
+    fd = os.open(ACTIVITY_LOCK, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK | getattr(os, "O_CLOEXEC", 0),
+                 0o600, dir_fd=rt_fd)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise OSError(errno.EINVAL, "not a regular file", ACTIVITY_LOCK)
+        if st.st_mode & 0o077:
+            os.fchmod(fd, 0o600)   # an older or foreign lock file with wider rights is narrowed first
+        for pause in ACTIVITY_LOCK_PAUSES_S + (None,):
             try:
                 fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 return fd
             except BlockingIOError:
-                if attempt + 1 < ACTIVITY_LOCK_TRIES:
-                    time.sleep(ACTIVITY_LOCK_PAUSE_S)
+                if pause is not None:
+                    time.sleep(pause)
     except BaseException:
         os.close(fd)
         raise
@@ -336,53 +401,138 @@ def _activity_lock(bus_dir):
     return None
 
 
-def record_activity(bus_dir, now=None):
-    """A sign of real work in the run (a hook, a status line, a command, a working worker): adds the time
-    since the last sign, if it is at most ACTIVITY_IDLE_GAP_S. A longer gap starts a new stretch and adds
-    nothing, so breaks and nights never count. The sum only grows, also when the clock goes back.
-
-    Returns True if the file was written. Never raises: False in a dry run, without a run folder, for an
-    archived run, when the last write is less than ACTIVITY_WRITE_INTERVAL_S ago (the time is not lost:
-    the next sign counts it), and on any error."""
+def _write_activity_in(rt_fd, text):
+    """Replaces activity.json in the open .runtime/ atomically: a new temporary file (0600, never through a
+    link) and a rename, both bound to the descriptor."""
+    tmp = f"{ACTIVITY_FILE}.{secrets.token_hex(8)}.tmp"
+    fd = os.open(tmp, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0), 0o600,
+                 dir_fd=rt_fd)
     try:
-        return _record_activity(bus_dir, now)
+        try:
+            os.fchmod(fd, 0o600)
+            data = text.encode("utf-8")
+            while data:
+                data = data[os.write(fd, data):]
+        finally:
+            os.close(fd)
+        os.replace(tmp, ACTIVITY_FILE, src_dir_fd=rt_fd, dst_dir_fd=rt_fd)
+    except BaseException:
+        try:
+            os.unlink(tmp, dir_fd=rt_fd)
+        except OSError:
+            pass
+        raise
+
+
+def record_activity(bus_dir, now=None, min_interval=0.0, env=None):
+    """A sign of real work in the run (a hook, a status line with progress, a command, a working worker):
+    adds the time since the last sign, if it is at most ACTIVITY_IDLE_GAP_S. A longer gap starts a new
+    stretch and adds nothing, so breaks and nights never count. The sum only grows, also when the clock
+    goes back. A run that was archived and continued goes on from the active time its manifest kept.
+
+    Every single sign is written, so none is lost at the five-minute border. Only a poller that sees work
+    every few seconds passes min_interval: a sign that soon after the last write writes nothing (see
+    ActivityPoller, which keeps such a sign for later).
+
+    Returns True if the file was written. Never raises: False in a session with AH01_ISOLATED=1, in a dry
+    run, without a run folder, for an archived run, within min_interval, and on any error."""
+    try:
+        return _record_activity(bus_dir, now, min_interval, os.environ if env is None else env)
     except Exception:
         return False
 
 
-def _record_activity(bus_dir, now):
+def _record_activity(bus_dir, now, min_interval, env):
+    if (env.get("AH01_ISOLATED") or "").strip() == "1":
+        return False   # an isolated session never counts for the run it happens to sit in
     now = time.time() if now is None else _seconds(now)
-    if not bus_dir or not now or dry_run() or not os.path.isdir(bus_dir):
+    if not bus_dir or not now or dry_run(env):
         return False
-    _, last = _read_activity(bus_dir)
-    if last is not None and 0 <= now - last < ACTIVITY_WRITE_INTERVAL_S:
-        return False   # the quick way out: no lock, no write
-    manifest = read_manifest(bus_dir)
-    if manifest is None or manifest.get("status") == "archived":
-        return False
-    fd = _activity_lock(bus_dir)
-    if fd is None:
-        return False
+    min_interval = _seconds(min_interval) or 0.0
+    fds = _open_runtime(bus_dir)
+    if fds is None:
+        # .runtime/ is only made next to a readable manifest: without a run not one bit is written.
+        try:
+            bus_fd = os.open(bus_dir, _DIR_FLAGS)
+        except OSError:
+            return False
+        try:
+            if read_manifest(bus_dir, dir_fd=bus_fd) is None:
+                return False
+        finally:
+            os.close(bus_fd)
+        fds = _open_runtime(bus_dir, create=True)
+        if fds is None:
+            return False
+    bus_fd, rt_fd = fds
     try:
-        active, last = _read_activity(bus_dir)   # again, under the lock: another process may have written
-        if last is not None:
-            delta = now - last
-            if delta <= 0 or delta < ACTIVITY_WRITE_INTERVAL_S:
-                return False   # the clock went back (never count backwards) or someone wrote just now
-            if delta <= ACTIVITY_IDLE_GAP_S:
-                active += delta
-        state = {"schema_version": 1, "active_seconds": round(active, 3), "last_ts": now, "updated_at": iso(now)}
-        write_atomic(runtime_path(bus_dir, ACTIVITY_FILE), json.dumps(state) + "\n")
-        return True
+        if min_interval:
+            _, last = _read_activity_in(rt_fd)
+            if last is not None and 0 <= now - last < min_interval:
+                return False   # the quick way out of a poller: no manifest, no lock, no write
+        manifest = read_manifest(bus_dir, dir_fd=bus_fd)
+        if manifest is None or manifest.get("status") == "archived":
+            return False
+        lock = _activity_lock(rt_fd)
+        if lock is None:
+            return False
+        try:
+            active, last = _read_activity_in(rt_fd)   # again, under the lock: another process may have written
+            active = max(active, _manifest_active(manifest))   # continued after an archive: go on from there
+            if last is not None:
+                delta = now - last
+                if delta <= 0 or delta < min_interval:
+                    return False   # the clock went back (never count backwards) or someone wrote just now
+                if delta <= ACTIVITY_IDLE_GAP_S:
+                    active += delta
+            state = {"schema_version": 1, "active_seconds": round(active, 3), "last_ts": now,
+                     "updated_at": iso(now)}
+            _write_activity_in(rt_fd, json.dumps(state) + "\n")
+            return True
+        finally:
+            os.close(lock)
     finally:
-        os.close(fd)
+        os.close(rt_fd)
+        os.close(bus_fd)
+
+
+class ActivityPoller:
+    """record_activity for a poller (the board, the collector) that sees a working worker every few seconds:
+    it writes at most every `interval` seconds, and never loses the last moment it saw work. That moment is
+    written as soon as the work stops, or before a sign that comes more than ACTIVITY_IDLE_GAP_S after the
+    last write, so a skipped write never looks like a long break."""
+
+    def __init__(self, interval=ACTIVITY_POLL_INTERVAL_S):
+        self.interval = interval
+        self.pending = None   # (bus_dir, moment) of work that was seen but not written
+        self.written = 0.0    # moment of the last write of this poller
+
+    def flush(self, env=None):
+        pending, self.pending = self.pending, None
+        if pending and record_activity(pending[0], pending[1], env=env):
+            self.written = pending[1]
+            return True
+        return False
+
+    def seen(self, bus_dir, now, working, env=None):
+        """One poll: working is True if work of the run was seen at `now`. Returns True if it wrote."""
+        if self.pending and (not working or self.pending[0] != bus_dir or now - self.written > ACTIVITY_IDLE_GAP_S):
+            self.flush(env)
+        if not working or not bus_dir:
+            return False
+        if record_activity(bus_dir, now, min_interval=self.interval, env=env):
+            self.pending, self.written = None, now
+            return True
+        self.pending = (bus_dir, now)
+        return False
 
 
 def read_run_timing(bus_dir, now=None):
-    """{"total_s": seconds since the start of the run, "active_s": seconds really worked} or None without a
-    run folder whose .session.json names its start. Read only. Without activity.json active_s is 0.0: an
-    older run starts honestly at zero. Nothing is added for the time since the last sign, so the count
-    stands still in a break. An archived run counts its time up to the archiving."""
+    """{"total_s": seconds since the start of the run, "active_s": seconds actively worked} or None without a
+    run folder whose .session.json names its start. Read only. Without activity.json active_s is what the
+    manifest kept at an archiving, otherwise 0.0: an older run starts honestly at zero. Nothing is added for
+    the time since the last sign, so the count stands still in a break. An archived run counts its time up
+    to the archiving."""
     manifest = read_manifest(bus_dir) if bus_dir else None
     if not manifest:
         return None
@@ -394,7 +544,7 @@ def read_run_timing(bus_dir, now=None):
     if manifest.get("status") == "archived":
         end = min(now, epoch(manifest.get("archived_ts")) or epoch(manifest.get("archived_at")) or now)
     total = max(0.0, end - start)
-    active, _ = _read_activity(bus_dir)
+    active = max(_read_activity(bus_dir)[0], _manifest_active(manifest))
     return {"total_s": total, "active_s": min(active, total)}
 
 
@@ -1437,8 +1587,11 @@ def archive(run_dir, state, env=None, now=None):
         raise RunError(t("{path} has no readable manifest ({name}).", path=run_dir, name=MANIFEST))
     now = time.time() if now is None else now
     target = work_dir(run_dir, env)
+    # .runtime/ moves to the work directory below: the active time stays with the run in its manifest, so
+    # the board still shows it and a continued run goes on from there (record_activity).
+    active = round(max(_read_activity(run_dir)[0], _manifest_active(manifest)), 3)
     kept, moved = enforce_allow_list(run_dir, target)
-    fields = {"status": "archived", "topic": topic_of(run_dir)}
+    fields = {"status": "archived", "topic": topic_of(run_dir), "active_seconds": active}
     if manifest.get("status") != "archived" or not manifest.get("archived_at"):
         fields.update(archived_at=iso(now), archived_ts=now)
     manifest = update_manifest(run_dir, **fields)

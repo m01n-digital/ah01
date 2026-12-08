@@ -1992,6 +1992,59 @@ class StatuslineTest(IsolatedCase):
         self.run_tap([], self.PAYLOAD, AH01_WORKER="w", AH01_ISOLATED="1", BUS_DIR=run_dir, REX_BLOCK="block:7")
         self.assertFalse(os.path.exists(os.path.join(run_dir, ".runtime")))
 
+    def test_an_idle_status_line_that_repeats_itself_is_no_work(self):
+        # Codex' counter-check: two calls, same session, same tokens, 16 seconds apart: 0 active seconds.
+        run_dir = self.make_run()
+        transcript = os.path.join(self.tmp, "t.jsonl")
+        self.write(transcript, '{"type": "assistant"}\n')
+        payload = dict(self.PAYLOAD, transcript_path=transcript)
+        env = {"AH01_WORKER": "w", "BUS_DIR": run_dir, "REX_BLOCK": "block:7"}
+        activity = runs.runtime_path(run_dir, runs.ACTIVITY_FILE)
+
+        def active():
+            return runs.read_run_timing(run_dir, 10 ** 10)["active_s"]
+
+        clock = [2_000_000_000.0]
+        with mock.patch.object(runs.time, "time", side_effect=lambda: clock[0]):
+            self.assertIsNotNone(statusline.store(payload, env))                   # the first entry starts
+            clock[0] += 16
+            self.assertIsNotNone(statusline.store(payload, env))                   # a timer call, nothing moved
+            self.assertEqual(active(), 0.0)
+            with open(activity, encoding="utf-8") as handle:
+                self.assertEqual(json.load(handle)["last_ts"], 2_000_000_000.0)
+            entry = runs.read_ctx(run_dir, runs.ctx_key("worker", "w", "block:7"))
+            self.assertEqual(entry["percent_used"], 25.0)                          # the context is still kept
+            clock[0] += 16
+            more = json.loads(json.dumps(payload))
+            more["context_window"]["current_usage"]["input_tokens"] += 2000        # a new answer: tokens moved
+            statusline.store(more, env)
+            self.assertEqual(active(), 32.0)
+            clock[0] += 16
+            statusline.store(more, env)                                            # idle again
+            self.assertEqual(active(), 32.0)
+            with open(transcript, "a", encoding="utf-8") as handle:                # the transcript grew
+                handle.write('{"type": "tool_result"}\n')
+            clock[0] += 16
+            statusline.store(more, env)
+            self.assertEqual(active(), 64.0)
+            clock[0] += 16
+            statusline.store(dict(more, session_id="other"), env)                  # another session
+            self.assertEqual(active(), 80.0)
+
+    def test_shows_progress(self):
+        entry = {"session_id": "s", "used": 1, "limit": 2, "percent_used": 50.0, "transcript_mtime_ns": 5,
+                 "transcript_size": 9, "measured_at": "later"}
+        self.assertTrue(statusline.shows_progress(None, entry))
+        self.assertFalse(statusline.shows_progress(dict(entry, measured_at="earlier"), entry))
+        for key, value in (("session_id", "t"), ("used", 3), ("limit", 4), ("percent_used", 51.0),
+                           ("transcript_mtime_ns", 6), ("transcript_size", 10)):
+            self.assertTrue(statusline.shows_progress(dict(entry, **{key: value}), entry), key)
+        bare = {k: v for k, v in entry.items() if not k.startswith("transcript")}
+        self.assertFalse(statusline.shows_progress(bare, bare))                     # no transcript: numbers only
+        self.assertIsNone(statusline.transcript_stamp("relative.jsonl"))
+        self.assertIsNone(statusline.transcript_stamp(os.path.join(self.tmp, "missing.jsonl")))
+        self.assertIsNone(statusline.transcript_stamp(self.tmp))                    # a folder is no transcript
+
     def test_pass_to_runs_the_other_command(self):
         result = self.cli("--statusline", "--pass-to", "cat; exit 3", stdin=json.dumps(self.PAYLOAD))
         self.assertEqual(result.returncode, 3)

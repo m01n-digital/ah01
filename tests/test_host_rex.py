@@ -1335,6 +1335,45 @@ class StatusTest(HostCase):
         with open(activity, encoding="utf-8") as handle:
             self.assertEqual(json.load(handle)["last_ts"], self.clock[0])
 
+    def test_an_agent_in_the_same_tab_that_is_no_worker_of_the_run_never_counts(self):
+        # Codex' counter-check: an unregistered claude pane at work in the tab, two snapshots 60 s apart.
+        runs.write_manifest(self.bus, runs.new_manifest("20260101-1200-demo-abcd", "demo", "demo", None,
+                                                        self.ctx(), self.tmp, "claude", 1.0))
+        self.registry({})
+        activity = runs.runtime_path(self.bus, runs.ACTIVITY_FILE)
+        host = self.host(self.answers(), popen=self.no_stream)
+        collector = RexCollector(host, host.context())
+        collector.tick()
+        workers = collector.workers()
+        self.assertEqual([(w["agent_status"], w["registered"]) for w in workers], [("working", False)])
+        for later in (60, 120):
+            collector._store(self.clock[0] + later, workers, None)
+        self.assertFalse(os.path.exists(activity))
+        foreign = dict(workers[0], registered=True, is_foreign=True)
+        collector._store(self.clock[0] + 180, [foreign], None)
+        self.assertFalse(os.path.exists(activity))
+        os.environ["AH01_ISOLATED"] = "1"
+        collector._store(self.clock[0] + 240, [dict(workers[0], registered=True)], None)
+        self.assertFalse(os.path.exists(activity))
+        del os.environ["AH01_ISOLATED"]
+        collector._store(self.clock[0] + 300, [dict(workers[0], registered=True)], None)
+        self.assertTrue(os.path.exists(activity))
+
+    def test_the_collector_writes_at_most_every_fifteen_seconds_and_keeps_the_last_moment(self):
+        runs.write_manifest(self.bus, runs.new_manifest("20260101-1200-demo-abcd", "demo", "demo", None,
+                                                        self.ctx(), self.tmp, "claude", 1.0))
+        self.registry({"block:w1": {"name": "builder", "agent": "claude"}})
+        host = self.host(self.answers(), popen=self.no_stream)
+        collector = RexCollector(host, host.context())
+        working = [{"block_id": "block:w1", "registered": True, "agent_status": "working"}]
+        start = 1_900_000_000.0
+        for at in (0, 1.5, 3):
+            collector._store(start + at, working, None)
+        collector._store(start + 4.5, [dict(working[0], agent_status="idle")], None)
+        with open(runs.runtime_path(self.bus, runs.ACTIVITY_FILE), encoding="utf-8") as handle:
+            stored = json.load(handle)
+        self.assertEqual((stored["active_seconds"], stored["last_ts"]), (3.0, start + 3))
+
     def test_collector_polls_without_stream_and_writes_the_snapshot(self):
         self.registry({"block:w1": {"name": "builder", "agent": "claude"}})
         host = self.host(self.answers(), popen=self.no_stream)

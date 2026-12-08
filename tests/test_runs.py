@@ -5,6 +5,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import threading
 import time
 import unittest
 from unittest import mock
@@ -233,18 +234,85 @@ class ActivityTest(IsolatedCase):
         self.assertEqual(self.stored()["active_seconds"], 360.0)
         self.assertEqual(self.active(), 360.0)
 
-    def test_signs_within_fifteen_seconds_write_nothing_and_lose_no_time(self):
+    def test_a_poller_within_fifteen_seconds_writes_nothing_and_loses_no_time(self):
         runs.record_activity(self.bus, self.START)
         before = os.stat(self.file).st_mtime_ns
         for step in (1, 5, 14.9):
-            self.assertFalse(runs.record_activity(self.bus, self.START + step))
+            self.assertFalse(runs.record_activity(self.bus, self.START + step, min_interval=15.0))
         self.assertEqual(os.stat(self.file).st_mtime_ns, before)
         self.assertEqual(self.stored()["last_ts"], self.START)
         with mock.patch.object(runs, "_activity_lock") as lock:
-            self.assertFalse(runs.record_activity(self.bus, self.START + 10))
+            self.assertFalse(runs.record_activity(self.bus, self.START + 10, min_interval=15.0))
         lock.assert_not_called()                                               # the quick way out takes no lock
-        self.assertTrue(runs.record_activity(self.bus, self.START + 40))
+        self.assertTrue(runs.record_activity(self.bus, self.START + 40, min_interval=15.0))
         self.assertEqual(self.stored()["active_seconds"], 40.0)                # the skipped seconds still count
+
+    def test_every_single_sign_is_written_so_none_is_lost_at_the_five_minute_border(self):
+        # Codex' counter-check: signs at 0, 14 and 305 seconds are 305 active seconds, not 0.
+        for step in (0, 14, 305):
+            self.assertTrue(runs.record_activity(self.bus, self.START + step))
+        self.assertEqual((self.stored()["active_seconds"], self.stored()["last_ts"]), (305.0, self.START + 305))
+
+    def test_a_poller_keeps_the_moment_it_skipped(self):
+        poller = runs.ActivityPoller()
+        self.assertTrue(poller.seen(self.bus, self.START, True))
+        self.assertFalse(poller.seen(self.bus, self.START + 14, True))           # skipped, but kept
+        self.assertEqual(self.stored()["last_ts"], self.START)
+        self.assertTrue(poller.seen(self.bus, self.START + 305, True))           # 291 s after the kept moment
+        self.assertEqual(self.stored()["active_seconds"], 305.0)
+        self.assertFalse(poller.seen(self.bus, self.START + 310, True))
+        self.assertFalse(poller.seen(self.bus, self.START + 311.5, False))       # the work stopped: written now
+        self.assertEqual((self.stored()["active_seconds"], self.stored()["last_ts"]), (310.0, self.START + 310))
+        self.assertIsNone(poller.pending)
+        self.assertTrue(runs.record_activity(self.bus, self.START + 310 + 299))  # a hook just before the border
+        self.assertEqual(self.stored()["active_seconds"], 609.0)
+        self.assertFalse(poller.seen(None, self.START + 700, True))              # no run: nothing kept
+        self.assertIsNone(poller.pending)
+
+    def test_a_briefly_busy_lock_is_waited_for(self):
+        # Codex' counter-check: a lock held for about 0.3 s at 299 s must not cost the sign.
+        runs.record_activity(self.bus, self.START)
+        holder = os.open(runs.runtime_path(self.bus, runs.ACTIVITY_LOCK), os.O_RDWR)
+        runs.fcntl.flock(holder, runs.fcntl.LOCK_EX)
+        timer = threading.Timer(0.3, os.close, (holder,))
+        timer.start()
+        try:
+            self.assertTrue(runs.record_activity(self.bus, self.START + 299))
+        finally:
+            timer.join()
+        self.assertTrue(runs.record_activity(self.bus, self.START + 301))
+        self.assertEqual(self.stored()["active_seconds"], 301.0)
+        self.assertGreaterEqual(sum(runs.ACTIVITY_LOCK_PAUSES_S), 0.8)
+
+    def test_an_isolated_session_never_counts(self):
+        os.environ["AH01_ISOLATED"] = "1"
+        self.assertFalse(runs.record_activity(self.bus, self.START))
+        self.assertFalse(runs.ActivityPoller().seen(self.bus, self.START, True))
+        self.assertFalse(os.path.exists(self.file))
+        self.assertFalse(runs.record_activity(self.bus, self.START, env={"AH01_ISOLATED": " 1 "}))
+        del os.environ["AH01_ISOLATED"]
+        self.assertFalse(runs.record_activity(self.bus, self.START, env={"AH01_ISOLATED": "1"}))
+        self.assertFalse(os.path.exists(self.file))
+        self.assertTrue(runs.record_activity(self.bus, self.START, env={"AH01_ISOLATED": "0"}))
+
+    def test_a_number_too_large_for_a_float_counts_as_nothing_and_is_repaired(self):
+        # Codex' counter-check: a 350 byte file with 10**310 seconds must neither crash nor stop the count.
+        os.makedirs(os.path.dirname(self.file), exist_ok=True)
+        huge = "1" + "0" * 310
+        with open(self.file, "w", encoding="utf-8") as handle:
+            handle.write('{"active_seconds": %s, "last_ts": %s}' % (huge, huge))
+        self.assertEqual(runs.read_run_timing(self.bus, self.START + 100), {"total_s": 100.0, "active_s": 0.0})
+        self.assertTrue(runs.record_activity(self.bus, self.START + 100))
+        self.assertEqual((self.stored()["active_seconds"], self.stored()["last_ts"]), (0.0, self.START + 100))
+        self.assertTrue(runs.record_activity(self.bus, self.START + 160))
+        self.assertEqual(self.stored()["active_seconds"], 60.0)
+        for value in (10 ** 310, -10 ** 310):
+            self.assertIsNone(runs._seconds(value))
+            self.assertIsNone(runs.epoch(value))
+            self.assertFalse(runs.record_activity(self.bus, value))
+        runs.update_manifest(self.bus, created_ts=10 ** 310, active_seconds=10 ** 310)
+        self.assertAlmostEqual(runs.read_run_timing(self.bus, self.START + 100)["active_s"], 60.0)
+        self.assertTrue(runs.record_activity(self.bus, self.START + 200))
 
     def test_a_break_or_a_night_adds_nothing_and_starts_a_new_stretch(self):
         runs.record_activity(self.bus, self.START)
@@ -303,6 +371,83 @@ class ActivityTest(IsolatedCase):
         self.assertFalse(os.path.exists(target))
         self.assertFalse(os.path.exists(self.file))
 
+    def test_a_linked_runtime_folder_is_never_read_or_written(self):
+        # Codex' counter-check: O_NOFOLLOW on the file name alone does not protect a linked .runtime/.
+        outside = os.path.join(self.tmp, "elsewhere")
+        os.makedirs(outside)
+        self.write(os.path.join(outside, runs.ACTIVITY_FILE),
+                   json.dumps({"active_seconds": 5000, "last_ts": self.START}))
+        os.symlink(outside, os.path.join(self.bus, runs.RUNTIME))
+        before = sorted(os.listdir(outside))
+        self.assertEqual(runs.read_run_timing(self.bus, self.START + 600)["active_s"], 0.0)   # not read
+        for step in (100, 160, 400):
+            self.assertFalse(runs.record_activity(self.bus, self.START + step))                # not written
+        self.assertFalse(runs.ActivityPoller().seen(self.bus, self.START + 500, True))
+        self.assertEqual(sorted(os.listdir(outside)), before)
+        with open(os.path.join(outside, runs.ACTIVITY_FILE), encoding="utf-8") as handle:
+            self.assertEqual(json.load(handle)["active_seconds"], 5000)
+        self.assertTrue(os.path.islink(os.path.join(self.bus, runs.RUNTIME)))
+        bare_link = os.path.join(self.tmp, "linked-run")
+        os.symlink(self.bus, bare_link)                                         # the run folder itself as a link
+        self.assertFalse(runs.record_activity(bare_link, self.START + 700))
+
+    def test_every_access_is_bound_to_the_opened_runtime_folder(self):
+        opened = []
+        real_open = os.open
+
+        def spy(path, flags, *args, **kwargs):
+            opened.append((path, kwargs.get("dir_fd")))
+            return real_open(path, flags, *args, **kwargs)
+
+        with mock.patch.object(runs.os, "open", side_effect=spy):
+            self.assertTrue(runs.record_activity(self.bus, self.START + 100))
+        runtime_names = [path for path, dir_fd in opened if os.path.basename(str(path)).startswith("activity")]
+        self.assertTrue(runtime_names)
+        self.assertTrue(all("/" not in str(path) for path in runtime_names), runtime_names)
+        self.assertTrue(all(dir_fd is not None for path, dir_fd in opened
+                            if os.path.basename(str(path)).startswith("activity")))
+        self.assertEqual(stat.S_IMODE(os.stat(os.path.join(self.bus, runs.RUNTIME)).st_mode), 0o700)
+
+    def test_an_existing_lock_file_with_wider_rights_is_narrowed_to_0600(self):
+        lock = runs.runtime_path(self.bus, runs.ACTIVITY_LOCK)
+        os.makedirs(os.path.dirname(lock), exist_ok=True)
+        self.write(lock, "")
+        os.chmod(lock, 0o644)
+        self.assertTrue(runs.record_activity(self.bus, self.START))
+        self.assertEqual(stat.S_IMODE(os.stat(lock).st_mode), 0o600)
+        self.assertEqual(stat.S_IMODE(os.stat(self.file).st_mode), 0o600)
+        os.unlink(lock)
+        os.mkfifo(lock)                                                          # no regular file: refused at once
+        self.assertFalse(runs.record_activity(self.bus, self.START + 60))
+        self.assertEqual(self.stored()["last_ts"], self.START)
+
+    def test_archiving_keeps_the_active_time_and_a_continued_run_goes_on_from_it(self):
+        # Codex' counter-check: ten minutes since the start, four of them active, then the real archive.
+        runs.record_activity(self.bus, self.START + 100)
+        runs.record_activity(self.bus, self.START + 340)
+        self.assertEqual(runs.read_run_timing(self.bus, self.START + 600),
+                         {"total_s": 600.0, "active_s": 240.0})
+        os.environ["AH01_WORK_ROOT"] = os.path.join(self.tmp, "work")
+        with mock.patch("ah01.memory.safety_net", return_value=None):
+            result = runs.archive(self.bus, self.state, now=self.START + 600)
+        self.assertEqual(result["status"], "archived")
+        self.assertFalse(os.path.exists(os.path.join(self.bus, runs.RUNTIME)))   # moved to the work directory
+        manifest = runs.read_manifest(self.bus)
+        self.assertEqual((manifest["status"], manifest["active_seconds"]), ("archived", 240.0))
+        self.assertEqual(runs.read_run_timing(self.bus, self.START + 9000), {"total_s": 600.0, "active_s": 240.0})
+        self.assertFalse(runs.record_activity(self.bus, self.START + 700))      # an archived run takes nothing
+        # --continue: the same fields as core.start sets them.
+        runs.update_manifest(self.bus, status="active", archived_at=None, archived_ts=None)
+        self.assertEqual(runs.read_run_timing(self.bus, self.START + 1000)["active_s"], 240.0)
+        self.assertTrue(runs.record_activity(self.bus, self.START + 1000))      # the first sign: no reset to 0
+        self.assertEqual(self.stored()["active_seconds"], 240.0)
+        self.assertTrue(runs.record_activity(self.bus, self.START + 1060))
+        self.assertEqual(runs.read_run_timing(self.bus, self.START + 1100), {"total_s": 1100.0, "active_s": 300.0})
+        with mock.patch("ah01.memory.safety_net", return_value=None):           # archived a second time
+            runs.archive(self.bus, self.state, now=self.START + 1200)
+        self.assertEqual(runs.read_manifest(self.bus)["active_seconds"], 300.0)
+        self.assertEqual(runs.read_run_timing(self.bus, self.START + 5000), {"total_s": 1200.0, "active_s": 300.0})
+
     def test_nothing_is_written_in_a_dry_run_without_a_run_or_for_an_archived_run(self):
         os.environ["AH01_DRY_RUN"] = "1"
         self.assertFalse(runs.record_activity(self.bus, self.START))
@@ -320,8 +465,9 @@ class ActivityTest(IsolatedCase):
         self.assertFalse(os.path.exists(self.file))
 
     def test_errors_never_reach_the_caller(self):
-        with mock.patch.object(runs, "write_atomic", side_effect=OSError("disk full")):
+        with mock.patch.object(runs.os, "replace", side_effect=OSError("disk full")):
             self.assertFalse(runs.record_activity(self.bus, self.START))
+        self.assertEqual([name for name in os.listdir(os.path.dirname(self.file)) if name.endswith(".tmp")], [])
         with mock.patch.object(runs, "read_manifest", side_effect=RuntimeError("boom")):
             self.assertFalse(runs.record_activity(self.bus, self.START))
         with mock.patch.object(runs.fcntl, "flock", side_effect=BlockingIOError()), \

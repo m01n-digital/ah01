@@ -811,10 +811,12 @@ def legend(show_done=False):
 
 def runtime_text(seconds):
     """A span of time in days, hours and minutes, never with seconds: 0m, <1m, 14m, 3h 20m, 8d 20h 31m.
-    Negative, infinite and other unusable values count as 0."""
-    if isinstance(seconds, bool) or not isinstance(seconds, (int, float)) or not math.isfinite(seconds):
-        seconds = 0
-    seconds = max(0, int(seconds))
+    Negative, infinite, too large for a float and other unusable values count as 0."""
+    try:
+        seconds = float(seconds) if isinstance(seconds, (int, float)) and not isinstance(seconds, bool) else 0.0
+    except (TypeError, ValueError, OverflowError):   # an integer too large for a float
+        seconds = 0.0
+    seconds = max(0, int(seconds)) if math.isfinite(seconds) else 0
     if seconds == 0:
         return "0m"
     if seconds < 60:
@@ -827,8 +829,8 @@ def runtime_text(seconds):
 
 
 def runtime_sig(timing):
-    """(time since the start, active time) as the header shows them, or None. It changes at most once a
-    minute, so the board repaints the header only then."""
+    """(time since the start, active time) as the header shows them, or None. Each part changes at most
+    once a minute, so the board repaints the header only then."""
     if not timing:
         return None
     return runtime_text(timing.get("total_s")), runtime_text(timing.get("active_s"))
@@ -881,18 +883,28 @@ def paint(path, selected_id=None, show_done=False, flash_msg=None, scroll_offset
         offset = reveal_offset(layout, selected_id, offset)
 
     try:
-        stamp = time.strftime(t("%m-%d %H:%M"), time.localtime(os.path.getmtime(path)))
+        moment = time.localtime(os.path.getmtime(path))
+        stamps = [time.strftime(t("%m-%d %H:%M"), moment), time.strftime(t("%H:%M"), moment)]
     except OSError:
-        stamp = "?"
-    summary = t("{count} open · updated {stamp}", count=layout["open_count"], stamp=stamp)
-    head = f" {BOLD}{PANE_LABEL}{RESET}{DIM} · {summary}{RESET}"
+        stamps = ["?"]
     tail = DIM + " · " + t("[incl. done]") + RESET if show_done else ""
     # Scroll indicator at the right edge of the header: visible lines / all lines.
     indicator = (f"↕ {offset + 1}-{min(total_rows, offset + body_rows)}/{total_rows}"
                  if max_scroll and body_rows > 0 else "")
     # The last column stays free, and the indicator needs its own space in front.
     room = cols - 1 - (1 + width(indicator) if indicator else 0)
-    base = width(ANSI.sub("", head + tail))
+    summaries = [t("{count} open · updated {stamp}", count=layout["open_count"], stamp=stamp) for stamp in stamps]
+    if timing is not None:
+        # In the board of a run a stamp that does not fit is never cut in half: first the time alone, then
+        # no stamp at all. Outside of a run the header stays as it always was.
+        summaries.append(t("{count} open", count=layout["open_count"]))
+    else:
+        summaries = summaries[:1]
+    for summary in summaries:
+        head = f" {BOLD}{PANE_LABEL}{RESET}{DIM} · {summary}{RESET}"
+        base = width(ANSI.sub("", head + tail))
+        if base <= room:
+            break
     forms = runtime_forms(timing)
     # The key hint has to fit next to the scroll indicator as well. Outside of a run it stays as it was.
     hint_room = room if forms else cols - 1
@@ -1169,22 +1181,43 @@ def live_signature(ui, views, now, size=None):
                  for row, line in enumerate(column) if line[0] == "progress")
 
 
+def run_dir_for_board(path):
+    """The run folder of a board file for its run time: the folder of the file, if it holds a readable
+    .session.json, otherwise None. Unlike progress.bus_dir_for_board (the workers) it needs no .runtime/:
+    an archived run (its .runtime/ moved to the work directory) and a fresh run without one still show
+    their times."""
+    try:
+        folder = os.path.dirname(os.path.realpath(path))
+    except (OSError, ValueError, TypeError):
+        return None
+    return folder if runs.read_manifest(folder) is not None else None
+
+
 def note_activity(path):
     """A change a person makes to the board of a run is real work in it (runs.record_activity). A board
     outside of a run, and any error, change nothing."""
     try:
-        bus_dir = progress.bus_dir_for_board(path)
+        bus_dir = run_dir_for_board(path)
         return runs.record_activity(bus_dir) if bus_dir else False
     except Exception:
         return False
 
 
+def counts_as_work(view, registry):
+    """True for a worker of the run that is working right now: registered in workers.json, reported as
+    working and with a sign of life less than progress.QUIET_S ago. An unknown time since the last sign
+    is never taken for a fresh one, and another agent in the same tab never counts."""
+    quiet = view.get("quiet_s")
+    return (view.get("status") == "working" and isinstance(quiet, (int, float)) and not isinstance(quiet, bool)
+            and 0 <= quiet < progress.QUIET_S and isinstance(registry.get(view.get("block_id")), dict))
+
+
 def refresh_live(ui, box, now=None, size=None):
     """Looks at the workers of the run this board file belongs to and keeps them in ui["live"], and its run
     time in ui["timing"]. A board outside of a run does nothing. The view is only marked dirty when what it
-    shows changed: the run time once a minute. A run folder that cannot be read never breaks the board: it
-    shows no live lines then. A worker that is working and not quiet counts as activity of the run; an idle
-    run writes nothing.
+    shows changed: the run time when one of its minutes moves. A run folder that cannot be read never
+    breaks the board: it shows no live lines then. A registered worker that is working and not quiet counts
+    as activity of the run (counts_as_work); an idle run writes nothing.
 
     box holds the tracker between calls, {} at the start. size is the screen (columns, rows), by default
     the terminal. Returns True if the display changed."""
@@ -1204,13 +1237,21 @@ def refresh_live(ui, box, now=None, size=None):
             sig = live_signature(ui, views, now, size)
         except Exception:   # a board file that cannot be laid out: the wide signature still tells changes
             sig = progress.live_sig(views, now)
-    if bus_dir and any(view.get("status") == "working" and (view.get("quiet_s") or 0) < progress.QUIET_S
-                       for view in views):
-        runs.record_activity(bus_dir, now)
-    timing = None
-    if bus_dir:
+    working = False
+    if bus_dir and views:
         try:
-            timing = runs.read_run_timing(bus_dir, now)
+            registry = runs.read_registry(bus_dir)
+            working = any(counts_as_work(view, registry) for view in views)
+        except Exception:
+            working = False
+    if "activity" not in box:
+        box["activity"] = runs.ActivityPoller()
+    box["activity"].seen(bus_dir, now, working)   # at most every 15 s, the last moment of work is kept
+    timing = None
+    run_dir = run_dir_for_board(ui["path"])   # the times need only .session.json, not .runtime/
+    if run_dir:
+        try:
+            timing = runs.read_run_timing(run_dir, now)
         except Exception:
             timing = None
     timing_sig = runtime_sig(timing)
@@ -1847,8 +1888,8 @@ until you press x. The view follows open items marked with ⟳. These items appe
 [?] questions stay red and done items get a green tick. A legend in the header names the marks.
 In the board of a run, a worker shows one live line under its item: what it does right now, for how
 long, how full its context is, and a step bar where the client keeps a real step list. Workers that no
-item names are listed under LIVE. The header shows how long the run has been up and how long agents
-really worked in it (in days, hours and minutes; gaps over 5 minutes such as breaks and nights don't count).
+item names are listed under LIVE. The header shows how long the run has been up and how long it was
+active (in days, hours and minutes; gaps over 5 minutes such as breaks and nights don't count).
 
 Which file: FILE, otherwise $AH01_BOARD_FILE, otherwise the board of the run in this window, otherwise
 board.md, BOARD.md, TODO.md or offen.md in the working directory, otherwise boards/default.md in the

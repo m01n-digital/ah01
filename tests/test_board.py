@@ -2605,7 +2605,8 @@ class RuntimeTextTest(unittest.TestCase):
                 self.assertNotRegex(text, r"\d+s")
 
     def test_unusable_values_count_as_zero(self):
-        for value in (-1, -10 ** 9, float("nan"), float("inf"), float("-inf"), None, "12", True, False, [1]):
+        for value in (-1, -10 ** 9, float("nan"), float("inf"), float("-inf"), None, "12", True, False, [1],
+                      10 ** 310, -10 ** 310):                                  # too large for a float: no crash
             with self.subTest(value=value):
                 self.assertEqual(board.runtime_text(value), "0m")
 
@@ -2749,6 +2750,42 @@ class RuntimeHeaderTest(BoardCase):
         self.assertTrue(plain.endswith("  ✓ Checked (u = undo)"), plain)
         self.assertNotIn("8d", plain)
 
+    def test_a_narrow_run_board_never_shows_half_a_stamp(self):
+        # Codex' counter-check: at 40 and 45 columns the run board showed "Stand 08." and "Stand 08.12. 1".
+        long_path = self.board(self.LONG, "long.md")
+        whole = {"en": r"updated (\d\d-\d\d )?\d\d:\d\d", "de": r"Stand (\d\d\.\d\d\. )?\d\d:\d\d"}
+        for lang in ("en", "de"):
+            self.language(lang)
+            word = "Stand" if lang == "de" else "updated"
+            for kwargs in ({}, {"scroll_offset": 5}, {"show_done": True}, {"selected_id": 0}):
+                for cols in range(20, 201):
+                    with self.subTest(lang=lang, cols=cols, **{k: str(v) for k, v in kwargs.items()}):
+                        state, row = self.header(long_path, size=(cols, 12), timing=TIMING, **kwargs)
+                        plain = board.ANSI.sub("", row)
+                        self.assertLessEqual(board.width(plain), cols - 1, plain)
+                        if word in plain:
+                            self.assertRegex(plain, whole[lang] + r"(\s|$)", plain)
+                        if state["max_scroll"] and cols >= 30:
+                            self.assertRegex(plain, r" ↕ \d+-\d+/\d+$")
+            for cols in (40, 45):
+                _, row = self.header(long_path, size=(cols, 12), timing=TIMING)
+                plain = board.ANSI.sub("", row)
+                self.assertRegex(plain, r"^ board · 40 (open|offen)( · " + whole[lang] + r")? +↕ 1-10/\d+$", plain)
+        self.language("de")
+        rows = {cols: board.ANSI.sub("", self.header(long_path, size=(cols, 12), timing=TIMING)[1])
+                for cols in (40, 45, 50)}
+        self.assertNotIn("Stand", rows[40])                                       # nothing fits: no stamp at all
+        self.assertRegex(rows[45], r" · Stand \d\d:\d\d +↕")                    # the time alone
+        self.assertRegex(rows[50], r" · Stand \d\d\.\d\d\. \d\d:\d\d +↕")       # date and time
+
+    def test_a_standalone_board_keeps_its_cut_stamp_as_before(self):
+        long_path = self.board(self.LONG, "long.md")
+        self.language("de")
+        _, row = self.header(long_path, size=(40, 12))
+        plain = board.ANSI.sub("", row)
+        self.assertRegex(plain, r"^ board · 40 offen · Stand \S* ↕ 1-10/\d+$")   # as before v0.2.15
+        self.assertNotRegex(plain, r"Stand \d\d:\d\d")
+
     def test_header_stays_two_rows(self):
         state, _ = self.header(self.board(self.LONG, "long.md"), size=(80, 12), timing=TIMING)
         self.assertEqual(board.HEADER_ROWS, 2)
@@ -2767,6 +2804,10 @@ class RuntimeRefreshTest(BoardCase):
         os.makedirs(os.path.join(self.bus, ".runtime"), exist_ok=True)
         self.path = self.write(os.path.join(self.bus, "board.md"), "## A\n- [ ] ⟳ task of builder\n")
         self.activity = runs.runtime_path(self.bus, runs.ACTIVITY_FILE)
+        # builder and fixer are workers of this run; a block that workers.json does not name is not.
+        self.write(runs.runtime_path(self.bus, "workers.json"),
+                   json.dumps({"block:builder": {"name": "builder", "agent": "claude"},
+                               "block:fixer": {"name": "fixer", "agent": "codex"}}))
 
     def test_timing_is_read_and_repainted_only_when_the_minute_changes(self):
         ui, box = board.new_ui(self.path), {}
@@ -2792,11 +2833,13 @@ class RuntimeRefreshTest(BoardCase):
     def test_a_working_worker_counts_and_an_idle_or_quiet_one_does_not(self):
         ui, box = board.new_ui(self.path), {}
         for views in ([], [live_view(status="idle")], [live_view(status="done")],
-                      [live_view(quiet_s=float(progress.QUIET_S))], [live_view(status="blocked")]):
+                      [live_view(quiet_s=float(progress.QUIET_S))], [live_view(status="blocked")],
+                      [live_view(quiet_s=None)],                                # no known sign of life: not fresh
+                      [live_view("stranger", quiet_s=1.0)]):                    # not registered in this run
             with mock.patch.object(progress.WorkerTracker, "poll", return_value=views):
                 board.refresh_live(ui, box, LIVE_NOW)
             self.assertFalse(os.path.exists(self.activity), views)
-        with mock.patch.object(progress.WorkerTracker, "poll", return_value=[live_view(quiet_s=None)]):
+        with mock.patch.object(progress.WorkerTracker, "poll", return_value=[live_view(quiet_s=4.0)]):
             board.refresh_live(ui, box, LIVE_NOW)
         self.assertTrue(os.path.exists(self.activity))
         for step in range(1, 9):                                               # 8 polls, 30 seconds apart
@@ -2808,6 +2851,62 @@ class RuntimeRefreshTest(BoardCase):
         with mock.patch.object(progress.WorkerTracker, "poll", return_value=[live_view(status="idle")]):
             board.refresh_live(ui, box, LIVE_NOW + 8 * 3600)                     # a night: nothing written
         self.assertEqual(runs.read_run_timing(self.bus, LIVE_NOW + 8 * 3600)["active_s"], 240.0)
+
+    def test_an_unregistered_pane_an_unknown_quiet_time_and_an_isolated_board_never_count(self):
+        # Codex' counter-check: a separate agent in the same tab, working, for minutes: 0 active seconds.
+        ui, box = board.new_ui(self.path), {}
+        for step in range(0, 20):
+            with mock.patch.object(progress.WorkerTracker, "poll",
+                                   return_value=[live_view("stranger", quiet_s=1.0),
+                                                 live_view("builder", quiet_s=None)]):
+                board.refresh_live(ui, box, LIVE_NOW + 15 * step)
+        self.assertFalse(os.path.exists(self.activity))
+        self.assertEqual(ui["timing"]["active_s"], 0.0)
+        os.environ["AH01_ISOLATED"] = "1"
+        for step in range(0, 4):
+            with mock.patch.object(progress.WorkerTracker, "poll", return_value=[live_view(quiet_s=2.0)]):
+                board.refresh_live(ui, box, LIVE_NOW + 400 + 30 * step)
+        self.assertFalse(board.note_activity(self.path))
+        self.assertFalse(os.path.exists(self.activity))
+        with mock.patch("sys.stdout", io.StringIO()):
+            os.environ["AH01_BOARD_FILE"] = self.path
+            self.assertEqual(board.main(["add", "isolated change"]), 0)
+        self.assertFalse(os.path.exists(self.activity))
+
+    def test_the_last_moment_of_work_between_two_writes_is_kept(self):
+        ui, box = board.new_ui(self.path), {}
+        for at, views in ((0, [live_view(quiet_s=1.0)]), (1.5, [live_view(quiet_s=1.0)]),
+                          (3, [live_view(status="idle")])):
+            with mock.patch.object(progress.WorkerTracker, "poll", return_value=views):
+                board.refresh_live(ui, box, LIVE_NOW + at)
+        stored = json.loads(self.read(self.activity))
+        self.assertEqual((stored["active_seconds"], stored["last_ts"]), (1.5, LIVE_NOW + 1.5))
+        self.assertTrue(runs.record_activity(self.bus, LIVE_NOW + 1.5 + 299))
+        self.assertEqual(json.loads(self.read(self.activity))["active_seconds"], 300.5)
+
+    def test_an_archived_run_and_a_run_without_runtime_folder_still_show_both_times(self):
+        # Codex' counter-check: after the real archive the board showed no times at all.
+        runs.record_activity(self.bus, LIVE_NOW - 600)
+        runs.record_activity(self.bus, LIVE_NOW - 360)
+        os.environ["AH01_WORK_ROOT"] = os.path.join(self.tmp, "work")
+        with mock.patch("ah01.memory.safety_net", return_value=None):
+            runs.archive(self.bus, self.state, now=LIVE_NOW - 60)
+        self.assertFalse(os.path.isdir(os.path.join(self.bus, runs.RUNTIME)))
+        self.assertIsNone(progress.bus_dir_for_board(self.path))                 # the workers need .runtime/
+        ui, box = board.new_ui(self.path), {}
+        board.refresh_live(ui, box, LIVE_NOW)
+        self.assertEqual(ui["timing"], {"total_s": 2 * DAY - 30, "active_s": 240.0})
+        out = io.StringIO()
+        board.repaint(ui, size=(120, 10), out=out)
+        self.assertIn(" · up 1d 23h 59m · active 4m", board.ANSI.sub("", out.getvalue().split("\r\n")[0]))
+        _, fresh = runs.create_run(self.state, "fresh")
+        ctx = {"session_id": "s", "window_id": "w", "block_id": "b"}
+        runs.write_manifest(fresh, runs.new_manifest("fresh", "fresh", "fresh", None, ctx, self.tmp, "claude",
+                                                     LIVE_NOW - 3600))
+        ui = board.new_ui(self.write(os.path.join(fresh, "board.md"), "## A\n- [ ] one\n"))
+        board.refresh_live(ui, {}, LIVE_NOW)
+        self.assertEqual(ui["timing"], {"total_s": 3600.0, "active_s": 0.0})
+        self.assertFalse(os.path.exists(os.path.join(fresh, runs.RUNTIME)))      # showing it writes nothing
 
     def test_another_file_takes_its_own_timing_and_a_board_outside_a_run_has_none(self):
         ui, box = board.new_ui(self.path), {}
