@@ -1,6 +1,6 @@
 # Design, UI, media and content guide
 
-Applies to branch 5 of `SKILL.md`, binding for every role.
+Applies to branch 5 of `SKILL.md` and public copy; binds all roles.
 
 ## 1. Concept gate before mass building or a parallel variant fan-out
 
@@ -28,11 +28,11 @@ Applies to branch 5 of `SKILL.md`, binding for every role.
 - Staged dummy runs, externally scripted fake interactions and "no-tools" shortcuts are forbidden.
 - Real capture or run blocked: stop and raise `QUESTION` immediately.
 
-## 5. Split review: never tech alone
+## 5. Review: never tech alone
 
 - **Tech (`codex`):** HTTP 200, links, build, `scrollWidth`, JSON-LD, security.
-- **Design/content (`[roles]` `design_and_copy`, usually `agy`):** UX sense, navigation, image crop and quality, topical fit, editorial tone.
-- **User look first, hardening second:** animation, 3D motion, shader/look, game feel, sound or creative prototypes the user feels live in seconds, while AI cannot judge them reliably from stills, 1-fps video or metrics: basic check (builds, no crash, preview runs), show at once; before the user's go on direction/motion no performance, CSP, reduced-motion or review loops, full Track 2 hardening only after it.
+- **Design/content (`[roles]` `design_and_copy`):** UX sense, navigation, image crop and quality, topical fit, editorial tone.
+- **User look first, hardening second:** animation, 3D motion, shader/look, game feel, sound or creative prototypes the user feels live in seconds, while AI cannot judge them reliably from stills, 1-fps video or metrics (flag as open review gap for live look): basic check (builds, no crash, preview runs), show at once; before the user's go on direction/motion no performance, CSP, reduced-motion or review loops, full Track 2 hardening only after it, before deploy/handover.
 - **Blind review for visuals (UI, design, 3D, images, video):** a fresh reviewer without chat history first inspects only bare result images, **blind** (no self-labelled builder comparison boards), next to the plain approved template, **without** `result-<builder>.md` or the task checklist. The first verdict covers only the overall picture (style, proportions, quality, fit to the template); report, tech metrics and detail checklist follow only if it passes.
 - **Critical judgement:** obvious UX, navigation, design or content flaws (duplicate menus, lifeless walls of text, wrong references) always lead to `STATUS: REVISION NEEDED`, even against the builder task.
 

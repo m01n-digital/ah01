@@ -442,19 +442,24 @@ class SkillBudgetTest(unittest.TestCase):
                  "the user feels live in seconds", "AI cannot judge them reliably from stills, 1-fps video or metrics",
                  "basic check (builds, no crash, preview runs), show at once",
                  "before the user's go on direction/motion no performance, CSP, reduced-motion or review loops",
-                 "full Track 2 hardening only after it")),
+                 "full Track 2 hardening only after it, before deploy/handover",
+                 "(flag as open review gap for live look)")),
             "DESIGN_AND_CONTENT.de.md": (
                 "**Erst Nutzer-Sichtung, dann Härtung:**", "**Blind-Review bei Visuellem",
                 ("Animation, 3D-Bewegung, Shader/Look, Spielgefühl, Sound, Kreativ-Prototypen",
                  "spürt der Nutzer live in Sekunden", "KI per Standbild/1-fps-Video/Metrik nie sicher",
                  "Basis-Check (baut, kein Crash, Vorschau läuft), sofort zeigen",
                  "vor Nutzer-Go auf Richtung/Bewegung keine Performance-, CSP-, Reduced-Motion- oder Review-Schleifen",
-                 "volle Spur-2-Härtung danach")),
+                 "volle Spur-2-Härtung danach, vor Deploy/Übergabe",
+                 "(offene Prüflücke für Live-Sichtung melden)")),
         }
         for name, (lead, blind, phrases) in guides.items():
             text = read_skill(name)
             self.assertLessEqual(os.path.getsize(os.path.join(SKILLS_DIR, name)), 5000, name)
             self.assertNotIn("/Users/", text)
+            with self.subTest(file=name, check="public copy of any length stays in scope"):
+                self.assertIn("public copy" if name == "DESIGN_AND_CONTENT.md" else "öffentliche Texte",
+                              text.splitlines()[2])
             section = text[text.index("## 5."):text.index("## 6.")]
             rule = [line for line in section.splitlines() if line.startswith("- " + lead)]
             self.assertEqual(len(rule), 1, name)
