@@ -1,14 +1,14 @@
 """The two conductor cards: the full start card and the two line turn card agy gets in every
 follow-up turn. Size budgets, the rules that must never slip and the pointers to the guides."""
+import hashlib
 import itertools
 import json
 import os
-import subprocess
+import re
 import time
 import types
-import unittest
 
-from tests.helpers import REPO, IsolatedCase
+from tests.helpers import IsolatedCase
 
 from ah01 import cards, config, runs
 
@@ -195,7 +195,20 @@ class QuotaWarningTest(IsolatedCase):
 
 FOUR_AGENTS = ("agy", "claude", "codex", "pi")
 THREE_AGENTS = ("agy", "claude", "codex")
-RELEASE_V0215 = "5b43b76"       # the last release before Pi: its cards are the reference without Pi
+# The last release before Pi (v0.2.15, 5b43b76): card_digest of its cards.py for every case of
+# ThreeAgentCardsUnchangedTest, made once with `git show 5b43b76:src/ah01/cards.py` (see there).
+V0215_CARD_SHA256 = {
+    ("en", "default"): "7f46d6e132cc817dc1c9c4ffb45cb5d2505eb59419c0cc788770e41210769767",
+    ("en", "three"): "7f46d6e132cc817dc1c9c4ffb45cb5d2505eb59419c0cc788770e41210769767",
+    ("en", "two"): "44b4cf3372e4d6bafb9ed9713e122a328dc73dfd976e1672e54ec036d8f72475",
+    ("en", "memory"): "714698f1fd20ebd8bfe4ee897317415b0bb087f76573fb30610a92ef1bc649ce",
+    ("en", "pi table only"): "7f46d6e132cc817dc1c9c4ffb45cb5d2505eb59419c0cc788770e41210769767",
+    ("de", "default"): "20481392822956b0c0b7f255842e989f58a3e544f37d3ecc52920bb4a3e8f760",
+    ("de", "three"): "20481392822956b0c0b7f255842e989f58a3e544f37d3ecc52920bb4a3e8f760",
+    ("de", "two"): "65f8e61d0fcb827f268db518e9628ff76b45c6e65bfb953cf792c7038835f2e5",
+    ("de", "memory"): "d152289c5275e3747332d244dec24dabce2f3c1b7865f98aa6a85e874d1f47cc",
+    ("de", "pi table only"): "20481392822956b0c0b7f255842e989f58a3e544f37d3ecc52920bb4a3e8f760",
+}
 
 
 class FourAgentBudgetTest(IsolatedCase):
@@ -237,18 +250,36 @@ class FourAgentBudgetTest(IsolatedCase):
                 TURN_CARD_WITH_MEMORY_MAX
             yield lang, "turn ah01-test", lambda a, lang=lang: len(card(lang, a, launcher="ah01-test")), TURN_CARD_MAX
             yield lang, "turn bus64", lambda a, lang=lang: len(card(lang, a, bus64)), TURN_CARD_MAX
-            # Over budget with three agents already (see QuotaWarningTest): only "not longer" holds for it.
-            budget = TURN_CARD_MAX if lang == "en" else None
+            yield lang, "start bus64 ah01-test", \
+                lambda a, lang=lang: measured(card(lang, a, bus64, True, "ah01-test"), lang), START_CARD_MAX
             yield lang, "turn bus64 ah01-test", lambda a, lang=lang: len(card(lang, a, bus64, launcher="ah01-test")), \
-                budget
+                TURN_CARD_MAX
+            # Everything at once: 64 character bus, ah01-test, both 5h warnings, weekly limit, 98 character vault.
+            yield lang, "turn bus64 ah01-test memory", \
+                lambda a, lang=lang: len(card(lang, a, bus64, launcher="ah01-test", vault_path=vault)), \
+                TURN_CARD_WITH_MEMORY_MAX
 
     def test_every_worst_case_with_four_agents_fits_and_is_not_longer_than_with_three(self):
+        """Every budget holds with Pi enabled, in both languages and without an exception. (Without Pi the
+        German turn card of the combined worst case is longer, as it was in v0.2.15: see
+        ThreeAgentCardsUnchangedTest.)"""
         for lang, name, size, budget in self.cases():
             with self.subTest(lang=lang, case=name):
                 four, three = size(FOUR_AGENTS), size(THREE_AGENTS)
-                if budget is not None:
-                    self.assertLessEqual(four, budget)
+                self.assertLessEqual(four, budget)
                 self.assertLessEqual(four, three)
+
+    def test_german_turn_anchor_with_pi_keeps_every_reply_duty(self):
+        cfg = config.Config(path="", enabled_agents=FOUR_AGENTS)
+        anchor = turn_card("de", cfg).splitlines()[1]
+        self.assertIn("Knapp, kein Gelaber/ungefragter Technik-Dump: intern prüfen; alle Namen, Folgen, "
+                      "nächsten Schritt/Optionen nennen, keine Stilansagen.", anchor)
+        for phrase in ("Dirigent, Deutsch.", "Durchziehen, nie zerfragen", "Unverständnis: Stopp", "nie raten",
+                       "Web ≠ Ist", "Lücken nennen", "parallel delegieren", "Bilder `ah01 --show`",
+                       "nie ungefragt `open`", "lang/Krise: eigenständig `Fazit:` unten"):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, anchor)
+        self.assertEqual(turn_card("en", cfg).splitlines()[1], turn_card("en").splitlines()[1])
 
     def test_pi_leaves_the_quota_line_without_a_limit_and_shows_up_with_one(self):
         for lang in ("en", "de"):
@@ -276,42 +307,55 @@ class FourAgentBudgetTest(IsolatedCase):
                 self.assertIn(rule, start_card(lang).splitlines())
 
 
-class ThreeAgentCardsUnchangedTest(IsolatedCase):
-    """Without Pi enabled the cards are those of the release before Pi, byte for byte. The reference is
-    the cards.py of that release from git; outside a git checkout the test is skipped. Retire it with the
-    next deliberate change of the cards."""
+def normalized(text, lang):
+    """A card or quota line without what depends on the machine or the clock: the handbook path, and the
+    reset times of the quota warnings (HH:MM, or a date with HH:MM)."""
+    text = text.replace(cards.skill_file(lang), "<handbook>")
+    text = re.sub(r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}", "<date time>", text)
+    return re.sub(r"\b\d{2}:\d{2}\b", "<time>", text)
 
-    @classmethod
-    def setUpClass(cls):
-        try:
-            proc = subprocess.run(["git", "-C", REPO, "show", f"{RELEASE_V0215}:src/ah01/cards.py"],
-                                  capture_output=True, text=True, timeout=10)
-        except (OSError, subprocess.SubprocessError):
-            proc = None
-        if proc is None or proc.returncode != 0:
-            raise unittest.SkipTest(f"cards.py of {RELEASE_V0215} is not available")
-        cls.old = types.ModuleType("ah01._cards_v0215")
-        cls.old.__package__ = "ah01"
-        cls.old.__file__ = cards.__file__       # the same guides and handbook paths
-        exec(compile(proc.stdout, f"{RELEASE_V0215}:src/ah01/cards.py", "exec"), cls.old.__dict__)
+
+def three_agent_configs():
+    return {"default": config.Config(path=""),
+            "three": config.Config(path="", enabled_agents=THREE_AGENTS),
+            "two": config.Config(path="", enabled_agents=("claude", "codex")),
+            "memory": config.Config(path="", memory_vault=QuotaWarningTest.VAULT_98),
+            "pi table only": config.Config(path="", pi_configured=True, pi_default_model="ollama/x",
+                                           quota_limits=dict(config.DEFAULT_QUOTA_LIMITS, pi=None))}
+
+
+def card_digest(module, tmp, lang, cfg, quota):
+    """SHA-256 of the quota line and the four conductor cards (start and turn, each with the 64 character
+    bus and `ah01` and with the 114 character bus and `ah01-test`) of one configuration, normalized."""
+    parts = [module.quota_line(tmp, cfg=cfg, lang=lang)]
+    for (bus, launcher), first in itertools.product(((BUS, "ah01"), (LONG_BUS, "ah01-test")), (True, False)):
+        parts.append(module.conductor_card(bus, os.path.join(bus, "board.md"), quota, first, get_ready=first,
+                                           launcher=launcher, cfg=cfg, lang=lang))
+    return hashlib.sha256("\n\0\n".join(normalized(part, lang) for part in parts).encode("utf-8")).hexdigest()
+
+
+class ThreeAgentCardsUnchangedTest(IsolatedCase):
+    """Without Pi enabled the cards are those of the release before Pi (v0.2.15, 5b43b76), byte for byte.
+    The reference is checked in as SHA-256 digests (card_digest), so the test also runs in a source
+    export without .git. They were made once from the cards.py of 5b43b76 with exactly these cases and
+    the current config module (see V0215_CARD_SHA256). Retire it with the next deliberate change of the
+    cards."""
 
     def test_conductor_cards_and_quota_line_are_byte_identical(self):
-        configs = {"default": config.Config(path=""),
-                   "three": config.Config(path="", enabled_agents=THREE_AGENTS),
-                   "two": config.Config(path="", enabled_agents=("claude", "codex")),
-                   "memory": config.Config(path="", memory_vault=QuotaWarningTest.VAULT_98),
-                   "pi table only": config.Config(path="", pi_configured=True, pi_default_model="ollama/x",
-                                                  quota_limits=dict(config.DEFAULT_QUOTA_LIMITS, pi=None))}
         for lang in ("en", "de"):
             quota = QuotaWarningTest.warned_quota(self, lang)
-            for label, cfg in configs.items():
-                self.assertEqual(cards.quota_line(self.tmp, cfg=cfg, lang=lang),
-                                 self.old.quota_line(self.tmp, cfg=cfg, lang=lang), (lang, label))
-                for (bus, launcher), first in itertools.product(((BUS, "ah01"), (LONG_BUS, "ah01-test")), (True, False)):
-                    with self.subTest(lang=lang, cfg=label, bus=len(bus), first=first, launcher=launcher):
-                        args = (bus, os.path.join(bus, "board.md"), quota, first)
-                        kwargs = dict(get_ready=first, launcher=launcher, cfg=cfg, lang=lang)
-                        self.assertEqual(cards.conductor_card(*args, **kwargs), self.old.conductor_card(*args, **kwargs))
+            for label, cfg in three_agent_configs().items():
+                with self.subTest(lang=lang, cfg=label):
+                    self.assertEqual(card_digest(cards, self.tmp, lang, cfg, quota), V0215_CARD_SHA256[lang, label])
+
+    def test_the_digest_sees_a_change_of_one_character(self):
+        quota = QuotaWarningTest.warned_quota(self, "de")
+        changed = types.SimpleNamespace(quota_line=cards.quota_line,
+                                        conductor_card=lambda *args, **kwargs: cards.conductor_card(
+                                            *args, **kwargs).replace("Dirigent", "Dirigentin", 1))
+        cfg = three_agent_configs()["default"]
+        self.assertEqual(card_digest(cards, self.tmp, "de", cfg, quota), V0215_CARD_SHA256["de", "default"])
+        self.assertNotEqual(card_digest(changed, self.tmp, "de", cfg, quota), V0215_CARD_SHA256["de", "default"])
 
 
 class StartCardTest(IsolatedCase):

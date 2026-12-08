@@ -425,11 +425,10 @@ def _token_line(line):
             "measured_at": obj.get("timestamp") if isinstance(obj.get("timestamp"), str) else None}
 
 
-def last_measurement(path, measure):
-    """The first measure(line) that is not None, searched from the end of a JSONL file, or None. Read only.
-
-    The file is read block by block from its end, at most ROLLOUT_READ_LIMIT bytes. An incomplete last
-    line (still being written) does not count."""
+def lines_from_end(path):
+    """The complete lines of a JSONL file from its end backwards, at most ROLLOUT_READ_LIMIT bytes, read
+    block by block. An incomplete last line (still being written) does not count. OSError while opening
+    or reading ends the lines."""
     try:
         with open(path, "rb") as handle:
             end = handle.seek(0, os.SEEK_END)
@@ -446,12 +445,18 @@ def last_measurement(path, measure):
                     rest = b""
                     continue
                 rest = lines[0]  # may be the rear part of a longer line
-                for line in reversed(lines[1:] if read < end else lines):
-                    state = measure(line)
-                    if state:
-                        return state
+                yield from reversed(lines[1:] if read < end else lines)
     except OSError:
-        return None
+        return
+
+
+def last_measurement(path, measure):
+    """The first measure(line) that is not None, searched from the end of a JSONL file, or None. Read only
+    (see lines_from_end)."""
+    for line in lines_from_end(path):
+        state = measure(line)
+        if state:
+            return state
     return None
 
 
@@ -466,49 +471,102 @@ def codex_token_state(rollout_path):
 PI_USAGE_PARTS = ("input", "output", "cacheRead", "cacheWrite")
 
 
+def _tokens(value):
+    """A token count: a non-negative whole number (no bool, no float), otherwise None."""
+    return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else None
+
+
 def pi_usage(message):
     """Tokens of the last request of a Pi assistant message: usage.totalTokens, otherwise the sum of its
-    parts. None without a positive value: an aborted turn reports 0 and measures nothing."""
+    parts. None without a positive value: an aborted turn reports 0 and measures nothing.
+
+    The parts only count as a whole when input is there (above 0, or 0 together with output): a single
+    stray counter (only cacheWrite, say) is no size of the context and gives nothing."""
     usage = message.get("usage") if isinstance(message, dict) else None
     if not isinstance(usage, dict):
         return None
     total = _number(usage.get("totalTokens"))
-    if total is None:
-        parts = [_number(usage.get(key)) for key in PI_USAGE_PARTS]
-        total = sum(part for part in parts if part is not None) if any(p is not None for p in parts) else None
-    return total if total is not None and total > 0 else None
+    if total is None or total <= 0:
+        given, output = _tokens(usage.get("input")), _tokens(usage.get("output"))
+        if given is None or (given == 0 and output is None):
+            return None
+        total = sum(_tokens(usage.get(key)) or 0 for key in PI_USAGE_PARTS)
+    return total if total > 0 else None
 
 
-def _pi_usage_line(line):
-    """(used, timestamp) of a complete Pi assistant message with a usage, otherwise None."""
-    if b'"assistant"' not in line or b'"usage"' not in line:
-        return None
+def _pi_line(line):
+    """The JSON object of a Pi session line, or None."""
     try:
         obj = json.loads(line)
     except ValueError:
         return None
-    if not isinstance(obj, dict) or obj.get("type") != "message":
-        return None
-    message = obj.get("message")
-    if not isinstance(message, dict) or message.get("role") != "assistant":
-        return None
-    used = pi_usage(message)
-    if used is None:
-        return None
-    return {"used": used, "measured_at": obj.get("timestamp") if isinstance(obj.get("timestamp"), str) else None}
+    return obj if isinstance(obj, dict) else None
 
 
-def pi_token_state(session_path, limit=None):
+def pi_slug(provider, model_id):
+    """"provider/id" of two plain names, otherwise None."""
+    provider, model_id = pi_agent.plain(provider), pi_agent.plain(model_id)
+    return f"{provider}/{model_id}" if provider and model_id else None
+
+
+def pi_message_model(message):
+    """The model a Pi assistant message names itself ("provider/id"), or None."""
+    return pi_slug(message.get("provider"), message.get("model")) if isinstance(message, dict) else None
+
+
+PI_UNKNOWN_MODEL = "?"   # a model change to a model that names no plain provider/id: its window is unknown
+
+
+def pi_change_model(obj):
+    """The model of a Pi model_change entry ("provider/id"), or None."""
+    if not isinstance(obj, dict) or obj.get("type") != "model_change":
+        return None
+    return pi_slug(obj.get("provider"), obj.get("modelId"))
+
+
+def pi_limit(model, start_model, start_limit, env=None):
+    """The context window a Pi measurement of `model` counts against. The model it started with (or no
+    model known at all) keeps the window stored at the start; another model gets its own window from
+    Pi's models.json, and without one there is none: never the old window for a new model."""
+    if model is None or model == start_model:
+        return start_limit
+    return pi_agent.window_for(model, env)
+
+
+def pi_token_state(session_path, limit=None, start_model=None):
     """Last measurement of a Pi session file (--session) or None. Read only.
 
     used is the usage of the last assistant message (the context of the last request). Pi writes no
-    context window into the session: limit is the one ah01 stored at the start (models.json), and
-    without it there is no percentage (unknown, never a guess)."""
-    state = last_measurement(session_path, _pi_usage_line)
-    if not state:
+    context window into the session: the model of that message (its own provider/model, otherwise the
+    last model_change before it) decides which one counts, see pi_limit. Without a known window there is
+    no percentage (unknown, never a guess)."""
+    found, model = None, None
+    for line in lines_from_end(session_path):
+        if found is None:
+            if b'"assistant"' not in line or b'"usage"' not in line:
+                continue
+            obj = _pi_line(line)
+            message = obj.get("message") if obj and obj.get("type") == "message" else None
+            if not isinstance(message, dict) or message.get("role") != "assistant":
+                continue
+            used = pi_usage(message)
+            if used is None:
+                continue
+            found = {"used": used,
+                     "measured_at": obj.get("timestamp") if isinstance(obj.get("timestamp"), str) else None}
+            model = pi_message_model(message)
+            if model:
+                break
+        elif b'"model_change"' in line:
+            obj = _pi_line(line)
+            if obj and obj.get("type") == "model_change":
+                model = pi_change_model(obj) or PI_UNKNOWN_MODEL
+                break
+    if found is None:
         return None
     limit = _number(limit)
-    return dict(state, limit=limit if limit and limit > 0 else None)
+    limit = pi_limit(model, start_model, limit if limit and limit > 0 else None)
+    return dict(found, limit=limit, model=model)
 
 
 def codex_home():
@@ -557,12 +615,18 @@ def codex_entry(role, name, block_id, session_id, rollout_path):
     return entry
 
 
-def pi_entry(role, name, block_id, session_path, limit):
-    """Context state of a Pi session from its session file, measured against the stored limit."""
-    state = pi_token_state(session_path, limit) or {}
-    return runs.ctx_entry("pi", role, name, block_id, "", used=state.get("used"), limit=limit,
-                          source="pi_session" if state else "none", measured_at=state.get("measured_at"),
-                          transcript_path=session_path)
+def pi_entry(role, name, block_id, session_path, limit, start_model=None):
+    """Context state of a Pi session from its session file, measured against the window of the model of
+    the last measurement (see pi_token_state). The stored start model and its window stay in the entry."""
+    state = pi_token_state(session_path, limit, start_model) or {}
+    entry = runs.ctx_entry("pi", role, name, block_id, "", used=state.get("used"),
+                           limit=state.get("limit") if state else limit,
+                           source="pi_session" if state else "none", measured_at=state.get("measured_at"),
+                           transcript_path=session_path, model=start_model)
+    entry["start_limit"] = limit if isinstance(limit, int) and not isinstance(limit, bool) and limit > 0 else None
+    if state.get("model"):
+        entry["current_model"] = state["model"]
+    return entry
 
 
 def context_state(bus_dir, role, name, block_id, cache=None):
@@ -604,19 +668,23 @@ def context_state(bus_dir, role, name, block_id, cache=None):
 
 def _pi_context(entry, role, name, block_id, cache):
     """A Pi worker writes its session file itself (bound at the start with --session): it is re-read here
-    like a Codex rollout. The limit stays the one stored at the start."""
+    like a Codex rollout. The window stored at the start counts as long as the start model runs; after a
+    model change the window of the new model counts (see pi_token_state)."""
     path = entry.get("transcript_path")
     if not isinstance(path, str) or not path:
         return entry
+    # The window stored at the start: an entry written by pi_entry keeps it apart from the current limit.
+    limit = entry.get("start_limit", entry.get("limit"))
+    start_model = entry.get("model") if isinstance(entry.get("model"), str) else None
     try:
         st = os.stat(path)
-        mark = (st.st_size, st.st_mtime_ns, entry.get("limit"))
+        mark = (st.st_size, st.st_mtime_ns, limit, start_model, pi_agent.models_mark())
     except OSError:
         return entry
     if cache is not None and cache.get(path, (None,))[0] == mark:
         fresh = cache[path][1]
     else:
-        fresh = pi_entry(role, name, block_id, path, entry.get("limit"))
+        fresh = pi_entry(role, name, block_id, path, limit, start_model)
         if cache is not None:
             cache[path] = (mark, fresh)
     return fresh if fresh.get("source") == "pi_session" else entry
@@ -1353,16 +1421,36 @@ def pi_model(model, cfg=None):
     return provider, model_id, pi_agent.context_window(provider, model_id, models)
 
 
+def pi_provider_model(model):
+    """(provider, model id) of a model given as "provider/id", split at its first slash. ValueError for
+    anything else: a Pi command line never goes without an explicit --provider and --model, so Pi (or a
+    wrapper around it) never picks a model of its own."""
+    text = pi_agent.plain(model)
+    provider, slash, model_id = (text or "").partition("/")
+    if not slash or not provider or not model_id:
+        raise ValueError(t("A Pi worker needs its model as provider/model, e.g. ollama/qwen3:32b (got {model!r}).",
+                           model=model))
+    return provider, model_id
+
+
+def pi_prompt_problem(prompt):
+    """Why a first prompt cannot go to Pi, or "". Pi reads an argument that starts with @ as a file to
+    attach, even behind `--`: such a prompt would hand Pi a file instead of the text."""
+    if isinstance(prompt, str) and prompt.lstrip().startswith("@"):
+        return t("Error: a prompt for Pi must not start with @: Pi would attach a file instead of sending the "
+                 "text. Write it as '▶ @...' to keep it plain text.")
+    return ""
+
+
 def agent_flags(kind, model=None, effort=None):
     """Model and effort flags of a client, without binary and without prompt.
 
-    Pi always gets an explicit provider: --provider P --model ID (see pi_model), and --thinking."""
+    Pi always gets an explicit provider: --provider P --model ID (see pi_provider_model), and --thinking."""
     effort = normalize_effort(effort)
     flags = []
     if kind == "pi":
-        if model:
-            provider, model_id, _ = pi_model(model)
-            flags += ["--provider", provider, "--model", model_id]
+        provider, model_id = pi_provider_model(model)
+        flags += ["--provider", provider, "--model", model_id]
         if effort:
             flags += ["--thinking", pi_agent.thinking(effort)]
     elif kind == "codex":
@@ -1396,12 +1484,22 @@ def valid_conversation_id(value):
 
 
 def pi_argv(binary, initial_prompt, model, effort, system_prompt, session_file, name, cfg=None):
-    """Command line of a Pi worker: binary, [pi] extra_args, --provider/--model, --thinking,
-    --tui-mode regular (the normal screen, so --read and the scrollback see everything), --offline,
-    the role card through --append-system-prompt, the bound session file and its name, and the prompt
-    behind `--`. A conversation is never resumed: a Pi worker is spawned fresh."""
+    """Command line of a Pi worker, always in this order: binary, --provider/--model, --thinking,
+    --tui-mode regular (the normal screen, so --read and the scrollback see everything), --offline, the
+    role card through --append-system-prompt, the bound session file and its name, then [pi] extra_args,
+    and the prompt behind `--`. ah01's own options come first, so no extra option can take one of them
+    as its value. A conversation is never resumed: a Pi worker is spawned fresh.
+
+    ValueError without provider and model, for a prompt that starts with @ (see pi_prompt_problem) and
+    for extra_args outside the list of config.pi_extra_args."""
     cfg = config.load() if cfg is None else cfg
-    argv = [binary, *cfg.pi_extra_args, *agent_flags("pi", model, effort), "--tui-mode", "regular"]
+    if pi_prompt_problem(initial_prompt):
+        raise ValueError(pi_prompt_problem(initial_prompt))
+    extra, problems = config.pi_extra_args(cfg.pi_extra_args)
+    if problems:
+        raise ValueError(t("[pi] extra_args are not passed on: entry {number} {reason}.",
+                           number=problems[0][0], reason=problems[0][1]))
+    argv = [binary, *agent_flags("pi", model, effort), "--tui-mode", "regular"]
     if cfg.pi_offline:
         argv.append("--offline")
     if system_prompt:
@@ -1410,6 +1508,7 @@ def pi_argv(binary, initial_prompt, model, effort, system_prompt, session_file, 
         argv += ["--session", session_file]
     if name:
         argv += ["--name", name]
+    argv += extra
     return argv + ["--", initial_prompt] if initial_prompt else argv
 
 
@@ -2455,6 +2554,8 @@ def cmd_spawn(adapter, prog, argv):
         provider, model_id, _ = pi_model(model, cfg)
         model = f"{provider}/{model_id}"
         effort = effort or cfg.pi_default_effort or None
+        if pi_prompt_problem(prompt):
+            raise UsageError(pi_prompt_problem(prompt), 2)
     effort = normalize_effort(effort)
     effective = effective_effort(kind, effort, model)
     # Asked fresh: the run has to be known before the first look at the window (lock, registry), so a
@@ -3200,9 +3301,10 @@ def cmd_worktree(adapter, prog, argv):
 
 
 def _successor_kind(kind):
-    if kind not in VALID_AGENTS:
-        raise UsageError(t("Invalid agent {agent!r} (allowed: agy, claude, codex, pi).", agent=kind), 2)
+    # Pi first, with its own message (it only works as a worker); then only the agents that can conduct.
     require_conductor_agent(kind, 2)
+    if kind not in agents.CONDUCTOR_AGENTS:
+        raise UsageError(t("Invalid agent {agent!r} (allowed: agy, claude, codex).", agent=kind), 2)
     require_enabled(kind, 2)
     return kind
 
@@ -3785,6 +3887,34 @@ def hook_active(kind):
 PI_SESSIONS_DIR = "pi-sessions"
 
 
+def pi_refuse_archived(bus_dir):
+    """HostError if the run of a Pi worker is missing, cannot be read or is archived. Writes nothing."""
+    if not bus_dir or not os.path.isdir(bus_dir) or os.path.islink(bus_dir):
+        raise HostError(t("A Pi worker needs the folder of its run ({path}).", path=bus_dir or "-"))
+    if runs.is_archived(bus_dir):
+        raise HostError(t("The run {path} is archived: no Pi worker starts in it. Continue the run first "
+                          "(--continue) or start a new one.", path=bus_dir))
+
+
+def pi_bind(bus_dir, worker, block_id, session_file, model, window):
+    """Everything a Pi worker needs before it starts, in this order and with nothing written before a check
+    passed: the run is not archived; .runtime/, .runtime/pi-sessions/ and .runtime/.ctx/ are real folders
+    (O_NOFOLLOW, 0700); the context entry of the block names the session file, the start model and its
+    context window. HostError on any failure: Pi never starts without its context binding."""
+    pi_refuse_archived(bus_dir)
+    try:
+        for folder in (PI_SESSIONS_DIR, runs.CTX_DIR):
+            runs.private_runtime_dir(bus_dir, folder)
+    except OSError as exc:
+        raise HostError(t("The folder for the Pi session could not be made safely ({error}).", error=exc)) from None
+    # Context and progress of this block are read from exactly this file, measured against this model.
+    entry = runs.ctx_entry("pi", "worker", worker, block_id, "", limit=window, transcript_path=session_file,
+                           model=model)
+    if not runs.write_ctx(bus_dir, runs.ctx_key("worker", worker, block_id), entry):
+        raise HostError(t("The context entry of the Pi worker could not be written in {path}: it does not start "
+                          "without it.", path=runs.runtime_path(bus_dir, runs.CTX_DIR)))
+
+
 def pi_session_file(bus_dir, worker, block_id):
     """The session file of a Pi worker: <bus>/.runtime/pi-sessions/<name>-<block>.jsonl, one per block."""
     def safe(value):
@@ -3829,6 +3959,8 @@ def start(adapter, prog, opts):
         # A Pi worker is spawned fresh and never resumes a conversation (no --resume-session, no park).
         if opts.get("resume"):
             raise UsageError(t("Error: a Pi worker resumes no conversation (--resume-session): spawn it fresh."), 1)
+        if pi_prompt_problem(" ".join(opts["prompt"])):
+            raise UsageError(pi_prompt_problem(" ".join(opts["prompt"])), 1)
         provider, model_id, pi_window = pi_model(opts["model"], cfg)
         opts = dict(opts, model=f"{provider}/{model_id}",
                     effort=opts["effort"] or normalize_effort(cfg.pi_default_effort or None), fresh=True)
@@ -3836,6 +3968,12 @@ def start(adapter, prog, opts):
     state = runs.state_dir(env)
     window = ctx["window_id"] or "default"
     bus_dir, new = find_run(ctx, opts, env, state)
+
+    if kind == "pi" and not dry:
+        # Before anything else is written for it (park state, registry, activity): the run is not archived,
+        # its folders are safe and the context entry is bound, or Pi does not start (see pi_bind).
+        pi_bind(bus_dir, worker, ctx.get("block_id"), pi_session_file(bus_dir, worker, ctx.get("block_id")),
+                opts["model"], pi_window)
 
     template, name, project_slug, root, old, run_id = None, None, None, None, None, None
     ids = block_ids(adapter)
@@ -3938,7 +4076,9 @@ def start(adapter, prog, opts):
     # goes in front of the first prompt. A resumed conversation already has its card, and without a
     # prompt nothing is sent at all: "none".
     card_delivery, system_prompt = "none", ""
-    if initial_prompt and not resume_id:
+    # Pi gets its card out of sight even without a first prompt: it has no hook that could bring it later,
+    # and a task typed in afterwards arrives as it was written.
+    if (initial_prompt or kind == "pi") and not resume_id:
         if hook_active(kind):
             card_delivery = "hook"
         else:
@@ -4010,15 +4150,6 @@ def start(adapter, prog, opts):
             reg[ctx["block_id"]] = dict(entry if isinstance(entry, dict) else {}, pid=os.getpid())
 
         registry_update(bus_dir, report_pid)
-    if kind == "pi" and worker:
-        try:
-            runs.private_runtime_dir(bus_dir, PI_SESSIONS_DIR)
-        except OSError as exc:
-            raise HostError(t("The folder for the Pi session could not be made safely ({error}).", error=exc)) from None
-        # Bound before Pi starts: context and progress of this block are read from exactly this file.
-        runs.write_ctx(bus_dir, runs.ctx_key("worker", worker, ctx.get("block_id")),
-                       runs.ctx_entry("pi", "worker", worker, ctx.get("block_id"), "", limit=pi_window,
-                                      transcript_path=session_file))
     adapter.start_mark(dict(ctx, bus_dir=bus_dir, handover=opts["handover"]), worker, os.path.basename(os.getcwd()))
     if not worker:
         if not opts["handover"]:
@@ -4191,7 +4322,7 @@ Agent (default: default_conductor from config.toml, or the first installed of ag
   --agent <NAME>, --kind <NAME>  the same, as an option with a value
   --model <NAME>               model for conductor, --spawn and --successor (list: {prog} --models)
   --effort <LEVEL>             low, medium, high, xhigh, max or ultra. ultra means max plus ultracode for
-                               claude, max for agy, and ultra for codex where the model offers it.
+                               claude, max for agy and pi, and ultra for codex where the model offers it.
   Recommended conductors are agy and claude. Codex is a strong worker and reviewer (backend, shell,
   security and code review) but is not recommended as a native conductor.
   Only agents listed in enabled_agents of config.toml can be started.
@@ -4208,7 +4339,7 @@ Workers:
                              branch ah01/<NAME> (or --branch) from HEAD (or --base) of the repository
                              around --cwd. Existing branches and folders are never overwritten.
   --list, --workers          All workers with status, model, effort and context as JSON. Read only.
-                             Status: working, idle, done, blocked, unknown or error (query failed).
+                             Status: working, idle, done, blocked, unknown or error (query failed or client error).
                              context_percent is measured, never estimated; context_status is ok or unknown.
   --watch [TARGET ...]       Watches workers (without TARGET: all workers of the run) and returns at once with
                              exit 0 and a JSON overview on: a question or confirmation dialog in the visible
@@ -4302,7 +4433,7 @@ Sessions and runs:
   --bus <PATH>               Sets the bus directory explicitly (--spawn and --successor always pass it).
   --quota, --status          Weekly and 5 hour usage, the configured limits and a recommendation per agent
                              (JSON). An agent at one of its limits is spared until that window resets.
-  --models                   Models and effort levels of agy, claude and codex (JSON).
+  --models                   Models and effort levels of the agents (JSON; Pi only once enabled or configured).
 
 Setup:
   --doctor [--json]          Checks Rex, Python, the agent CLIs, config, skill and hooks.

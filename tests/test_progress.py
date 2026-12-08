@@ -15,7 +15,7 @@ from unittest import mock
 
 from tests.helpers import IsolatedCase
 
-from ah01 import board, host_rex, i18n, progress
+from ah01 import board, core, host_rex, i18n, progress
 
 NOW = 1_800_000_000.0
 
@@ -453,6 +453,34 @@ class PiTest(unittest.TestCase):
                           "without a context window there is no percentage")
 
 
+    def test_the_model_of_a_measurement_decides_its_window(self):
+        with mock.patch.object(progress.core.pi_agent, "window_for",
+                               side_effect=lambda slug, env=None: {"ollama/big": 128000}.get(slug)):
+            turn = progress._new_turn({"limit": 32000, "start_model": "ollama/small"})
+            parse = progress.PARSERS["pi"]
+            parse(pi_line(1, "assistant", usage={"totalTokens": 8000}).rstrip(b"\n"), turn)
+            self.assertEqual(turn["context"], 25.0, "no model named: the start window")
+            parse(line({"type": "model_change", "timestamp": iso(2), "provider": "ollama",
+                        "modelId": "big"}).rstrip(b"\n"), turn)
+            parse(pi_line(3, "assistant", usage={"totalTokens": 20000}).rstrip(b"\n"), turn)
+            self.assertEqual(turn["context"], 15.6)
+            own = json.loads(pi_line(4, "assistant", usage={"totalTokens": 16000}))
+            own["message"].update(provider="ollama", model="small")    # the message's own model wins
+            parse(json.dumps(own).encode(), turn)
+            self.assertEqual(turn["context"], 50.0)
+            parse(line({"type": "model_change", "timestamp": iso(5), "provider": "ollama",
+                        "modelId": "unknown"}).rstrip(b"\n"), turn)
+            parse(pi_line(6, "assistant", usage={"totalTokens": 20000}).rstrip(b"\n"), turn)
+            self.assertIsNone(turn["context"], "an unknown window gives no percentage")
+
+    def test_a_single_stray_counter_is_no_context(self):
+        turn = progress._new_turn({"limit": 1000})
+        progress.PARSERS["pi"](pi_line(1, "assistant", usage={"cacheWrite": 500}).rstrip(b"\n"), turn)
+        self.assertIsNone(turn["context"])
+        progress.PARSERS["pi"](pi_line(2, "assistant", usage={"input": 0, "output": 100}).rstrip(b"\n"), turn)
+        self.assertEqual(turn["context"], 10.0)
+
+
 class HostileLinesTest(ProgressCase):
     """A transcript is somebody else's file: whatever is in it, the board goes on."""
 
@@ -829,6 +857,36 @@ class FollowTest(ProgressCase):
         self.workers[block]["agent"] = "unknown"
         self.flush(age=60)
         self.assertEqual(self.poll()[0]["activity"], ("read", "x.py"))
+
+    def test_a_pi_worker_after_a_model_change_counts_against_the_window_of_the_new_model(self):
+        """Review of e264244: start model with 32,000 tokens, a change to a model with 128,000, then 20,000
+        tokens: 15.6 %, never 62.5 % against the old window."""
+        agent_dir = os.path.join(self.tmp, "pi-agent")
+        self.write(os.path.join(agent_dir, "models.json"), json.dumps({"providers": {"ollama": {"models": [
+            {"id": "small", "contextWindow": 32000}, {"id": "big", "contextWindow": 128000}, {"id": "open"}]}}}))
+        os.environ["PI_CODING_AGENT_DIR"] = agent_dir
+        path = self.transcript("pi.jsonl",
+                               line({"type": "model_change", "timestamp": iso(-20), "provider": "ollama",
+                                     "modelId": "small"}),
+                               pi_line(-19, "user"), pi_line(-18, "assistant", usage={"totalTokens": 8000}),
+                               line({"type": "model_change", "timestamp": iso(-10), "provider": "ollama",
+                                     "modelId": "big"}),
+                               pi_line(-9, "user"), pi_line(-8, "assistant", usage={"totalTokens": 20000}))
+        block = self.add_worker("local", "pi", path)
+        ctx = os.path.join(self.bus, ".runtime", ".ctx", "local.json")
+        self.write(ctx, json.dumps({"agent": "pi", "role": "worker", "name": "local", "block_id": block,
+                                    "limit": 32000, "model": "ollama/small", "transcript_path": path}))
+        self.flush(age=60)
+        self.assertEqual(self.poll()[0]["context_percent"], 15.6)
+        # The same through the collector's way (core.context_fields): the value a fresh snapshot carries.
+        fields = core.context_fields(self.bus, {"name": "local", "block_id": block})
+        self.assertEqual((fields["context_percent"], fields["context_limit"]), (15.6, 128000))
+        # A change to a model without a known window: no percentage, never the old window.
+        self.append(path, line({"type": "model_change", "timestamp": iso(-5), "provider": "ollama", "modelId": "open"}),
+                    pi_line(-4, "assistant", usage={"totalTokens": 20000}))
+        self.assertIsNone(self.poll()[0]["context_percent"])
+        fields = core.context_fields(self.bus, {"name": "local", "block_id": block})
+        self.assertEqual((fields["context_percent"], fields["context_status"]), (None, "unknown"))
 
     def test_the_session_name_of_pi_is_no_activity(self):
         self.add_worker("local", "pi", None, program_msg="local")

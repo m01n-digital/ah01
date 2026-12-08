@@ -257,6 +257,8 @@ def ctx_entry(agent, role, name, block_id, session_id, used=None, limit=None, pe
              "source": source if percent is not None or used is not None else "none",
              "measured_at": measured_at or datetime.datetime.now().astimezone().isoformat(timespec="seconds")}
     entry.update({k: v for k, v in paths.items() if k in ("transcript_path", "rollout_path") and v})
+    if isinstance(paths.get("model"), str) and paths["model"]:
+        entry["model"] = paths["model"]   # the model the session started with (Pi: "provider/id")
     return entry
 
 
@@ -343,11 +345,19 @@ def _open_runtime(bus_dir, create=False):
     return bus_fd, rt_fd
 
 
+def is_archived(bus_dir):
+    """True if the manifest of the run says it is archived. Read only."""
+    return (read_manifest(bus_dir) or {}).get("status") == "archived"
+
+
 def private_runtime_dir(bus_dir, name):
     """Path of a folder of its own in .runtime/ (mode 0700), made if it is missing. Neither .runtime/ nor
-    the folder may be a symlink: both are opened with O_NOFOLLOW, and anything else raises OSError."""
+    the folder may be a symlink: both are opened with O_NOFOLLOW, and anything else raises OSError. An
+    archived run is refused before anything is made: it never gets a new .runtime/."""
     if not name or os.sep in name or name in (".", ".."):
         raise OSError(errno.EINVAL, "not a plain folder name", name)
+    if is_archived(bus_dir):
+        raise OSError(errno.EPERM, "the run is archived", bus_dir)
     opened = _open_runtime(bus_dir, create=True)
     if opened is None:
         raise OSError(errno.ENOENT, "the run folder or its .runtime/ cannot be opened safely", bus_dir)

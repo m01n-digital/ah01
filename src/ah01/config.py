@@ -71,12 +71,16 @@ DEFAULT_AGY_WINDOW_TOKENS = 512000
 DEFAULT_MAX_WORKERS_IN_WINDOW = 6
 AUTO = "auto"
 _NO_LIMIT = ("", "none", "off", "no", "null", "unlimited")
-# [pi] extra_args: what ah01 itself passes to Pi, or what would turn the visible worker into something
-# else (a one-shot run, another output mode, a session ah01 does not follow), is not accepted there.
-PI_RESERVED_ARGS = ("--", "--provider", "--model", "--thinking", "--tui-mode", "--offline", "--append-system-prompt",
-                    "--system-prompt", "--session", "--session-id", "--session-dir", "--no-session", "--fork",
-                    "--continue", "-c", "--resume", "-r", "--name", "-n", "--mode", "--print", "-p", "--export",
-                    "--list-models", "--help", "-h", "--version", "-v", "--api-key")
+# [pi] extra_args: only these options of Pi (1.5.2) are passed on, each with exactly the values it takes.
+# Everything else is refused: what ah01 itself passes (provider, model, thinking, session, name, system
+# prompt), what would turn the visible worker into something else (a one-shot run, another mode, a resumed
+# session), "--", a file attachment (@...) and every option Pi does not know. Without a value of its own an
+# option could swallow the next one of ah01 (`-e --provider`), so a value is checked as strictly as a flag.
+PI_FLAGS_NO_VALUE = ("--no-mcp", "--no-extensions", "-ne", "--no-skills", "-ns", "--no-prompt-templates", "-np",
+                     "--no-themes", "--no-context-files", "-nc", "--no-tools", "-nt", "--no-builtin-tools", "-nbt",
+                     "--verbose", "--approve", "-a", "--no-approve", "-na")
+PI_FLAGS_ONE_VALUE = ("--tools", "-t", "--exclude-tools", "-xt", "--extension", "-e", "--skill", "--prompt-template",
+                      "--theme", "--use-theme", "--mcp-config")
 PI_EXTRA_ARGS_MAX = 32
 PI_TEXT_MAX = 200
 
@@ -113,7 +117,7 @@ class Config:
     pi_default_model: str = ""                 # [pi] model of Pi workers without --model, "provider/id"
     pi_default_effort: str = ""                # [pi] effort of Pi workers without --effort, "" = Pi's own
     pi_offline: bool = True                    # [pi] start Pi with --offline (no update or catalog checks)
-    pi_extra_args: tuple = ()                  # [pi] further Pi options, passed on as they are
+    pi_extra_args: tuple = ()                  # [pi] further Pi options of a fixed list (see pi_extra_args)
     pi_configured: bool = False                # the file has a [pi] table
 
     def is_enabled(self, kind):
@@ -461,15 +465,65 @@ def _pi_text(value):
     return text
 
 
-def pi_extra_arg_problem(arg):
-    """Why an entry of [pi] extra_args is refused, or "" when it is fine."""
-    if not isinstance(arg, str) or not arg.strip() or len(arg) > PI_TEXT_MAX:
-        return "not a non-empty string"
+def _pi_arg_problem(arg):
+    """Why a single entry of [pi] extra_args is no clean word, or "". Never names the entry itself: it may
+    hold a secret (a key after "="), and the reason ends up in --config and --doctor."""
+    if not isinstance(arg, str) or not arg or len(arg) > PI_TEXT_MAX:
+        return "is not a non-empty string"
     if any(unicodedata.category(char) in {"Cc", "Cf", "Cs", "Zl", "Zp"} for char in arg):
         return "has control characters"
-    if arg.split("=", 1)[0] in PI_RESERVED_ARGS:
-        return "is set by ah01 itself or would change how the worker runs"
+    if arg != arg.strip():
+        return "has spaces at its start or end"
     return ""
+
+
+def _pi_value_problem(value):
+    """Why the value of an option of [pi] extra_args is refused, or "" when it is fine."""
+    if value is None:
+        return "lacks the value its option needs"
+    if _pi_arg_problem(value):
+        return "has a value that is empty, too long, has control characters or spaces at its start or end"
+    if value.startswith(("-", "@")):
+        return "has a value that starts with - or @"
+    return ""
+
+
+def pi_extra_args(args):
+    """(options, problems) of [pi] extra_args. options is the tuple ah01 passes on, with "--option=value"
+    split into "--option", "value" (Pi itself only reads the separate form); problems is a list of
+    (entry number from 1, reason), never with the text of an entry. With any problem the whole list is
+    refused by the caller: a half list could change what the rest means."""
+    options, problems, index = [], [], 0
+    args = list(args)
+    while index < len(args):
+        number, arg = index + 1, args[index]
+        index += 1
+        problem = _pi_arg_problem(arg)
+        if problem:
+            problems.append((number, problem))
+            continue
+        name, equals, value = arg.partition("=")
+        if arg in PI_FLAGS_NO_VALUE:
+            options.append(arg)
+        elif equals and name in PI_FLAGS_NO_VALUE:
+            problems.append((number, "is an option without a value, but has one"))
+        elif arg in PI_FLAGS_ONE_VALUE:
+            value = args[index] if index < len(args) else None
+            problem = _pi_value_problem(value)
+            if problem:
+                problems.append((number, problem))
+            else:
+                options += [arg, value]
+            index += value is not None
+        elif equals and name in PI_FLAGS_ONE_VALUE and name.startswith("--"):
+            problem = _pi_value_problem(value)
+            if problem:
+                problems.append((number, problem))
+            else:
+                options += [name, value]
+        else:
+            problems.append((number, "is no option ah01 passes on to Pi (see [pi] in the README)"))
+    return tuple(options), problems
 
 
 def _pi(data, warnings):
@@ -507,9 +561,11 @@ def _pi(data, warnings):
                         f'e.g. ["--no-mcp"]. Ignored.')
         extra = ()
     else:
-        bad = [(arg, pi_extra_arg_problem(arg)) for arg in extra if pi_extra_arg_problem(arg)]
+        extra, bad = pi_extra_args(extra)
         if bad:
-            warnings.append("pi.extra_args ignored: " + "; ".join(f"{arg!r} {why}" for arg, why in bad) + ".")
+            # Entry numbers and reasons only: a refused entry may hold a key, and this text is shown.
+            warnings.append("pi.extra_args ignored: " + "; ".join(f"entry {number} {why}" for number, why in bad)
+                            + ".")
             extra = ()
     found["pi_extra_args"] = tuple(extra)
     return found
@@ -738,7 +794,7 @@ def render(cfg):
         f"default_effort = {_toml_string(cfg.pi_default_effort)}",
         "# Start Pi with --offline: no update and catalog checks at the start. Requests to the model still work.",
         f"offline = {'true' if cfg.pi_offline else 'false'}",
-        '# Further Pi options, passed on as they are, e.g. ["--no-mcp"] or ["--no-extensions"].',
+        '# Further Pi options from a fixed list (README), e.g. ["--no-mcp"] or ["--tools", "read,bash"].',
         "extra_args = [" + ", ".join(_toml_string(part) for part in cfg.pi_extra_args) + "]",
         "",
     ]

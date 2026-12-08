@@ -7,6 +7,7 @@ import contextlib
 import io
 import json
 import os
+import shutil
 import signal
 import sqlite3
 import time
@@ -15,7 +16,7 @@ from unittest import mock
 
 from tests.helpers import IsolatedCase, worker_grid
 
-from ah01 import core, protocol, runs
+from ah01 import config, core, protocol, runs
 
 
 class FakeAdapter:
@@ -3542,11 +3543,11 @@ class PiCommandLine(PiCase):
     def test_exact_order_with_extra_args_offline_card_session_and_name(self):
         argv = core.build_agent_argv("pi", "▶ go", model="ollama/qwen3:32b", effort="high", system_prompt="CARD\nline",
                                      session_file="/bus/.runtime/pi-sessions/w-block_1.jsonl", name="w")
-        self.assertEqual(argv, [self.pi, "--no-mcp", "--provider", "ollama", "--model", "qwen3:32b",
+        self.assertEqual(argv, [self.pi, "--provider", "ollama", "--model", "qwen3:32b",
                                 "--thinking", "high", "--tui-mode", "regular", "--offline",
                                 "--append-system-prompt", "CARD\nline",
                                 "--session", "/bus/.runtime/pi-sessions/w-block_1.jsonl", "--name", "w",
-                                "--", "▶ go"])
+                                "--no-mcp", "--", "▶ go"])
 
     def test_without_offline_and_extra_args(self):
         self.configure(PI_ENABLED + '[pi]\noffline = false\n')
@@ -3560,7 +3561,7 @@ class PiCommandLine(PiCase):
                          ["--provider", "mlx", "--model", "org/model", "--thinking", "max"])
         self.assertEqual(core.effective_effort("pi", "ultra"), "max")
         self.assertEqual(core.effective_effort("pi", "medium"), "medium")
-        self.assertEqual(core.agent_flags("pi", "qwen3:32b", "xhigh"),
+        self.assertEqual(core.agent_flags("pi", "ollama/qwen3:32b", "xhigh"),
                          ["--provider", "ollama", "--model", "qwen3:32b", "--thinking", "xhigh"])
 
     def test_no_resume_and_no_bare_end_of_options(self):
@@ -3580,7 +3581,8 @@ class PiCommandLine(PiCase):
         with mock.patch.object(core, "run_pty", return_value=0) as run:
             self.assertEqual(core.pty_main(payload, mock.Mock()), 0)
         child = run.call_args.kwargs["child_argv"]
-        self.assertEqual(child[child.index("--session"):], ["--session", "/s.jsonl", "--name", "w", "--", "▶ go"])
+        self.assertEqual(child[child.index("--session"):],
+                         ["--session", "/s.jsonl", "--name", "w", "--no-mcp", "--", "▶ go"])
         self.assertIn("--append-system-prompt", child)
 
 
@@ -3673,6 +3675,24 @@ class PiNeverConducts(PiCase):
         code, _, _ = self.run_json(core.cmd_successor, adapter, "ah01", [])
         self.assertEqual((code, adapter.successors[-1]["kind"]), (0, "claude"))
 
+    def test_successor_names_only_conductors_and_keeps_the_message_for_pi(self):
+        _, bus = self.make_run()
+        adapter = FakeAdapter(bus)
+        os.environ["AH01_DRY_RUN"] = "1"
+        with self.assertRaises(core.UsageError) as caught:
+            core.cmd_successor(adapter, "ah01", ["--agent", "foo"])
+        self.assertEqual(caught.exception.code, 2)
+        self.assertIn("(allowed: agy, claude, codex)", str(caught.exception))
+        self.assertNotIn("pi", str(caught.exception).split("allowed:")[1])
+        with self.assertRaises(core.UsageError) as caught:
+            core.cmd_successor(adapter, "ah01", ["--agent", "pi"])
+        self.assertIn("only works as a worker", str(caught.exception))
+        os.environ["AH01_LANG"] = "de"
+        with self.assertRaises(core.UsageError) as caught:
+            core.cmd_successor(adapter, "ah01", ["--agent", "foo"])
+        self.assertIn("(erlaubt: agy, claude, codex)", str(caught.exception))
+        self.assertEqual(adapter.successors, [])
+
     def test_start_refuses_a_conductor_and_a_resumed_pi(self):
         os.environ["AH01_DRY_RUN"] = "1"
         opts = core.parse_start(["--worker", "x", "--pi"], "ah01")[1]
@@ -3713,7 +3733,7 @@ class PiStart(PiCase):
         card = cards.task_worker_card("w", bus, task)
         self.assertEqual(argv[argv.index("--tui-mode"):],
                          ["--tui-mode", "regular", "--offline", "--append-system-prompt", card,
-                          "--session", session, "--name", "w", "--", "▶ go"])
+                          "--session", session, "--name", "w", "--no-mcp", "--", "▶ go"])
         self.assertNotIn(card, out["initial_prompt"])
         self.assertFalse(os.path.exists(os.path.join(bus, ".runtime")), "a dry run creates nothing")
 
@@ -3763,6 +3783,168 @@ class PiStart(PiCase):
         self.assertIsNone(runs.read_ctx(bus, runs.ctx_key("worker", "w", "block:7")))
 
 
+def tree(folder):
+    """Every path below folder (links not followed), as a sorted list."""
+    found = []
+    for root, dirs, files in os.walk(folder):
+        found += [os.path.relpath(os.path.join(root, name), folder) for name in dirs + files]
+    return sorted(found)
+
+
+class PiStartGuards(PiStart):
+    """Review of e264244: nothing is written and Pi never starts without its binding; the card also goes
+    out without a first prompt; a prompt starting with @ is refused before anything happens."""
+
+    def refused(self, bus, *argv):
+        os.environ.pop("AH01_DRY_RUN", None)
+        opts = core.parse_start(["--worker", "w", "--pi", "--bus", bus, *argv], "ah01")[1]
+        with mock.patch("os.execv", side_effect=AssertionError("Pi must not start")) as execv:
+            with self.assertRaises(core.HostError) as caught:
+                core.start(self.adapter, "ah01", opts)
+        execv.assert_not_called()
+        return str(caught.exception)
+
+    def test_an_archived_run_is_refused_before_anything_is_written(self):
+        _, bus = self.make_run(status="archived")
+        self.write(os.path.join(bus, "task-w.md"), "# Look around\n")
+        before = tree(bus)
+        self.assertIn("archived", self.refused(bus, "--", "▶ go"))
+        self.assertEqual(tree(bus), before, "no .runtime/, no session folder, no .ctx, no registry")
+        self.assertFalse(os.path.exists(os.path.join(bus, ".runtime", "workers.json")))
+        with self.assertRaises(OSError):
+            runs.private_runtime_dir(bus, "pi-sessions")
+        self.assertEqual(tree(bus), before)
+
+    def test_an_unusable_context_folder_stops_the_start_without_a_registry_entry(self):
+        _, bus = self.make_run()
+        self.write(os.path.join(bus, "task-w.md"), "# Look around\n")
+        runs.private_runtime_dir(bus, "other")
+        self.write(os.path.join(bus, ".runtime", ".ctx"), "not a folder")
+        self.refused(bus, "--", "▶ go")
+        self.assertFalse(os.path.exists(os.path.join(bus, ".runtime", "workers.json")))
+
+    def test_a_failed_context_entry_stops_the_start(self):
+        _, bus = self.make_run()
+        self.write(os.path.join(bus, "task-w.md"), "# Look around\n")
+        with mock.patch.object(runs, "write_ctx", return_value=False):
+            self.assertIn("context entry", self.refused(bus, "--", "▶ go"))
+        self.assertFalse(os.path.exists(os.path.join(bus, ".runtime", "workers.json")))
+
+    def test_a_symlink_in_place_of_runtime_stops_the_start(self):
+        _, bus = self.make_run()
+        self.write(os.path.join(bus, "task-w.md"), "# Look around\n")
+        if os.path.isdir(os.path.join(bus, ".runtime")):
+            shutil.rmtree(os.path.join(bus, ".runtime"))
+        elsewhere = os.path.join(self.tmp, "elsewhere")
+        os.makedirs(elsewhere)
+        os.symlink(elsewhere, os.path.join(bus, ".runtime"))
+        self.refused(bus, "--", "▶ go")
+        self.assertEqual(os.listdir(elsewhere), [], "nothing is written through the link")
+
+    def test_the_context_entry_keeps_the_start_model(self):
+        _, bus = self.make_run()
+        self.write(os.path.join(bus, "task-w.md"), "# Look around\n")
+        code, _, _ = self.real_start(bus)
+        self.assertEqual(code, 0)
+        entry = runs.read_ctx(bus, runs.ctx_key("worker", "w", "block:7"))
+        self.assertEqual((entry["model"], entry["limit"]), ("ollama/qwen3:32b", 65536))
+        self.assertTrue(os.path.isfile(os.path.join(bus, ".runtime", "workers.json")), "registry after the binding")
+
+    def test_the_card_goes_out_without_a_first_prompt(self):
+        from ah01 import cards
+        bus = os.path.join(self.tmp, "bus")
+        task = self.write(os.path.join(bus, "task-w.md"), "# Look around\n")
+        os.environ["AH01_DRY_RUN"] = "1"
+        code, out, _ = self.start("--worker", "w", "--pi", "--bus", bus)
+        self.assertEqual(code, 0)
+        card = cards.task_worker_card("w", bus, task)
+        self.assertEqual((out["card_delivery"], out["initial_prompt"]), ("system_prompt", ""))
+        argv = out["agent_argv"]
+        self.assertEqual(argv[argv.index("--append-system-prompt") + 1], card)
+        self.assertNotIn("--", argv)
+        # The real start passes the same card on to the second stage.
+        _, real_bus = self.make_run()
+        task = self.write(os.path.join(real_bus, "task-w.md"), "# Look around\n")
+        os.environ.pop("AH01_DRY_RUN")
+        seen = {}
+
+        def execv(path, argv):
+            seen["payload"] = json.loads(argv[-1])
+            raise SystemExit(0)
+
+        with mock.patch("os.execv", side_effect=execv):
+            code, _, _ = self.start("--worker", "w", "--pi", "--bus", real_bus)
+        self.assertEqual(code, 0)
+        self.assertEqual((seen["payload"]["prompt"], seen["payload"]["system_prompt"]),
+                         ("", cards.task_worker_card("w", real_bus, task)))
+        with mock.patch.object(core, "run_pty", return_value=0) as run:
+            core.pty_main(json.dumps(seen["payload"]), mock.Mock())
+        child = run.call_args.kwargs["child_argv"]
+        self.assertIn("--append-system-prompt", child)
+        self.assertNotIn("--", child)
+
+    def test_a_prompt_that_starts_with_at_is_refused(self):
+        os.environ["AH01_DRY_RUN"] = "1"
+        bus = os.path.join(self.tmp, "bus")
+        for prompt in ("@secret.txt", "  @secret.txt look"):
+            with self.subTest(prompt=prompt), self.assertRaises(core.UsageError) as caught:
+                self.start("--worker", "w", "--pi", "--bus", bus, "--", prompt)
+            self.assertIn("▶ @", str(caught.exception))
+        os.environ["AH01_LANG"] = "de"
+        with self.assertRaises(core.UsageError) as caught:
+            self.start("--worker", "w", "--pi", "--bus", bus, "--", "@secret.txt")
+        self.assertIn("darf nicht mit @ beginnen", str(caught.exception))
+        os.environ.pop("AH01_LANG")
+        for prompt in ("▶ @secret.txt", "-dash", "--version"):
+            with self.subTest(prompt=prompt):
+                code, out, _ = self.start("--worker", "w", "--pi", "--bus", bus, "--", prompt)
+                self.assertEqual(code, 0)
+                self.assertEqual(out["agent_argv"][-2:], ["--", prompt])
+
+
+class PiArgvGuards(PiCase):
+    def test_never_without_provider_and_model(self):
+        for model in (None, "", "qwen3:32b", "ollama/", "/x", "-x/y", "a b/c"):
+            with self.subTest(model=model), self.assertRaises(ValueError):
+                core.build_agent_argv("pi", "go", model=model)
+
+    def test_extra_args_come_after_every_option_of_ah01_and_before_the_prompt(self):
+        self.configure(PI_ENABLED + '[pi]\noffline = false\nextra_args = ["--tools", "read,bash", "-e", "./x.ts"]\n')
+        argv = core.build_agent_argv("pi", "go", model="ollama/qwen3:32b", system_prompt="CARD", session_file="/s",
+                                     name="w")
+        self.assertEqual(argv[1:], ["--provider", "ollama", "--model", "qwen3:32b", "--tui-mode", "regular",
+                                    "--append-system-prompt", "CARD", "--session", "/s", "--name", "w",
+                                    "--tools", "read,bash", "-e", "./x.ts", "--", "go"])
+
+    def test_refused_extra_args_never_reach_the_command_line(self):
+        for extra in ('["-e"]', '["@secret.txt"]', '[" --no-mcp"]', '["--provider", "x"]'):
+            with self.subTest(extra=extra):
+                self.configure(PI_ENABLED + f'[pi]\nextra_args = {extra}\n')
+                argv = core.build_agent_argv("pi", "go", model="ollama/qwen3:32b")
+                self.assertEqual(argv[1:], ["--provider", "ollama", "--model", "qwen3:32b", "--tui-mode", "regular",
+                                            "--offline", "--", "go"])
+        # A Config made by hand is checked again.
+        cfg = config.Config(path="", enabled_agents=("claude", "pi"), pi_extra_args=("-e",))
+        with self.assertRaises(ValueError):
+            core.pi_argv("pi", "go", "ollama/x", None, "", "", "", cfg)
+
+    def test_a_prompt_that_starts_with_at_never_reaches_pi(self):
+        for prompt in ("@secret.txt", " @x"):
+            with self.subTest(prompt=prompt), self.assertRaises(ValueError):
+                core.build_agent_argv("pi", prompt, model="ollama/qwen3:32b")
+        self.assertEqual(core.build_agent_argv("pi", "▶ @secret.txt", model="ollama/qwen3:32b")[-2:],
+                         ["--", "▶ @secret.txt"])
+
+    def test_spawn_refuses_a_prompt_that_starts_with_at_before_it_splits(self):
+        _, bus = self.make_run()
+        adapter = FakeAdapter(bus)
+        os.environ["AH01_DRY_RUN"] = "1"
+        with self.assertRaises(core.UsageError) as caught:
+            core.cmd_spawn(adapter, "ah01", ["local", "--pi", "--prompt", "@secret.txt"])
+        self.assertEqual(caught.exception.code, 2)
+        self.assertEqual(adapter.spawned, [])
+
+
 def pi_message(role, usage=None, at="2026-12-01T10:00:00.000Z"):
     message = {"role": role, "content": [{"type": "text", "text": "x"}]}
     if usage is not None:
@@ -3794,6 +3976,56 @@ class PiContext(PiCase):
         self.assertEqual(core.pi_usage({"usage": {"totalTokens": -1}}), None)
         self.assertEqual(core.pi_usage({"usage": "no"}), None)
         self.assertEqual(core.pi_usage(None), None)
+
+    def test_after_a_model_change_the_window_of_the_new_model_counts(self):
+        """Review of e264244: 32,000 at the start, a change to 128,000, 20,000 used: 15.6 %, not 62.5 %."""
+        self.write(os.path.join(self.agent_dir, "models.json"), json.dumps({"providers": {"ollama": {"models": [
+            {"id": "small", "contextWindow": 32000}, {"id": "big", "contextWindow": 128000}, {"id": "open"}]}}}))
+        change = lambda model: json.dumps({"type": "model_change", "provider": "ollama", "modelId": model}) + "\n"
+        path = self.session(change("small"), pi_message("user"), pi_message("assistant", {"totalTokens": 8000}),
+                            change("big"), pi_message("user"), pi_message("assistant", {"totalTokens": 20000}))
+        state = core.pi_token_state(path, 32000, "ollama/small")
+        self.assertEqual((state["used"], state["limit"], state["model"]), (20000, 128000, "ollama/big"))
+        _, bus = self.make_run()
+        key = runs.ctx_key("worker", "w", "block:w")
+        runs.write_ctx(bus, key, runs.ctx_entry("pi", "worker", "w", "block:w", "", limit=32000, transcript_path=path,
+                                                model="ollama/small"))
+        fields = core.context_fields(bus, {"name": "w", "block_id": "block:w"}, {})
+        self.assertEqual((fields["context_percent"], fields["context_limit"]), (15.6, 128000))
+        # Back on the start model, or no model named at all: the stored window.
+        path = self.session(change("big"), change("small"), pi_message("assistant", {"totalTokens": 8000}))
+        self.assertEqual(core.pi_token_state(path, 32000, "ollama/small")["limit"], 32000)
+        path = self.session(pi_message("assistant", {"totalTokens": 8000}))
+        self.assertEqual(core.pi_token_state(path, 32000, "ollama/small")["limit"], 32000)
+        # A model without a known window, or one that names nothing plain: unknown, never the old window.
+        for model in ("open", "-x"):
+            with self.subTest(model=model):
+                path = self.session(change(model), pi_message("assistant", {"totalTokens": 20000}))
+                self.assertIsNone(core.pi_token_state(path, 32000, "ollama/small")["limit"])
+        runs.write_ctx(bus, key, runs.ctx_entry("pi", "worker", "w", "block:w", "", limit=32000, transcript_path=path,
+                                                model="ollama/small"))
+        fields = core.context_fields(bus, {"name": "w", "block_id": "block:w"}, {})
+        self.assertEqual((fields["context_percent"], fields["context_status"]), (None, "unknown"))
+
+    def test_the_model_of_the_message_itself_wins(self):
+        self.write(os.path.join(self.agent_dir, "models.json"), json.dumps({"providers": {"ollama": {"models": [
+            {"id": "small", "contextWindow": 32000}, {"id": "big", "contextWindow": 128000}]}}}))
+        message = json.loads(pi_message("assistant", {"totalTokens": 20000}))
+        message["message"].update(provider="ollama", model="big")
+        path = self.session(json.dumps({"type": "model_change", "provider": "ollama", "modelId": "small"}) + "\n",
+                            json.dumps(message) + "\n")
+        self.assertEqual(core.pi_token_state(path, 32000, "ollama/small")["limit"], 128000)
+
+    def test_a_single_stray_counter_is_no_measurement(self):
+        for usage in ({"cacheWrite": 500}, {"cacheRead": 9}, {"output": 7}, {"input": 0}, {"input": -1, "output": 9},
+                      {"input": 1.5, "output": 2}, {"totalTokens": 0, "cacheWrite": 500}):
+            with self.subTest(usage=usage):
+                self.assertIsNone(core.pi_usage({"usage": usage}))
+                path = self.session(pi_message("assistant", usage))
+                self.assertIsNone(core.pi_token_state(path, 1000))
+        self.assertEqual(core.pi_usage({"usage": {"input": 300}}), 300)
+        self.assertEqual(core.pi_usage({"usage": {"input": 0, "output": 50, "cacheRead": 25}}), 75)
+        self.assertEqual(core.pi_usage({"usage": {"totalTokens": 0, "input": 10, "output": 5}}), 15)
 
     def test_context_fields_of_a_pi_worker_follow_its_session_file(self):
         _, bus = self.make_run()

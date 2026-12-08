@@ -206,6 +206,14 @@ MESSAGES = {
     "The session limit for {kind} must be between 1 and 100, or none.":
         "Die 5h-Grenze für {kind} muss zwischen 1 und 100 liegen oder none sein.",
     # Pi (cli.py, doctor.py, installer.py, pi_agent.py)
+    "No agent that can conduct is enabled (only workers: {kinds}).":
+        "Kein Agent aktiviert, der dirigieren kann (nur Worker: {kinds}).",
+    "Enable at least one of agy, claude, codex in enabled_agents (ah01 --init --agents ...).":
+        "Aktiviere mindestens einen von agy, claude, codex in enabled_agents (ah01 --init --agents ...).",
+    "No enabled agent that can conduct is installed (usable: {kinds}).":
+        "Kein aktivierter Agent, der dirigieren kann, ist installiert (nutzbar: {kinds}).",
+    "Install the CLI of an enabled conductor (agy, claude, codex) or enable an installed one.":
+        "Installiere die CLI eines aktivierten Dirigenten (agy, claude, codex) oder aktiviere einen installierten.",
     "  pi worker:               model {model}, effort {effort}, offline {offline}, extra args {extra}":
         "  Pi-Worker:               Modell {model}, Effort {effort}, offline {offline}, weitere Optionen {extra}",
     "none (--model provider/model at the spawn)": "keins (--model provider/modell beim Spawn)",

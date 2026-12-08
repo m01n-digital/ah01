@@ -99,7 +99,7 @@ Do not start a conductor and do not run `ah01 --park`. Ask me before anything th
 
 | Wish | Flag of `ah01 --init` | Default |
 |---|---|---|
-| Agents to enable | `--agents claude,codex,agy` | on first setup: every installed agent |
+| Agents to enable | `--agents claude,codex,agy` | on first setup: every installed of agy, claude, codex (never pi) |
 | Conductor | `--conductor auto\|agy\|claude\|codex` | `auto`: agy, then claude, then codex. With only codex available the prompt makes the agent ask you first (step 1) |
 | Weekly quota limit | `--quota-limit claude=75` (repeatable, `agy=none` for no limit) | claude 70, codex 85, agy none |
 | 5-hour session limit | `--session-limit claude=85` (repeatable, `codex=none` for no limit) | claude 90, codex 90, agy none |
@@ -120,9 +120,9 @@ The optional Pi worker (a fourth agent for local or own models, for example thro
 ```toml
 [pi]
 default_model = "ollama/qwen3:32b"   # provider/model when --spawn names no --model
-default_effort = "low"               # low, medium, high, xhigh, max; empty: Pi's own
+default_effort = "low"               # low, medium, high, xhigh, max (ultra becomes max); empty: Pi's own
 offline = true                       # --offline: no startup network checks, local models still work
-extra_args = ["--no-mcp"]            # further Pi options, passed on as a list
+extra_args = ["--no-mcp"]            # further Pi options from the list in the README, never through a shell
 ```
 
 The live board needs no setup: it opens at the top right of the window when a conductor starts, and it shows live worker progress plus the run's uptime and active time by itself. To stop it from opening, or to name the Markdown editor behind its key `e`, edit `[board]` in the config file (`auto_open`, `editor_command`, `viewer_command`); the README describes the three settings.

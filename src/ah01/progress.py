@@ -134,7 +134,8 @@ def _steps(raw, title_key, status_key):
 
 def _new_turn(keep=None):
     turn = {"start": None, "last_ts": None, "tools": 0, "activity": None, "act_ts": None, "steps": None,
-            "tasks": {}, "task_seq": 0, "full": False, "context": None, "limit": None}
+            "tasks": {}, "task_seq": 0, "full": False, "context": None, "limit": None, "start_model": None,
+            "model": None}
     turn.update(keep or {})
     return turn
 
@@ -142,7 +143,7 @@ def _new_turn(keep=None):
 def _reset(turn, ts):
     """A new prompt: everything counts from here (what was read of the file as a whole stays)."""
     turn.update(_new_turn({"task_seq": turn["task_seq"], "full": turn["full"], "context": turn["context"],
-                           "limit": turn["limit"]}),
+                           "limit": turn["limit"], "start_model": turn["start_model"], "model": turn["model"]}),
                 start=ts, last_ts=ts)
 
 
@@ -387,8 +388,15 @@ def _pi_call(turn, ts, name, args):
 
 def _pi(line, turn):
     """A line of a Pi session file (--session): a user message starts a turn, the toolCalls of an assistant
-    message are its steps, and its usage is the context against the limit stored in .ctx. Everything
-    else (session header, model changes, compactions, tool results) says nothing here."""
+    message are its steps, and its usage is the context against the window of its model: the start model
+    keeps the window stored in .ctx, another one (the message's own provider/model, otherwise the last
+    model_change) gets its window from Pi's models.json, or none. Everything else (session header,
+    compactions, tool results) says nothing here."""
+    if b'"model_change"' in line[:PI_HEAD] and len(line) <= MAX_PARSE_BYTES:
+        obj = _loads(line)
+        if obj and obj.get("type") == "model_change":
+            turn["model"] = core.pi_change_model(obj) or core.PI_UNKNOWN_MODEL
+            return
     role = PI_ROLE.search(line, 0, PI_HEAD)
     if role is None or role.group(1) == b"toolResult":
         return
@@ -410,9 +418,10 @@ def _pi(line, turn):
     for part in content if isinstance(content, list) else ():
         if isinstance(part, dict) and part.get("type") == "toolCall" and isinstance(part.get("name"), str):
             _pi_call(turn, ts, part["name"], part.get("arguments") if isinstance(part.get("arguments"), dict) else {})
-    used, limit = core.pi_usage(message), turn["limit"]
-    if used is not None and limit:
-        turn["context"] = round(used / limit * 100, 1)
+    used = core.pi_usage(message)
+    if used is not None:
+        limit = core.pi_limit(core.pi_message_model(message) or turn["model"], turn["start_model"], turn["limit"])
+        turn["context"] = round(used / limit * 100, 1) if limit else None
 
 
 PARSERS = {"agy": _agy, "claude": _claude, "codex": _codex, "pi": _pi}
@@ -446,7 +455,7 @@ def _read_range(path, ident, start):
         os.close(fd)
 
 
-def _advance(feed, path, agent, limit=None):
+def _advance(feed, path, agent, limit=None, start_model=None):
     """The feed of a transcript after reading what was added since the last call.
 
     feed is None or the state of the last call: (dev, ino, offset, size, mtime_ns) and the turn. With the
@@ -482,6 +491,7 @@ def _advance(feed, path, agent, limit=None):
     if first:
         feed["turn"]["full"] = start == 0          # task ids are only known for a file read from line 1
     feed["turn"]["limit"] = limit if isinstance(limit, int) and not isinstance(limit, bool) and limit > 0 else None
+    feed["turn"]["start_model"] = start_model if isinstance(start_model, str) and start_model else None
     end = data.rfind(b"\n") + 1                    # only whole lines: the rest is read again next time
     feed["offset"] = start + end
     parse = PARSERS[agent]
@@ -583,7 +593,7 @@ class WorkerTracker:
             self.feeds.pop(bid, None)
             return None
         try:
-            feed = _advance(self.feeds.get(bid), path, agent, ctx.get("limit"))
+            feed = _advance(self.feeds.get(bid), path, agent, ctx.get("limit"), ctx.get("model"))
         except (OSError, ValueError, RecursionError):
             feed = None
         if feed is None:

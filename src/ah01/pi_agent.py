@@ -24,7 +24,8 @@ NAME_MAX = 120
 # What Pi's --thinking accepts of ah01's levels. ultra does not exist there and becomes max.
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
 INPUTS = ("text", "image")
-OPEN_FLAGS = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0)
+# Never through a link: models.json that is a symlink (to auth.json, say) is refused, not followed.
+OPEN_FLAGS = os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
 
 
 def agent_dir(env=None):
@@ -88,14 +89,15 @@ def read_models(env=None):
     """(models, problem). models is a list of model dicts (see _model), in the order of the file;
     problem is "" (read), "missing", "unreadable" or "invalid". Never raises.
 
-    The file is only read as a regular file of at most MODELS_MAX_BYTES, opened without blocking: a
-    FIFO or a device in its place is refused instead of waited for."""
+    The file is only read as a regular file of at most MODELS_MAX_BYTES, opened without blocking and
+    without following a link: a FIFO or a device in its place is refused instead of waited for, and a
+    symlink is refused (ELOOP) without its target ever being opened."""
     path = models_path(env)
     try:
         fd = os.open(path, OPEN_FLAGS)
     except FileNotFoundError:
         return [], "missing"
-    except OSError:
+    except OSError:   # ELOOP for a symlink, EACCES, ...: nothing of the file is read
         return [], "unreadable"
     try:
         info = os.fstat(fd)
@@ -162,3 +164,30 @@ def thinking(effort):
     if not effort:
         return None
     return "max" if effort == "ultra" else effort
+
+
+_WINDOWS = {}
+
+
+def models_mark(env=None):
+    """(size, mtime) of models.json as lstat sees it, or None: changes when the file does."""
+    try:
+        info = os.lstat(models_path(env))
+    except OSError:
+        return None
+    return info.st_size, info.st_mtime_ns
+
+
+def window_for(slug, env=None):
+    """The context window of a model given as "provider/id" from models.json, or None. The models are read
+    again only when the file changed (see models_mark)."""
+    provider, slash, model_id = (slug or "").partition("/")
+    if not slash:
+        return None
+    path, mark = models_path(env), models_mark(env)
+    cached = _WINDOWS.get(path)
+    if cached is None or cached[0] != mark:
+        cached = (mark, read_models(env)[0])
+        _WINDOWS.clear()
+        _WINDOWS[path] = cached
+    return context_window(provider, model_id, cached[1])

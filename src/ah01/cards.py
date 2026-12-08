@@ -204,6 +204,10 @@ REPLY_RULE = {
     "en": "Brief, no filler, no unasked tech dump: check internally; give all names, consequences, "
           "next step/options; no style remarks.",
 }
+# The same rule for the German turn anchor with Pi enabled: "kein Gelaber, kein ungefragter Technik-Dump"
+# folded into "kein Gelaber/ungefragter Technik-Dump", word for word the same duties.
+REPLY_RULE_SHORT_DE = ("Knapp, kein Gelaber/ungefragter Technik-Dump: intern prüfen; alle Namen, Folgen, "
+                       "nächsten Schritt/Optionen nennen, keine Stilansagen.")
 
 
 def _conductor_header(bus_dir, board_file, quota, get_ready, cfg, lang):
@@ -310,8 +314,13 @@ def conductor_turn_card(bus_dir, board_file, quota, launcher="ah01", cfg=None, l
     lang = _lang(lang)
     header = _conductor_header(bus_dir, board_file, quota, False, cfg, lang)
     vault = config.memory_vault_path(cfg)
+    # With a worker-only agent (pi) enabled the German anchor folds two of its reply duties into one, so
+    # the worst case (64 character bus, ah01-test, quota warnings, 98 character vault) stays within budget.
+    # Without one the card is the same as ever.
+    short = any(kind in agents.WORKER_ONLY_AGENTS for kind in cfg.enabled_agents)
     if lang == "de":
-        anchor = (f"Dirigent, Deutsch. {REPLY_RULE['de']} Durchziehen, nie zerfragen; Unverständnis: Stopp; "
+        reply = REPLY_RULE_SHORT_DE if short else REPLY_RULE["de"]
+        anchor = (f"Dirigent, Deutsch. {reply} Durchziehen, nie zerfragen; Unverständnis: Stopp; "
                   f"nie raten, Web ≠ Ist, Lücken nennen; parallel delegieren; Bilder `{launcher} --show`, "
                   "nie ungefragt `open`; lang/Krise: eigenständig `Fazit:` unten.")
         memory = f" Gedächtnis: {vault}." if vault else ""

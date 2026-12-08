@@ -127,18 +127,36 @@ def collect(env=None):
     else:
         checks.append(_check("agents", OK, t("Usable agents: {kinds}", kinds=", ".join(usable))))
 
-    conductor = config.default_conductor(cfg, env)
-    conductor_info = {"configured": cfg.conductor, "effective": conductor,
-                      "recommended": conductor in agents.RECOMMENDED_CONDUCTORS}
+    if not any(kind in agents.CONDUCTOR_AGENTS for kind in cfg.enabled_agents):
+        # enabled_agents = ["pi"]: a hand-written file the loader only warns about. No agent may be named as
+        # the default conductor here, least of all one that is not enabled.
+        conductor_info = {"configured": cfg.conductor, "effective": None, "recommended": False}
+        checks.append(_check("conductor", FAIL,
+                             t("No agent that can conduct is enabled (only workers: {kinds}).",
+                               kinds=", ".join(cfg.enabled_agents)),
+                             t("Enable at least one of agy, claude, codex in enabled_agents "
+                               "(ah01 --init --agents ...).")))
+        conductor = None
+    else:
+        conductor = config.default_conductor(cfg, env)
+        conductor_info = {"configured": cfg.conductor, "effective": conductor,
+                          "recommended": conductor in agents.RECOMMENDED_CONDUCTORS}
     if conductor == "codex":
         checks.append(_check("conductor", WARN, t("Default conductor: codex."),
                              t("Codex is a strong worker and reviewer but not recommended as a native conductor. "
                                "Recommended conductors: agy or claude.")))
-    else:
+    elif conductor is not None:
         checks.append(_check("conductor", OK if found.get(conductor) else WARN,
                              t("Default conductor: {kind} ({mode}).", kind=conductor,
                                mode="auto" if cfg.conductor == config.AUTO else "config"),
                              "" if found.get(conductor) else t("The conductor's CLI is not installed.")))
+    if conductor is not None and usable and not any(kind in agents.CONDUCTOR_AGENTS for kind in usable):
+        # Only a worker (pi) is usable: nothing can conduct on this machine.
+        checks.append(_check("conductor_usable", FAIL,
+                             t("No enabled agent that can conduct is installed (usable: {kinds}).",
+                               kinds=", ".join(usable)),
+                             t("Install the CLI of an enabled conductor (agy, claude, codex) or enable an "
+                               "installed one.")))
 
     if cfg.warnings:
         checks.append(_check("config", WARN, t("Config {path}: {count} problem(s).", path=cfg.path,

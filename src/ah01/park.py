@@ -27,6 +27,7 @@ import uuid
 from . import board as board_pane
 from . import gallery
 from . import core, host_rex, protocol, runs
+from .agents import SKILL_HOOK_AGENTS, WORKER_ONLY_AGENTS
 from .core import HostError, UsageError
 from .i18n import t
 
@@ -779,6 +780,9 @@ def block_entry(situation, session_id, window_id, block, rect, table, index, own
             ctx_key = runs.ctx_key("conductor", "", block_id)
     elif launcher:
         entry["note"] = t("ah01 block without a run it can be assigned to: it will be resumed as a solo session.")
+    if entry["kind"] == "solo_agent" and agent in WORKER_ONLY_AGENTS:
+        entry["note"] = t("Pi outside a run is never started again automatically: spawn it as a worker "
+                          "(--spawn NAME --kind pi).")
     # Model and effort: the starter's payload, otherwise the registry. Only a client that was started by
     # hand is asked through the options of its command line (never through the text of its prompt).
     from_argv = (None, None) if payload else next(
@@ -1453,6 +1457,10 @@ def start_command(situation, block, launcher):
     prefix = f"cd {shlex.quote(cwd)} && " if cwd and os.path.isdir(cwd) else ""
     effort = block.get("effort") if block.get("effort") in core.EFFORTS else None
     if kind == "solo_agent":
+        if block.get("agent") in WORKER_ONLY_AGENTS:
+            # Pi opened by hand: nothing proves its provider and model, and it may not even be enabled. It is
+            # never started automatically (and build_agent_argv refuses Pi without provider/model anyway).
+            return None
         return prefix + shlex.join(core.build_agent_argv(block["agent"], "", block.get("model"), effort,
                                                          resume_id=conversation))
     argv = [launcher] + (["--worker", block["worker_name"], "--kind", block["agent"]] if kind == "worker"
@@ -1788,7 +1796,7 @@ class Resume:
             seen = core._number(pane.get("seen"))
             conversation = core.valid_conversation_id(pane.get("session_id"))
             cwd = pane.get("cwd")
-            if (pane.get("agent") not in core.VALID_AGENTS or not conversation or conversation in taken
+            if (pane.get("agent") not in SKILL_HOOK_AGENTS or not conversation or conversation in taken
                     or seen is None or not 0 <= self.situation.now() - seen <= LAUNCHER_MAX_AGE_S
                     or not isinstance(cwd, str) or not os.path.isabs(cwd) or not os.path.isdir(cwd)):
                 return self.report(session, window, block, "untouched")

@@ -11,7 +11,7 @@ from unittest import mock
 
 from tests.helpers import REPO, Completed, FakeRex, IsolatedCase
 
-from ah01 import board, core, host_rex, park, runs
+from ah01 import board, config, core, host_rex, park, runs
 
 UUID = "0199aaaa-bbbb-7ccc-8ddd-eeeeffff0001"
 NOW = time.time()
@@ -557,6 +557,23 @@ class InventoryTests(ParkCase):
         self.assertNotIn("conv-", command)
         self.assertEqual(park.count({"sessions": [{"windows": [{"blocks": [block]}]}]})["without_id"], 1)
 
+    def test_solo_pi_is_never_started_automatically(self):
+        """Review of e264244: a Pi opened by hand is never restarted, with or without the Pi opt-in, and
+        never as a `pi` command without --provider and --model."""
+        for opt_in in (False, True):
+            self.write(self.config_file, 'enabled_agents = ["claude", "pi"]\n' if opt_in else "")
+            config._cache.clear()
+            for command in ("pi", "pi --provider ollama --model qwen3:32b", "pi --tui-mode regular --offline"):
+                with self.subTest(opt_in=opt_in, command=command):
+                    situation, block = self.solo_block(command)
+                    self.assertEqual((block["kind"], block["agent"]), ("solo_agent", "pi"))
+                    self.assertIsNone(park.start_command(situation, block, "/venv/bin/ah01"))
+                    self.assertIn("--kind pi", block["note"])
+        with self.assertRaises(ValueError):
+            core.build_agent_argv("pi", "", None)
+        with self.assertRaises(ValueError):
+            core.build_agent_argv("pi", "", "qwen3:32b")
+
     def test_solo_agent_with_one_fresh_conversation_in_its_folder_gets_it(self):
         fresh, old = self.history("conv-fresh", "conv-old")
         os.utime(old, (NOW - 7200, NOW - 7200))
@@ -1083,6 +1100,23 @@ class ResumeTests(ParkCase):
         self.assertFalse(fake.sent("send-key"))
         self.assertFalse(fake.sent("split"))
         self.assertFalse(os.path.exists(os.path.join(park.park_dir(self.state), park.STATE_FILE)))
+
+    def test_a_parked_solo_pi_is_left_untouched_and_never_typed(self):
+        """Review of e264244: neither a dry nor a real resume sends a `pi` command, with or without opt-in."""
+        for opt_in in (False, True):
+            self.write(self.config_file, 'enabled_agents = ["claude", "pi"]\n' if opt_in else "")
+            config._cache.clear()
+            self.parked("", [{"block_id": "block:1", "label": "", "kind": "solo_agent", "agent": "pi",
+                              "model": "ollama/qwen3:32b", "effort": None, "conversation_id": "", "cwd": self.tmp,
+                              "started_directly": False, "rect": None}])
+            for argv in (("--dry-run", "--json"), ("--json",)):
+                with self.subTest(opt_in=opt_in, argv=argv):
+                    fake = self.rex(["block:1"], {"block:1": self.SHELL})
+                    code, out = self.run_resume(fake, *argv)
+                    entry = json.loads(out)["blocks"][0]
+                    self.assertEqual((code, entry["status"]), (0, "untouched"))
+                    self.assertFalse(fake.sent("send"))
+                    self.assertNotIn("pi --", out)
 
     def test_dry_run_never_lets_rex_start_its_server(self):
         _, bus = self.make_run(conversation=None)

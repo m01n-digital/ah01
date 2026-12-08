@@ -2106,6 +2106,56 @@ class PiSetupTest(NoSystemAgents):
         self.assertNotEqual(refused.returncode, 0)
         self.assertIn("Pi only works as a worker", refused.stdout + refused.stderr)
 
+    def test_a_refused_key_in_extra_args_never_reaches_config_or_doctor(self):
+        self.fake_bin("claude")
+        self.fake_bin("pi")
+        self.write(self.config_file, 'enabled_agents = ["claude", "pi"]\n[pi]\ndefault_model = "ollama/x"\n'
+                                     'extra_args = ["--no-mcp", "--api-key=FAKE-SECRET-MARKER"]\n')
+        for args in (("--config", "--json"), ("--doctor", "--json"), ("--config",), ("--doctor",),
+                     ("--lang", "de", "--doctor")):
+            with self.subTest(args=args):
+                result = self.cli(*args)
+                self.assertNotIn("Traceback", result.stderr)
+                self.assertNotIn("FAKE-SECRET-MARKER", result.stdout + result.stderr)
+        shown = json.loads(self.cli("--config", "--json").stdout)
+        self.assertEqual(shown["pi"]["extra_args"], [])
+        self.assertTrue(any("entry 2" in warning for warning in shown["warnings"]), shown["warnings"])
+
+    def test_doctor_with_only_pi_enabled_names_no_conductor_and_fails(self):
+        for name in ("agy", "claude", "pi"):
+            self.fake_bin(name)
+        self.write(self.config_file, 'enabled_agents = ["pi"]\n[pi]\ndefault_model = "ollama/x"\n')
+        config._cache.clear()
+        result = doctor.collect()
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["usable_agents"], ["pi"])
+        self.assertIsNone(result["conductor"]["effective"])
+        conductor = [c for c in result["checks"] if c["name"] == "conductor"]
+        self.assertEqual([c["status"] for c in conductor], ["fail"])
+        self.assertIn("No agent that can conduct is enabled", conductor[0]["detail"])
+        self.assertFalse([c for c in result["checks"] if "Default conductor" in c["detail"]])
+        for kind in ("agy", "claude", "codex"):
+            self.assertFalse([c for c in result["checks"] if c["status"] == "ok" and c["name"] == f"agent_{kind}"])
+        english = self.cli("--doctor")
+        self.assertEqual(english.returncode, 1)
+        self.assertNotIn("Default conductor", english.stdout)
+        self.assertIn("No agent that can conduct is enabled (only workers: pi).", english.stdout)
+        german = self.cli("--lang", "de", "--doctor")
+        self.assertEqual(german.returncode, 1)
+        self.assertIn("Kein Agent aktiviert, der dirigieren kann (nur Worker: pi).", german.stdout)
+        self.assertNotIn("Standard-Dirigent", german.stdout)
+        data = json.loads(self.cli("--doctor", "--json").stdout)
+        self.assertFalse(data["ok"])
+        self.assertIsNone(data["conductor"]["effective"])
+
+    def test_doctor_with_an_enabled_but_missing_conductor_and_only_pi_installed_fails(self):
+        self.fake_bin("pi")
+        self.write(self.config_file, 'enabled_agents = ["claude", "pi"]\n[pi]\ndefault_model = "ollama/x"\n')
+        config._cache.clear()
+        result = doctor.collect()
+        self.assertFalse(result["ok"])
+        self.assertIn("conductor_usable", result["failed"])
+
     def test_config_shows_pi_only_once_it_is_used(self):
         plain = self.cli("--config")
         self.assertEqual(plain.returncode, 0, plain.stderr)

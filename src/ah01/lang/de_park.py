@@ -6,6 +6,9 @@ MESSAGES = {
         "Die Ablage {state} ist für diesen Prozess gesperrt ({error}).",
     "ah01 block without a run it can be assigned to: it will be resumed as a solo session.":
         "ah01-Block ohne zuordenbaren Lauf: Er wird als Solo-Sitzung wieder aufgenommen.",
+    "Pi outside a run is never started again automatically: spawn it as a worker (--spawn NAME --kind pi).":
+        "Pi außerhalb eines Laufs wird nie automatisch neu gestartet: Starte es als Worker "
+        "(--spawn NAME --kind pi).",
     "rex session ls: unexpected answer": "rex session ls: unerwartete Antwort",
     "rex session inspect: unexpected answer": "rex session inspect: unerwartete Antwort",
     "The same conversation id as block {block}: on resume only one of the two opens the conversation.":

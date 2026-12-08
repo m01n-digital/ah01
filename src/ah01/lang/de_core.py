@@ -30,6 +30,21 @@ MESSAGES = {
         "Fehler: Ein Pi-Worker setzt kein Gespräch fort (--resume-session): Starte ihn frisch.",
     "The folder for the Pi session could not be made safely ({error}).":
         "Der Ordner für die Pi-Sitzung konnte nicht sicher angelegt werden ({error}).",
+    "A Pi worker needs its model as provider/model, e.g. ollama/qwen3:32b (got {model!r}).":
+        "Ein Pi-Worker braucht sein Modell als provider/modell, z. B. ollama/qwen3:32b (erhalten: {model!r}).",
+    "Error: a prompt for Pi must not start with @: Pi would attach a file instead of sending the text. Write it "
+    "as '▶ @...' to keep it plain text.":
+        "Fehler: Ein Prompt für Pi darf nicht mit @ beginnen: Pi würde eine Datei anhängen, statt den Text zu "
+        "senden. Schreibe ihn als '▶ @...', dann bleibt er normaler Text.",
+    "[pi] extra_args are not passed on: entry {number} {reason}.":
+        "[pi] extra_args werden nicht weitergegeben: Eintrag {number} {reason}.",
+    "A Pi worker needs the folder of its run ({path}).": "Ein Pi-Worker braucht den Ordner seines Laufs ({path}).",
+    "The run {path} is archived: no Pi worker starts in it. Continue the run first (--continue) or start a new "
+    "one.":
+        "Der Lauf {path} ist archiviert: Darin startet kein Pi-Worker. Setze den Lauf zuerst fort (--continue) "
+        "oder starte einen neuen.",
+    "The context entry of the Pi worker could not be written in {path}: it does not start without it.":
+        "Der Kontext-Eintrag des Pi-Workers ließ sich in {path} nicht schreiben: Ohne ihn startet er nicht.",
     "Error: {agent} is not enabled in {path} (enabled_agents: {enabled}).":
         "Fehler: {agent} ist in {path} nicht aktiviert (enabled_agents: {enabled}).",
     "The {agent} CLI was not found on this machine. Install it or choose another agent (check with "
@@ -100,6 +115,8 @@ MESSAGES = {
         "[--prompt '▶ ...']",
     "Invalid agent {agent!r} (allowed: agy, claude, codex, pi).":
         "Ungültiger Agent {agent!r} (erlaubt: agy, claude, codex, pi).",
+    "Invalid agent {agent!r} (allowed: agy, claude, codex).":
+        "Ungültiger Agent {agent!r} (erlaubt: agy, claude, codex).",
     "The name {name!r} is reserved by ah01 and is not available for workers.":
         "Der Name {name!r} ist für ah01 reserviert und ist für Worker gesperrt.",
     "There is no run for this window (no BUS_DIR, no binding in bindings/). Start `{prog}` as conductor first "
@@ -288,7 +305,7 @@ Agent (default: default_conductor from config.toml, or the first installed of ag
   --agent <NAME>, --kind <NAME>  the same, as an option with a value
   --model <NAME>               model for conductor, --spawn and --successor (list: {prog} --models)
   --effort <LEVEL>             low, medium, high, xhigh, max or ultra. ultra means max plus ultracode for
-                               claude, max for agy, and ultra for codex where the model offers it.
+                               claude, max for agy and pi, and ultra for codex where the model offers it.
   Recommended conductors are agy and claude. Codex is a strong worker and reviewer (backend, shell,
   security and code review) but is not recommended as a native conductor.
   Only agents listed in enabled_agents of config.toml can be started.
@@ -305,7 +322,7 @@ Workers:
                              branch ah01/<NAME> (or --branch) from HEAD (or --base) of the repository
                              around --cwd. Existing branches and folders are never overwritten.
   --list, --workers          All workers with status, model, effort and context as JSON. Read only.
-                             Status: working, idle, done, blocked, unknown or error (query failed).
+                             Status: working, idle, done, blocked, unknown or error (query failed or client error).
                              context_percent is measured, never estimated; context_status is ok or unknown.
   --watch [TARGET ...]       Watches workers (without TARGET: all workers of the run) and returns at once with
                              exit 0 and a JSON overview on: a question or confirmation dialog in the visible
@@ -399,7 +416,7 @@ Sessions and runs:
   --bus <PATH>               Sets the bus directory explicitly (--spawn and --successor always pass it).
   --quota, --status          Weekly and 5 hour usage, the configured limits and a recommendation per agent
                              (JSON). An agent at one of its limits is spared until that window resets.
-  --models                   Models and effort levels of agy, claude and codex (JSON).
+  --models                   Models and effort levels of the agents (JSON; Pi only once enabled or configured).
 
 Setup:
   --doctor [--json]          Checks Rex, Python, the agent CLIs, config, skill and hooks.
@@ -474,7 +491,7 @@ Agent (Standard: default_conductor aus config.toml, sonst der erste installierte
   --agent <NAME>, --kind <NAME>  dasselbe als Option mit Wert
   --model <NAME>               Modell für Dirigent, --spawn und --successor (Liste: {prog} --models)
   --effort <STUFE>             low, medium, high, xhigh, max oder ultra. ultra heißt bei claude max plus
-                               ultracode, bei agy max und bei codex ultra, wenn das Modell es anbietet.
+                               ultracode, bei agy und pi max und bei codex ultra, wenn das Modell es anbietet.
   Empfohlene Dirigenten sind agy und claude. Codex ist ein starker Worker und Reviewer (Backend, Shell,
   Sicherheits- und Code-Review), aber als nativer Dirigent nicht empfohlen.
   Gestartet werden nur Agenten, die in enabled_agents der config.toml stehen.
@@ -491,7 +508,8 @@ Worker:
                              dem neuen Branch ah01/<NAME> (oder --branch) ab HEAD (oder --base) des
                              Repositorys um --cwd. Bestehende Branches und Ordner werden nie überschrieben.
   --list, --workers          Alle Worker mit Status, Modell, Effort und Kontext als JSON. Rein lesend.
-                             Status: working, idle, done, blocked, unknown oder error (Abfrage gescheitert).
+                             Status: working, idle, done, blocked, unknown oder error (Abfrage gescheitert
+                             oder Client-Fehler).
                              context_percent ist gemessen, nie geschätzt; context_status ist ok oder unknown.
   --watch [ZIEL ...]         Überwacht Worker (ohne ZIEL: alle Worker des Laufs) und kehrt sofort mit Exit 0
                              und einer JSON-Übersicht zurück bei: Frage oder Bestätigungsdialog im sichtbaren
@@ -591,7 +609,7 @@ Sessions und Läufe:
   --quota, --status          Wochen- und 5-Stunden-Nutzung, die konfigurierten Grenzen und eine Empfehlung
                              je Agent (JSON). Ein Agent an einer seiner Grenzen wird geschont, bis das
                              Fenster zurückgesetzt ist.
-  --models                   Modelle und Effort-Stufen von agy, claude und codex (JSON).
+  --models                   Modelle und Effort-Stufen der Agenten (JSON; Pi erst, wenn aktiviert oder konfiguriert).
 
 Einrichtung:
   --doctor [--json]          Prüft Rex, Python, die Agenten-CLIs, Config, Skill und Hooks.

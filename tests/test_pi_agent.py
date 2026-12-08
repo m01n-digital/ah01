@@ -100,6 +100,35 @@ class ReadModelsTest(PiCase):
             handle.write('{"providers": {}, "pad": "' + "x" * pi_agent.MODELS_MAX_BYTES + '"}')
         self.assertEqual(pi_agent.read_models(), ([], "unreadable"))
 
+    def test_a_symlink_in_place_of_models_json_is_refused_without_opening_its_target(self):
+        target = self.write(os.path.join(self.tmp, "other.json"),
+                            json.dumps({"providers": {"leak": {"models": [{"id": "from-the-link"}]}}}))
+        os.symlink(target, os.path.join(self.agent_dir, "models.json"))
+        real_open, opened = os.open, []
+
+        def spy(path, *args, **kwargs):
+            opened.append(str(path))
+            return real_open(path, *args, **kwargs)
+
+        with mock.patch("os.open", side_effect=spy):
+            models, problem = pi_agent.read_models()
+        self.assertEqual((models, problem), ([], "unreadable"))
+        self.assertNotIn(target, opened, "the target of the link is never opened")
+        self.assertIsNone(pi_agent.window_for("leak/from-the-link"))
+        # A link to auth.json gives nothing of it either.
+        os.remove(os.path.join(self.agent_dir, "models.json"))
+        os.symlink(self.auth, os.path.join(self.agent_dir, "models.json"))
+        self.assertEqual(pi_agent.read_models(), ([], "unreadable"))
+
+    def test_window_for_follows_changes_of_models_json(self):
+        self.models({"providers": {"ollama": {"models": [{"id": "big", "contextWindow": 128000}, {"id": "none"}]}}})
+        self.assertEqual(pi_agent.window_for("ollama/big"), 128000)
+        self.assertIsNone(pi_agent.window_for("ollama/none"))
+        self.assertIsNone(pi_agent.window_for("ollama/missing"))
+        self.assertIsNone(pi_agent.window_for("big"))
+        self.models({"providers": {"ollama": {"models": [{"id": "big", "contextWindow": 200000, "name": "longer"}]}}})
+        self.assertEqual(pi_agent.window_for("ollama/big"), 200000)
+
 
 class ResolveTest(PiCase):
     def setUp(self):

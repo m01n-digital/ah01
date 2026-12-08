@@ -823,7 +823,7 @@ class PiConfigTest(IsolatedCase):
             'offline = "yes"': ("pi_offline", True, "pi.offline"),
             'extra_args = "--no-mcp"': ("pi_extra_args", (), "pi.extra_args"),
             'extra_args = ["--model", "x"]': ("pi_extra_args", (), "pi.extra_args ignored"),
-            'extra_args = ["--provider=x"]': ("pi_extra_args", (), "set by ah01"),
+            'extra_args = ["--provider=x"]': ("pi_extra_args", (), "entry 1 is no option ah01 passes on"),
             'extra_args = ["--session-dir", "/x"]': ("pi_extra_args", (), "pi.extra_args ignored"),
             'extra_args = ["-p"]': ("pi_extra_args", (), "pi.extra_args ignored"),
             'extra_args = [""]': ("pi_extra_args", (), "not a non-empty string"),
@@ -834,6 +834,7 @@ class PiConfigTest(IsolatedCase):
             for name, switch in self.parsers():
                 with self.subTest(line=line, parser=name):
                     cfg = self.load_with(switch, f"[pi]\n{line}\n")
+                    self.assertNotIn("'x'", " ".join(cfg.warnings), "never the text of an entry")
                     self.assertEqual(getattr(cfg, field), value)
                     self.assertEqual(len(cfg.warnings), 1, cfg.warnings)
                     self.assertIn(warning, cfg.warnings[0])
@@ -887,3 +888,67 @@ class PiConfigTest(IsolatedCase):
             self.assertIn('default_model = "ollama/qwen3:32b"', handle.read())   # configured: the table stays
         with self.assertRaisesRegex(ValueError, r"allowed: agy, claude, codex, pi"):
             config.init(enabled=["gpt"])
+
+
+class PiExtraArgsTest(unittest.TestCase):
+    """[pi] extra_args against the parser of Pi 1.5.2: only listed options, each with exactly its values."""
+
+    def check(self, args):
+        return config.pi_extra_args(args)
+
+    def test_options_without_value(self):
+        for flag in config.PI_FLAGS_NO_VALUE:
+            with self.subTest(flag=flag):
+                self.assertEqual(self.check([flag]), ((flag,), []))
+        options, problems = self.check(["--no-mcp=1"])
+        self.assertEqual((options, [number for number, _ in problems]), ((), [1]))
+
+    def test_options_with_one_value(self):
+        self.assertEqual(self.check(["--tools", "read,bash"]), (("--tools", "read,bash"), []))
+        self.assertEqual(self.check(["--tools=read,bash"]), (("--tools", "read,bash"), []),
+                         "the = form is split: Pi itself only reads the separate form")
+        self.assertEqual(self.check(["-e", "./ext.ts", "--no-mcp"]), (("-e", "./ext.ts", "--no-mcp"), []))
+        self.assertEqual(self.check(["--mcp-config", "mcp.json"]), (("--mcp-config", "mcp.json"), []))
+
+    def test_refused(self):
+        cases = {
+            "a lone -e (it would swallow the provider of ah01)": ["-e"],
+            "-e before another option": ["-e", "--no-mcp"],
+            "a value that starts with @": ["--skill", "@file"],
+            "a value with a space at its start": ["--theme", " dark"],
+            "an empty value": ["--theme", ""],
+            "a value with a control character": ["--theme", "a\x1bb"],
+            "a file attachment": ["@secret.txt"],
+            "the end of the options": ["--"],
+            "a space before an option": [" --no-mcp"],
+            "a space after an option": ["--no-mcp "],
+            "a short option with =": ["-e=x"],
+            "an unknown option": ["--whatever"],
+            "plain text": ["hello"],
+            "a reserved option": ["--provider", "x"],
+            "a reserved option with =": ["--api-key=FAKE-SECRET-MARKER"],
+            "a mode": ["--mode", "json"],
+            "print": ["-p"],
+            "a session": ["--session=/x"],
+            "not a string": [3],
+        }
+        for label, args in cases.items():
+            with self.subTest(label):
+                options, problems = self.check(args)
+                self.assertTrue(problems)
+                self.assertTrue(all(isinstance(number, int) for number, _ in problems))
+                self.assertNotIn("FAKE-SECRET-MARKER", repr(problems))
+                self.assertNotIn("secret.txt", repr(problems))
+
+    def test_numbers_count_entries_from_one(self):
+        _, problems = self.check(["--no-mcp", "--tools", "read", "--api-key=FAKE-SECRET-MARKER"])
+        self.assertEqual([number for number, _ in problems], [4])
+
+    def test_a_refused_key_never_reaches_the_warnings(self):
+        data = {"enabled_agents": ["claude", "pi"], "pi": {"extra_args": ["--no-mcp", "--api-key=FAKE-SECRET-MARKER"]}}
+        cfg = config.from_data(data, "/x/config.toml")
+        self.assertEqual(cfg.pi_extra_args, ())
+        self.assertEqual(len(cfg.warnings), 1)
+        self.assertIn("entry 2", cfg.warnings[0])
+        self.assertNotIn("FAKE-SECRET-MARKER", " ".join(cfg.warnings))
+        self.assertNotIn("FAKE-SECRET-MARKER", json.dumps(cfg.as_dict()))
