@@ -727,6 +727,52 @@ class ThresholdTests(HookCase):
         self.assertEqual((entry["agent"], entry["source"], entry["percent_used"]), ("codex", "codex_rollout", 80.0))
 
 
+class ActivityTests(HookCase):
+    """Every real hook call of a conductor or worker in a run is a sign of work; isolated sessions and
+    sessions without a role are not."""
+
+    def setUp(self):
+        super().setUp()
+        runs.write_manifest(self.bus, runs.new_manifest("20260101-0900-demo-ab12", "demo", "demo", None,
+                                                        {"block_id": self.BLOCK}, self.tmp, "claude", 1.0))
+        self.activity = runs.runtime_path(self.bus, runs.ACTIVITY_FILE)
+
+    def last_sign(self):
+        with open(self.activity, encoding="utf-8") as handle:
+            return json.load(handle)["last_ts"]
+
+    def test_claude_and_codex_prompts_of_a_role_count(self):
+        for client in ("claude", "codex"):
+            with self.subTest(client=client):
+                if os.path.exists(self.activity):
+                    os.unlink(self.activity)
+                self.conductor() if client == "claude" else self.worker()
+                with mock.patch.object(runs, "write_ctx", return_value=False), \
+                        mock.patch.object(runs.time, "time", return_value=5000.0):
+                    hook.run_client(self.prompt(session="s-" + client), client)
+                self.assertEqual(self.last_sign(), 5000.0)                   # also without a new .ctx entry
+
+    def test_agy_model_calls_of_a_role_count(self):
+        self.conductor()
+        with mock.patch.object(runs.time, "time", return_value=7000.0):
+            hook.run_agy({"conversationId": "c1", "invocationNum": 0, "lastUserInput": "go"})
+        self.assertEqual(self.last_sign(), 7000.0)
+
+    def test_no_role_and_isolated_sessions_write_nothing(self):
+        hook.run_client(self.prompt(), "claude")                             # no role
+        os.environ.update(AH01_ISOLATED="1", AH01_WORKER="builder", BUS_DIR=self.bus)
+        hook.run_client(self.prompt(session="iso"), "claude")
+        hook.run_agy({"conversationId": "iso", "invocationNum": 0, "lastUserInput": "go"})
+        self.assertFalse(os.path.exists(self.activity))
+
+    def test_a_broken_activity_file_never_breaks_the_hook(self):
+        self.conductor()
+        os.makedirs(os.path.dirname(self.activity), exist_ok=True)
+        os.symlink(os.path.join(self.tmp, "elsewhere"), runs.runtime_path(self.bus, runs.ACTIVITY_LOCK))
+        self.assertIn("You are the conductor.", context(hook.run_client(self.prompt(), "claude")))
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, "elsewhere")))
+
+
 class AgyTests(HookCase):
     def transcript(self, *steps):
         path = os.path.join(self.tmp, "transcript.jsonl")

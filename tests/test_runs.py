@@ -3,10 +3,13 @@ import json
 import os
 import shutil
 import stat
+import subprocess
+import sys
 import time
 import unittest
+from unittest import mock
 
-from tests.helpers import IsolatedCase
+from tests.helpers import SRC, IsolatedCase
 
 from ah01 import protocol, runs
 
@@ -197,6 +200,181 @@ class ContextStateTest(IsolatedCase):
         self.assertEqual(runs.read_ctx(run_dir, "w")["percent_used"], 10.0)
         runs.update_manifest(run_dir, status="archived")
         self.assertFalse(runs.write_ctx(run_dir, "w", entry))  # an archived run takes no runtime state
+
+
+class ActivityTest(IsolatedCase):
+    """The time of a run: since its start, and the time that was really worked (without breaks and nights)."""
+
+    START = 1_800_000_000.0
+
+    def setUp(self):
+        super().setUp()
+        self.run_id, self.bus = runs.create_run(self.state, "demo")
+        runs.write_manifest(self.bus, runs.new_manifest(self.run_id, "demo", "demo", None, CTX, self.tmp, "claude",
+                                                        self.START))
+        self.file = runs.runtime_path(self.bus, runs.ACTIVITY_FILE)
+
+    def stored(self):
+        with open(self.file, encoding="utf-8") as handle:
+            return json.load(handle)
+
+    def active(self):
+        return runs.read_run_timing(self.bus, self.START + 10 ** 6)["active_s"]
+
+    def test_the_first_sign_starts_at_zero_and_a_following_one_within_five_minutes_counts(self):
+        self.assertFalse(os.path.exists(self.file))
+        self.assertTrue(runs.record_activity(self.bus, self.START + 100))
+        data = self.stored()
+        self.assertEqual((data["schema_version"], data["active_seconds"], data["last_ts"]), (1, 0.0, self.START + 100))
+        self.assertIsInstance(data["updated_at"], str)
+        self.assertEqual(stat.S_IMODE(os.stat(self.file).st_mode), 0o600)
+        self.assertTrue(runs.record_activity(self.bus, self.START + 160))
+        self.assertTrue(runs.record_activity(self.bus, self.START + 460))      # exactly 300 seconds: still work
+        self.assertEqual(self.stored()["active_seconds"], 360.0)
+        self.assertEqual(self.active(), 360.0)
+
+    def test_signs_within_fifteen_seconds_write_nothing_and_lose_no_time(self):
+        runs.record_activity(self.bus, self.START)
+        before = os.stat(self.file).st_mtime_ns
+        for step in (1, 5, 14.9):
+            self.assertFalse(runs.record_activity(self.bus, self.START + step))
+        self.assertEqual(os.stat(self.file).st_mtime_ns, before)
+        self.assertEqual(self.stored()["last_ts"], self.START)
+        with mock.patch.object(runs, "_activity_lock") as lock:
+            self.assertFalse(runs.record_activity(self.bus, self.START + 10))
+        lock.assert_not_called()                                               # the quick way out takes no lock
+        self.assertTrue(runs.record_activity(self.bus, self.START + 40))
+        self.assertEqual(self.stored()["active_seconds"], 40.0)                # the skipped seconds still count
+
+    def test_a_break_or_a_night_adds_nothing_and_starts_a_new_stretch(self):
+        runs.record_activity(self.bus, self.START)
+        runs.record_activity(self.bus, self.START + 120)
+        self.assertTrue(runs.record_activity(self.bus, self.START + 120 + 301))
+        self.assertEqual((self.stored()["active_seconds"], self.stored()["last_ts"]), (120.0, self.START + 421))
+        night = self.START + 421 + 9 * 3600
+        self.assertTrue(runs.record_activity(self.bus, night))
+        self.assertTrue(runs.record_activity(self.bus, night + 60))
+        self.assertEqual(self.stored()["active_seconds"], 180.0)
+
+    def test_the_count_never_goes_back_when_the_clock_does(self):
+        runs.record_activity(self.bus, self.START)
+        runs.record_activity(self.bus, self.START + 200)
+        for back in (self.START + 200, self.START + 50, self.START - 3600):
+            self.assertFalse(runs.record_activity(self.bus, back))
+            self.assertEqual((self.stored()["active_seconds"], self.stored()["last_ts"]), (200.0, self.START + 200))
+        self.assertTrue(runs.record_activity(self.bus, self.START + 260))
+        self.assertEqual(self.stored()["active_seconds"], 260.0)
+
+    def test_broken_values_count_as_nothing(self):
+        os.makedirs(os.path.dirname(self.file), exist_ok=True)
+        for raw in ("{", "[]", '"text"', '{"active_seconds": NaN, "last_ts": Infinity}',
+                    '{"active_seconds": -5, "last_ts": -1}', '{"active_seconds": true, "last_ts": false}',
+                    '{"active_seconds": "7", "last_ts": "now"}', "\xff"):
+            with self.subTest(raw=raw):
+                with open(self.file, "w", encoding="utf-8") as handle:
+                    handle.write(raw)
+                self.assertEqual(self.active(), 0.0)
+                self.assertTrue(runs.record_activity(self.bus, self.START + 100))   # a fresh start, no crash
+                self.assertEqual((self.stored()["active_seconds"], self.stored()["last_ts"]), (0.0, self.START + 100))
+        with open(self.file, "w", encoding="utf-8") as handle:
+            json.dump({"active_seconds": 90.5, "last_ts": "broken"}, handle)
+        self.assertEqual(self.active(), 90.5)                                   # a valid sum is kept
+        self.assertTrue(runs.record_activity(self.bus, self.START + 200))
+        self.assertEqual(self.stored()["active_seconds"], 90.5)
+        with open(self.file, encoding="utf-8") as handle:
+            self.assertNotIn("NaN", handle.read())
+
+    def test_symlinks_are_never_followed(self):
+        os.makedirs(os.path.dirname(self.file), exist_ok=True)
+        outside = os.path.join(self.tmp, "outside.json")
+        self.write(outside, json.dumps({"active_seconds": 5000, "last_ts": self.START}))
+        os.symlink(outside, self.file)
+        self.assertEqual(self.active(), 0.0)                                    # not read through the link
+        self.assertTrue(runs.record_activity(self.bus, self.START + 100))
+        self.assertFalse(os.path.islink(self.file))                             # replaced, not written through
+        with open(outside, encoding="utf-8") as handle:
+            self.assertEqual(json.load(handle)["active_seconds"], 5000)
+        os.unlink(self.file)
+        lock = runs.runtime_path(self.bus, runs.ACTIVITY_LOCK)
+        target = os.path.join(self.tmp, "target.lock")
+        os.unlink(lock)
+        os.symlink(target, lock)
+        self.assertFalse(runs.record_activity(self.bus, self.START + 200))
+        self.assertFalse(os.path.exists(target))
+        self.assertFalse(os.path.exists(self.file))
+
+    def test_nothing_is_written_in_a_dry_run_without_a_run_or_for_an_archived_run(self):
+        os.environ["AH01_DRY_RUN"] = "1"
+        self.assertFalse(runs.record_activity(self.bus, self.START))
+        del os.environ["AH01_DRY_RUN"]
+        for missing in (None, "", os.path.join(self.tmp, "nowhere")):
+            self.assertFalse(runs.record_activity(missing, self.START))
+        bare = os.path.join(self.tmp, "bare")
+        os.makedirs(bare)
+        self.assertFalse(runs.record_activity(bare, self.START))                # no manifest: no run
+        self.assertFalse(os.path.exists(os.path.join(bare, ".runtime")))
+        for bad in (float("nan"), float("inf"), -1, True):
+            self.assertFalse(runs.record_activity(self.bus, bad))
+        runs.update_manifest(self.bus, status="archived")
+        self.assertFalse(runs.record_activity(self.bus, self.START))
+        self.assertFalse(os.path.exists(self.file))
+
+    def test_errors_never_reach_the_caller(self):
+        with mock.patch.object(runs, "write_atomic", side_effect=OSError("disk full")):
+            self.assertFalse(runs.record_activity(self.bus, self.START))
+        with mock.patch.object(runs, "read_manifest", side_effect=RuntimeError("boom")):
+            self.assertFalse(runs.record_activity(self.bus, self.START))
+        with mock.patch.object(runs.fcntl, "flock", side_effect=BlockingIOError()), \
+                mock.patch.object(runs.time, "sleep"):
+            self.assertFalse(runs.record_activity(self.bus, self.START))          # a busy lock is skipped
+
+    def test_parallel_signs_count_every_second_exactly_once(self):
+        runs.record_activity(self.bus, self.START)
+        script = ("import sys\nfrom ah01 import runs\n"
+                  "for i in range(1, 41):\n    runs.record_activity(sys.argv[1], float(sys.argv[2]) + 20 * i)\n")
+        env = dict(os.environ, PYTHONPATH=SRC, PYTHONDONTWRITEBYTECODE="1")
+        procs = [subprocess.Popen([sys.executable, "-B", "-c", script, self.bus, str(self.START)], env=env)
+                 for _ in range(4)]
+        self.assertEqual([proc.wait(timeout=60) for proc in procs], [0, 0, 0, 0])
+        data = self.stored()
+        self.assertEqual((data["active_seconds"], data["last_ts"]), (800.0, self.START + 800))
+
+    def test_timing_from_the_manifest(self):
+        self.assertEqual(runs.read_run_timing(self.bus, self.START + 3600), {"total_s": 3600.0, "active_s": 0.0})
+        runs.record_activity(self.bus, self.START + 10)
+        runs.record_activity(self.bus, self.START + 250)
+        self.assertEqual(runs.read_run_timing(self.bus, self.START + 7200), {"total_s": 7200.0, "active_s": 240.0})
+        # Nothing is added for the time since the last sign: the count stands still in a break.
+        self.assertEqual(runs.read_run_timing(self.bus, self.START + 99999)["active_s"], 240.0)
+        # A clock that went back: the active time never exceeds the time since the start.
+        self.assertEqual(runs.read_run_timing(self.bus, self.START + 100), {"total_s": 100.0, "active_s": 100.0})
+        self.assertEqual(runs.read_run_timing(self.bus, self.START - 50), {"total_s": 0.0, "active_s": 0.0})
+
+    def test_timing_falls_back_to_created_at_and_needs_a_start(self):
+        manifest = runs.read_manifest(self.bus)
+        manifest.pop("created_ts")
+        runs.write_manifest(self.bus, manifest)
+        self.assertAlmostEqual(runs.read_run_timing(self.bus, self.START + 60)["total_s"], 60.0, delta=1.0)
+        for bad in ({}, {"created_at": "yesterday"}, {"created_ts": float("nan")}, {"created_ts": True},
+                    {"created_at": "2026-01-01T10:00:00"}):                     # no time zone: no moment
+            runs.write_manifest(self.bus, bad)
+            self.assertIsNone(runs.read_run_timing(self.bus, self.START))
+        self.assertIsNone(runs.read_run_timing(None))
+        self.assertIsNone(runs.read_run_timing(os.path.join(self.tmp, "nowhere")))
+        os.unlink(os.path.join(self.bus, runs.MANIFEST))
+        self.assertIsNone(runs.read_run_timing(self.bus))
+
+    def test_an_archived_run_counts_up_to_its_archiving(self):
+        runs.update_manifest(self.bus, status="archived", archived_ts=self.START + 500)
+        self.assertEqual(runs.read_run_timing(self.bus, self.START + 9000)["total_s"], 500.0)
+
+    def test_write_ctx_is_a_sign_of_work(self):
+        entry = runs.ctx_entry("agy", "worker", "w", "block:1", "s", used=1000, limit=10000)
+        with mock.patch.object(runs.time, "time", return_value=self.START + 30):
+            self.assertTrue(runs.write_ctx(self.bus, "w", entry))
+        self.assertEqual(self.stored()["last_ts"], self.START + 30)
+        with mock.patch.object(runs, "record_activity", return_value=False):
+            self.assertTrue(runs.write_ctx(self.bus, "w", entry))             # its own result does not matter
 
 
 class ArchiveTest(IsolatedCase):

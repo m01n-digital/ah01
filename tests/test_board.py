@@ -2586,5 +2586,292 @@ class ConfigAndCoreTest(BoardCase):
         self.assertFalse(core.show_board(path, self.cfg(), ctx=self.CTX, launcher="/x", host=object()))
 
 
+# ---------------------------------------------------------------------------
+# Run time in the header: since the start and the time really worked
+# ---------------------------------------------------------------------------
+
+DAY = 86400
+TIMING = {"total_s": 8 * DAY + 20 * 3600 + 31 * 60 + 5, "active_s": 3600 + 12 * 60 + 40}
+
+
+class RuntimeTextTest(unittest.TestCase):
+    def test_days_hours_and_minutes_never_seconds(self):
+        for seconds, text in ((0, "0m"), (0.4, "0m"), (1, "<1m"), (59.9, "<1m"), (60, "1m"), (14 * 60 + 59, "14m"),
+                              (3599, "59m"), (3600, "1h 00m"), (3 * 3600 + 20 * 60 + 59, "3h 20m"),
+                              (DAY - 1, "23h 59m"), (DAY, "1d 0h 00m"), (DAY + 5 * 60, "1d 0h 05m"),
+                              (8 * DAY + 20 * 3600 + 31 * 60 + 59, "8d 20h 31m"), (400 * DAY, "400d 0h 00m")):
+            with self.subTest(seconds=seconds):
+                self.assertEqual(board.runtime_text(seconds), text)
+                self.assertNotRegex(text, r"\d+s")
+
+    def test_unusable_values_count_as_zero(self):
+        for value in (-1, -10 ** 9, float("nan"), float("inf"), float("-inf"), None, "12", True, False, [1]):
+            with self.subTest(value=value):
+                self.assertEqual(board.runtime_text(value), "0m")
+
+    def test_signature_changes_once_a_minute(self):
+        self.assertIsNone(board.runtime_sig(None))
+        self.assertEqual(board.runtime_sig(TIMING), ("8d 20h 31m", "1h 12m"))
+        self.assertEqual(board.runtime_sig({"total_s": 3600, "active_s": 61}),
+                         board.runtime_sig({"total_s": 3659, "active_s": 119}))
+        self.assertNotEqual(board.runtime_sig({"total_s": 3600, "active_s": 61}),
+                            board.runtime_sig({"total_s": 3660, "active_s": 61}))
+        self.assertEqual(board.runtime_forms(None), [])
+
+
+class RuntimeHeaderTest(BoardCase):
+    LONG = "## One\n" + "".join(f"- [ ] item {n}\n" for n in range(40))
+    FULL = {"en": "up 8d 20h 31m · active 1h 12m", "de": "läuft 8d 20h 31m · aktiv 1h 12m"}
+    COMPACT = "8d 20h 31m (1h 12m)"
+    TOTAL = {"en": "up 8d 20h 31m", "de": "läuft 8d 20h 31m"}
+
+    def header(self, path, **kwargs):
+        out = io.StringIO()
+        state = board.paint(path, out=out, **kwargs)
+        return state, out.getvalue().split("\r\n")[0]
+
+    def language(self, lang):
+        os.environ["AH01_LANG"] = lang
+        i18n.set_language(None)
+
+    def test_full_form_sits_calmly_after_the_stand_in_both_languages(self):
+        path = self.board()
+        for lang, expected in (("en", " board · 4 open · updated "), ("de", " board · 4 offen · Stand ")):
+            self.language(lang)
+            _, row = self.header(path, size=(140, 12), timing=TIMING)
+            plain = board.ANSI.sub("", row)
+            self.assertIn(expected, plain)
+            self.assertIn(" · " + self.FULL[lang] + "   ⟳ ", plain)                # the legend keeps its place
+            self.assertIn(board.DIM + " · " + self.FULL[lang] + board.RESET, row)  # dim like the other metadata
+            self.assertNotRegex(plain, r"\d+s\b")
+
+    def test_without_timing_the_header_is_exactly_what_it_was(self):
+        path, long_path = self.board(), self.board(self.LONG, "long.md")
+        for lang in ("en", "de"):
+            self.language(lang)
+            for cols in range(20, 201):
+                for kwargs in ({}, {"show_done": True}, {"selected_id": 0}, {"flash_msg": "✓ Checked"},
+                               {"selected_id": 0, "show_done": True}):
+                    for p in (path, long_path):
+                        _, before = self.header(p, size=(cols, 12), **kwargs)
+                        _, after = self.header(p, size=(cols, 12), timing=None, **kwargs)
+                        self.assertEqual(before, after)
+                        self.assertNotIn("8d", after)
+
+    def test_every_width_from_40_to_200_fits_and_shrinks_in_order(self):
+        """The run time never pushes out what the header shows without it (flash, key hint, [incl. done],
+        scroll indicator), only the legend gives way. It is never cut, and a wider block never shows less."""
+        path, long_path = self.board(), self.board(self.LONG, "long.md")
+        variants = ({}, {"show_done": True}, {"selected_id": 0}, {"flash_msg": "✓ Checked (u = undo)"},
+                    {"scroll_offset": 5}, {"scroll_offset": 5, "show_done": True}, {"scroll_offset": 5, "selected_id": 3},
+                    {"scroll_offset": 5, "flash_msg": "↺ Undone"}, {"show_done": True, "selected_id": 0})
+        for lang in ("en", "de"):
+            self.language(lang)
+            hint = "(Leertaste: abhaken · u: rückgängig · e: bearbeiten · Esc)" if lang == "de" \
+                else "(Space: check · u: undo · e: edit · Esc)"
+            keep = [hint, "[inkl. erledigt]" if lang == "de" else "[incl. done]"]
+            seen_forms = set()
+            for kwargs in variants:
+                p = long_path if "scroll_offset" in kwargs else path
+                last = None
+                for cols in range(40, 201):
+                    with self.subTest(lang=lang, cols=cols, **{k: str(v) for k, v in kwargs.items()}):
+                        state, row = self.header(p, size=(cols, 12), timing=TIMING, **kwargs)
+                        plain = board.ANSI.sub("", row)
+                        before = board.ANSI.sub("", self.header(p, size=(cols, 12), **kwargs)[1])
+                        self.assertLessEqual(board.width(plain), cols - 1, plain)
+                        self.assertTrue(plain.startswith(before.split(" · ")[0]))
+                        if state["max_scroll"]:
+                            self.assertRegex(plain, r" ↕ \d+-\d+/\d+$")              # never cut
+                        for part in keep + [kwargs.get("flash_msg") or hint]:
+                            if part in before:
+                                self.assertIn(part, plain)                              # never pushed out
+                        if "⟳" in plain:
+                            self.assertRegex(plain, r"(□ open|□ offen|✓ done \(x\)|✓ done|✓ erledigt \(x\)"
+                                                    r"|✓ erledigt)( +↕ .*)?$")
+                        rank = (0 if self.FULL[lang] in plain else 1 if self.COMPACT in plain
+                                else 2 if self.TOTAL[lang] in plain else 3)
+                        seen_forms.add(rank)
+                        if rank != 3:
+                            self.assertNotRegex(plain, r"\d+[hm][^\s)]", plain)             # never cut in a word
+                        else:
+                            self.assertNotIn("8d", plain)
+                        if last is not None and last[1] == (hint in plain):
+                            self.assertLessEqual(rank, last[0], (cols, plain))          # wider never shows less
+                        last = (rank, hint in plain)
+                        if cols < 45:
+                            self.assertEqual(rank, 3)
+            self.assertEqual(seen_forms, {0, 1, 2, 3}, lang)
+
+    def test_rendered_headers_at_typical_widths(self):
+        path = self.board()
+        expected = {
+            "en": {140: " · up 8d 20h 31m · active 1h 12m   ⟳ active · ? question · □ open · ✓ done (x)",
+                   100: " · up 8d 20h 31m · active 1h 12m", 80: " · up 8d 20h 31m · active 1h 12m",
+                   60: " · 8d 20h 31m (1h 12m)", 45: " · updated "},
+            "de": {140: " · läuft 8d 20h 31m · aktiv 1h 12m   ⟳ aktiv · ? Rückfrage · □ offen · ✓ erledigt (x)",
+                   120: " · läuft 8d 20h 31m · aktiv 1h 12m   ⟳ aktiv · ? Frage · □ offen",
+                   100: " · läuft 8d 20h 31m · aktiv 1h 12m", 80: " · läuft 8d 20h 31m · aktiv 1h 12m",
+                   60: " · 8d 20h 31m (1h 12m)", 45: " · Stand "},
+        }
+        for lang, rows in expected.items():
+            self.language(lang)
+            for cols, end in rows.items():
+                _, row = self.header(path, size=(cols, 12), timing=TIMING)
+                plain = board.ANSI.sub("", row)
+                self.assertTrue(plain.endswith(end) or (cols == 45 and end in plain and "8d" not in plain),
+                                (lang, cols, plain))
+        self.language("de")
+        _, row = self.header(path, size=(70, 12), timing={"total_s": 3 * 3600 + 20 * 60, "active_s": 14 * 60})
+        self.assertTrue(board.ANSI.sub("", row).endswith(" · läuft 3h 20m · aktiv 14m"), row)
+
+    def test_the_key_hint_keeps_its_place_and_the_run_time_gets_shorter(self):
+        path = self.board()
+        self.language("de")
+        _, row = self.header(path, selected_id=0, size=(140, 12), timing=TIMING)
+        plain = board.ANSI.sub("", row)
+        self.assertIn(" · " + self.FULL["de"] + "  (Leertaste:", plain)
+        _, row = self.header(path, selected_id=0, size=(100, 12), timing=TIMING)
+        plain = board.ANSI.sub("", row)
+        self.assertIn("(Leertaste: abhaken", plain)                                 # shown as without a run time
+        self.assertNotIn(self.FULL["de"], plain)
+        _, row = self.header(path, selected_id=0, size=(80, 12), timing=TIMING)
+        plain = board.ANSI.sub("", row)
+        self.assertNotIn("Leertaste", plain)                                       # too narrow for the hint
+        self.assertIn(self.FULL["de"], plain)                                      # the run time shows alone
+
+    def test_a_flash_is_never_pushed_out_by_the_run_time(self):
+        path = self.board()
+        _, row = self.header(path, flash_msg="✓ Checked (u = undo)", size=(140, 12), timing=TIMING)
+        self.assertTrue(board.ANSI.sub("", row).endswith(self.FULL["en"] + "  ✓ Checked (u = undo)"))
+        _, row = self.header(path, flash_msg="✓ Checked (u = undo)", size=(64, 12), timing=TIMING)
+        plain = board.ANSI.sub("", row)
+        self.assertTrue(plain.endswith("  ✓ Checked (u = undo)"), plain)
+        self.assertNotIn("8d", plain)
+
+    def test_header_stays_two_rows(self):
+        state, _ = self.header(self.board(self.LONG, "long.md"), size=(80, 12), timing=TIMING)
+        self.assertEqual(board.HEADER_ROWS, 2)
+        self.assertEqual(state["body_rows"], 10)
+
+
+class RuntimeRefreshTest(BoardCase):
+    """refresh_live keeps the run time, repaints once a minute and counts a working worker as activity."""
+
+    def setUp(self):
+        super().setUp()
+        self.run_id, self.bus = runs.create_run(self.state, "demo")
+        ctx = {"session_id": "session:1", "window_id": "window:1", "block_id": "block:1"}
+        runs.write_manifest(self.bus, runs.new_manifest(self.run_id, "demo", "demo", None, ctx, self.tmp, "claude",
+                                                        LIVE_NOW - 2 * DAY - 30))
+        os.makedirs(os.path.join(self.bus, ".runtime"), exist_ok=True)
+        self.path = self.write(os.path.join(self.bus, "board.md"), "## A\n- [ ] ⟳ task of builder\n")
+        self.activity = runs.runtime_path(self.bus, runs.ACTIVITY_FILE)
+
+    def test_timing_is_read_and_repainted_only_when_the_minute_changes(self):
+        ui, box = board.new_ui(self.path), {}
+        self.assertEqual((ui["timing"], ui["timing_sig"]), (None, None))
+        ui["dirty"] = False
+        with mock.patch.object(progress.WorkerTracker, "poll", return_value=[]):
+            self.assertTrue(board.refresh_live(ui, box, LIVE_NOW))
+            self.assertTrue(ui["dirty"])
+            self.assertEqual(ui["timing_sig"], ("2d 0h 00m", "0m"))
+            self.assertAlmostEqual(ui["timing"]["total_s"], 2 * DAY + 30)
+            ui["dirty"] = False
+            self.assertFalse(board.refresh_live(ui, box, LIVE_NOW + 1.5))        # the same minute: no repaint
+            self.assertFalse(board.refresh_live(ui, box, LIVE_NOW + 29))
+            self.assertFalse(ui["dirty"])
+            self.assertTrue(board.refresh_live(ui, box, LIVE_NOW + 31))         # 2d 0h 01m
+            self.assertTrue(ui["dirty"])
+            self.assertEqual(ui["timing_sig"], ("2d 0h 01m", "0m"))
+        self.assertFalse(os.path.exists(self.activity))                       # an idle run writes nothing
+        out = io.StringIO()
+        board.repaint(ui, size=(120, 10), out=out)
+        self.assertIn(" · up 2d 0h 01m · active 0m", board.ANSI.sub("", out.getvalue().split("\r\n")[0]))
+
+    def test_a_working_worker_counts_and_an_idle_or_quiet_one_does_not(self):
+        ui, box = board.new_ui(self.path), {}
+        for views in ([], [live_view(status="idle")], [live_view(status="done")],
+                      [live_view(quiet_s=float(progress.QUIET_S))], [live_view(status="blocked")]):
+            with mock.patch.object(progress.WorkerTracker, "poll", return_value=views):
+                board.refresh_live(ui, box, LIVE_NOW)
+            self.assertFalse(os.path.exists(self.activity), views)
+        with mock.patch.object(progress.WorkerTracker, "poll", return_value=[live_view(quiet_s=None)]):
+            board.refresh_live(ui, box, LIVE_NOW)
+        self.assertTrue(os.path.exists(self.activity))
+        for step in range(1, 9):                                               # 8 polls, 30 seconds apart
+            with mock.patch.object(progress.WorkerTracker, "poll",
+                                   return_value=[live_view(status="idle"), live_view("fixer", quiet_s=5.0)]):
+                board.refresh_live(ui, box, LIVE_NOW + 30 * step)
+        self.assertEqual(ui["timing"]["active_s"], 240.0)
+        self.assertEqual(ui["timing_sig"][1], "4m")
+        with mock.patch.object(progress.WorkerTracker, "poll", return_value=[live_view(status="idle")]):
+            board.refresh_live(ui, box, LIVE_NOW + 8 * 3600)                     # a night: nothing written
+        self.assertEqual(runs.read_run_timing(self.bus, LIVE_NOW + 8 * 3600)["active_s"], 240.0)
+
+    def test_another_file_takes_its_own_timing_and_a_board_outside_a_run_has_none(self):
+        ui, box = board.new_ui(self.path), {}
+        with mock.patch.object(progress.WorkerTracker, "poll", return_value=[]):
+            board.refresh_live(ui, box, LIVE_NOW)
+            self.assertIsNotNone(ui["timing"])
+            ui["path"] = self.board("## A\n- [ ] one\n", "TODO.md")
+            ui["dirty"] = False
+            self.assertTrue(board.refresh_live(ui, box, LIVE_NOW + 1))
+            self.assertEqual((ui["timing"], ui["timing_sig"], ui["dirty"]), (None, None, True))
+        out = io.StringIO()
+        board.repaint(ui, size=(120, 10), out=out)
+        self.assertNotIn("up ", board.ANSI.sub("", out.getvalue().split("\r\n")[0]))
+
+    def test_a_run_without_a_start_or_with_a_broken_manifest_shows_nothing_and_never_breaks(self):
+        ui, box = board.new_ui(self.path), {}
+        self.write(os.path.join(self.bus, runs.MANIFEST), "{not json")
+        with mock.patch.object(progress.WorkerTracker, "poll", return_value=[]):
+            board.refresh_live(ui, box, LIVE_NOW)
+        self.assertIsNone(ui["timing"])
+        with mock.patch.object(runs, "read_run_timing", side_effect=RuntimeError("boom")), \
+                mock.patch.object(progress.WorkerTracker, "poll", return_value=[]):
+            board.refresh_live(ui, box, LIVE_NOW)
+        self.assertIsNone(ui["timing"])
+
+    def test_changes_through_the_command_line_and_the_view_count(self):
+        os.environ["AH01_BOARD_FILE"] = self.path
+        with mock.patch("sys.stdout", io.StringIO()):
+            with mock.patch.object(runs.time, "time", return_value=LIVE_NOW):
+                self.assertEqual(board.main(["add", "Write the docs"]), 0)
+            self.assertEqual(json.loads(self.read(self.activity))["last_ts"], LIVE_NOW)
+            with mock.patch.object(runs.time, "time", return_value=LIVE_NOW + 100):
+                self.assertEqual(board.main(["check", "docs"]), 0)
+            with mock.patch.object(runs.time, "time", return_value=LIVE_NOW + 160):
+                self.assertEqual(board.main(["uncheck", "docs"]), 0)
+            with mock.patch.object(runs.time, "time", return_value=LIVE_NOW + 9000):
+                self.assertEqual(board.main(["list"]), 0)                       # reading is no work
+        stored = json.loads(self.read(self.activity))
+        self.assertEqual((stored["active_seconds"], stored["last_ts"]), (160.0, LIVE_NOW + 160))
+        ui = board.new_ui(self.path)
+        state = board.paint(self.path, out=io.StringIO(), size=(80, 10))
+        with mock.patch.object(runs.time, "time", return_value=LIVE_NOW + 200):
+            board.handle_event(ui, state, ("key", "j"))
+            board.handle_event(ui, board.paint(self.path, selected_id=0, out=io.StringIO(), size=(80, 10)),
+                               ("key", " "))
+        self.assertEqual(json.loads(self.read(self.activity))["active_seconds"], 200.0)
+        with mock.patch.object(runs.time, "time", return_value=LIVE_NOW + 260):
+            board.handle_event(ui, state, ("key", "u"))
+        self.assertEqual(json.loads(self.read(self.activity))["active_seconds"], 260.0)
+
+    def test_a_board_outside_a_run_writes_no_activity(self):
+        path = self.board("## A\n- [ ] one\n", "TODO.md")
+        os.environ["AH01_BOARD_FILE"] = path
+        with mock.patch("sys.stdout", io.StringIO()):
+            self.assertEqual(board.main(["check", "one"]), 0)
+        self.assertFalse(board.note_activity(path))
+        self.assertFalse(os.path.exists(os.path.join(os.path.dirname(path), ".runtime")))
+
+    def test_help_names_the_run_time(self):
+        self.assertIn("how long the run has been up", board.help_text())
+        os.environ["AH01_LANG"] = "de"
+        i18n.set_language(None)
+        self.assertIn("wie lange der Lauf schon läuft", board.help_text())
+
+
 if __name__ == "__main__":
     unittest.main()

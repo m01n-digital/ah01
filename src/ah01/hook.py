@@ -615,6 +615,7 @@ def run_agy(payload):
             info = cached
     role = (info or {}).get("role") or ""
     if role:
+        runs.record_activity(info["bus_dir"])   # a model call of a session in the run: real work
         # Context state for `--list` and the conductor's label. A brand-new start without a measurement
         # is "unknown".
         ctx_write(info, "agy", conv_id, used=last_tokens or None, limit=limit if last_tokens else None,
@@ -804,6 +805,8 @@ def run_client(payload, client="claude"):
         pane_binding(client, session_id, payload)
     if not role:
         return {}
+    if not isolated:
+        runs.record_activity(info["bus_dir"])   # a prompt or a start of a session in the run: real work
     session_key = session_id or block_env() or "default"
     state_file = os.path.join(state_folder(), f"{client}-{safe_name(session_key)}.json")
     state = load_state(state_file)

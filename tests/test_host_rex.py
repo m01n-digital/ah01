@@ -1315,6 +1315,26 @@ class StatusTest(HostCase):
     def no_stream(*args, **kwargs):
         raise OSError("rex events not available")
 
+    def test_a_working_worker_in_the_snapshot_counts_as_work_and_an_idle_one_does_not(self):
+        runs.write_manifest(self.bus, runs.new_manifest("20260101-1200-demo-abcd", "demo", "demo", None,
+                                                        self.ctx(), self.tmp, "claude", 1.0))
+        self.registry({"block:w1": {"name": "builder", "agent": "claude"}})
+        activity = runs.runtime_path(self.bus, runs.ACTIVITY_FILE)
+        answers = self.answers()
+        answers[("block", "call", "block:w1", "program_status")] = {"records": [
+            {"state": "idle", "app": "claude", "owner": {"pid": os.getpid()}}]}
+        host = self.host(answers, popen=self.no_stream)
+        collector = RexCollector(host, host.context())
+        collector.tick()
+        self.assertEqual([w["agent_status"] for w in collector.workers()], ["idle"])
+        self.assertFalse(os.path.exists(activity))
+        host = self.host(self.answers(), popen=self.no_stream)
+        collector = RexCollector(host, host.context())
+        collector.tick()
+        self.assertEqual([w["agent_status"] for w in collector.workers()], ["working"])
+        with open(activity, encoding="utf-8") as handle:
+            self.assertEqual(json.load(handle)["last_ts"], self.clock[0])
+
     def test_collector_polls_without_stream_and_writes_the_snapshot(self):
         self.registry({"block:w1": {"name": "builder", "agent": "claude"}})
         host = self.host(self.answers(), popen=self.no_stream)

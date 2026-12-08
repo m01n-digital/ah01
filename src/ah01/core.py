@@ -1932,6 +1932,8 @@ def cmd_watch(adapter, prog, argv):
             out["gallery_review"] = gallery_summary
         if outcome == "no_workers":
             out["window_id"] = window_id
+        if outcome == "event" and triggers and bus_dir:
+            runs.record_activity(bus_dir)   # a worker finished, asks or is stuck: the run is being worked on
         print(json.dumps(out, ensure_ascii=False, indent=2))
         sys.exit(code)
 
@@ -2353,6 +2355,7 @@ def cmd_spawn(adapter, prog, argv):
                 worktree_confirmed(prog, bus_dir, name, tree)
             if res.get("worker_tab") and runs.read_manifest(bus_dir) is not None and run_open(bus_dir):
                 runs.update_manifest(bus_dir, worker_window_id=window)
+    runs.record_activity(bus_dir)
     print(json.dumps({"result": {"worker": worker}}, ensure_ascii=False, indent=2))
     return 0
 
@@ -2587,6 +2590,7 @@ def cmd_prompt(adapter, prog, argv):
 
     if block in registry_load(ctx["bus_dir"]):
         registry_update(ctx["bus_dir"], mark)
+    runs.record_activity(ctx["bus_dir"])
     out = {"ok": True, "block_id": block, "prompt": text}
     if wait:
         accepted, reason, after, waited = wait_for_acceptance(adapter, ctx, block, text, before, timeout)
@@ -2929,6 +2933,8 @@ def cmd_close(adapter, prog, argv):
     out = {"ok": not failed, "closed": closed, "already_closed": already, "failed": failed}
     if trees:
         out["worktrees"] = trees
+    if closed:
+        runs.record_activity(bus_dir)
     print(json.dumps(out, ensure_ascii=False))
     return 1 if failed else 0
 
@@ -3095,6 +3101,7 @@ def cmd_successor(adapter, prog, argv):
         synced = memory.safety_net(ctx["bus_dir"], "handover")
         if synced is not None:
             out["memory"] = synced
+        runs.record_activity(ctx["bus_dir"])
     print(json.dumps({"result": out}, ensure_ascii=False, indent=2))
     return 0
 
@@ -3764,6 +3771,7 @@ def start(adapter, prog, opts):
     if auto_memory_off:
         env.setdefault("CLAUDE_CODE_DISABLE_AUTO_MEMORY", auto_memory_off)  # inherited by execv and the PTY child
     os.makedirs(bus_dir, exist_ok=True)
+    runs.record_activity(bus_dir)   # a start, a handover or a worker of the run: real work begins
     try:
         os.makedirs(env["WORK_DIR"], mode=0o700, exist_ok=True)
     except OSError:

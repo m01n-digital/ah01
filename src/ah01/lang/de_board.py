@@ -10,6 +10,10 @@ MESSAGES = {
     "%m-%d %H:%M": "%d.%m. %H:%M",
     "{count} open · updated {stamp}": "{count} offen · Stand {stamp}",
     "[incl. done]": "[inkl. erledigt]",
+    # The run time in the header: since the start, and the time agents really worked
+    "up {total} · active {active}": "läuft {total} · aktiv {active}",
+    "{total} ({active})": "{total} ({active})",
+    "up {total}": "läuft {total}",
     # The legend in the header: the labels apart with |, the short form with shorter words
     "active|question|open|done (x)": "aktiv|Rückfrage|offen|erledigt (x)",
     "active|question|open|done": "aktiv|Rückfrage|offen|erledigt",
@@ -87,7 +91,8 @@ until you press x. The view follows open items marked with ⟳. These items appe
 [?] questions stay red and done items get a green tick. A legend in the header names the marks.
 In the board of a run, a worker shows one live line under its item: what it does right now, for how
 long, how full its context is, and a step bar where the client keeps a real step list. Workers that no
-item names are listed under LIVE.
+item names are listed under LIVE. The header shows how long the run has been up and how long agents
+really worked in it (in days, hours and minutes; gaps over 5 minutes such as breaks and nights don't count).
 
 Which file: FILE, otherwise $AH01_BOARD_FILE, otherwise the board of the run in this window, otherwise
 board.md, BOARD.md, TODO.md or offen.md in the working directory, otherwise boards/default.md in the
@@ -128,7 +133,9 @@ offenen Punkten mit ⟳. Diese Punkte erscheinen gelb, Rückfragen mit [?] bleib
 Punkte bekommen einen grünen Haken. Eine Legende in der Kopfzeile nennt die Zeichen.
 Im Board eines Laufs zeigt ein Worker unter seinem Punkt eine Live-Zeile: was er gerade tut, wie lange
 schon, wie voll sein Kontext ist und einen Schrittbalken, wo der Client eine echte Schrittliste führt.
-Worker, die kein Punkt nennt, stehen unter LIVE.
+Worker, die kein Punkt nennt, stehen unter LIVE. Die Kopfzeile zeigt, wie lange der Lauf schon läuft
+und wie lange Agenten darin wirklich gearbeitet haben (in Tagen, Stunden und Minuten; Lücken über
+5 Minuten wie Pausen und Nächte zählen nicht).
 
 Welche Datei: DATEI, sonst $AH01_BOARD_FILE, sonst das Board des Laufs in diesem Fenster, sonst board.md,
 BOARD.md, TODO.md oder offen.md im Arbeitsverzeichnis, sonst boards/default.md in der Ablage.

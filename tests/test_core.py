@@ -2126,6 +2126,14 @@ class Acceptance(CoreCase):
         self.assertEqual(len(adapter.prompts), 2, "never sent a second time")
         self.assertIn("acceptance not confirmed", err)
 
+    def test_cmd_prompt_counts_as_work_in_the_run(self):
+        _, bus = self.make_run()
+        core.registry_update(bus, lambda reg: reg.update({"block:builder": {"name": "builder"}}))
+        adapter = FakeAdapter(bus, [worker("builder", status="idle")])
+        self.run_json(core.cmd_prompt, adapter, "ah01", ["builder", "go on"])
+        with open(runs.runtime_path(bus, runs.ACTIVITY_FILE), encoding="utf-8") as handle:
+            self.assertEqual(json.load(handle)["active_seconds"], 0.0)          # the first sign starts at zero
+
     def test_read_and_send_key(self):
         adapter = FakeAdapter(None, [worker("builder")])
         adapter.tails["block:builder"] = [f"line {n}" for n in range(50)]
@@ -2623,6 +2631,13 @@ class Close(CoreCase):
         self.assertEqual(out, {"ok": True, "closed": ["block:builder"], "already_closed": ["block:gone"],
                                "failed": []})
         self.assertEqual(core.registry_load(self.bus), {})
+
+    def test_a_close_counts_as_work_in_the_run_and_a_refused_one_does_not(self):
+        activity = runs.runtime_path(self.bus, runs.ACTIVITY_FILE)
+        self.run_json(core.cmd_close, self.adapter, "ah01", ["stranger"])
+        self.assertFalse(os.path.exists(activity))
+        self.run_json(core.cmd_close, self.adapter, "ah01", ["builder"])
+        self.assertTrue(os.path.exists(activity))
 
     def test_refuses_blocks_that_do_not_belong_to_the_run(self):
         code, out, err = self.run_json(core.cmd_close, self.adapter, "ah01", ["stranger", "nobody"])

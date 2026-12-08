@@ -834,6 +834,7 @@ def show(args):
     media = media_paths(paths)
     path = resolve_path()
     data = update_manifest(path, media, caption, replace)
+    board.note_activity(path)   # pictures shown in a run: real work in it
     if not replace and len(data["items"]) > GALLERY_CROWDED_THRESHOLD:
         print_line(t("Gallery has {total} items. Start a round with --show --replace or tidy it with --gallery remove/clear.",
                      total=len(data["items"])), sys.stderr)

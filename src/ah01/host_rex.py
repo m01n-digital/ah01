@@ -1446,7 +1446,9 @@ class RexCollector:
                 runs.write_atomic(target, json.dumps(state, ensure_ascii=False))
                 self._written = target
         except OSError:
-            pass
+            return
+        if any(isinstance(w, dict) and w.get("agent_status") == "working" for w in workers or ()):
+            runs.record_activity(bus_dir, now)   # only a worker at work counts, never an idle snapshot
 
     # -- State for label and tab names ---------------------------------------------
 

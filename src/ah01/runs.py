@@ -276,7 +276,126 @@ def write_ctx(bus_dir, key, entry):
         write_atomic(ctx_path(bus_dir, key), json.dumps(entry, ensure_ascii=False) + "\n")
     except OSError:
         return False
+    record_activity(bus_dir)   # a hook or a status line of a session in the run: real work
     return True
+
+
+# ---------------------------------------------------------------------------
+# Time of a run: since its start and the time it was really worked on (.runtime/activity.json)
+# ---------------------------------------------------------------------------
+
+ACTIVITY_FILE = "activity.json"
+ACTIVITY_LOCK = "activity.lock"
+ACTIVITY_IDLE_GAP_S = 300          # a longer gap between two signals is a break or a night: it never counts
+ACTIVITY_WRITE_INTERVAL_S = 15.0   # a signal this soon after the last one writes nothing; the next one counts it
+ACTIVITY_MAX_BYTES = 4096
+ACTIVITY_LOCK_TRIES = 25           # a busy lock is tried this often, ACTIVITY_LOCK_PAUSE_S apart, then skipped
+ACTIVITY_LOCK_PAUSE_S = 0.01
+
+
+def _seconds(value):
+    """A finite, non-negative number of seconds, otherwise None (bool, NaN, inf and text included)."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value < 0:
+        return None
+    return float(value)
+
+
+def _read_activity(bus_dir):
+    """(active seconds, moment of the last signal or None) of the run. Missing, unreadable or broken values
+    count as nothing: 0.0 seconds and no last signal. Read only, never through a symlink."""
+    data = read_regular(runtime_path(bus_dir, ACTIVITY_FILE), ACTIVITY_MAX_BYTES)
+    try:
+        parsed = json.loads(data.decode("utf-8")) if data is not None else None
+    except ValueError:
+        parsed = None
+    if not isinstance(parsed, dict):
+        return 0.0, None
+    last = _seconds(parsed.get("last_ts"))
+    return _seconds(parsed.get("active_seconds")) or 0.0, last if last else None
+
+
+def _activity_lock(bus_dir):
+    """An open, locked descriptor of .runtime/activity.lock, or None (a symlink, no regular file, busy)."""
+    path = runtime_path(bus_dir, ACTIVITY_LOCK)
+    os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+    fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK | getattr(os, "O_CLOEXEC", 0), 0o600)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise OSError(errno.EINVAL, "not a regular file", path)
+        for attempt in range(ACTIVITY_LOCK_TRIES):
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return fd
+            except BlockingIOError:
+                if attempt + 1 < ACTIVITY_LOCK_TRIES:
+                    time.sleep(ACTIVITY_LOCK_PAUSE_S)
+    except BaseException:
+        os.close(fd)
+        raise
+    os.close(fd)
+    return None
+
+
+def record_activity(bus_dir, now=None):
+    """A sign of real work in the run (a hook, a status line, a command, a working worker): adds the time
+    since the last sign, if it is at most ACTIVITY_IDLE_GAP_S. A longer gap starts a new stretch and adds
+    nothing, so breaks and nights never count. The sum only grows, also when the clock goes back.
+
+    Returns True if the file was written. Never raises: False in a dry run, without a run folder, for an
+    archived run, when the last write is less than ACTIVITY_WRITE_INTERVAL_S ago (the time is not lost:
+    the next sign counts it), and on any error."""
+    try:
+        return _record_activity(bus_dir, now)
+    except Exception:
+        return False
+
+
+def _record_activity(bus_dir, now):
+    now = time.time() if now is None else _seconds(now)
+    if not bus_dir or not now or dry_run() or not os.path.isdir(bus_dir):
+        return False
+    _, last = _read_activity(bus_dir)
+    if last is not None and 0 <= now - last < ACTIVITY_WRITE_INTERVAL_S:
+        return False   # the quick way out: no lock, no write
+    manifest = read_manifest(bus_dir)
+    if manifest is None or manifest.get("status") == "archived":
+        return False
+    fd = _activity_lock(bus_dir)
+    if fd is None:
+        return False
+    try:
+        active, last = _read_activity(bus_dir)   # again, under the lock: another process may have written
+        if last is not None:
+            delta = now - last
+            if delta <= 0 or delta < ACTIVITY_WRITE_INTERVAL_S:
+                return False   # the clock went back (never count backwards) or someone wrote just now
+            if delta <= ACTIVITY_IDLE_GAP_S:
+                active += delta
+        state = {"schema_version": 1, "active_seconds": round(active, 3), "last_ts": now, "updated_at": iso(now)}
+        write_atomic(runtime_path(bus_dir, ACTIVITY_FILE), json.dumps(state) + "\n")
+        return True
+    finally:
+        os.close(fd)
+
+
+def read_run_timing(bus_dir, now=None):
+    """{"total_s": seconds since the start of the run, "active_s": seconds really worked} or None without a
+    run folder whose .session.json names its start. Read only. Without activity.json active_s is 0.0: an
+    older run starts honestly at zero. Nothing is added for the time since the last sign, so the count
+    stands still in a break. An archived run counts its time up to the archiving."""
+    manifest = read_manifest(bus_dir) if bus_dir else None
+    if not manifest:
+        return None
+    start = epoch(manifest.get("created_ts")) or epoch(manifest.get("created_at"))
+    if start is None:
+        return None
+    now = time.time() if now is None else (_seconds(now) or 0.0)
+    end = now
+    if manifest.get("status") == "archived":
+        end = min(now, epoch(manifest.get("archived_ts")) or epoch(manifest.get("archived_at")) or now)
+    total = max(0.0, end - start)
+    active, _ = _read_activity(bus_dir)
+    return {"total_s": total, "active_s": min(active, total)}
 
 
 # ---------------------------------------------------------------------------

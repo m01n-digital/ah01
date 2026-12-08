@@ -17,7 +17,7 @@ from unittest import mock
 import zlib
 
 from tests.helpers import IsolatedCase
-from ah01 import gallery, host_rex
+from ah01 import gallery, host_rex, runs
 
 
 def png(red=180):
@@ -79,6 +79,21 @@ class ManifestTests(IsolatedCase):
                 mock.patch.object(gallery, "open_or_toggle_pane_rex") as opener, mock.patch("sys.stdout", io.StringIO()):
             self.assertEqual(gallery.main("--show", ["--no-open", str(path)]), 0)
             opener.assert_not_called()
+
+
+    def test_show_in_a_run_counts_as_work_and_outside_of_one_writes_nothing(self):
+        image = Path(self.tmp).resolve() / "shot.png"
+        image.touch()
+        run_id, bus = runs.create_run(self.state, "demo")
+        runs.write_manifest(bus, runs.new_manifest(run_id, "demo", "demo", None, {}, self.tmp, "claude", 1.0))
+        os.makedirs(os.path.join(bus, runs.RUNTIME), exist_ok=True)
+        activity = runs.runtime_path(bus, runs.ACTIVITY_FILE)
+        with mock.patch("sys.stdout", io.StringIO()):
+            self.assertEqual(gallery.main("--show", ["--no-open", str(image)]), 0)   # no run: default gallery
+            self.assertFalse(os.path.exists(activity))
+            with mock.patch.dict(os.environ, {"BUS_DIR": bus}):
+                self.assertEqual(gallery.main("--show", ["--no-open", str(image)]), 0)
+        self.assertTrue(os.path.exists(activity))
 
 
 class ReviewTests(IsolatedCase):

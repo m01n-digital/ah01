@@ -26,6 +26,7 @@ import errno
 import fcntl
 import hashlib
 import json
+import math
 import os
 import re
 import select
@@ -808,15 +809,53 @@ def legend(show_done=False):
     return forms
 
 
+def runtime_text(seconds):
+    """A span of time in days, hours and minutes, never with seconds: 0m, <1m, 14m, 3h 20m, 8d 20h 31m.
+    Negative, infinite and other unusable values count as 0."""
+    if isinstance(seconds, bool) or not isinstance(seconds, (int, float)) or not math.isfinite(seconds):
+        seconds = 0
+    seconds = max(0, int(seconds))
+    if seconds == 0:
+        return "0m"
+    if seconds < 60:
+        return "<1m"
+    days, rest = divmod(seconds, 86400)
+    hours, minutes = rest // 3600, rest % 3600 // 60
+    if days:
+        return f"{days}d {hours}h {minutes:02d}m"
+    return f"{hours}h {minutes:02d}m" if hours else f"{minutes}m"
+
+
+def runtime_sig(timing):
+    """(time since the start, active time) as the header shows them, or None. It changes at most once a
+    minute, so the board repaints the header only then."""
+    if not timing:
+        return None
+    return runtime_text(timing.get("total_s")), runtime_text(timing.get("active_s"))
+
+
+def runtime_forms(timing):
+    """The run time part of the header, longest first, each with its separator: both times with their
+    words, both times alone, the time since the start alone. Nothing outside of a run."""
+    sig = runtime_sig(timing)
+    if sig is None:
+        return []
+    total, active = sig
+    texts = (t("up {total} · active {active}", total=total, active=active),
+             t("{total} ({active})", total=total, active=active), t("up {total}", total=total))
+    return [f"{DIM} · {text}{RESET}" for text in texts]
+
+
 def paint(path, selected_id=None, show_done=False, flash_msg=None, scroll_offset=0, selected_key=None,
-          reveal=False, follow=None, size=None, out=None, live=None):
+          reveal=False, follow=None, size=None, out=None, live=None, timing=None):
     """Draws the header and the visible part from scroll_offset on. Returns the drawn state.
 
     selected_key  (line, text) of the selection: finds it again after a new parse
     reveal        True: move the viewport so that the selection is visible
     follow        auto-follow state {"sig": last active signature or None, "manual": bool}; None
                   switches auto-follow off
-    live          the workers to show under their items, see progress.py; None shows none"""
+    live          the workers to show under their items, see progress.py; None shows none
+    timing        {"total_s", "active_s"} of the run (runs.read_run_timing); None shows no run time"""
     cols, rows = size or shutil.get_terminal_size((80, 24))
     out = sys.stdout if out is None else out
     entries, items, sections = parse(path, show_done=show_done)
@@ -846,24 +885,41 @@ def paint(path, selected_id=None, show_done=False, flash_msg=None, scroll_offset
     except OSError:
         stamp = "?"
     summary = t("{count} open · updated {stamp}", count=layout["open_count"], stamp=stamp)
-    title = f" {BOLD}{PANE_LABEL}{RESET}{DIM} · {summary}{RESET}"
-    if show_done:
-        title += DIM + " · " + t("[incl. done]") + RESET
+    head = f" {BOLD}{PANE_LABEL}{RESET}{DIM} · {summary}{RESET}"
+    tail = DIM + " · " + t("[incl. done]") + RESET if show_done else ""
     # Scroll indicator at the right edge of the header: visible lines / all lines.
     indicator = (f"↕ {offset + 1}-{min(total_rows, offset + body_rows)}/{total_rows}"
                  if max_scroll and body_rows > 0 else "")
+    # The last column stays free, and the indicator needs its own space in front.
+    room = cols - 1 - (1 + width(indicator) if indicator else 0)
+    base = width(ANSI.sub("", head + tail))
+    forms = runtime_forms(timing)
+    # The key hint has to fit next to the scroll indicator as well. Outside of a run it stays as it was.
+    hint_room = room if forms else cols - 1
+    forms.append("")   # the run time shrinks, and goes before anything is cut
+
+    def seen(text):
+        return width(ANSI.sub("", text))
+
     if flash_msg:
-        title += f"  {ACCENT}{flash_msg}{RESET}"
+        flash = f"  {ACCENT}{flash_msg}{RESET}"
+        run = next((form for form in forms if base + seen(form) + seen(flash) <= room), "")
+        title = head + run + tail + flash
     elif selected_id is not None:
         hint = "  " + t("(Space: check · u: undo · e: edit · Esc)")
-        if width(ANSI.sub("", title)) + width(hint) < cols:   # only where the whole hint fits
-            title += DIM + hint + RESET
+        # Only where the whole hint fits; it is worth more than the longer forms of the run time.
+        run = next((form for form in forms if base + seen(form) + width(hint) <= hint_room), None)
+        if run is None:
+            title = head + next((form for form in forms if base + seen(form) <= room), "") + tail
+        else:
+            title = head + run + tail + DIM + hint + RESET
     else:
-        # The last column stays free, and the indicator needs its own space in front.
-        room = cols - 1 - width(ANSI.sub("", title)) - (1 + width(indicator) if indicator else 0)
-        for form in legend(show_done):
-            if len(LEGEND_GAP) + width(ANSI.sub("", form)) <= room:
-                title += LEGEND_GAP + form
+        title = head + tail
+        for run in forms:   # the run time first, then the legend as far as it fits: full, short, none
+            key = next((form for form in legend(show_done)
+                        if base + seen(run) + len(LEGEND_GAP) + seen(form) <= room), None)
+            if key is not None or base + seen(run) <= room or not run:
+                title = head + run + tail + (LEGEND_GAP + key if key is not None else "")
                 break
     if indicator:
         title = clip_terminal_line(title, cols - width(indicator) - 1)
@@ -1098,7 +1154,8 @@ def new_ui(path, handover=None):
     the selection."""
     return {"path": path, "selected_id": None, "selected_key": None, "scroll_offset": 0, "reveal": False,
             "follow": {"sig": None, "manual": False}, "show_done": False, "undo_stack": [], "flash_msg": None,
-            "flash_until": 0.0, "dirty": True, "handover": handover, "live": None, "live_sig": None}
+            "flash_until": 0.0, "dirty": True, "handover": handover, "live": None, "live_sig": None,
+            "timing": None, "timing_sig": None}
 
 
 def live_signature(ui, views, now, size=None):
@@ -1112,10 +1169,22 @@ def live_signature(ui, views, now, size=None):
                  for row, line in enumerate(column) if line[0] == "progress")
 
 
+def note_activity(path):
+    """A change a person makes to the board of a run is real work in it (runs.record_activity). A board
+    outside of a run, and any error, change nothing."""
+    try:
+        bus_dir = progress.bus_dir_for_board(path)
+        return runs.record_activity(bus_dir) if bus_dir else False
+    except Exception:
+        return False
+
+
 def refresh_live(ui, box, now=None, size=None):
-    """Looks at the workers of the run this board file belongs to and keeps them in ui["live"]. A board
-    outside of a run does nothing. The view is only marked dirty when what it shows changed. A run folder
-    that cannot be read never breaks the board: it shows no live lines then.
+    """Looks at the workers of the run this board file belongs to and keeps them in ui["live"], and its run
+    time in ui["timing"]. A board outside of a run does nothing. The view is only marked dirty when what it
+    shows changed: the run time once a minute. A run folder that cannot be read never breaks the board: it
+    shows no live lines then. A worker that is working and not quiet counts as activity of the run; an idle
+    run writes nothing.
 
     box holds the tracker between calls, {} at the start. size is the screen (columns, rows), by default
     the terminal. Returns True if the display changed."""
@@ -1135,8 +1204,19 @@ def refresh_live(ui, box, now=None, size=None):
             sig = live_signature(ui, views, now, size)
         except Exception:   # a board file that cannot be laid out: the wide signature still tells changes
             sig = progress.live_sig(views, now)
-    changed = sig != ui["live_sig"]
-    ui.update(live={"workers": views, "now": now} if views else None, live_sig=sig)
+    if bus_dir and any(view.get("status") == "working" and (view.get("quiet_s") or 0) < progress.QUIET_S
+                       for view in views):
+        runs.record_activity(bus_dir, now)
+    timing = None
+    if bus_dir:
+        try:
+            timing = runs.read_run_timing(bus_dir, now)
+        except Exception:
+            timing = None
+    timing_sig = runtime_sig(timing)
+    changed = sig != ui["live_sig"] or timing_sig != ui.get("timing_sig")
+    ui.update(live={"workers": views, "now": now} if views else None, live_sig=sig, timing=timing,
+              timing_sig=timing_sig)
     if changed:
         ui["dirty"] = True
     return changed
@@ -1146,7 +1226,8 @@ def repaint(ui, size=None, out=None):
     """Draws again and takes over what paint decided: selection, clamped offset, follow state."""
     state = paint(ui["path"], selected_id=ui["selected_id"], show_done=ui["show_done"],
                   flash_msg=ui["flash_msg"], scroll_offset=ui["scroll_offset"], selected_key=ui["selected_key"],
-                  reveal=ui["reveal"], follow=ui["follow"], size=size, out=out, live=ui["live"])
+                  reveal=ui["reveal"], follow=ui["follow"], size=size, out=out, live=ui["live"],
+                  timing=ui.get("timing"))
     ui.update(selected_id=state["selected_id"], selected_key=state["selected_key"],
               scroll_offset=state["scroll_offset"], follow=state["follow"], reveal=False, dirty=False)
     return state
@@ -1210,6 +1291,7 @@ def handle_event(ui, state, event):
             change = None
         if change:
             ui["undo_stack"].append(change + (item["section"],))
+            note_activity(path)
             flash(t("↺ Open again") if item["done"] else t("✓ Checked (u = undo)"), 2.5)
         else:
             flash(t("✗ The file could not be changed"), 2.5)
@@ -1283,6 +1365,7 @@ def handle_event(ui, state, event):
         if ui["undo_stack"]:
             line_idx, old, new, section = ui["undo_stack"].pop()
             if restore_line_in_file(path, line_idx, old, new, section):
+                note_activity(path)
                 flash(t("↺ Undone"))
             else:
                 flash(t("✗ Not undone: the line has changed since"), 2.5)
@@ -1290,6 +1373,8 @@ def handle_event(ui, state, event):
         ui.update(show_done=not ui["show_done"], reveal=selected_id is not None, dirty=True)
     elif key in ("e", "E"):
         status, detail = open_in_editor(path, handover=ui.get("handover"))
+        if status in ("terminal", "background"):
+            note_activity(path)
         if status == "background":
             flash(t("↗ Opened in the editor"))
         elif status == "none":
@@ -1762,7 +1847,8 @@ until you press x. The view follows open items marked with ⟳. These items appe
 [?] questions stay red and done items get a green tick. A legend in the header names the marks.
 In the board of a run, a worker shows one live line under its item: what it does right now, for how
 long, how full its context is, and a step bar where the client keeps a real step list. Workers that no
-item names are listed under LIVE.
+item names are listed under LIVE. The header shows how long the run has been up and how long agents
+really worked in it (in days, hours and minutes; gaps over 5 minutes such as breaks and nights don't count).
 
 Which file: FILE, otherwise $AH01_BOARD_FILE, otherwise the board of the run in this window, otherwise
 board.md, BOARD.md, TODO.md or offen.md in the working directory, otherwise boards/default.md in the
@@ -1817,6 +1903,7 @@ def match_and_set(path, query, done=True, out=None, err=None):
                     break
                 print((t("✓ checked [x]: {text}", text=item["text"]) if done
                        else t("✓ reopened [ ]: {text}", text=item["text"])), file=out)
+                note_activity(path)
                 return 0
     print(t("No matching item for {query!r} in {path}.", query=query, path=path),
           file=sys.stderr if err is None else err)
@@ -1893,6 +1980,7 @@ def main(argv=None):
                 print(t("✗ The file could not be changed"), file=sys.stderr)
                 return 1
             print(t("✓ Added to {path}: - [ ] {text}", path=path, text=" ".join(text.split())))
+            note_activity(path)
             return 0
         if first in ("check", "done", "uncheck", "reopen"):
             file, _, query = _text_options(rest, f"ah01 --board {first} [-f FILE] QUERY...")
@@ -1900,6 +1988,8 @@ def main(argv=None):
         if first in ("edit", "--edit"):
             path = resolve_path(_one_file(rest, "ah01 --board edit [FILE]"), create=True)
             status, detail = open_in_editor(path)
+            if status in ("terminal", "background"):
+                note_activity(path)
             if status == "none":
                 print(t("✗ No editor: set editor_command under [board] or $EDITOR"), file=sys.stderr)
             elif status == "error":
