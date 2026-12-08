@@ -792,7 +792,8 @@ class PiConfigTest(IsolatedCase):
         cfg = config.load()
         self.assertEqual((cfg.enabled_agents, cfg.warnings), (("agy", "claude", "codex", "pi"), ()))
         self.assertEqual(cfg.as_dict()["pi"], {"default_model": "", "default_effort": "", "offline": True,
-                                               "extra_args": []})
+                                               "max_parallel": 1, "extra_args": []})
+        self.assertIn("\nmax_parallel = 1\n", config.render(cfg))
         self.assertEqual(cfg.as_dict()["quota_limits"]["pi"], None)
         text = config.render(cfg)
         self.assertIn('[quota_limits]\nagy = "none"\nclaude = 70\ncodex = 85\npi = "none"\n', text)
@@ -807,7 +808,8 @@ class PiConfigTest(IsolatedCase):
                 cfg = self.load_with(switch, text)
                 self.assertEqual(cfg.warnings, ())
                 self.assertEqual(cfg.pi_settings(), {"default_model": "ollama/qwen3:32b", "default_effort": "low",
-                                                     "offline": False, "extra_args": ["--no-mcp", "--no-extensions"]})
+                                                     "offline": False, "max_parallel": 1,
+                                                     "extra_args": ["--no-mcp", "--no-extensions"]})
                 self.assertTrue(cfg.shows_pi())
                 self.assertNotIn("pi", cfg.enabled_agents)   # configured, but still off
                 again = self.load_with(switch, config.render(cfg))
@@ -821,6 +823,11 @@ class PiConfigTest(IsolatedCase):
             'default_effort = "huge"': ("pi_default_effort", "", "pi.default_effort"),
             "default_effort = 3": ("pi_default_effort", "", "pi.default_effort"),
             'offline = "yes"': ("pi_offline", True, "pi.offline"),
+            "max_parallel = 0": ("pi_max_parallel", 1, "pi.max_parallel"),
+            "max_parallel = 13": ("pi_max_parallel", 1, "pi.max_parallel"),
+            'max_parallel = "2"': ("pi_max_parallel", 1, "pi.max_parallel"),
+            "max_parallel = true": ("pi_max_parallel", 1, "pi.max_parallel"),
+            "max_parallel = 1.5": ("pi_max_parallel", 1, "pi.max_parallel"),
             'extra_args = "--no-mcp"': ("pi_extra_args", (), "pi.extra_args"),
             'extra_args = ["--model", "x"]': ("pi_extra_args", (), "pi.extra_args ignored"),
             'extra_args = ["--provider=x"]': ("pi_extra_args", (), "entry 1 is no option ah01 passes on"),
@@ -841,6 +848,22 @@ class PiConfigTest(IsolatedCase):
         for effort in agents.EFFORTS:
             cfg = self.load_with(mock.patch.object(config, "_toml", None), f'[pi]\ndefault_effort = "{effort}"\n')
             self.assertEqual((cfg.pi_default_effort, cfg.warnings), (effort, ()))
+
+    def test_max_parallel_defaults_to_one_and_is_read_and_kept(self):
+        for name, switch in self.parsers():
+            with self.subTest(parser=name):
+                self.assertEqual(self.load_with(switch, "[pi]\n").pi_max_parallel, 1)
+                cfg = self.load_with(switch, "[pi]\nmax_parallel = 2\n")
+                self.assertEqual((cfg.pi_max_parallel, cfg.warnings), (2, ()))
+                self.assertEqual(self.load_with(switch, "[pi]\nmax_parallel = 12\n").pi_max_parallel, 12)
+                again = self.load_with(switch, config.render(cfg))
+                self.assertEqual((again.pi_max_parallel, again.warnings), (2, ()))
+        self.write(self.config_file, 'enabled_agents = ["agy", "claude", "pi"]\n[pi]\nmax_parallel = 3\n')
+        config._cache.clear()
+        kept = config.init(enabled=["agy", "claude", "codex", "pi"])["config"]
+        self.assertEqual(kept.pi_max_parallel, 3)
+        with open(self.config_file, encoding="utf-8") as handle:
+            self.assertIn("\nmax_parallel = 3\n", handle.read())
 
     def test_pi_never_conducts(self):
         self.write(self.config_file, 'enabled_agents = ["claude", "pi"]\ndefault_conductor = "pi"\n')

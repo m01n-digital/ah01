@@ -259,10 +259,11 @@ def _config_text(cfg, conductor):
     mode = "auto" if cfg.conductor == "auto" else "config"
     width = max(len(name) for name in cfg.roles) + 1
     pi = [] if not cfg.shows_pi() else [
-        t("  pi worker:               model {model}, effort {effort}, offline {offline}, extra args {extra}",
+        t("  pi worker:               model {model}, effort {effort}, offline {offline}, "
+          "max parallel {parallel}, extra args {extra}",
           model=cfg.pi_default_model or t("none (--model provider/model at the spawn)"),
           effort=cfg.pi_default_effort or "-", offline="true" if cfg.pi_offline else "false",
-          extra=" ".join(cfg.pi_extra_args) or "-")]
+          parallel=cfg.pi_max_parallel, extra=" ".join(cfg.pi_extra_args) or "-")]
     return "\n".join([
         t("  language:                {value}", value=cfg.language),
         t("  enabled agents:          {value}", value=", ".join(cfg.enabled_agents)),

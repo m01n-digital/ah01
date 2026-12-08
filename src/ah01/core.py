@@ -2572,6 +2572,8 @@ def cmd_spawn(adapter, prog, argv):
     if not explicit_cwd and not use_worktree:
         cwd = implicit_worker_cwd(cwd, bus_dir)
     with spawn_lock(bus_dir, strict=use_worktree):
+        if kind == "pi":
+            check_pi_parallel(adapter, ctx, name, cfg)   # before any split or worktree
         tree = None
         if use_worktree:
             tree = spawn_worktree(adapter, ctx, name, cwd, base, branch)
@@ -2643,6 +2645,41 @@ def cmd_spawn(adapter, prog, argv):
     runs.record_activity(bus_dir)
     print(json.dumps({"result": {"worker": worker}}, ensure_ascii=False, indent=2))
     return 0
+
+
+PI_FRESH_S = 15.0   # a Pi started or prompted this recently still counts as active, even before its first status
+
+
+def pi_active_workers(workers, exclude_name="", now=None):
+    """Names of the Pi workers that are active: working, blocked or unclear, and an idle one only while it
+    is fresh (its status record needs a moment). done, idle and error do not hold a place."""
+    now = time.time() if now is None else now
+    names = []
+    for w in workers or ():
+        if w.get("agent") != "pi" or w.get("name") == exclude_name:
+            continue
+        status = w.get("agent_status") or "unknown"
+        if status in ("done", "error", "closed") or w.get("status") == "closed":
+            continue
+        if status == "idle":
+            stamps = [w.get(k) for k in ("created_at", "last_prompt_at")
+                      if isinstance(w.get(k), (int, float)) and not isinstance(w.get(k), bool)]
+            if not stamps or now - max(stamps) >= PI_FRESH_S:
+                continue
+        names.append(str(w.get("name") or w.get("block_id") or "?"))
+    return names
+
+
+def check_pi_parallel(adapter, ctx, name, cfg):
+    """One local model shares one GPU: more than [pi] max_parallel active Pi workers in the run stop the
+    spawn before anything is split. Workers of other agents are never counted. A worker of the same name
+    is left to the host, which reports it as already running."""
+    active = pi_active_workers(adapter.list_workers(ctx), exclude_name=name)
+    if len(active) >= cfg.pi_max_parallel:
+        raise UsageError(t("Pi already has {count} active worker(s) (limit [pi] max_parallel = {limit}): "
+                           "{names}. Wait until it is done, use a cloud worker (agy, claude, codex) in "
+                           "parallel, or raise [pi] max_parallel.",
+                           count=len(active), limit=cfg.pi_max_parallel, names=", ".join(sorted(active))), 2)
 
 
 def spawn_worktree(adapter, ctx, name, base_dir, base, branch):

@@ -125,7 +125,7 @@ Steps:
    Only if I asked for the Pi worker: name every agent in `--agents` and add pi, for example
    `--agents agy,claude,codex,pi`. Pi only works as a worker, never as conductor, and gets no skill
    and no hook. `ah01 --init` has no flags for the optional `[pi]` table: show me the example from
-   the README (default_model, default_effort, offline, extra_args) and add it to the config file only
+   the README (default_model, default_effort, offline, max_parallel, extra_args) and add it to the config file only
    after I agree. Never open or change anything in Pi's own folder, and never read its auth.json.
 5. If step 4 reports that Claude Code already has a status line of its own (a note in its output,
    with `--json` under "hooks" -> "claude" -> "notes"), ah01 has left it alone and cannot measure
@@ -480,10 +480,13 @@ ah01 --init --agents agy,claude,codex,pi
 ```toml
 [pi]
 default_model = "ollama/qwen3:32b"   # provider/model when --spawn names no --model
-default_effort = "low"               # low, medium, high, xhigh, max (ultra becomes max); empty: Pi's own
+default_effort = ""                  # empty = Pi's own; the conductor picks --effort per task
 offline = true                       # start Pi with --offline: no startup network checks, local models still work
+max_parallel = 1                     # Pi workers active at once (1 to 12); local models share one GPU
 extra_args = ["--no-mcp"]            # further Pi options from the list below, never through a shell
 ```
+
+`max_parallel` (default `1`) limits how many Pi workers are active at the same time: a local model shares one GPU, so two at once only slow each other down and double the cache. A second `--spawn --kind pi` stops with a clear message until the first is done; cloud workers (agy, claude, codex) always run next to it. Leave `default_effort` empty unless you want to override Pi's own thinking level for every task: the conductor chooses `--effort` per task.
 
 `extra_args` takes only these Pi options, each with exactly its values: without a value `--no-mcp`, `--no-extensions`/`-ne`, `--no-skills`/`-ns`, `--no-prompt-templates`/`-np`, `--no-themes`, `--no-context-files`/`-nc`, `--no-tools`/`-nt`, `--no-builtin-tools`/`-nbt`, `--verbose`, `--approve`/`-a`, `--no-approve`/`-na`; with one value (`["--tools", "read,bash"]`, or `"--tools=read,bash"` for the long names) `--tools`/`-t`, `--exclude-tools`/`-xt`, `--extension`/`-e`, `--skill`, `--prompt-template`, `--theme`, `--use-theme`, `--mcp-config`. A value must not be empty, start with `-` or `@`, or carry spaces at its ends. Anything else (the options ah01 sets itself, `@file`, `--`, unknown options) makes ah01 ignore the whole list with a warning that names only the entry number, never its text. ah01 places them after its own options and before the prompt.
 

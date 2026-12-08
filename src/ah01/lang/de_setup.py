@@ -214,8 +214,10 @@ MESSAGES = {
         "Kein aktivierter Agent, der dirigieren kann, ist installiert (nutzbar: {kinds}).",
     "Install the CLI of an enabled conductor (agy, claude, codex) or enable an installed one.":
         "Installiere die CLI eines aktivierten Dirigenten (agy, claude, codex) oder aktiviere einen installierten.",
-    "  pi worker:               model {model}, effort {effort}, offline {offline}, extra args {extra}":
-        "  Pi-Worker:               Modell {model}, Effort {effort}, offline {offline}, weitere Optionen {extra}",
+    "  pi worker:               model {model}, effort {effort}, offline {offline}, "
+    "max parallel {parallel}, extra args {extra}":
+        "  Pi-Worker:               Modell {model}, Effort {effort}, offline {offline}, "
+        "max. parallel {parallel}, weitere Optionen {extra}",
     "none (--model provider/model at the spawn)": "keins (--model provider/modell beim Spawn)",
     "Pi: no models.json at {path}.": "Pi: keine models.json unter {path}.",
     "Only Pi's built-in providers are known. Name models as provider/model.":

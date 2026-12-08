@@ -3649,6 +3649,99 @@ class PiSpawn(PiCase):
         self.assertEqual(self.adapter.spawned, [])
 
 
+class PiParallelLimit(PiCase):
+    """[pi] max_parallel: a second active Pi worker is refused before anything is split."""
+
+    def setUp(self):
+        super().setUp()
+        _, self.bus = self.make_run()
+        self.adapter = FakeAdapter(self.bus)
+        os.environ["AH01_DRY_RUN"] = "1"
+
+    def worker(self, name, agent="pi", status="working", **extra):
+        return dict({"block_id": f"block:{name}", "window_id": "window:1", "name": name, "agent": agent,
+                     "agent_status": status}, **extra)
+
+    def spawn(self, name="second", *extra):
+        return self.run_json(core.cmd_spawn, self.adapter, "ah01", [name, *extra, "--kind", "pi", "--prompt", "▶ go"])
+
+    def test_one_active_pi_worker_blocks_a_second_pi_spawn(self):
+        for status in ("working", "blocked", "unknown"):
+            with self.subTest(status=status):
+                self.adapter.workers = [self.worker("first", status=status)]
+                with self.assertRaises(core.UsageError) as caught:
+                    self.spawn()
+                text = str(caught.exception)
+                self.assertIn("Pi already has 1 active worker(s) (limit [pi] max_parallel = 1): first.", text)
+                self.assertIn("cloud worker", text)
+                self.assertEqual(caught.exception.code, 2)
+                self.assertEqual(self.adapter.spawned, [], "refused before the split")
+
+    def test_german_message(self):
+        os.environ["AH01_LANG"] = "de"
+        self.adapter.workers = [self.worker("first")]
+        with self.assertRaises(core.UsageError) as caught:
+            self.spawn()
+        self.assertIn("Pi hat bereits 1 aktive(n) Worker (Grenze [pi] max_parallel = 1): first.", str(caught.exception))
+        self.assertIn("erhöhe [pi] max_parallel", str(caught.exception))
+        self.assertEqual(self.adapter.spawned, [])
+
+    def test_a_finished_pi_worker_does_not_block(self):
+        for status in ("done", "idle", "error"):
+            with self.subTest(status=status):
+                self.adapter.workers = [self.worker("first", status=status, created_at=1.0, last_prompt_at=2.0)]
+                code, _, _ = self.spawn()
+                self.assertEqual(code, 0)
+        self.assertEqual(len(self.adapter.spawned), 3)
+
+    def test_a_fresh_idle_pi_worker_still_counts_until_its_status_arrives(self):
+        self.adapter.workers = [self.worker("first", status="idle", created_at=time.time() - 2)]
+        with self.assertRaises(core.UsageError):
+            self.spawn()
+
+    def test_cloud_workers_run_next_to_an_active_pi_worker(self):
+        self.adapter.workers = [self.worker("first")]
+        for kind in ("claude", "codex"):
+            with self.subTest(kind=kind):
+                code, out, _ = self.run_json(core.cmd_spawn, self.adapter, "ah01",
+                                             [f"cloud-{kind}", "--kind", kind, "--prompt", "▶ go"])
+                self.assertEqual((code, out["result"]["worker"]["agent"]), (0, kind))
+        self.assertEqual(len(self.adapter.spawned), 2)
+
+    def test_cloud_workers_do_not_count_against_the_pi_limit(self):
+        self.adapter.workers = [self.worker("a", agent="claude"), self.worker("b", agent="codex"),
+                                self.worker("c", agent="agy", status="blocked")]
+        code, _, _ = self.spawn()
+        self.assertEqual(code, 0)
+
+    def test_max_parallel_two_allows_two_and_refuses_a_third(self):
+        self.configure(PI_CONFIG + "max_parallel = 2\n")
+        self.adapter.workers = [self.worker("first")]
+        self.assertEqual(self.spawn()[0], 0)
+        self.adapter.workers = [self.worker("first"), self.worker("second")]
+        with self.assertRaises(core.UsageError) as caught:
+            self.spawn("third")
+        self.assertIn("2 active worker(s) (limit [pi] max_parallel = 2): first, second", str(caught.exception))
+
+    def test_a_pi_worker_of_the_same_name_is_left_to_the_host(self):
+        self.adapter.workers = [self.worker("first")]
+        code, _, _ = self.spawn("first")
+        self.assertEqual(code, 0, "the host reports 'already running'; the limit is not what stops it")
+
+    def test_the_limit_is_checked_before_a_worktree_is_made(self):
+        self.adapter.workers = [self.worker("first")]
+        with mock.patch.object(core, "spawn_worktree") as made:
+            with self.assertRaises(core.UsageError):
+                self.spawn("second", "--worktree")
+        made.assert_not_called()
+
+    def test_a_failed_worker_query_is_an_error_not_a_free_place(self):
+        self.adapter.list_workers = mock.Mock(side_effect=core.HostError("rex is down"))
+        with self.assertRaises(core.HostError):
+            self.spawn()
+        self.assertEqual(self.adapter.spawned, [])
+
+
 class PiNeverConducts(PiCase):
     def test_parse_start_refuses_pi_without_worker(self):
         for argv in (["--pi"], ["--kind", "pi"], ["--agent=pi", "go"]):

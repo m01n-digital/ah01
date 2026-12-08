@@ -82,6 +82,7 @@ PI_FLAGS_NO_VALUE = ("--no-mcp", "--no-extensions", "-ne", "--no-skills", "-ns",
 PI_FLAGS_ONE_VALUE = ("--tools", "-t", "--exclude-tools", "-xt", "--extension", "-e", "--skill", "--prompt-template",
                       "--theme", "--use-theme", "--mcp-config")
 PI_EXTRA_ARGS_MAX = 32
+DEFAULT_PI_MAX_PARALLEL = 1   # one local model, one GPU: a second Pi worker at once only slows both down
 PI_TEXT_MAX = 200
 
 
@@ -117,6 +118,7 @@ class Config:
     pi_default_model: str = ""                 # [pi] model of Pi workers without --model, "provider/id"
     pi_default_effort: str = ""                # [pi] effort of Pi workers without --effort, "" = Pi's own
     pi_offline: bool = True                    # [pi] start Pi with --offline (no update or catalog checks)
+    pi_max_parallel: int = DEFAULT_PI_MAX_PARALLEL  # [pi] Pi workers that may be active at the same time (1..12)
     pi_extra_args: tuple = ()                  # [pi] further Pi options of a fixed list (see pi_extra_args)
     pi_configured: bool = False                # the file has a [pi] table
 
@@ -141,7 +143,8 @@ class Config:
 
     def pi_settings(self):
         return {"default_model": self.pi_default_model, "default_effort": self.pi_default_effort,
-                "offline": self.pi_offline, "extra_args": list(self.pi_extra_args)}
+                "offline": self.pi_offline, "max_parallel": self.pi_max_parallel,
+                "extra_args": list(self.pi_extra_args)}
 
     def as_dict(self):
         listed = self.listed_agents()
@@ -553,6 +556,11 @@ def _pi(data, warnings):
         warnings.append(f"pi.offline = {offline!r} is not true or false, using true.")
         offline = True
     found["pi_offline"] = offline
+    parallel = table.get("max_parallel", DEFAULT_PI_MAX_PARALLEL)
+    if not _valid_worker_count(parallel):
+        warnings.append(f"pi.max_parallel = {parallel!r} → {DEFAULT_PI_MAX_PARALLEL} (1, 2, …, 12)")
+        parallel = DEFAULT_PI_MAX_PARALLEL
+    found["pi_max_parallel"] = parallel
     extra = table.get("extra_args", [])
     if extra in ((), [], None):
         extra = ()
@@ -794,6 +802,9 @@ def render(cfg):
         f"default_effort = {_toml_string(cfg.pi_default_effort)}",
         "# Start Pi with --offline: no update and catalog checks at the start. Requests to the model still work.",
         f"offline = {'true' if cfg.pi_offline else 'false'}",
+        "# Pi workers that may be active at the same time (1 to 12). A local model shares one GPU: with 1 a second",
+        "# Pi worker waits until the first is done. Cloud workers (agy, claude, codex) run in parallel anyway.",
+        f"max_parallel = {cfg.pi_max_parallel}",
         '# Further Pi options from a fixed list (README), e.g. ["--no-mcp"] or ["--tools", "read,bash"].',
         "extra_args = [" + ", ".join(_toml_string(part) for part in cfg.pi_extra_args) + "]",
         "",
@@ -957,7 +968,8 @@ def init(env=None, language=None, enabled=None, conductor=None, quota_limits=Non
                  board_viewer=current.board_viewer,
                  memory_vault=current.memory_vault if memory_vault is None else clean_memory_vault(memory_vault),
                  pi_default_model=current.pi_default_model, pi_default_effort=current.pi_default_effort,
-                 pi_offline=current.pi_offline, pi_extra_args=current.pi_extra_args,
+                 pi_offline=current.pi_offline, pi_max_parallel=current.pi_max_parallel,
+                 pi_extra_args=current.pi_extra_args,
                  pi_configured=current.pi_configured)
     data = render(new).encode("utf-8")
     old = None

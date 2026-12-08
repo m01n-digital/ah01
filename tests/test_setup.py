@@ -2163,10 +2163,14 @@ class PiSetupTest(NoSystemAgents):
         self.write(self.config_file, 'enabled_agents = ["claude", "pi"]\n[pi]\ndefault_model = "ollama/qwen3:32b"\n'
                                      'extra_args = ["--no-mcp"]\n')
         shown = self.cli("--config")
-        self.assertIn("  pi worker:               model ollama/qwen3:32b, effort -, offline true, extra args --no-mcp",
-                      shown.stdout)
+        self.assertIn("  pi worker:               model ollama/qwen3:32b, effort -, offline true, max parallel 1, "
+                      "extra args --no-mcp", shown.stdout)
         german = self.cli("--lang", "de", "--config")
         self.assertIn("  Pi-Worker:               Modell ollama/qwen3:32b", german.stdout)
+        self.assertIn("max. parallel 1, weitere Optionen --no-mcp", german.stdout)
+        self.write(self.config_file, 'enabled_agents = ["claude", "pi"]\n[pi]\nmax_parallel = 2\n')
+        self.assertIn("max parallel 2", self.cli("--config").stdout)
+        self.assertEqual(json.loads(self.cli("--config", "--json").stdout)["pi"]["max_parallel"], 2)
 
     def test_doctor_checks_pi_only_when_enabled_and_never_reads_its_keys(self):
         self.fake_bin("claude")

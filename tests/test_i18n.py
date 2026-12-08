@@ -281,6 +281,19 @@ class LanguageTest(IsolatedCase):
                 self.assertIn(settings, " ".join(section.split()))
                 self.assertIn(flags, " ".join(section.split()))
 
+    def test_pi_parallel_limit_in_both_languages(self):
+        from ah01 import i18n
+        text = ("Pi already has {count} active worker(s) (limit [pi] max_parallel = {limit}): {names}. Wait until it "
+                "is done, use a cloud worker (agy, claude, codex) in parallel, or raise [pi] max_parallel.")
+        for lang, words in (("en", ("Pi already has 1 active worker(s)", "raise [pi] max_parallel")),
+                            ("de", ("Pi hat bereits 1 aktive(n) Worker", "Cloud-Worker", "erhöhe [pi] max_parallel"))):
+            with self.subTest(lang=lang):
+                os.environ["AH01_LANG"] = lang
+                shown = i18n.t(text, count=1, limit=1, names="a")
+                for word in words:
+                    self.assertIn(word, shown)
+                self.assertNotIn("{", shown)
+
     def test_env_selects_german(self):
         from ah01 import i18n
         os.environ["AH01_LANG"] = "de_DE.UTF-8"

@@ -36,6 +36,10 @@ MESSAGES = {
     "as '▶ @...' to keep it plain text.":
         "Fehler: Ein Prompt für Pi darf nicht mit @ beginnen: Pi würde eine Datei anhängen, statt den Text zu "
         "senden. Schreibe ihn als '▶ @...', dann bleibt er normaler Text.",
+    "Pi already has {count} active worker(s) (limit [pi] max_parallel = {limit}): {names}. Wait until it is "
+    "done, use a cloud worker (agy, claude, codex) in parallel, or raise [pi] max_parallel.":
+        "Pi hat bereits {count} aktive(n) Worker (Grenze [pi] max_parallel = {limit}): {names}. Warte, bis er "
+        "fertig ist, nutze parallel einen Cloud-Worker (agy, claude, codex) oder erhöhe [pi] max_parallel.",
     "[pi] extra_args are not passed on: entry {number} {reason}.":
         "[pi] extra_args werden nicht weitergegeben: Eintrag {number} {reason}.",
     "A Pi worker needs the folder of its run ({path}).": "Ein Pi-Worker braucht den Ordner seines Laufs ({path}).",
