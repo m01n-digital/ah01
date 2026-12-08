@@ -10,6 +10,7 @@ import os
 import shutil
 import signal
 import sqlite3
+import tempfile
 import time
 import unittest
 from unittest import mock
@@ -588,10 +589,53 @@ class AgentCommand(CoreCase):
         self.assertEqual(core.build_agent_argv("agy", "go", model="gemini-4-carbon", effort="xhigh")[1:],
                          ["--model", "gemini-4-carbon-high", "--effort", "xhigh", "-i", "go"])
         self.assertEqual(core.build_agent_argv("claude", "go", model="opus", effort="ultra")[1:],
-                         ["--model", "opus", "--effort", "max", "--settings", '{"ultracode":true}', "--", "go"])
+                         ["--model", "opus", "--effort", "xhigh", "--settings", '{"ultracode":true}', "--", "go"])
+        self.assertEqual(core.effective_effort("claude", "ultra"), "xhigh")
+        self.assertEqual(core.agent_flags("claude", None, "ultra"),
+                         ["--effort", "xhigh", "--settings", '{"ultracode":true}'])
         self.assertEqual(core.agent_flags("codex", "some-model", "high"),
                          ["--no-daemon", "-m", "some-model", "-c", 'model_reasoning_effort="high"'])
         self.assertEqual(core.effective_effort("agy", "ultra"), "max")
+
+    def test_agy_families_from_models(self):
+        models = [{"slug": f"gemini-4-neon-{e}"} for e in ("xhigh", "low", "high", "medium")]
+        models += [{"slug": "gemini-pro-orchestrator-neon"}, {"slug": "gemini-pro-orchestrator-high"},
+                   {"slug": "gemini-9-zinc-low"}, {"slug": "gemini-9-zinc-medium"}, {"slug": "plain"}, {}]
+        self.assertEqual(core.agy_families(models), {
+            "gemini-4-neon": ("low", "medium", "high", "xhigh"), "gemini-pro-orchestrator": ("high",),
+            "gemini-9-zinc": ("low", "medium")})
+        self.assertEqual(core.agy_families(["x-max", "x-low"]), {"x": ("low", "max")})
+        for empty in (None, [], ["no-level-here"]):
+            self.assertEqual(core.agy_families(empty), core.AGY_FAMILIES)
+        self.assertIn("gemini-4-neon", core.AGY_FAMILIES)
+        self.assertNotIn("gemini-4-argon", core.AGY_FAMILIES)
+        self.assertNotIn("gemini-3.8-flash", core.AGY_FAMILIES)
+
+    def test_agy_model_slug_uses_models_and_cache_never_agy(self):
+        with mock.patch.object(core.subprocess, "run", side_effect=AssertionError("no subprocess")):
+            self.assertEqual(core.agy_model_slug("gemini-4-neon", "xhigh"), "gemini-4-neon-xhigh")
+            self.assertEqual(core.agy_model_slug("gemini-4-neon", "ultra"), "gemini-4-neon-xhigh")
+            self.assertEqual(core.agy_model_slug("gemini-9-zinc", "high"), "gemini-9-zinc")
+            live = [{"slug": "gemini-9-zinc-low"}, {"slug": "gemini-9-zinc-medium"}]
+            self.assertEqual(core.agy_model_slug("gemini-9-zinc", "high", live), "gemini-9-zinc-medium")
+            with tempfile.TemporaryDirectory() as bus:
+                self.assertIsNone(core.agy_cached_models(bus))
+                os.makedirs(os.path.dirname(core.runtime(bus, "models-cache.json")), exist_ok=True)
+                with open(core.runtime(bus, "models-cache.json"), "w", encoding="utf-8") as handle:
+                    json.dump({"fetched_at": 1, "models": live}, handle)
+                self.assertEqual(core.agy_cached_models(bus), live)
+                with mock.patch.dict(os.environ, {"BUS_DIR": bus}):
+                    self.assertEqual(core.agy_model_slug("gemini-9-zinc", "low"), "gemini-9-zinc-low")
+
+    def test_models_report_ultra_text_and_families(self):
+        report = core.models_report()
+        self.assertEqual(report["claude"]["ultra"], "--effort xhigh plus ultracode")
+        self.assertIn("gemini-4-neon", report["agy"]["families"])
+        self.assertIn("ultra means xhigh plus ultracode for", core.usage_text("ah01"))
+        self.assertNotIn("max plus ultracode", core.usage_text("ah01"))
+        with mock.patch.dict(os.environ, {"AH01_LANG": "de"}):
+            self.assertIn("ultra heißt bei claude xhigh plus", core.usage_text("ah01"))
+            self.assertEqual(core.models_report()["claude"]["ultra"], "--effort xhigh plus ultracode")
 
     def test_system_prompt_is_a_claude_flag_in_front_of_the_prompt(self):
         self.assertEqual(core.build_agent_argv("claude", "go", model="opus", system_prompt="CARD\nline 2")[1:],

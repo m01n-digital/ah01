@@ -487,7 +487,7 @@ def client_options(agent, cmd):
         elif is_resume and found["conversation"] is None:
             found["conversation"] = core.valid_conversation_id(value)
     level = (effort or "").lower()
-    if agent == "claude" and level == "max" and ULTRACODE.search(settings):
+    if agent == "claude" and level in ("max", "xhigh") and ULTRACODE.search(settings):
         level = "ultra"
     found["effort"] = level if level in core.EFFORTS else None
     return found

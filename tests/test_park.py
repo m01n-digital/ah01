@@ -242,6 +242,8 @@ class ConversationTests(ParkCase):
         self.assertEqual(park.model_from("claude", 'claude --effort max --settings {"ultracode":true}'),
                          (None, "ultra"))
         self.assertEqual(park.model_from("codex", 'codex -m gpt-x -c model_reasoning_effort="low"'), ("gpt-x", "low"))
+        self.assertEqual(park.model_from("claude", 'claude --effort xhigh --settings {"ultracode":true}'),
+                         (None, "ultra"))
         self.assertEqual(park.model_from("agy", "agy --effort bogus"), (None, None))
         self.assertEqual(park.model_from("claude", "claude --model=claude-opus-5-5[1m] --effort=xhigh"),
                          ("claude-opus-5-5[1m]", "xhigh"))

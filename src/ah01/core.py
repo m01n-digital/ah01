@@ -1262,10 +1262,9 @@ def cmd_quota():
 EFFORTS = agents.EFFORTS
 AGY_EFFORTS = EFFORTS[:5]
 AGY_FAMILIES = {
+    "gemini-4-neon": ("low", "medium", "high", "xhigh"),
     "gemini-4-carbon": ("low", "medium", "high"),
-    "gemini-4-argon": ("low", "medium", "high"),
     "gemini-4-hydrogen": ("low", "medium", "high", "xhigh"),
-    "gemini-3.8-flash": ("low", "medium", "high"),
     "claude-opus-5-5": ("low", "medium", "high"),
     "claude-sonnet-5-5": ("low", "medium", "high"),
 }
@@ -1381,7 +1380,7 @@ def effective_effort(kind, effort, model=None):
     if kind == "agy":
         return "max"
     if kind == "claude":
-        return "max"  # ultra = max plus ultracode, see agent_flags
+        return "xhigh"  # ultra = xhigh plus ultracode (max is weaker and far dearer on fable), see agent_flags
     if kind == "pi":
         return pi_agent.thinking(effort)  # Pi has no ultra: max
     catalog = codex_catalog()
@@ -1394,9 +1393,42 @@ def effective_effort(kind, effort, model=None):
     return "ultra"
 
 
-def agy_model_slug(model, effort):
-    """Appends the highest fitting level suffix to a known agy model family."""
-    suffixes = AGY_FAMILIES.get(model)
+def agy_families(models=None):
+    """{family: level suffixes in EFFORTS order} from agy model entries (dicts with "slug", or plain slugs).
+    Only a real level suffix is split off (`gemini-4-neon-high` -> gemini-4-neon, high; `gemini-pro-orchestrator-neon`
+    stays no family). Without models the known AGY_FAMILIES apply."""
+    if not models:
+        return {family: tuple(suffixes) for family, suffixes in AGY_FAMILIES.items()}
+    found = {}
+    for entry in models:
+        slug = entry.get("slug") if isinstance(entry, dict) else entry
+        if not isinstance(slug, str):
+            continue
+        family, _, suffix = slug.rpartition("-")
+        if family and suffix in AGY_EFFORTS:
+            found.setdefault(family, set()).add(suffix)
+    if not found:
+        return agy_families(None)
+    return {family: tuple(s for s in AGY_EFFORTS if s in suffixes) for family, suffixes in found.items()}
+
+
+def agy_cached_models(bus_dir=None):
+    """The models of the run's models-cache.json of any age, or None. Reads one file, never starts agy."""
+    bus_dir = bus_dir or os.environ.get("BUS_DIR")
+    if not bus_dir:
+        return None
+    try:
+        with open(runtime(bus_dir, "models-cache.json"), encoding="utf-8") as handle:
+            models = json.load(handle).get("models")
+    except (OSError, ValueError, AttributeError):
+        return None
+    return models if isinstance(models, list) else None
+
+
+def agy_model_slug(model, effort, models=None):
+    """Appends the highest fitting level suffix to a known agy model family (from the models, otherwise
+    from the cache of the run, otherwise from AGY_FAMILIES)."""
+    suffixes = agy_families(models or agy_cached_models()).get(model)
     if not suffixes or not effort:
         return model
     rank = EFFORTS.index(effort)
@@ -1463,7 +1495,7 @@ def agent_flags(kind, model=None, effort=None):
         if model:
             flags += ["--model", model]
         if effort == "ultra":
-            flags += ["--effort", "max", "--settings", '{"ultracode":true}']
+            flags += ["--effort", effective_effort(kind, effort), "--settings", '{"ultracode":true}']
         elif effort:
             flags += ["--effort", effort]
     else:
@@ -1633,13 +1665,13 @@ def models_report(bus_dir=None):
         "agy": {
             "enabled": cfg.is_enabled("agy"), "default_model": None, "efforts": list(AGY_EFFORTS),
             "ultra": t("clamped to max"),
-            "families": {family: list(suffixes) for family, suffixes in AGY_FAMILIES.items()},
+            "families": {family: list(suffixes) for family, suffixes in agy_families(agy).items()},
             "source": agy_source, "models": agy,
         },
         "claude": {
             "enabled": cfg.is_enabled("claude"), "default_model": claude.get("model"),
             "default_effort": claude.get("effortLevel"),
-            "efforts": list(EFFORTS), "ultra": t("--effort max plus ultracode"),
+            "efforts": list(EFFORTS), "ultra": t("--effort xhigh plus ultracode"),
             "models": [{"slug": slug, "display_name": slug, "efforts": list(EFFORTS),
                         **({"default_effort": model_settings[slug].get("effortLevel")}
                            if isinstance(model_settings.get(slug), dict) else {})} for slug in claude_slugs],
@@ -4361,7 +4393,7 @@ Agent (default: default_conductor from config.toml, or the first installed of ag
   --agy | --claude | --codex   Antigravity, Claude Code or Codex
   --agent <NAME>, --kind <NAME>  the same, as an option with a value
   --model <NAME>               model for conductor, --spawn and --successor (list: {prog} --models)
-  --effort <LEVEL>             low, medium, high, xhigh, max or ultra. ultra means max plus ultracode for
+  --effort <LEVEL>             low, medium, high, xhigh, max or ultra. ultra means xhigh plus ultracode for
                                claude, max for agy and pi, and ultra for codex where the model offers it.
   Recommended conductors are agy and claude. Codex is a strong worker and reviewer (backend, shell,
   security and code review) but is not recommended as a native conductor.

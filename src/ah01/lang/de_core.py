@@ -56,7 +56,7 @@ MESSAGES = {
         "Die CLI von {agent} wurde auf diesem Rechner nicht gefunden. Installiere sie oder wähle einen anderen "
         "Agenten (Prüfung mit `ah01 --doctor`).",
     "clamped to max": "wird auf max begrenzt",
-    "--effort max plus ultracode": "--effort max plus ultracode",
+    "--effort xhigh plus ultracode": "--effort xhigh plus ultracode",
     "only models that offer ultra, otherwise max": "nur Modelle, die ultra anbieten, sonst max",
     "Open question: answer a confirmation dialog with `{prog} --send-key <name> ...` (no new work prompt into a "
     "running turn); answer a QUESTION yourself if the task or the brief settles it; product and design "
@@ -308,7 +308,7 @@ Agent (default: default_conductor from config.toml, or the first installed of ag
   --agy | --claude | --codex   Antigravity, Claude Code or Codex
   --agent <NAME>, --kind <NAME>  the same, as an option with a value
   --model <NAME>               model for conductor, --spawn and --successor (list: {prog} --models)
-  --effort <LEVEL>             low, medium, high, xhigh, max or ultra. ultra means max plus ultracode for
+  --effort <LEVEL>             low, medium, high, xhigh, max or ultra. ultra means xhigh plus ultracode for
                                claude, max for agy and pi, and ultra for codex where the model offers it.
   Recommended conductors are agy and claude. Codex is a strong worker and reviewer (backend, shell,
   security and code review) but is not recommended as a native conductor.
@@ -494,7 +494,7 @@ Agent (Standard: default_conductor aus config.toml, sonst der erste installierte
   --agy | --claude | --codex   Antigravity, Claude Code oder Codex
   --agent <NAME>, --kind <NAME>  dasselbe als Option mit Wert
   --model <NAME>               Modell für Dirigent, --spawn und --successor (Liste: {prog} --models)
-  --effort <STUFE>             low, medium, high, xhigh, max oder ultra. ultra heißt bei claude max plus
+  --effort <STUFE>             low, medium, high, xhigh, max oder ultra. ultra heißt bei claude xhigh plus
                                ultracode, bei agy und pi max und bei codex ultra, wenn das Modell es anbietet.
   Empfohlene Dirigenten sind agy und claude. Codex ist ein starker Worker und Reviewer (Backend, Shell,
   Sicherheits- und Code-Review), aber als nativer Dirigent nicht empfohlen.
