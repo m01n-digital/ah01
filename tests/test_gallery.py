@@ -490,6 +490,66 @@ class NoteModeTests(IsolatedCase):
         self.assertEqual(gallery.read_manifest(manifest)["items"][0]["note"], "Halbfertig")
         self.quit()
 
+    def drain(self, seconds):
+        """Everything the viewer writes in the given time."""
+        data = bytearray()
+        deadline = time.monotonic() + seconds
+        while time.monotonic() < deadline:
+            if select.select([self.master], [], [], 0.05)[0]:
+                data.extend(os.read(self.master, 65536))
+        return bytes(data)
+
+    def test_typed_input_before_replace_never_acts_on_new_image(self):
+        manifest, _ = self.start()
+        self.open_note("Start")
+        fresh = Path(self.tmp).resolve() / "fresh.png"
+        fresh.write_bytes(png(90))
+        time.sleep(0.04)
+        os.write(self.master, b"a" * 250 + b"x")  # One write, as from fast typing or dictation.
+        gallery.update_manifest(manifest, gallery.media_paths([fresh]), replace=True)
+        output = self.until(b"fresh.png", self.DISCARDED) + self.drain(0.6)
+        self.assertNotIn(b"Removed from gallery", output)
+        data = gallery.read_manifest(manifest)
+        self.assertEqual([Path(item["path"]).name for item in data["items"]], ["fresh.png"])
+        self.assertNotIn("note", data["items"][0])
+        os.write(self.master, b"\x1b[A")  # A key pressed after the new image is shown still works.
+        self.until(b"Upvote saved")
+        self.assertEqual(gallery.read_manifest(manifest)["items"][0].get("vote"), "up")
+        self.quit()
+
+    def test_enter_right_after_target_switch_saves_nothing_in_old_manifest(self):
+        manifest, _ = self.start()
+        other_file = Path(self.tmp).resolve() / "elsewhere.png"
+        other_file.write_bytes(png())
+        other = str(Path(self.tmp).resolve() / "other.json")
+        gallery.update_manifest(other, gallery.media_paths([other_file]))
+        self.open_note("ALT")
+        time.sleep(0.04)
+        gallery.runs.write_atomic(gallery.state_file("block:note", suffix="target"), json.dumps({"file": other}))
+        os.write(self.master, b"\r")
+        output = self.until(b"elsewhere.png", self.DISCARDED) + self.drain(0.4)
+        self.assertIn(b"\x1b[?25l", output)
+        self.assertNotIn(b"Note saved", output)
+        for path in (manifest, other):
+            self.assertTrue(all("note" not in item for item in gallery.read_manifest(path)["items"]))
+        self.assertEqual(json.loads(Path(gallery.state_file("block:note")).read_text())["file"], other)
+        self.quit()
+
+    def test_corrupt_manifest_right_before_enter_drops_old_image(self):
+        manifest, _ = self.start()
+        self.open_note("ALT")
+        time.sleep(0.04)
+        Path(manifest).write_text("{", encoding="utf-8")
+        os.write(self.master, b"\r")
+        self.until(b"Invalid gallery manifest.")
+        self.drain(0.8)
+        os.write(self.master, b"c")  # The old image is gone: no note can be opened for it.
+        output = self.drain(0.6)
+        self.assertNotIn(b"Note:", output)
+        self.assertNotIn(b"\x1b[?25h", output)
+        self.assertEqual(Path(manifest).read_text(encoding="utf-8"), "{")
+        self.quit()
+
     def test_conflict_right_before_save_keeps_new_gallery_and_drops_note(self):
         manifest = gallery.resolve_path()
         one, late = Path(self.tmp).resolve() / "one.png", Path(self.tmp).resolve() / "late.png"

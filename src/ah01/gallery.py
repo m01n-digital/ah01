@@ -494,11 +494,23 @@ def view(path, host=None, env=None):
         out.write(b"\x1b[?25l")
 
     def sync():
-        nonlocal manifest, file_stamp
+        nonlocal manifest, file_stamp, selection
         # Stat first: a replacement during the read is picked up again on the next tick.
         file_stamp = signature(path)
-        manifest = read_manifest(path)
+        try:
+            manifest = read_manifest(path)
+        except (OSError, ValueError):
+            # Like the main loop: an unreadable manifest shows an empty gallery, never the old image.
+            manifest, selection = {"revision": None, "items": [], "current": 0}, Selection()
+            raise
         selection.refresh(manifest)
+
+    def drop_typed_input():
+        """Keys typed for a note that was closed from outside must never act on the new images."""
+        nonlocal keys
+        keys = board.InputBuffer()
+        with contextlib.suppress(termios.error, OSError):
+            termios.tcflush(fd, termios.TCIFLUSH)
 
     def stop(*_):
         nonlocal stopped
@@ -538,6 +550,7 @@ def view(path, host=None, env=None):
                         discarded = t("Gallery updated; unsaved note discarded.")
                         message = f"{discarded} {message}" if message else discarded
                     close_note()
+                    drop_typed_input()
                     dirty = True
                 dirty = selection.refresh(manifest) or dirty
                 rows, cols, px, py = struct.unpack("4H", fcntl.ioctl(fd, termios.TIOCGWINSZ, bytes(8)))
@@ -568,6 +581,11 @@ def view(path, host=None, env=None):
                         close_note()
                         message, dirty = "", True
                     elif key in ("\r", "\n"):
+                        wanted = board.read_state(target).get("file") if target else None
+                        if isinstance(wanted, str) and os.path.isabs(wanted) and wanted != path:
+                            # Switched to another gallery right before Enter: the next tick drops the
+                            # draft and the typed input, then shows the new manifest. Nothing is saved.
+                            continue
                         try:
                             set_note(path, note_edit["path"], text, selection.index,
                                      expected_revision=note_edit["revision"])
