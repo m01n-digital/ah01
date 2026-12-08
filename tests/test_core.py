@@ -3735,6 +3735,20 @@ class PiParallelLimit(PiCase):
                 self.spawn("second", "--worktree")
         made.assert_not_called()
 
+    def test_a_failed_status_query_holds_the_place_but_an_error_of_pi_frees_it(self):
+        # A Pi working while the process query times out comes back as error with query_error: still unclear.
+        self.adapter.workers = [self.worker("first", status="error", query_error="process: timeout")]
+        with mock.patch.object(core, "spawn_worktree") as made:
+            with self.assertRaises(core.UsageError) as caught:
+                self.spawn("second", "--worktree")
+        made.assert_not_called()
+        self.assertIn("Pi already has 1 active worker(s) (limit [pi] max_parallel = 1): first.", str(caught.exception))
+        self.assertEqual(self.adapter.spawned, [], "refused before the split")
+        # The same worker with an error Pi itself reported (no query_error) gives its place free.
+        self.adapter.workers = [self.worker("first", status="error")]
+        self.assertEqual(self.spawn()[0], 0)
+        self.assertEqual(len(self.adapter.spawned), 1)
+
     def test_a_failed_worker_query_is_an_error_not_a_free_place(self):
         self.adapter.list_workers = mock.Mock(side_effect=core.HostError("rex is down"))
         with self.assertRaises(core.HostError):

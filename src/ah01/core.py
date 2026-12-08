@@ -2652,14 +2652,17 @@ PI_FRESH_S = 15.0   # a Pi started or prompted this recently still counts as act
 
 def pi_active_workers(workers, exclude_name="", now=None):
     """Names of the Pi workers that are active: working, blocked or unclear, and an idle one only while it
-    is fresh (its status record needs a moment). done, idle and error do not hold a place."""
+    is fresh (its status record needs a moment). done, idle and an error Pi itself reported do not hold a
+    place; an error with query_error is a failed query of the host, so that worker stays unclear and counts."""
     now = time.time() if now is None else now
     names = []
     for w in workers or ():
         if w.get("agent") != "pi" or w.get("name") == exclude_name:
             continue
         status = w.get("agent_status") or "unknown"
-        if status in ("done", "error", "closed") or w.get("status") == "closed":
+        if status in ("done", "closed") or w.get("status") == "closed":
+            continue
+        if status == "error" and not w.get("query_error"):
             continue
         if status == "idle":
             stamps = [w.get(k) for k in ("created_at", "last_prompt_at")
