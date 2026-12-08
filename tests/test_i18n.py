@@ -136,14 +136,12 @@ class LanguageTest(IsolatedCase):
         from ah01 import cards
         for lang, dispatch, delivery in (
                 ("de", ("Freie Plätze (max. 6) sofort parallel", "nie hinter laufende Worker"),
-                 ("Spur 1 nur harmlose Routine/Mini-Fixes", "SELBST-CHECK: am Ziel",
-                  "Logik-/Layout-/Geräte-/Sicherheitsrisiko -> Spur 2", "Cross-Model",
-                  "STATUS: ABGENOMMEN nur für Geprüftes", "Dry-Run ≠ Live-/Fehlerpfad",
+                 ("Verhältnismäßig prüfen (kein Prüf-Zirkus", "Spur 1: Routine, Mini-Fixes, Übernahme mit Backup",
+                  "SELBST-CHECK: am Ziel", "Logik-/Layout-/Geräte-/Sicherheitsrisiko -> Spur 2", "Cross-Model",
                   "Live erst nach Prüfung am echten Ziel", "Stand + URL")),
                 ("en", ("Fill free slots (max 6) now in parallel", "never queue behind workers"),
-                 ("Track 1 only harmless routine/mini fixes", "SELF-CHECK: on target",
-                  "logic/layout/device/security risk -> Track 2", "cross-model",
-                  "STATUS: APPROVED only for checked scope", "dry run ≠ live/error path",
+                 ("Review proportionately (no review circus", "Track 1: routine, mini fixes, takeover with backup",
+                  "SELF-CHECK: on target", "logic/layout/device/security risk -> Track 2", "cross-model",
                   "Live only after checking the real target", "sentences + URL"))):
             with self.subTest(lang=lang):
                 card = cards.conductor_card(self.tmp, "", "", True, lang=lang)
@@ -176,14 +174,14 @@ class LanguageTest(IsolatedCase):
         result = os.path.join(bus, "result-builder.md")
         cases = (
             ("en",
-             ("SKILL.md. Read it once in full.", "UI, design, media, copy -> DESIGN_AND_CONTENT.md",
+             ("SKILL.md. Read it in full.", "UI, design, media, copy -> DESIGN_AND_CONTENT.md",
               "servers, hardware, OS setup, audits, deleting, blocking -> SYSTEM_AND_OPS.md"),
              ("Never ship an unseen design, UI or content package live", "tech-only APPROVED", "decisions.md"),
              ("real material is missing", "unrelated industries", "no-tools shortcuts", "QUESTION"),
              ("stay faithful to the approved template", "no blind task box-ticking",
               "even if the task asked for them", "STATUS: REVISION NEEDED")),
             ("de",
-             ("SKILL.de.md. Lies es einmal ganz.", "UI, Design, Medien, Texte -> DESIGN_AND_CONTENT.de.md",
+             ("SKILL.de.md. Lies es ganz.", "UI, Design, Medien, Texte -> DESIGN_AND_CONTENT.de.md",
               "Server, Hardware, OS-Setup, Audits, Löschen, Sperren -> SYSTEM_AND_OPS.de.md"),
              ("niemals ein ungesehenes Design-, UI- oder Inhalts-Paket", "Technik-ABGENOMMEN", "decisions.md"),
              ("echtes Material fehlt", "fremden Branchen", "No-Tools-Abkürzungen", "RÜCKFRAGE"),

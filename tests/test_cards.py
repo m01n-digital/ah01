@@ -195,19 +195,19 @@ class QuotaWarningTest(IsolatedCase):
 
 FOUR_AGENTS = ("agy", "claude", "codex", "pi")
 THREE_AGENTS = ("agy", "claude", "codex")
-# The last release before Pi (v0.2.15, 5b43b76): card_digest of its cards.py for every case of
-# ThreeAgentCardsUnchangedTest, made once with `git show 5b43b76:src/ah01/cards.py` (see there).
-V0215_CARD_SHA256 = {
-    ("en", "default"): "7f46d6e132cc817dc1c9c4ffb45cb5d2505eb59419c0cc788770e41210769767",
-    ("en", "three"): "7f46d6e132cc817dc1c9c4ffb45cb5d2505eb59419c0cc788770e41210769767",
-    ("en", "two"): "44b4cf3372e4d6bafb9ed9713e122a328dc73dfd976e1672e54ec036d8f72475",
-    ("en", "memory"): "714698f1fd20ebd8bfe4ee897317415b0bb087f76573fb30610a92ef1bc649ce",
-    ("en", "pi table only"): "7f46d6e132cc817dc1c9c4ffb45cb5d2505eb59419c0cc788770e41210769767",
-    ("de", "default"): "20481392822956b0c0b7f255842e989f58a3e544f37d3ecc52920bb4a3e8f760",
-    ("de", "three"): "20481392822956b0c0b7f255842e989f58a3e544f37d3ecc52920bb4a3e8f760",
-    ("de", "two"): "65f8e61d0fcb827f268db518e9628ff76b45c6e65bfb953cf792c7038835f2e5",
-    ("de", "memory"): "d152289c5275e3747332d244dec24dabce2f3c1b7865f98aa6a85e874d1f47cc",
-    ("de", "pi table only"): "20481392822956b0c0b7f255842e989f58a3e544f37d3ecc52920bb4a3e8f760",
+# The slimmed cards before Pi (skill diet, 174c75d): card_digest of its cards.py for every case of
+# ThreeAgentCardsUnchangedTest, made once with `git show 174c75d:src/ah01/cards.py` (see there).
+CARD_SHA256_WITHOUT_PI = {
+    ("en", "default"): "afa1e4b095ef22f65ce5b145741eaa707d00c54045b841ffa99a8255c84b591f",
+    ("en", "three"): "afa1e4b095ef22f65ce5b145741eaa707d00c54045b841ffa99a8255c84b591f",
+    ("en", "two"): "723441264fe24e447f56b3339e3e07ebe468f79be3e6f8953e6a8e63341afb17",
+    ("en", "memory"): "ee371b47238787dd96a04aab44e7cc61ccb05334fd67d943925eedb30be931b5",
+    ("en", "pi table only"): "afa1e4b095ef22f65ce5b145741eaa707d00c54045b841ffa99a8255c84b591f",
+    ("de", "default"): "b40c178a93cf54c30beb9f5443b95732f57bb3322110ecd7dacf2e0ecd89b57a",
+    ("de", "three"): "b40c178a93cf54c30beb9f5443b95732f57bb3322110ecd7dacf2e0ecd89b57a",
+    ("de", "two"): "92fb0900ed28cb2ec105185394a2b57e5471b8a3bec9d5f5f455ea39f707894d",
+    ("de", "memory"): "c86672bc91ab185c6ba6ceb0f57d5ef1d5a3d03433a07a69e90e790a0a9a2999",
+    ("de", "pi table only"): "b40c178a93cf54c30beb9f5443b95732f57bb3322110ecd7dacf2e0ecd89b57a",
 }
 
 
@@ -260,26 +260,19 @@ class FourAgentBudgetTest(IsolatedCase):
                 TURN_CARD_WITH_MEMORY_MAX
 
     def test_every_worst_case_with_four_agents_fits_and_is_not_longer_than_with_three(self):
-        """Every budget holds with Pi enabled, in both languages and without an exception. (Without Pi the
-        German turn card of the combined worst case is longer, as it was in v0.2.15: see
-        ThreeAgentCardsUnchangedTest.)"""
+        """Every budget holds with Pi enabled, in both languages and without an exception."""
         for lang, name, size, budget in self.cases():
             with self.subTest(lang=lang, case=name):
                 four, three = size(FOUR_AGENTS), size(THREE_AGENTS)
                 self.assertLessEqual(four, budget)
                 self.assertLessEqual(four, three)
 
-    def test_german_turn_anchor_with_pi_keeps_every_reply_duty(self):
+    def test_turn_anchor_is_the_same_with_pi(self):
+        # Pi adds nothing to the quota line without a limit, so the anchor needs no short form with it.
         cfg = config.Config(path="", enabled_agents=FOUR_AGENTS)
-        anchor = turn_card("de", cfg).splitlines()[1]
-        self.assertIn("Knapp, kein Gelaber/ungefragter Technik-Dump: intern prüfen; alle Namen, Folgen, "
-                      "nächsten Schritt/Optionen nennen, keine Stilansagen.", anchor)
-        for phrase in ("Dirigent, Deutsch.", "Durchziehen, nie zerfragen", "Unverständnis: Stopp", "nie raten",
-                       "Web ≠ Ist", "Lücken nennen", "parallel delegieren", "Bilder `ah01 --show`",
-                       "nie ungefragt `open`", "lang/Krise: eigenständig `Fazit:` unten"):
-            with self.subTest(phrase=phrase):
-                self.assertIn(phrase, anchor)
-        self.assertEqual(turn_card("en", cfg).splitlines()[1], turn_card("en").splitlines()[1])
+        for lang in ("en", "de"):
+            with self.subTest(lang=lang):
+                self.assertEqual(turn_card(lang, cfg).splitlines()[1], turn_card(lang).splitlines()[1])
 
     def test_pi_leaves_the_quota_line_without_a_limit_and_shows_up_with_one(self):
         for lang in ("en", "de"):
@@ -295,13 +288,17 @@ class FourAgentBudgetTest(IsolatedCase):
 
     def test_rule_four_names_pi_in_its_short_form(self):
         cfg = config.Config(path="", enabled_agents=FOUR_AGENTS)
-        expected = {"de": "4. agy, claude, codex, pi: nach [roles]/Quota, keine Bilder mit claude.",
-                    "en": "4. agy, claude, codex, pi: by [roles]/quota; no images with claude."}
+        expected = {"de": "4. Hauptaufgabe: Agent (agy, claude, codex, pi), --model, --effort bewusst nach "
+                          "Aufgabe/[roles]/Quota, nie Defaults; lokal max. 1 Worker.",
+                    "en": "4. Core job: agent (agy, claude, codex, pi), --model, --effort by task/[roles]/quota, "
+                          "never defaults; local max 1 worker."}
         for lang, rule in expected.items():
             with self.subTest(lang=lang):
                 self.assertIn(rule, start_card(lang, cfg).splitlines())
-        three = {"de": "4. agy, claude, codex: nach [roles]/Quota wählen, keine Bilder mit claude.",
-                 "en": "4. Pick from agy, claude, codex by [roles]/quota; no images with claude."}
+        three = {"de": "4. Hauptaufgabe: Agent (agy, claude, codex), --model, --effort bewusst nach "
+                       "Aufgabe/[roles]/Quota wählen, nie Defaults; lokal max. 1 Worker.",
+                 "en": "4. Core job: agent (agy, claude, codex), --model, --effort deliberately by "
+                       "task/[roles]/quota, never defaults; local max 1 worker."}
         for lang, rule in three.items():
             with self.subTest(lang=lang, agents=3):
                 self.assertIn(rule, start_card(lang).splitlines())
@@ -335,18 +332,18 @@ def card_digest(module, tmp, lang, cfg, quota):
 
 
 class ThreeAgentCardsUnchangedTest(IsolatedCase):
-    """Without Pi enabled the cards are those of the release before Pi (v0.2.15, 5b43b76), byte for byte.
-    The reference is checked in as SHA-256 digests (card_digest), so the test also runs in a source
-    export without .git. They were made once from the cards.py of 5b43b76 with exactly these cases and
-    the current config module (see V0215_CARD_SHA256). Retire it with the next deliberate change of the
-    cards."""
+    """Without Pi enabled the cards are those of the slimmed cards before Pi (skill diet, 174c75d), byte
+    for byte. The reference is checked in as SHA-256 digests (card_digest), so the test also runs in a
+    source export without .git. They were made once from the cards.py of 174c75d with exactly these cases
+    and the current config module (see CARD_SHA256_WITHOUT_PI). Retire it with the next deliberate change
+    of the cards."""
 
     def test_conductor_cards_and_quota_line_are_byte_identical(self):
         for lang in ("en", "de"):
             quota = QuotaWarningTest.warned_quota(self, lang)
             for label, cfg in three_agent_configs().items():
                 with self.subTest(lang=lang, cfg=label):
-                    self.assertEqual(card_digest(cards, self.tmp, lang, cfg, quota), V0215_CARD_SHA256[lang, label])
+                    self.assertEqual(card_digest(cards, self.tmp, lang, cfg, quota), CARD_SHA256_WITHOUT_PI[lang, label])
 
     def test_the_digest_sees_a_change_of_one_character(self):
         quota = QuotaWarningTest.warned_quota(self, "de")
@@ -354,63 +351,63 @@ class ThreeAgentCardsUnchangedTest(IsolatedCase):
                                         conductor_card=lambda *args, **kwargs: cards.conductor_card(
                                             *args, **kwargs).replace("Dirigent", "Dirigentin", 1))
         cfg = three_agent_configs()["default"]
-        self.assertEqual(card_digest(cards, self.tmp, "de", cfg, quota), V0215_CARD_SHA256["de", "default"])
-        self.assertNotEqual(card_digest(changed, self.tmp, "de", cfg, quota), V0215_CARD_SHA256["de", "default"])
+        self.assertEqual(card_digest(cards, self.tmp, "de", cfg, quota), CARD_SHA256_WITHOUT_PI["de", "default"])
+        self.assertNotEqual(card_digest(changed, self.tmp, "de", cfg, quota), CARD_SHA256_WITHOUT_PI["de", "default"])
 
 
 class StartCardTest(IsolatedCase):
     RULES = {
         "en": (
-            ("You are the conductor.", "Always reply in English.", REPLY_RULE["en"], "Read it once in full.",
+            ("You are the conductor.", "Always reply in English.", REPLY_RULE["en"], "Read it in full.",
              "First: UI, design, media, copy -> DESIGN_AND_CONTENT.md; servers,"),
             ("1. Brief (brief.md) first", "real build/check/preview path in every task",
-             "instructions/corrections in decisions.md at once"),
+             "instructions/corrections in decisions.md at once", "Never overwrite user work unasked."),
             ("2. Finish tasks, required parts, own fixes, don't over-ask;",
              "QUESTION only on open choice, missing input, risk", "user confused = hard stop, explain/show first",
-             "Evidence first: never guess", "web/docs ≠ real state",
-             "\"unused\"/\"dead\"/\"safe\" only with measured evidence",
-             "never generalize partial measurements", "name gaps", "block/delete only with usage evidence",
+             "never guess", "web/docs ≠ real state",
+             "\"unused\"/\"dead\"/\"safe\" only with measured evidence", "never generalize partial measurements",
+             "name gaps", "block/delete only with usage evidence",
              "never guess, not even once refuted", "No user tests on guesses: verify, fix yourself first."),
-            ("3. Delegate code, builds, deploys, images (task-<name>.md)", "unless asked to build",
+            ("3. Delegate code, builds, deploys, images (never claude)", "unless asked to build",
              "Capture templates in full", "get a go before a variant fan-out", "Fill free slots (max 6) now in parallel",
              "--worktree under $WORK_DIR", "never queue behind workers"),
-            ("4. Pick from", "by [roles]/quota", "no images with claude."),
-            ("5. Never overwrite user work unasked.", "Track 1 only harmless routine/mini fixes",
-             "SELF-CHECK: on target", "logic/layout/device/security risk -> Track 2",
-             "STATUS: APPROVED only for checked scope", "dry run ≠ live/error path",
-             "Live only after checking the real target", "no localhost for servers",
-             "Images only via `ah01 --show`",
-             "`open`/`xdg-open` only when asked"),
+            ("4. Core job:", "--model, --effort deliberately by task/[roles]/quota", "never defaults",
+             "local max 1 worker"),
+            ("5. Review proportionately (no review circus, no monster tasks; trifles never block; "
+             "\"try it out\" = local first, no release reflex).",
+             "Track 1: routine, mini fixes, takeover with backup", "SELF-CHECK: on target",
+             "logic/layout/device/security risk -> Track 2 (cross-model)",
+             "Live only after checking the real target", "(no localhost)",
+             "Images only `ah01 --show`", "`open`/`xdg-open` only when asked"),
             ("6. Run `ah01 --watch` after the batch", "parked items/free slots even on timeout",
-             "at the bottom", "self-contained `Bottom line:` line at the bottom, no pointing back",
-             "1-2 status sentences + URL", "open decisions numbered in plain language",
-             "advice only with evidence", "no duplicates", "no file/flag/commit clutter"),
+             "self-contained `Bottom line:` at the bottom", "1-2 status sentences + URL", "open decisions numbered",
+             "advice only with evidence"),
         ),
         "de": (
-            ("Du bist der Dirigent.", "Antworte immer auf Deutsch.", REPLY_RULE["de"], "Lies es einmal ganz."),
+            ("Du bist der Dirigent.", "Antworte immer Deutsch.", REPLY_RULE["de"], "Lies es ganz."),
             ("1. Erst Steckbrief (brief.md)", "echter Build-/Prüf-/Vorschauweg in jeden Auftrag",
-             "Vorgaben/Korrekturen sofort in decisions.md"),
+             "Vorgaben sofort in decisions.md", "Nutzerarbeit nie ungefragt überschreiben."),
             ("2. Aufträge, Pflichtteile, eigene Fixes durchziehen, nicht zerfragen;",
              "RÜCKFRAGE nur bei offener Wahl, Fehlendem, Risiko", "Unverständnis = harter Stopp, erst erklären/zeigen",
-             "Belegpflicht: nie raten", "Web/Doku ≠ Ist", "„ungenutzt/tot/sicher“ nur mit Messbeleg",
-             "Teil-Messung nie verallgemeinern", "Messlücken nennen",
-             "Sperren/Löschen nur mit Nutzungsbeleg", "nie raten, auch nach Widerlegung",
+             "nie raten", "Web/Doku ≠ Ist", "„ungenutzt/tot/sicher“ nur mit Messbeleg",
+             "Teil-Messung nie verallgemeinern", "Sperren/Löschen nur mit Nutzungsbeleg",
+             "Lücken nennen", "nie raten, auch nach Widerlegung",
              "Kein Nutzer-Test auf Verdacht: selbst belegen/fixen."),
-            ("3. Code, Builds, Deploys, Bilder delegieren (task-<name>.md)", "außer auf Zuruf",
+            ("3. Code, Builds, Deploys, Bilder (nie claude) delegieren", "außer auf Zuruf",
              "Vorlagen ganz erfassen", "vor Varianten-Fan-out Go holen",
              "Freie Plätze (max. 6) sofort parallel", "--worktree unter $WORK_DIR",
              "nie hinter laufende Worker"),
-            ("4. ", "nach [roles]/Quota wählen", "keine Bilder mit claude."),
-            ("5. Nutzerarbeit nie ungefragt überschreiben.", "Spur 1 nur harmlose Routine/Mini-Fixes",
-             "SELBST-CHECK: am Ziel", "Logik-/Layout-/Geräte-/Sicherheitsrisiko -> Spur 2",
-             "STATUS: ABGENOMMEN nur für Geprüftes", "Dry-Run ≠ Live-/Fehlerpfad",
-             "Live erst nach Prüfung am echten Ziel", "kein localhost für Server",
-             "Bilder nur via `ah01 --show`",
-             "`open`/`xdg-open` nur auf Zuruf"),
+            ("4. Hauptaufgabe:", "--model, --effort bewusst nach Aufgabe/[roles]/Quota wählen", "nie Defaults",
+             "lokal max. 1 Worker"),
+            ("5. Verhältnismäßig prüfen (kein Prüf-Zirkus, keine Monster-Aufträge; Kleinkram blockiert nicht; "
+             "„Ausprobieren“ = erst lokal, kein Release-Reflex).",
+             "Spur 1: Routine, Mini-Fixes, Übernahme mit Backup", "SELBST-CHECK: am Ziel",
+             "Logik-/Layout-/Geräte-/Sicherheitsrisiko -> Spur 2 (Cross-Model)",
+             "Live erst nach Prüfung am echten Ziel", "(kein localhost)",
+             "Bilder nur `ah01 --show`", "`open`/`xdg-open` nur auf Zuruf"),
             ("6. Nach dem Batch `ah01 --watch`", "auch bei Timeout Geparktes/freie Plätze prüfen",
-             "unten eigene Zeile `Fazit:`", "eigenständig ohne Rückverweis", "1-2 Sätze Stand + URL",
-             "offene Entscheidungen nummeriert im Klartext", "Vorschlag nur belegt", "nichts doppeln",
-             "kein Datei-/Flag-/Commit-Salat"),
+             "eigenständiges `Fazit:` unten", "1-2 Sätze Stand + URL", "offene Entscheidungen nummeriert",
+             "Vorschlag nur belegt"),
         ),
     }
 
@@ -496,12 +493,11 @@ class TurnCardTest(IsolatedCase):
     def test_anchor_names_the_rules_that_slip_first(self):
         for lang, needs in (
                 ("en", ("Conductor, English.", REPLY_RULE["en"], "Finish tasks, don't over-ask",
-                        "confusion = stop", "never guess", "web ≠ reality",
-                        "name gaps", "delegate, parallel", "images `ah01 --show`", "never `open` unasked",
-                        "long/incident: standalone `Bottom line:` last")),
+                        "confusion = stop", "never guess, name gaps", "review proportionately, no review circus",
+                        "images `ah01 --show`", "never `open` unasked", "long: `Bottom line:` last")),
                 ("de", ("Dirigent, Deutsch.", REPLY_RULE["de"], "Durchziehen, nie zerfragen", "Unverständnis: Stopp",
-                        "nie raten", "Web ≠ Ist", "Lücken nennen", "parallel delegieren", "Bilder `ah01 --show`",
-                        "nie ungefragt `open`", "lang/Krise: eigenständig `Fazit:` unten"))):
+                        "nie raten, Lücken nennen", "verhältnismäßig prüfen, kein Prüf-Zirkus", "Bilder `ah01 --show`",
+                        "nie ungefragt `open`", "lang: `Fazit:` unten"))):
             anchor = turn_card(lang).splitlines()[1]
             for phrase in needs:
                 with self.subTest(lang=lang, phrase=phrase):
@@ -601,7 +597,7 @@ class CounterweightRuleTest(IsolatedCase):
                 rule = start_card(lang).splitlines()[3]
                 for phrase in phrases:
                     self.assertIn(phrase, rule)
-                evidence = "Belegpflicht" if lang == "de" else "Evidence first"
+                evidence = "nie raten" if lang == "de" else "never guess"
                 self.assertLess(rule.index(phrases[-1]), rule.index(evidence))
                 self.assertNotIn("Unklar? RÜCKFRAGE." if lang == "de" else "Unclear? Ask", rule)
 
@@ -616,9 +612,9 @@ class CounterweightRuleTest(IsolatedCase):
         """Tightening must not turn the open rule into an absolute ban nor drop the self-contained bottom line."""
         for lang, start_open, turn_open, start_bottom, turn_bottom in (
                 ("de", "`open`/`xdg-open` nur auf Zuruf", "nie ungefragt `open`",
-                 "eigenständig ohne Rückverweis", "lang/Krise: eigenständig `Fazit:` unten"),
+                 "eigenständiges `Fazit:` unten", "lang: `Fazit:` unten"),
                 ("en", "`open`/`xdg-open` only when asked", "never `open` unasked",
-                 "self-contained `Bottom line:`", "long/incident: standalone `Bottom line:` last")):
+                 "self-contained `Bottom line:`", "long: `Bottom line:` last")):
             with self.subTest(lang=lang):
                 card, anchor = start_card(lang), turn_card(lang).splitlines()[1]
                 self.assertIn(start_open, card)
@@ -639,3 +635,30 @@ class CounterweightRuleTest(IsolatedCase):
                 review = handbook[handbook.index("## 5."):handbook.index("## 6.")]
                 self.assertIn("`ah01 --show --replace`", review)
                 self.assertIn("`--gallery list --json`", review)
+
+
+class ProportionalityBrakeTest(IsolatedCase):
+    """Skill diet after v0.2.15: the start card and the turn anchor carry the brake against the review circus,
+    and both cards got shorter than in v0.2.15 instead of growing."""
+    V0215 = {"en": (2161, 510), "de": (2148, 519)}     # measured start card, turn card
+    START = {"de": "5. Verhältnismäßig prüfen (kein Prüf-Zirkus, keine Monster-Aufträge; Kleinkram blockiert nicht; "
+                   "„Ausprobieren“ = erst lokal, kein Release-Reflex).",
+             "en": "5. Review proportionately (no review circus, no monster tasks; trifles never block; "
+                   "\"try it out\" = local first, no release reflex)."}
+    ANCHOR = {"de": "verhältnismäßig prüfen, kein Prüf-Zirkus", "en": "review proportionately, no review circus"}
+
+    def test_start_card_rule_five_opens_with_the_brake(self):
+        for lang, brake in self.START.items():
+            with self.subTest(lang=lang):
+                self.assertTrue(start_card(lang).splitlines()[6].startswith(brake))
+
+    def test_turn_anchor_carries_the_brake(self):
+        for lang, brake in self.ANCHOR.items():
+            with self.subTest(lang=lang):
+                self.assertEqual(turn_card(lang).splitlines()[1].count(brake), 1)
+
+    def test_both_cards_are_shorter_than_in_v0_2_15(self):
+        for lang, (start, turn) in self.V0215.items():
+            with self.subTest(lang=lang):
+                self.assertLess(measured(start_card(lang), lang), start)
+                self.assertLess(len(turn_card(lang)), turn)

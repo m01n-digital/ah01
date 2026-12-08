@@ -400,10 +400,8 @@ class SkillTest(IsolatedCase):
 
     def test_handbook_starts_with_the_get_ready_rule(self):
         for lang, markers in (
-                ("en", ("▶ Conductor: get ready", "two lines at most", "No brief/board/repo scan",
-                        "no other runs/panes")),
-                ("de", ("▶ Dirigent bereitmachen", "max. 2 Zeilen", "Kein Steckbrief/Board/Repo-Scan",
-                        "keine anderen Läufe/Panes"))):
+                ("en", ("▶ Conductor: get ready", "two lines at most", "No repo scan", "no other runs")),
+                ("de", ("▶ Dirigent bereitmachen", "max. 2 Zeilen", "Kein Repo-Scan", "keine anderen Läufe"))):
             with open(cards.skill_file(lang), encoding="utf-8") as handle:
                 start = handle.read().split("## 1.", 1)[0]
             for marker in markers:
@@ -425,13 +423,10 @@ class SkillTest(IsolatedCase):
             starts = [text.index(chapter) for chapter in chapters]
             cycle = text[starts[0]:text.index("## 3.")]
             board = text[starts[1]:text.index("## 8.")]
-            reference = text[starts[2]:]
             for part in (cycle, board):
                 self.assertIn("⟳", part, lang)
-            self.assertIn("top right" if lang == "en" else "oben rechts", cycle)
             for word in ("ah01 --board", "ah01 --board --help", "- [?]", "- [x]", "- [ ]"):
                 self.assertIn(word, board, (lang, word))
-            self.assertIn("ah01 --board --help", reference, lang)
             i18n.set_language(lang)
             cli_help = board_mod.help_text()
             for word in ("ah01 --board --open-pane", "ah01 --board list", "ah01 --board add",
@@ -440,97 +435,86 @@ class SkillTest(IsolatedCase):
 
     def test_handbook_teaches_roles_model_levels_and_transparency_in_both_languages(self):
         for lang, words in (
-                ("en", ("`[roles]`", "**`[roles]` wins**", "**1. Light**", "**2. Standard**", "**3. Heavy**",
-                        "`high`/`xhigh`/`ultra`", "**Say what you chose:**",
-                        "agent, model, effort, why")),
-                ("de", ("`[roles]`", "**`[roles]` hat Vorrang**", "**1. Leicht**", "**2. Standard**", "**3. Schwer**",
-                        "`high`/`xhigh`/`ultra`", "**Sag, was du gewählt hast:**",
-                        "Agent, Modell, Denkstufe, Grund"))):
+                ("en", ("`[roles]` wins", "`--model`, `--effort` per worker deliberately by difficulty", "local models/GPU workers max 1 at once",
+                        "1 sentence/spawn: agent, model, level, why",
+                        "deviate only if disabled, missing, over quota or lacking a tool")),
+                ("de", ("`[roles]` hat Vorrang", "`--model`, `--effort` bewusst nach Schwere", "lokale/GPU-Worker max. 1 gleichzeitig",
+                        "1 Satz/Start: Agent, Modell, Stufe, Grund",
+                        "abweichen nur begründet (deaktiviert, fehlt, Quota, Werkzeug)"))):
             target = os.path.join(self.tmp, f"skill-roles-{lang}")
             self.cli("--lang", lang, "--install-skill", "--dir", target)
             with open(os.path.join(target, "SKILL.md"), encoding="utf-8") as handle:
                 text = handle.read()
             intro = text[:text.index("## 1.")]
             chapter = text[text.index("## 4."):text.index("## 5.")]
-            self.assertIn(words[0], intro, lang)
-            for word in ("ah01 --config", "ah01 --quota", "ah01 --models"):
+            for word in ("ah01 --config", "ah01 --help"):
                 self.assertIn(word, intro, (lang, word))
-                self.assertIn(word, chapter, (lang, word))
-            for word in words[1:]:
+            for word in ("ah01 --quota", "ah01 --models", "`agy`", "`claude`", "`codex`", *words):
                 self.assertIn(word, chapter, (lang, word))
             # Nothing else was cut: board, handover, successor and park are still taught.
             for word in ("--park", "--resume-all", "--handover", "--board", "--successor"):
                 self.assertIn(word, text, (lang, word))
 
     def test_web_ui_profile_names_general_image_checks(self):
-        for lang, gone, kept in (
+        for lang, gone, kept, preamble_kept in (
                 ("en", ("double boards", "collage", "stamp-sized"),
-                 ("cleanly cropped", "unrelated industries", "duplicate menus",
-                  "earlier brainstorming", "staged dummy runs")),
+                 ("clean crop and visible detail", "approved template", "staged dummy runs",
+                  "user look first, hardening second"),
+                 ("unrelated industries", "duplicate menus", "earlier brainstorming")),
                 ("de", ("Doppel-Boards", "Kollagekanten", "Briefmarken"),
-                 ("sauber zugeschnittene", "fremden Branchen", "doppelte Menüs",
-                  "vorherigem Brainstorming", "gestellte Scheinläufe"))):
+                 ("sauberer Zuschnitt und sichtbare Details", "freigegebene Vorlage", "gestellten Scheinläufe",
+                  "erst Nutzer-Sichtung, dann Härtung"),
+                 ("fremden Branchen", "doppelte Menüs", "älteres Brainstorming"))):
             target = os.path.join(self.tmp, f"profiles-{lang}")
             self.cli("--lang", lang, "--install-skill", "--dir", target)
             with open(os.path.join(target, "REVIEW_PROFILES.md"), encoding="utf-8") as handle:
                 text = handle.read()
             profile = text[text.index(": web-ui\n"):]
             profile = profile[:profile.index("\n## ")]
-            # 9 image and UX points plus the v0.2.14 point "user look first, hardening second".
-            self.assertEqual(len(re.findall(r"^- ", profile, re.M)), 10, lang)
+            # Skill diet: five short points, the shared gates live once in the preamble.
+            self.assertEqual(len(re.findall(r"^- ", profile, re.M)), 5, lang)
             for phrase in kept:
                 self.assertIn(phrase, profile, (lang, phrase))
+            head = text[:text.index("\n## ")]
+            for phrase in preamble_kept:
+                self.assertIn(phrase, head, (lang, phrase))
             for phrase in gone:
                 self.assertNotIn(phrase, text, (lang, phrase))
 
     def test_handbook_and_profiles_teach_change_scoped_checks_in_both_languages(self):
         expected = {
-            "en": {"cycle": "touched areas, targeted checks (+ base check)",
-                   "levels": ("**Base check**", "**Area checks**", "**Full run**",
+            "en": {"levels": ("**Base check**", "**Area checks**", "**Full run**",
                               "touched areas only", "before release"),
-                   "review": ("**Test and review what the change touches**",
-                              "untouched approved suites"),
-                   "template": "touched areas and targeted checks)",
-                   "preamble": ("**Scope (checks follow the change):**", "`git diff` and the task",
-                                "quick base check from `brief.md`", "before a release"),
-                   "before": "**Re-review:**",
-                   "code": ("that belong to the changed area", "quick base check", "every untouched suite"),
-                   "app-build": ("only the app test runs that belong to the changed areas",
-                                 "untouched views or wizards", "add an area filter"),
-                   "web-ui": ("exactly those views and any directly affected neighbours",
-                              "filter recurring check scripts")},
-            "de": {"cycle": "berührte Bereiche, gezielte Prüfungen (+ Basis-Check)",
-                   "levels": ("**Basis-Check**", "**Bereichs-Checks**", "**Gesamtlauf**",
-                              "nur berührte Bereiche", "vor Release"),
-                   "review": ("**Änderungsbezogen testen/prüfen**",
-                              "unberührte, abgenommene Alt-Suiten"),
-                   "template": "berührte Bereiche und gezielte Prüfungen)",
-                   "preamble": ("**Umfang (änderungsbezogen prüfen):**", "`git diff` und Auftrag",
-                                "schnelle Basis-Check aus `brief.md`", "vor einem Release"),
-                   "before": "**Nachprüfung:**",
-                   "code": ("zum geänderten Bereich passenden", "schnellen Basis-Check",
-                            "alle unberührten Alt-Suiten"),
-                   "app-build": ("nur die zu den geänderten Bereichen passenden App-Prüfläufe",
-                                 "Unberührte Ansichten oder Assistenten", "einen Bereichsfilter"),
-                   "web-ui": ("genau diese Ansichten und unmittelbar betroffene Nachbarn",
-                              "wiederkehrende Prüfskripte filterst du")}}
+                   "r4": ("No new full test of approved states on merge/deploy", "backup + short live smoke"),
+                   "template": "## 1. Goal (touched areas, targeted checks)",
+                   "preamble": ("**Rule 1: proportionality, no review circus.**",
+                                "`git diff`, the task and the base check from `brief.md`", "before a release",
+                                "Re-checks cover only the open defects"),
+                   "code": ("Run the tests that fit the diff plus the base check",),
+                   "app-build": ("only the check runs of the changed areas", "filter check scripts to the changed view"),
+                   "web-ui": ("Changed views for real", "quick smoke of direct neighbours")},
+            "de": {"levels": ("**Basis-Check**", "**Bereichs-Checks**", "**Gesamtlauf**",
+                              "nur Berührtes", "vor Release"),
+                   "r4": ("Abgenommene Stände bei Merge/Deploy nicht erneut voll testen", "Backup + kurzer Live-Smoke"),
+                   "template": "## 1. Ziel (berührte Bereiche, gezielte Checks)",
+                   "preamble": ("**Regel 1: Verhältnismäßigkeit, kein Prüf-Zirkus.**",
+                                "`git diff`, Auftrag und Basis-Check aus `brief.md`", "vor Release",
+                                "Nachprüfung nur der offenen Mängel"),
+                   "code": ("Die zum Diff passenden Tests plus Basis-Check",),
+                   "app-build": ("nur die Prüfläufe der geänderten Bereiche", "Prüfskripte auf die geänderte Ansicht filtern"),
+                   "web-ui": ("Geänderte Ansichten echt im Browser", "schneller Smoke der direkten Nachbarn")}}
         for lang, want in expected.items():
             target = os.path.join(self.tmp, f"skill-scope-{lang}")
             self.cli("--lang", lang, "--install-skill", "--dir", target)
             with open(os.path.join(target, "SKILL.md"), encoding="utf-8") as handle:
                 text = handle.read()
-            step = [line for line in text[text.index("## 2."):text.index("## 3.")].splitlines()
-                    if line.startswith("3. ")]
-            self.assertIn(want["cycle"], step[0], lang)
             brief = text[text.index("## 3."):text.index("## 4.")]
-            review = text[text.index("## 5."):text.index("## 6.")]
             for word in want["levels"]:
                 self.assertIn(word, brief, (lang, word))
-            for word in want["review"]:
-                self.assertIn(word, review, (lang, word))
-            heading = [line for line in text[text.index("## 7."):text.index("## 8.")].splitlines()
-                       if line.startswith("## 1. ")]
-            self.assertTrue(heading[0].endswith(want["template"]), (lang, heading))
+            rule = [line for line in text.splitlines() if line.startswith("- **R4 ")]
+            for word in want["r4"]:
+                self.assertIn(word, rule[0], (lang, word))
+            self.assertIn(want["template"], text[text.index("## 7."):text.index("## 8.")], lang)
 
             with open(os.path.join(target, "REVIEW_PROFILES.md"), encoding="utf-8") as handle:
                 profiles = handle.read()
@@ -539,14 +523,12 @@ class SkillTest(IsolatedCase):
             self.assertEqual(len(scope), 1, lang)
             for word in want["preamble"]:
                 self.assertIn(word, scope[0], (lang, word))
-            self.assertTrue(preamble[preamble.index(scope[0]) + len(scope[0]):].lstrip().startswith(want["before"]),
-                            "the scope paragraph stands directly before the re-review paragraph")
             for profile in ("code", "app-build", "web-ui"):
                 section = profiles[profiles.index(f": {profile}\n"):].split("\n## ")[0]
                 for word in want[profile]:
                     self.assertIn(word, section, (lang, profile, word))
             # The protection rules next to it are still there.
-            for word in ("QUESTION" if lang == "en" else "RÜCKFRAGE", "git status", "$BUS_DIR/brief.md"):
+            for word in ("QUESTION" if lang == "en" else "RÜCKFRAGE", "git status", "`brief.md`"):
                 self.assertIn(word, profiles, (lang, word))
 
     def test_german_handbook(self):
