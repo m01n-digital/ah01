@@ -586,15 +586,18 @@ def view(path, host=None, env=None):
                             # Switched to another gallery right before Enter: the next tick drops the
                             # draft and the typed input, then shows the new manifest. Nothing is saved.
                             continue
+                        saved = False
                         try:
                             set_note(path, note_edit["path"], text, selection.index,
                                      expected_revision=note_edit["revision"])
-                            feedback = t("Note saved.")
+                            feedback, saved = t("Note saved."), True
                         except RevisionConflict:
                             feedback = t("Gallery changed; note not saved.")
                         except (OSError, ValueError) as exc:
                             feedback = str(exc)
                         close_note()
+                        if not saved:  # Keys typed after Enter were meant for the old image.
+                            drop_typed_input()
                         with contextlib.suppress(OSError, ValueError):
                             sync()
                         message, dirty = feedback, True

@@ -517,6 +517,24 @@ class NoteModeTests(IsolatedCase):
         self.assertEqual(gallery.read_manifest(manifest)["items"][0].get("vote"), "up")
         self.quit()
 
+    def test_typed_input_after_conflicting_enter_never_acts_on_new_image(self):
+        manifest, _ = self.start()
+        self.open_note("ALT")
+        fresh = Path(self.tmp).resolve() / "fresh.png"
+        fresh.write_bytes(png(90))
+        time.sleep(0.04)
+        gallery.update_manifest(manifest, gallery.media_paths([fresh]), replace=True)
+        os.write(self.master, b"\rx")  # Enter meets the revision conflict, x is already buffered.
+        output = self.until(b"Gallery changed; note not saved.", b"fresh.png") + self.drain(0.6)
+        self.assertNotIn(b"Removed from gallery", output)
+        data = gallery.read_manifest(manifest)
+        self.assertEqual([Path(item["path"]).name for item in data["items"]], ["fresh.png"])
+        self.assertNotIn("note", data["items"][0])
+        os.write(self.master, b"\x1b[A")  # A key pressed after the new image is shown still works.
+        self.until(b"Upvote saved")
+        self.assertEqual(gallery.read_manifest(manifest)["items"][0].get("vote"), "up")
+        self.quit()
+
     def test_enter_right_after_target_switch_saves_nothing_in_old_manifest(self):
         manifest, _ = self.start()
         other_file = Path(self.tmp).resolve() / "elsewhere.png"
