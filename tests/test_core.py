@@ -3484,3 +3484,399 @@ class Archive(CoreCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+# ---------------------------------------------------------------------------
+# Pi: an optional worker (off by default), never a conductor or successor
+# ---------------------------------------------------------------------------
+
+PI_SECRET = "sk-test-pi-secret"
+PI_MODELS = {"providers": {
+    "ollama": {"apiKey": PI_SECRET, "baseUrl": "http://user:" + PI_SECRET + "@127.0.0.1:11434/v1",
+               "headers": {"Authorization": "Bearer " + PI_SECRET},
+               "models": [{"id": "qwen3:32b", "name": "Qwen 3 32B", "contextWindow": 65536, "apiKey": PI_SECRET},
+                          {"id": "shared", "contextWindow": 32768}]},
+    "mlx": {"apiKey": PI_SECRET, "models": [{"id": "org/model", "contextWindow": 8192}, {"id": "shared"}]},
+}}
+PI_ENABLED = 'enabled_agents = ["agy", "claude", "codex", "pi"]\n'
+PI_CONFIG = (PI_ENABLED + '[board]\nauto_open = false\n[quota]\nfetch_claude_usage = false\n'
+             '[pi]\ndefault_model = "ollama/qwen3:32b"\ndefault_effort = "low"\noffline = true\n'
+             'extra_args = ["--no-mcp"]\n')
+
+
+class PiCase(CoreCase):
+    """Pi enabled and installed (a fake binary), its models.json with keys and an auth.json next to it."""
+
+    def setUp(self):
+        super().setUp()
+        self.agent_dir = os.path.join(self.home, ".pi", "agent")
+        self.write(os.path.join(self.agent_dir, "models.json"), json.dumps(PI_MODELS))
+        self.auth = self.write(os.path.join(self.agent_dir, "auth.json"), json.dumps({"ollama": PI_SECRET}))
+        self.pi = self.fake_bin("pi")
+        self.configure(PI_CONFIG)
+
+    def configure(self, text):
+        super().configure(text)
+        core.config._cache.clear()
+
+    @contextlib.contextmanager
+    def auth_never_opened(self):
+        """Fails the test as soon as anything opens auth.json (by open or os.open)."""
+        opened = []
+        real_open, real_os_open = open, os.open
+
+        def spy_open(path, *args, **kwargs):
+            opened.append(str(path))
+            return real_open(path, *args, **kwargs)
+
+        def spy_os_open(path, *args, **kwargs):
+            opened.append(str(path))
+            return real_os_open(path, *args, **kwargs)
+
+        with mock.patch("builtins.open", spy_open), mock.patch("os.open", spy_os_open):
+            yield opened
+        self.assertFalse([p for p in opened if p.endswith("auth.json")], opened)
+
+
+class PiCommandLine(PiCase):
+    def test_exact_order_with_extra_args_offline_card_session_and_name(self):
+        argv = core.build_agent_argv("pi", "▶ go", model="ollama/qwen3:32b", effort="high", system_prompt="CARD\nline",
+                                     session_file="/bus/.runtime/pi-sessions/w-block_1.jsonl", name="w")
+        self.assertEqual(argv, [self.pi, "--no-mcp", "--provider", "ollama", "--model", "qwen3:32b",
+                                "--thinking", "high", "--tui-mode", "regular", "--offline",
+                                "--append-system-prompt", "CARD\nline",
+                                "--session", "/bus/.runtime/pi-sessions/w-block_1.jsonl", "--name", "w",
+                                "--", "▶ go"])
+
+    def test_without_offline_and_extra_args(self):
+        self.configure(PI_ENABLED + '[pi]\noffline = false\n')
+        argv = core.build_agent_argv("pi", "go", model="ollama/qwen3:32b")
+        self.assertEqual(argv[1:], ["--provider", "ollama", "--model", "qwen3:32b", "--tui-mode", "regular", "--", "go"])
+        self.assertNotIn("--offline", argv)
+
+    def test_provider_split_at_the_first_slash_and_ultra_becomes_max(self):
+        argv = core.build_agent_argv("pi", "go", model="mlx/org/model", effort="ultra")
+        self.assertEqual(argv[argv.index("--provider"):argv.index("--tui-mode")],
+                         ["--provider", "mlx", "--model", "org/model", "--thinking", "max"])
+        self.assertEqual(core.effective_effort("pi", "ultra"), "max")
+        self.assertEqual(core.effective_effort("pi", "medium"), "medium")
+        self.assertEqual(core.agent_flags("pi", "qwen3:32b", "xhigh"),
+                         ["--provider", "ollama", "--model", "qwen3:32b", "--thinking", "xhigh"])
+
+    def test_no_resume_and_no_bare_end_of_options(self):
+        with self.assertRaises(ValueError):
+            core.build_agent_argv("pi", "go", model="ollama/qwen3:32b", resume_id="conv-1")
+        argv = core.build_agent_argv("pi", "", model="ollama/qwen3:32b")
+        self.assertNotIn("--", argv)
+        # A prompt that starts with a dash stays behind the end of the options.
+        argv = core.build_agent_argv("pi", "--version", model="ollama/qwen3:32b", system_prompt="CARD")
+        self.assertEqual(argv[-2:], ["--", "--version"])
+        self.assertEqual(argv.count("--"), 1)
+
+    def test_second_stage_passes_session_file_and_name_on(self):
+        payload = json.dumps({"kind": "pi", "prompt": "▶ go", "worker": "w", "model": "ollama/qwen3:32b",
+                              "effort": "low", "prog": "ah01", "resume": None, "system_prompt": "CARD",
+                              "session_file": "/s.jsonl", "name": "w"})
+        with mock.patch.object(core, "run_pty", return_value=0) as run:
+            self.assertEqual(core.pty_main(payload, mock.Mock()), 0)
+        child = run.call_args.kwargs["child_argv"]
+        self.assertEqual(child[child.index("--session"):], ["--session", "/s.jsonl", "--name", "w", "--", "▶ go"])
+        self.assertIn("--append-system-prompt", child)
+
+
+class PiModel(PiCase):
+    def test_without_model_and_without_default_is_a_usage_error(self):
+        self.configure(PI_ENABLED)
+        with self.assertRaises(core.UsageError) as caught:
+            core.pi_model(None)
+        self.assertIn("provider/model", str(caught.exception))
+        self.assertIn(self.config_file, str(caught.exception))
+
+    def test_default_from_the_pi_table_and_explicit_models(self):
+        with self.auth_never_opened():
+            self.assertEqual(core.pi_model(None), ("ollama", "qwen3:32b", 65536))
+            self.assertEqual(core.pi_model("  "), ("ollama", "qwen3:32b", 65536))
+            self.assertEqual(core.pi_model("qwen3:32b"), ("ollama", "qwen3:32b", 65536), "a unique bare id")
+            self.assertEqual(core.pi_model("mlx/org/model"), ("mlx", "org/model", 8192))
+            self.assertEqual(core.pi_model("anthropic/some-model"), ("anthropic", "some-model", None),
+                             "a built-in provider of Pi is passed on without a context window")
+
+    def test_ambiguous_or_unknown_bare_id_is_a_usage_error(self):
+        with self.assertRaises(core.UsageError) as caught:
+            core.pi_model("shared")
+        self.assertIn("mlx, ollama", str(caught.exception))
+        with self.assertRaises(core.UsageError) as caught:
+            core.pi_model("nowhere")
+        self.assertIn("provider/model", str(caught.exception))
+        for bad in ("-x", "a b", "/x", "x/"):
+            with self.assertRaises(core.UsageError, msg=bad):
+                core.pi_model(bad)
+
+
+class PiSpawn(PiCase):
+    def setUp(self):
+        super().setUp()
+        _, self.bus = self.make_run()
+        self.adapter = FakeAdapter(self.bus)
+        os.environ["AH01_DRY_RUN"] = "1"
+
+    def test_default_model_and_effort_of_the_pi_table(self):
+        code, out, _ = self.run_json(core.cmd_spawn, self.adapter, "ah01", ["local", "--kind", "pi", "--prompt", "▶ go"])
+        self.assertEqual(code, 0)
+        sent = self.adapter.spawned[0]
+        self.assertEqual((sent["kind"], sent["model"], sent["effort"]), ("pi", "ollama/qwen3:32b", "low"))
+        self.assertEqual(out["result"]["worker"]["agent"], "pi")
+
+    def test_short_form_with_a_bare_id_and_an_explicit_effort(self):
+        code, _, _ = self.run_json(core.cmd_spawn, self.adapter, "ah01",
+                                   ["local", "--pi", "--model", "qwen3:32b", "--effort", "ultra"])
+        self.assertEqual(code, 0)
+        sent = self.adapter.spawned[0]
+        self.assertEqual((sent["kind"], sent["model"], sent["effort"]), ("pi", "ollama/qwen3:32b", "ultra"))
+
+    def test_refusals_split_nothing(self):
+        with self.assertRaises(core.UsageError):
+            core.cmd_spawn(self.adapter, "ah01", ["local", "--pi", "--model", "shared"])
+        self.configure(PI_ENABLED)
+        with self.assertRaises(core.UsageError):
+            core.cmd_spawn(self.adapter, "ah01", ["local", "--pi"])
+        self.configure('[pi]\ndefault_model = "ollama/qwen3:32b"\n')
+        with self.assertRaises(core.UsageError) as caught:
+            core.cmd_spawn(self.adapter, "ah01", ["local", "--kind", "pi"])
+        self.assertIn(self.config_file, str(caught.exception), "not enabled: the message names the config file")
+        self.assertEqual(self.adapter.spawned, [])
+
+
+class PiNeverConducts(PiCase):
+    def test_parse_start_refuses_pi_without_worker(self):
+        for argv in (["--pi"], ["--kind", "pi"], ["--agent=pi", "go"]):
+            with self.assertRaises(core.UsageError, msg=argv) as caught:
+                core.parse_start(argv, "ah01")
+            self.assertIn("only works as a worker", str(caught.exception))
+        os.environ["AH01_LANG"] = "de"
+        with self.assertRaises(core.UsageError) as caught:
+            core.parse_start(["--pi"], "ah01")
+        self.assertIn("arbeitet nur als Worker", str(caught.exception))
+        kind, opts = core.parse_start(["--worker", "w", "--pi"], "ah01")
+        self.assertEqual((kind, opts["kind"], opts["worker"]), ("start", "pi", "w"))
+
+    def test_successor_refuses_pi_and_ignores_it_as_the_current_agent(self):
+        _, bus = self.make_run()
+        adapter = FakeAdapter(bus)
+        os.environ["AH01_DRY_RUN"] = "1"
+        for argv in (["--pi"], ["--agent", "pi"], ["--kind=pi"]):
+            with self.assertRaises(core.UsageError, msg=argv):
+                core.cmd_successor(adapter, "ah01", argv)
+        self.assertEqual(adapter.successors, [])
+        # A Pi worker's environment never names the successor of the conductor: the manifest does.
+        os.environ["AH01_AGENT"] = "pi"
+        code, _, _ = self.run_json(core.cmd_successor, adapter, "ah01", [])
+        self.assertEqual((code, adapter.successors[-1]["kind"]), (0, "claude"))
+
+    def test_start_refuses_a_conductor_and_a_resumed_pi(self):
+        os.environ["AH01_DRY_RUN"] = "1"
+        opts = core.parse_start(["--worker", "x", "--pi"], "ah01")[1]
+        with self.assertRaises(core.UsageError):
+            core.start(FakeAdapter(), "ah01", dict(opts, worker=""))
+        opts = core.parse_start(["--worker", "x", "--pi", "--resume-session", "abc"], "ah01")[1]
+        with self.assertRaises(core.UsageError) as caught:
+            core.start(FakeAdapter(), "ah01", opts)
+        self.assertIn("--resume-session", str(caught.exception))
+
+
+class PiStart(PiCase):
+    def setUp(self):
+        super().setUp()
+        self.project = os.path.join(self.tmp, "work", "demo-project")
+        os.makedirs(os.path.join(self.project, ".git"))
+        os.chdir(self.project)
+        self.adapter = FakeAdapter(block="block:7")
+
+    def start(self, *argv):
+        kind, opts = core.parse_start(list(argv), "ah01")
+        self.assertEqual(kind, "start")
+        return self.run_json(core.start, self.adapter, "ah01", opts)
+
+    def test_dry_run_takes_the_card_out_of_the_prompt_and_binds_a_session_file(self):
+        from ah01 import cards
+        os.environ["AH01_DRY_RUN"] = "1"
+        bus = os.path.join(self.tmp, "bus")
+        task = self.write(os.path.join(bus, "task-w.md"), "# Look around\nROLE: scout\n")
+        code, out, _ = self.start("--worker", "w", "--pi", "--model", "ollama/x", "--bus", bus, "--", "▶ go")
+        self.assertEqual(code, 0)
+        session = os.path.join(bus, ".runtime", "pi-sessions", "w-block_7.jsonl")
+        self.assertEqual((out["agent"], out["card_delivery"], out["card_inlined"], out["initial_prompt"]),
+                         ("pi", "system_prompt", False, "▶ go"))
+        self.assertEqual((out["session_file"], out["session_name"]), (session, "w"))
+        self.assertEqual((out["model"], out["effort"], out["effective_effort"]), ("ollama/x", "low", "low"))
+        argv = out["agent_argv"]
+        card = cards.task_worker_card("w", bus, task)
+        self.assertEqual(argv[argv.index("--tui-mode"):],
+                         ["--tui-mode", "regular", "--offline", "--append-system-prompt", card,
+                          "--session", session, "--name", "w", "--", "▶ go"])
+        self.assertNotIn(card, out["initial_prompt"])
+        self.assertFalse(os.path.exists(os.path.join(bus, ".runtime")), "a dry run creates nothing")
+
+    def real_start(self, bus, env=None):
+        os.environ.pop("AH01_DRY_RUN", None)
+        os.environ.update(env or {})
+        seen = {}
+
+        def execv(path, argv):
+            seen["status"] = os.environ.get("PI_PROGRAM_STATUS")
+            raise SystemExit(0)
+
+        with mock.patch("os.execv", side_effect=execv):
+            code, _, err = self.start("--worker", "w", "--pi", "--bus", bus, "--", "▶ go")
+        return code, seen, err
+
+    def test_real_start_prepares_folder_status_and_context(self):
+        _, bus = self.make_run()
+        self.write(os.path.join(bus, "task-w.md"), "# Look around\n")
+        code, seen, _ = self.real_start(bus)
+        self.assertEqual((code, seen["status"]), (0, "1"))
+        folder = os.path.join(bus, ".runtime", "pi-sessions")
+        self.assertEqual(os.stat(folder).st_mode & 0o777, 0o700)
+        entry = runs.read_ctx(bus, runs.ctx_key("worker", "w", "block:7"))
+        self.assertEqual((entry["agent"], entry["role"], entry["name"], entry["block_id"], entry["limit"]),
+                         ("pi", "worker", "w", "block:7", 65536))
+        self.assertEqual(entry["transcript_path"], os.path.join(folder, "w-block_7.jsonl"))
+        self.assertEqual(entry["status"], "unknown", "nothing is measured before Pi answers")
+        # An explicit value of the user stays.
+        os.environ.pop("PI_PROGRAM_STATUS")
+        code, seen, _ = self.real_start(bus, {"PI_PROGRAM_STATUS": "0"})
+        self.assertEqual((code, seen["status"]), (0, "0"))
+
+    def test_a_symlink_in_place_of_the_session_folder_stops_the_start(self):
+        _, bus = self.make_run()
+        self.write(os.path.join(bus, "task-w.md"), "# Look around\n")
+        runs.private_runtime_dir(bus, "other")   # makes .runtime/ the safe way
+        elsewhere = os.path.join(self.tmp, "elsewhere")
+        os.makedirs(elsewhere)
+        os.symlink(elsewhere, os.path.join(bus, ".runtime", "pi-sessions"))
+        os.environ.pop("AH01_DRY_RUN", None)
+        with mock.patch("os.execv", side_effect=AssertionError("Pi must not start")):
+            with self.assertRaises(core.HostError) as caught:
+                core.start(self.adapter, "ah01", core.parse_start(["--worker", "w", "--pi", "--bus", bus], "ah01")[1])
+        self.assertIn("Pi session", str(caught.exception))
+        self.assertEqual(os.listdir(elsewhere), [], "nothing is written through the link")
+        self.assertIsNone(runs.read_ctx(bus, runs.ctx_key("worker", "w", "block:7")))
+
+
+def pi_message(role, usage=None, at="2026-12-01T10:00:00.000Z"):
+    message = {"role": role, "content": [{"type": "text", "text": "x"}]}
+    if usage is not None:
+        message["usage"] = usage
+    return json.dumps({"type": "message", "timestamp": at, "message": message}) + "\n"
+
+
+class PiContext(PiCase):
+    def session(self, *lines, tail=""):
+        return self.write(os.path.join(self.tmp, "pi.jsonl"), "".join(lines) + tail)
+
+    def test_token_state_with_and_without_limit(self):
+        path = self.session(json.dumps({"type": "session", "id": "s"}) + "\n", pi_message("user"),
+                            pi_message("assistant", {"totalTokens": 16384}, at="2026-12-01T10:00:05.000Z"),
+                            pi_message("assistant", {"totalTokens": 0}),
+                            json.dumps({"type": "compaction", "tokensBefore": 9}) + "\n",
+                            tail=pi_message("assistant", {"totalTokens": 50000}).rstrip("\n"))
+        state = core.pi_token_state(path, 65536)
+        self.assertEqual((state["used"], state["limit"], state["measured_at"]),
+                         (16384, 65536, "2026-12-01T10:00:05.000Z"),
+                         "0 measures nothing and an incomplete last line does not count")
+        self.assertIsNone(core.pi_token_state(path)["limit"])
+        self.assertIsNone(core.pi_token_state(path, 0)["limit"])
+        self.assertIsNone(core.pi_token_state(os.path.join(self.tmp, "missing.jsonl"), 65536))
+
+    def test_sum_of_the_parts_without_total(self):
+        path = self.session(pi_message("assistant", {"input": 100, "output": 20, "cacheRead": 30, "cacheWrite": 0}))
+        self.assertEqual(core.pi_token_state(path, 1000)["used"], 150)
+        self.assertEqual(core.pi_usage({"usage": {"totalTokens": -1}}), None)
+        self.assertEqual(core.pi_usage({"usage": "no"}), None)
+        self.assertEqual(core.pi_usage(None), None)
+
+    def test_context_fields_of_a_pi_worker_follow_its_session_file(self):
+        _, bus = self.make_run()
+        path = self.session(pi_message("assistant", {"totalTokens": 16384}))
+        key = runs.ctx_key("worker", "w", "block:w")
+        runs.write_ctx(bus, key, runs.ctx_entry("pi", "worker", "w", "block:w", "", limit=65536, transcript_path=path))
+        cache = {}
+        fields = core.context_fields(bus, {"name": "w", "block_id": "block:w"}, cache)
+        self.assertEqual((fields["context_percent"], fields["context_status"], fields["context_used"],
+                          fields["context_limit"], fields["context_source"]), (25.0, "ok", 16384, 65536, "pi_session"))
+        with open(path, "a", encoding="utf-8") as handle:
+            handle.write(pi_message("assistant", {"totalTokens": 32768}))
+        self.assertEqual(core.context_fields(bus, {"name": "w", "block_id": "block:w"}, cache)["context_percent"], 50.0)
+        # Without a context window there is no percentage, never a guess.
+        runs.write_ctx(bus, key, runs.ctx_entry("pi", "worker", "w", "block:w", "", transcript_path=path))
+        fields = core.context_fields(bus, {"name": "w", "block_id": "block:w"}, {})
+        self.assertEqual((fields["context_percent"], fields["context_status"], fields["context_used"]),
+                         (None, "unknown", 32768))
+        # A new block with the same name inherits nothing.
+        self.assertEqual(core.context_fields(bus, {"name": "w", "block_id": "block:other"})["context_status"], "unknown")
+
+    def test_compactions_count_only_in_a_pi_session(self):
+        line = json.dumps({"type": "compaction", "summary": "s", "tokensBefore": 9}) + "\n"
+        path = self.session(pi_message("user"), line, line, tail=line.rstrip("\n"))
+        self.assertEqual(core.compaction_count({"agent": "pi", "transcript_path": path}, {}), 2)
+        self.assertEqual(core.compaction_count({"agent": "claude", "transcript_path": path}, {}), 0)
+
+
+class PiReports(PiCase):
+    def test_quota_lists_pi_only_once_it_is_used(self):
+        self.configure('[quota]\nfetch_claude_usage = false\n')
+        self.assertNotIn("pi", core.quota_report())
+        self.configure(PI_CONFIG)
+        report = core.quota_report()
+        self.assertIs(report["pi"]["enabled"], True)
+        self.assertIs(report["pi"]["allow_normal_use"], True)
+        self.assertEqual(report["pi"]["recommendation"], "FREE (no limit configured)")
+        # Configured but not enabled: listed as disabled.
+        self.configure('[quota]\nfetch_claude_usage = false\n[pi]\noffline = true\n')
+        self.assertEqual(core.quota_report()["pi"], {"enabled": False})
+
+    def test_models_report_reads_models_json_without_keys(self):
+        self.configure('[quota]\nfetch_claude_usage = false\n')
+        self.assertNotIn("pi", core.models_report())
+        self.configure(PI_CONFIG)
+        with self.auth_never_opened():
+            report = core.models_report()
+        pi = report["pi"]
+        self.assertEqual((pi["enabled"], pi["default_model"], pi["default_effort"], pi["source"]),
+                         (True, "ollama/qwen3:32b", "low", "models.json"))
+        self.assertEqual(pi["efforts"], ["low", "medium", "high", "xhigh", "max"])
+        self.assertEqual([m["slug"] for m in pi["models"]],
+                         ["ollama/qwen3:32b", "ollama/shared", "mlx/org/model", "mlx/shared"])
+        self.assertEqual(pi["models"][0], {"slug": "ollama/qwen3:32b", "display_name": "Qwen 3 32B",
+                                           "context_window": 65536, "efforts": pi["efforts"]})
+        text = json.dumps(report)
+        for secret in (PI_SECRET, "apiKey", "baseUrl", "Authorization", "11434"):
+            self.assertNotIn(secret, text)
+        os.unlink(os.path.join(self.agent_dir, "models.json"))
+        pi = core.models_report()["pi"]
+        self.assertEqual((pi["models"], pi["source"].startswith("models.json ")), ([], True))
+
+
+class PiWatch(CoreCase):
+    def setUp(self):
+        super().setUp()
+        os.environ["AH01_WATCH_INTERVAL"] = "0.05"
+        _, self.bus = self.make_run()
+
+    def test_an_error_the_client_reports_is_an_event_once(self):
+        adapter = FakeAdapter(self.bus, [worker("b", status="error", agent="pi", program_msg="ollama down")])
+        code, out, _ = self.run_json(core.cmd_watch, adapter, "ah01", ["--timeout", "2"])
+        self.assertEqual((code, out["outcome"]), (0, "event"))
+        self.assertEqual([(trig["type"], trig["detail"]) for trig in out["triggers"]],
+                         [("status", "agent_status error: ollama down")])
+        code, out, _ = self.run_json(core.cmd_watch, adapter, "ah01", ["--timeout", "0.2"])
+        self.assertEqual(code, 124, "reported once per status record")
+        adapter.workers = [worker("b", status="error", agent="pi", state_change_seq=2)]
+        code, out, _ = self.run_json(core.cmd_watch, adapter, "ah01", ["--timeout", "2"])
+        self.assertEqual((code, out["triggers"][0]["detail"]), (0, "agent_status error"))
+
+    def test_a_failed_query_stays_silent(self):
+        adapter = FakeAdapter(self.bus, [worker("b", status="error", query_error="program_status: no answer",
+                                                program_msg="ollama down")])
+        code, out, _ = self.run_json(core.cmd_watch, adapter, "ah01", ["--timeout", "0.2"])
+        self.assertEqual((code, out["outcome"], out["triggers"]), (124, "timeout", []))

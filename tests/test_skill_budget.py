@@ -205,6 +205,24 @@ class SkillBudgetTest(unittest.TestCase):
                 with self.subTest(lang=lang, source="board.help_text", token=token):
                     self.assertIn(token, board_help)
 
+    def test_optional_pi_worker_lives_in_cli_help_not_in_the_handbooks(self):
+        # Pi is off by default and only a worker: its syntax is in --help (both languages), so the
+        # handbooks keep their byte budget and say nothing about it.
+        previous = i18n.language()
+        self.addCleanup(i18n.set_language, previous)
+        for lang in ("en", "de"):
+            i18n.set_language(lang)
+            text = " ".join(core.usage_text("ah01").split())
+            for token in ("[--kind agy|claude|codex|pi]", "Pi (--pi, --kind pi)", "enabled_agents",
+                          "--spawn NAME --kind pi --model provider/", "default_model in [pi]",
+                          "never conducts" if lang == "en" else "dirigiert nie"):
+                with self.subTest(lang=lang, token=token):
+                    self.assertIn(token, text)
+        for name in ("SKILL.md", "SKILL.de.md"):
+            with self.subTest(name=name):
+                self.assertNotIn("--kind pi", read_skill(name))
+                self.assertNotIn("--pi", read_skill(name))
+
     def test_review_profiles_include_track1_mini_changes(self):
         en_line = read_skill("REVIEW_PROFILES.md")
         de_line = read_skill("REVIEW_PROFILES.de.md")

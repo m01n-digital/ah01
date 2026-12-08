@@ -20,11 +20,12 @@ My wishes (use the default where I wrote "default"):
 - Language: en                         (en or de)
 - Mobile web app (PWA): optional       (ask me after setup; can set up ah01 --web, Tailscale Serve, and a background service)
 - Shared memory vault: optional        (ask me after setup; can create an Obsidian-compatible Markdown vault with ah01 --memory init)
+- Pi worker for local models: no       (optional 4th agent, only a worker, off by default; yes = add pi to the agents)
 
 Steps:
 1. Check the prerequisites and tell me what is missing: `rex` on PATH, Python 3.10 or newer,
    `git` (only needed for isolated worker worktrees, `ah01 --spawn NAME --worktree`),
-   and which of the CLIs `claude`, `codex`, `agy` are installed. If I left the conductor on
+   and which of the CLIs `claude`, `codex`, `agy` are installed (and `pi`, only if I asked for the Pi worker). If I left the conductor on
    "default" and neither `agy` nor `claude` is installed and enabled (only `codex` is), the
    automatic choice would fall on codex: stop and ask me first, and tell me that agy or claude
    is the recommended conductor. Pass `--conductor codex` in step 4 only after I agreed. If I
@@ -38,6 +39,11 @@ Steps:
         --worker-rotation 75 --agy-window-tokens 512000 --install-skill --install-hooks
    Leave out every flag where I wrote "default". If the call ends with exit code 1, a skill or hook
    target was not installed: tell me which one (add `--json` and read "failed") and do not go on.
+   Only if I asked for the Pi worker: name every agent in `--agents` and add pi, for example
+   `--agents agy,claude,codex,pi`. Pi only works as a worker, never as conductor, and gets no skill
+   and no hook. `ah01 --init` has no flags for the optional `[pi]` table: show me the example from
+   the README (default_model, default_effort, offline, extra_args) and add it to the config file only
+   after I agree. Never open or change anything in Pi's own folder, and never read its auth.json.
 5. If step 4 reports that Claude Code already has a status line of its own (a note in its output,
    with `--json` under "hooks" -> "claude" -> "notes"), ah01 has left it alone and cannot measure
    the context of Claude sessions: the context warnings and the handover at the threshold would be
@@ -102,11 +108,22 @@ Do not start a conductor and do not run `ah01 --park`. Ask me before anything th
 | agy context window | `--agy-window-tokens 512000` (at least 1000) | 512000 tokens |
 | Language | `--lang en\|de` | en |
 | Mobile web app (PWA) | no flag: step 8 of the prompt asks you after setup, then sets up `ah01 --web`, Tailscale Serve and, if you want, a background service | optional (asked, never done without your yes) |
+| Pi worker for local models | `--agents agy,claude,codex,pi` (all agents you want, plus `pi`); the optional `[pi]` table has no flag, see below | off: pi is never enabled on its own |
 | Shared memory vault | `--memory-vault PATH` (or `none` to turn it off); step 9 asks you after setup and runs `ah01 --memory init <path> --set-config` | optional (off by default; asked, never created without your yes) |
 | Handbook as a skill for the enabled agents | `--install-skill` | not installed |
 | Hook entries for the enabled agents | `--install-hooks` | not installed |
 
 Isolated Git worktrees need no setup either: `ah01 --spawn NAME --worktree` gives a worker its own branch and folder under `$WORK_DIR`, and `ah01 --worktree list|remove|prune` shows and cleans them up safely (see `ah01 --worktree --help`). Only `git` has to be installed.
+
+The optional Pi worker (a fourth agent for local or own models, for example through Ollama) is off until `enabled_agents` names it. It only works as a worker: a conductor spawns it with `ah01 --spawn NAME --kind pi --model provider/model`, and `ah01 --models` lists the models of Pi's `models.json` (never its keys, and `auth.json` is never opened). Defaults for it go into an optional `[pi]` table of the config file, which `ah01 --init` keeps as it is:
+
+```toml
+[pi]
+default_model = "ollama/qwen3:32b"   # provider/model when --spawn names no --model
+default_effort = "low"               # low, medium, high, xhigh, max; empty: Pi's own
+offline = true                       # --offline: no startup network checks, local models still work
+extra_args = ["--no-mcp"]            # further Pi options, passed on as a list
+```
 
 The live board needs no setup: it opens at the top right of the window when a conductor starts, and it shows live worker progress plus the run's uptime and active time by itself. To stop it from opening, or to name the Markdown editor behind its key `e`, edit `[board]` in the config file (`auto_open`, `editor_command`, `viewer_command`); the README describes the three settings.
 
@@ -118,7 +135,7 @@ If a skill or hook target could not be installed (for example a config file of a
 
 ## Choosing the conductor
 
-Recommended conductors are **agy** and **claude**. **codex** is an excellent worker and reviewer (backend, shell, security and code review, image generation), but it is not recommended as a native conductor: its native harness handles quiet background-process monitoring (`ah01 --watch` and waiting reactively on worker panes) poorly; in practice it only conducted well together with the Pi harness, which took over that part and which ah01 does not drive. `--conductor codex` is accepted and prints a short note. The automatic choice never prefers codex over an installed agy or claude. If codex is the only agent that is installed and enabled, `auto` does resolve to codex: the prompt therefore makes the agent stop and ask you before it configures that (step 1).
+Recommended conductors are **agy** and **claude**. **codex** is an excellent worker and reviewer (backend, shell, security and code review, image generation), but it is not recommended as a native conductor: its native harness handles quiet background-process monitoring (`ah01 --watch` and waiting reactively on worker panes) poorly; in practice it only conducted well together with the Pi harness, which took over that part. ah01 never runs Pi as a conductor, only as an optional worker. `--conductor codex` is accepted and prints a short note. The automatic choice never prefers codex over an installed agy or claude. If codex is the only agent that is installed and enabled, `auto` does resolve to codex: the prompt therefore makes the agent stop and ask you before it configures that (step 1).
 
 ## What gets written
 

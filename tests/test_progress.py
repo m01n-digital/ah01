@@ -81,6 +81,18 @@ def codex_tokens(at, used, limit):
         "model_context_window": limit}}})
 
 
+def pi_line(at, role, content=(), usage=None):
+    """A message line of a Pi session file (--session)."""
+    message = {"role": role, "content": list(content)}
+    if usage is not None:
+        message["usage"] = usage
+    return line({"type": "message", "id": "m1", "parentId": "m0", "timestamp": iso(at), "message": message})
+
+
+def pi_call(name, **arguments):
+    return {"type": "toolCall", "id": "call_1", "name": name, "arguments": arguments}
+
+
 def feed_lines(agent, *lines):
     """The state of a transcript after reading the lines in a row."""
     turn = progress._new_turn()
@@ -378,6 +390,69 @@ class CodexTest(unittest.TestCase):
         self.assertEqual(loads.call_count, 0)
 
 
+class PiTest(unittest.TestCase):
+    def test_each_tool_has_its_own_wording(self):
+        cases = [(pi_call("read", path="/a/b/c.py"), ("read", "c.py")),
+                 (pi_call("edit", path="/a/b/c.py", edits=[]), ("edit", "c.py")),
+                 (pi_call("write", path="/a/b/d.md", content="c"), ("write", "d.md")),
+                 (pi_call("ls", path="/a/src/"), ("files", "src")),
+                 (pi_call("bash", command="cd /x && make test\nmore"), ("text", "make test")),
+                 (pi_call("grep", pattern="def main", path="src"), ("search", "def main")),
+                 (pi_call("find", pattern="**/*.py"), ("files", "**/*.py")),
+                 (pi_call("read"), ("text", "read")),
+                 (pi_call("web_fetch", url="https://example.org"), ("text", "web_fetch"))]
+        for call, expected in cases:
+            self.assertEqual(feed_lines("pi", pi_line(1, "assistant", [call]))["activity"], expected, call)
+
+    def test_every_call_counts_and_a_user_message_starts_the_count_again(self):
+        turn = feed_lines("pi", pi_line(0, "user", [{"type": "text", "text": "go"}]),
+                          pi_line(1, "assistant", [{"type": "thinking", "thinking": "hm"}, pi_call("read", path="a.py"),
+                                                   pi_call("bash", command="make")]))
+        self.assertEqual((turn["tools"], turn["activity"], turn["start"], turn["act_ts"]),
+                         (2, ("text", "make"), NOW, NOW + 1))
+        turn = feed_lines("pi", pi_line(0, "user"), pi_line(1, "assistant", [pi_call("read", path="a.py")]),
+                          pi_line(50, "user"))
+        self.assertEqual((turn["tools"], turn["activity"], turn["start"]), (0, None, NOW + 50))
+
+    def test_terminal_sequences_never_reach_the_board(self):
+        turn = feed_lines("pi", pi_line(1, "assistant", [pi_call("bash", command="\x1b[31mmake\x1b[0m \x07test")]))
+        self.assertEqual(turn["activity"][0], "text")
+        self.assertNotRegex(turn["activity"][1], "[\x00-\x1f\x7f]")
+        self.assertIn("make", turn["activity"][1])
+        turn = feed_lines("pi", pi_line(1, "assistant", [pi_call("read", path="/a/\x1b]0;title\x07x.py")]))
+        self.assertEqual(turn["activity"], ("read", "x.py"))
+
+    def test_results_compactions_headers_and_broken_lines_say_nothing(self):
+        turn = feed_lines("pi",
+                          line({"type": "session", "version": 3, "id": "s", "timestamp": iso(0), "cwd": "/w"}),
+                          line({"type": "model_change", "timestamp": iso(0), "provider": "ollama", "modelId": "m"}),
+                          pi_line(1, "toolResult", [pi_call("read", path="hidden.py")]),
+                          line({"type": "compaction", "timestamp": iso(2), "summary": "user said role assistant",
+                                "tokensBefore": 9000}),
+                          b'{"type":"message","timestamp":"x","message":{"role":"assistant","content":[',
+                          b"not json", b"[]")
+        self.assertEqual((turn["tools"], turn["activity"], turn["start"], turn["context"]), (0, None, None, None))
+
+    def test_a_huge_user_line_still_starts_a_turn(self):
+        big = pi_line(60, "user", [{"type": "text", "text": "x" * (progress.MAX_PARSE_BYTES + 10)}])
+        turn = feed_lines("pi", pi_line(1, "assistant", [pi_call("read", path="a.py")]), big)
+        self.assertEqual((turn["tools"], turn["start"]), (0, NOW + 60))
+        huge = pi_line(61, "assistant", [pi_call("read", path="y" * (progress.MAX_PARSE_BYTES + 10))])
+        self.assertEqual(feed_lines("pi", huge)["tools"], 0)
+
+    def test_the_usage_against_the_stored_limit_is_the_context(self):
+        turn = progress._new_turn({"limit": 65536})
+        for raw in (pi_line(1, "assistant", usage={"totalTokens": 16384}),
+                    pi_line(2, "assistant", usage={"totalTokens": 0}),            # an aborted turn measures nothing
+                    pi_line(3, "user")):
+            progress.PARSERS["pi"](raw.rstrip(b"\n"), turn)
+        self.assertEqual((turn["context"], turn["limit"]), (25.0, 65536), "the value survives a new prompt")
+        progress.PARSERS["pi"](pi_line(4, "assistant", usage={"input": 30000, "output": 2768}).rstrip(b"\n"), turn)
+        self.assertEqual(turn["context"], 50.0)
+        self.assertIsNone(feed_lines("pi", pi_line(1, "assistant", usage={"totalTokens": 16384}))["context"],
+                          "without a context window there is no percentage")
+
+
 class HostileLinesTest(ProgressCase):
     """A transcript is somebody else's file: whatever is in it, the board goes on."""
 
@@ -411,6 +486,19 @@ class HostileLinesTest(ProgressCase):
                         "type": "function_call", "name": "update_plan", "arguments": odd}}),
                     line({"timestamp": odd, "type": "response_item", "payload": {
                         "type": "function_call", "name": "x", "arguments": json.dumps(odd)}})]
+        for odd in self.ODD:
+            out += [line({"type": "message", "timestamp": odd, "message": odd}),
+                    line({"type": "message", "message": {"role": "assistant", "content": odd, "usage": odd}}),
+                    line({"type": "message", "message": {"role": "assistant", "usage": {"totalTokens": odd},
+                                                         "content": [odd, {"type": "toolCall", "name": odd,
+                                                                           "arguments": odd},
+                                                                     {"type": "toolCall", "name": "bash",
+                                                                      "arguments": {"command": odd}},
+                                                                     {"type": "toolCall", "name": "read",
+                                                                      "arguments": {"path": odd}},
+                                                                     {"type": "toolCall", "name": "grep",
+                                                                      "arguments": {"pattern": odd}}]}}),
+                    line({"type": "message", "message": {"role": "user", "content": odd}})]
         out += [b"[" * 400000 + b'"tool_use"' + b"]" * 400000 + b"\n", b"\xff\xfe\x00 tool_calls \x00\n", b"\n", b"\x00" * 50]
         return out
 
@@ -724,6 +812,32 @@ class FollowTest(ProgressCase):
         self.workers["block:builder"]["last_prompt_at"] = NOW - 10      # a new prompt is a sign of life
         self.flush()
         self.assertAlmostEqual(self.poll()[0]["quiet_s"], 10, delta=1)
+
+    def test_a_pi_worker_is_followed_with_the_limit_of_its_ctx_entry(self):
+        path = self.transcript("pi.jsonl", pi_line(-9, "user"),
+                               pi_line(-8, "assistant", [pi_call("read", path="/a/x.py")], {"totalTokens": 250}))
+        block = self.add_worker("local", "pi", path, ctx_percent=10.0)
+        self.write(os.path.join(self.bus, ".runtime", ".ctx", "local.json"), json.dumps(
+            {"agent": "pi", "role": "worker", "name": "local", "block_id": block, "limit": 1000,
+             "transcript_path": path, "status": "unknown"}))
+        view = self.poll()[0]
+        self.assertEqual((view["agent"], view["activity"], view["tools"], view["context_percent"]),
+                         ("pi", ("read", "x.py"), 1, 10.0), "a fresh snapshot keeps the collector's value")
+        self.flush(age=60)
+        self.assertEqual(self.poll()[0]["context_percent"], 25.0, "without one the session file is measured")
+        # The registry knows the worker by its process alone: the agent comes from its .ctx entry.
+        self.workers[block]["agent"] = "unknown"
+        self.flush(age=60)
+        self.assertEqual(self.poll()[0]["activity"], ("read", "x.py"))
+
+    def test_the_session_name_of_pi_is_no_activity(self):
+        self.add_worker("local", "pi", None, program_msg="local")
+        self.assertIsNone(self.poll()[0]["activity"])
+        self.snapshot[0]["program_msg"] = "Error: ollama not reachable"
+        self.flush()
+        self.assertEqual(self.poll()[0]["activity"], ("text", "Error: ollama not reachable"))
+        self.add_worker("scout", "claude", None, program_msg="scout")
+        self.assertEqual(self.poll()[1]["activity"], ("text", "scout"), "only Pi's own name is left out")
 
     def test_all_three_clients_in_one_poll(self):
         steps = [{"title": "A", "status": "done"}, {"title": "B", "status": "in_progress"}]

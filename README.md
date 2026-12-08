@@ -103,11 +103,12 @@ My wishes (use the default where I wrote "default"):
 - Language: en                         (en or de)
 - Mobile web app (PWA): optional       (ask me after setup; can set up ah01 --web, Tailscale Serve, and a background service)
 - Shared memory vault: optional        (ask me after setup; can create an Obsidian-compatible Markdown vault with ah01 --memory init)
+- Pi worker for local models: no       (optional 4th agent, only a worker, off by default; yes = add pi to the agents)
 
 Steps:
 1. Check the prerequisites and tell me what is missing: `rex` on PATH, Python 3.10 or newer,
    `git` (only needed for isolated worker worktrees, `ah01 --spawn NAME --worktree`),
-   and which of the CLIs `claude`, `codex`, `agy` are installed. If I left the conductor on
+   and which of the CLIs `claude`, `codex`, `agy` are installed (and `pi`, only if I asked for the Pi worker). If I left the conductor on
    "default" and neither `agy` nor `claude` is installed and enabled (only `codex` is), the
    automatic choice would fall on codex: stop and ask me first, and tell me that agy or claude
    is the recommended conductor. Pass `--conductor codex` in step 4 only after I agreed. If I
@@ -121,6 +122,11 @@ Steps:
         --worker-rotation 75 --agy-window-tokens 512000 --install-skill --install-hooks
    Leave out every flag where I wrote "default". If the call ends with exit code 1, a skill or hook
    target was not installed: tell me which one (add `--json` and read "failed") and do not go on.
+   Only if I asked for the Pi worker: name every agent in `--agents` and add pi, for example
+   `--agents agy,claude,codex,pi`. Pi only works as a worker, never as conductor, and gets no skill
+   and no hook. `ah01 --init` has no flags for the optional `[pi]` table: show me the example from
+   the README (default_model, default_effort, offline, extra_args) and add it to the config file only
+   after I agree. Never open or change anything in Pi's own folder, and never read its auth.json.
 5. If step 4 reports that Claude Code already has a status line of its own (a note in its output,
    with `--json` under "hooks" -> "claude" -> "notes"), ah01 has left it alone and cannot measure
    the context of Claude sessions: the context warnings and the handover at the threshold would be
@@ -215,6 +221,7 @@ From here the conductor runs the workflow using the commands below. You can invo
 - At least one of the agent CLIs `claude`, `codex`, `agy` (two or more for cross-model review).
 - macOS, or Linux as a Rex server host (the native Rex desktop app is currently macOS-only).
 - Optional: `git`, only for isolated worker worktrees (`--spawn NAME --worktree`).
+- Optional: `pi` (the Pi coding agent) as an extra worker for local or own models, off until you enable it. See [Optional Pi worker](#optional-pi-worker-local-or-own-models).
 
 ## Who this is for (subscription note)
 
@@ -226,7 +233,7 @@ ah01 is built for anyone working inside Rex with the three major CLI agents: `cl
 
 With a single agent ah01 still works (using a separate fresh session for review), but cross-model review, which is the point, is gone.
 
-**Conductor recommendation.** Let `agy` or `claude` conduct. `codex` is an outstanding worker and reviewer (backend, shell, infrastructure, security and code review, image generation), but it is not recommended as a native conductor: its native harness handles quiet background-process monitoring (`ah01 --watch` and waiting reactively on worker panes) poorly; in practice it only conducted well together with the Pi harness, which took over that part and which ah01 does not drive. Automatic selection therefore prefers `agy`, then `claude`. `ah01 --init --conductor codex` is accepted and prints a note.
+**Conductor recommendation.** Let `agy` or `claude` conduct. `codex` is an outstanding worker and reviewer (backend, shell, infrastructure, security and code review, image generation), but it is not recommended as a native conductor: its native harness handles quiet background-process monitoring (`ah01 --watch` and waiting reactively on worker panes) poorly; in practice it only conducted well together with the Pi harness, which took over that part. ah01 never runs Pi as a conductor (only as an [optional worker](#optional-pi-worker-local-or-own-models)). Automatic selection therefore prefers `agy`, then `claude`. `ah01 --init --conductor codex` is accepted and prints a note.
 
 ## Terminal image gallery
 
@@ -400,7 +407,7 @@ Once added, `ah01` launches fullscreen from your home screen with its own app ic
 
 ```toml
 language = "en"                                # "en" or "de": CLI output, hook cards, installed skill
-enabled_agents = ["agy", "claude", "codex"]    # which agent CLIs ah01 may start
+enabled_agents = ["agy", "claude", "codex"]    # which agent CLIs ah01 may start ("pi": optional worker)
 default_conductor = "auto"                     # "auto" (agy, then claude, then codex) or one agent
 memory_vault = ""                              # shared memory folder, e.g. "~/Documents/ah01-Vault"; empty = off
 
@@ -460,6 +467,28 @@ If a worker runs into a hard limit in the middle of a task anyway (the usual cas
 | **2. Standard** | `medium` or `high` | standard models | regular features, bounded refactors, test suites, article drafts, layout concepts, structured research |
 | **3. Heavy** | `high`, `xhigh`, or `ultra` | flagship models | architecture, large builds, tricky debugging, deep editorial reviews, complex design direction, independent cross-model code & security reviews |
 
+### Optional Pi worker (local or own models)
+
+[Pi](https://pi.dev) can join as an optional fourth agent, for example to run a local model through Ollama. It is off by default and only works as a worker: it never conducts, is never a successor, and needs no skill and no hook. Nothing changes until you enable it:
+
+```bash
+ah01 --init --agents agy,claude,codex,pi
+```
+
+(or add `"pi"` to `enabled_agents`). An optional `[pi]` table sets its defaults:
+
+```toml
+[pi]
+default_model = "ollama/qwen3:32b"   # provider/model when --spawn names no --model
+default_effort = "low"               # low, medium, high, xhigh, max (ultra becomes max); empty: Pi's own
+offline = true                       # start Pi with --offline: no startup network checks, local models still work
+extra_args = ["--no-mcp"]            # further Pi options, passed on as a list, never through a shell
+```
+
+The conductor spawns it like any other worker: `ah01 --spawn NAME --kind pi --model provider/model` (short: `--pi`). ah01 always passes an explicit provider: `provider/model` is split at the first slash (`mlx/org/model` keeps `org/model` as the model), and a bare model id has to name exactly one provider in Pi's `models.json`, otherwise the spawn stops with a clear message. `ah01 --models` lists the models of that file (in `$PI_CODING_AGENT_DIR`, otherwise `~/.pi/agent`) with their context windows. ah01 reads only names, ids and limits there, never keys, headers or addresses, and never opens `auth.json`.
+
+A Pi worker gets its task card as a system prompt and writes its session to a file of its own inside the run, `.runtime/pi-sessions/`. From that file ah01 reads its context level, its compactions and its live steps on the board. `ah01 --quota` lists Pi without a usage source (no limit unless you set one), and `ah01 --watch` reports an error Pi itself shows, such as an unreachable model server, as an event. A Pi worker resumes no conversation: spawn a fresh one instead.
+
 ### Non-interactive setup & language
 
 Every config option can be set via flags without opening an editor, which is what the install prompt runs:
@@ -504,7 +533,7 @@ Turn on the shared memory with `ah01 --init --memory-vault PATH` (alias `--vault
 | `ah01 --memory init\|log\|concept\|recent\|search\|links\|status\|sync ...` | The optional shared memory, an Obsidian compatible Markdown vault. Works without Rex. See [Shared memory](#shared-memory-optional). |
 | `ah01 --web [--host HOST] [--port PORT] [--state-dir PATH]...` | Serve the local mobile-first web chat and gallery PWA (default `127.0.0.1:8787`, port `0` picks a free port). See [Mobile web interface](#mobile-web-interface). |
 | `ah01 --quota` | Weekly and 5-hour usage with the configured limits per agent, and a recommendation. |
-| `ah01 --models` | Models and effort levels of the three agents. |
+| `ah01 --models` | Models and effort levels of the agents (Pi only once it is enabled or configured). |
 | `ah01 --successor [--handover FILE]` | Start the successor conductor in the same run. Aliases: `--nachfolger`, and `--handoff` for `--handover`. |
 | `ah01 --handover-check [--json]` | Reports whether the old pane can close (`ready_to_close`) and whether input still needs to be taken over (`needs_takeover`). Alias: `--handoff-check`. |
 | `ah01 --continue` | Re-attach to the last run of this window after a crash and resume the conductor's conversation. |
@@ -537,6 +566,7 @@ src/ah01/
   hook.py       role cards, context thresholds and turn bookkeeping for the three agents
   cards.py      the text of every card and notice, English and German
   config.py     config.toml
+  pi_agent.py   the optional Pi worker: its models.json (without keys) and an explicit provider per model
   installer.py  skill and hook installation
   doctor.py     --doctor
   statusline.py context measurement for Claude Code
@@ -557,7 +587,7 @@ Installing both the skill and hooks (`ah01 --init --install-skill --install-hook
 - **Skill** (`ah01 --install-skill`): copies `SKILL.md`, `DESIGN_AND_CONTENT.md`, `REVIEW_PROFILES.md`, and `SYSTEM_AND_OPS.md` to `~/.claude/skills/ah01/`, `~/.codex/skills/ah01/`, and `~/.gemini/config/skills/ah01/`, so the agents discover the handbook as a native skill. A target that is a symlink is left untouched unless you pass `--force`. A `SKILL.md`, `DESIGN_AND_CONTENT.md`, `REVIEW_PROFILES.md`, or `SYSTEM_AND_OPS.md` that is already there is first copied to `<name>.bak`, byte for byte and never with wider permission bits. An existing `<name>.bak` of your own is never overwritten: further local copies are created atomically as `<name>.bak.1`, `<name>.bak.2`, and so on. If the file cannot be read or the copy cannot be written, the target fails with exit code 1 and the file stays as it was. `ah01 --uninstall-skill` removes the handbook again. By default it looks only at the folders `--install-skill` recorded, skips symlinks, compares every file byte for byte with the packaged English and German handbook (current or known previous releases), deletes only exact matches, and removes the folder only if it is empty afterwards. Without a record it deletes nothing and asks you to name the agent with `--target claude|codex|agy`.
 - **Hooks** (`ah01 --install-hooks`): adds one entry each to `~/.claude/settings.json` (`SessionStart`, `UserPromptSubmit`), `~/.codex/hooks.json` (`UserPromptSubmit`), and `~/.gemini/config/hooks.json` (`PreInvocation`). The hook delivers the role card, context warnings at 75 % and 90 %, and the handover trigger. The first edit of any file writes `<file>.bak-ah01`, readable by you only (mode `0600`), while preserving the config file's own permission bits; any older world-readable `.bak-ah01` is tightened to `0600` on the next run without altering its content. Other hooks in these files are never touched, even when they share a group with ah01's entry or mention `ah01 --hook` in their arguments: only a command executing `ah01` itself counts as ah01's. `ah01 --uninstall-hooks` removes only ah01's own command.
   - **Codex note:** Codex runs hooks only when `hooks = true` is set under `[features]` in `~/.codex/config.toml`, and prompts once to trust a new hook. While that flag is off, the launcher still injects the role card ahead of the first prompt, without live context warnings.
-  - **Without a hook:** an agent is never left without its role. For Claude Code the launcher passes the role card through `--append-system-prompt`, so the first prompt stays as short as you typed it and the chat stays clean; for `agy` and `codex` the card goes ahead of the first prompt. Hooks remain the standard way for all three clients: only they deliver the context warnings and the handover trigger, and they record the conversation ids that park and resume rely on.
+  - **Without a hook:** an agent is never left without its role. For Claude Code the launcher passes the role card through `--append-system-prompt`, so the first prompt stays as short as you typed it and the chat stays clean; for `agy` and `codex` the card goes ahead of the first prompt. Hooks remain the standard way for all three clients: only they deliver the context warnings and the handover trigger, and they record the conversation ids that park and resume rely on. The optional Pi worker never gets a skill or a hook: its card always goes through `--append-system-prompt`.
   - **Claude Code status line:** Claude Code exposes its context level only through its status line command. If you have no status line configured, the installer sets `ah01 --statusline`. If you already have one, ah01 leaves it alone; running `ah01 --install-hooks --target claude --wrap-statusline` keeps your status line intact and pipes it through `ah01 --statusline --pass-to` so context measurement works.
 
 To remove everything cleanly again, follow [Removing it again](docs/INSTALL_PROMPT.md#removing-it-again): `ah01 --uninstall-hooks` removes ah01's own hook command, and `ah01 --uninstall-skill` removes only those handbook files that ah01 installed and that still match the packaged copies (current or known previous releases) byte for byte. Any handbook you wrote or edited yourself stays untouched, and so does a copy in the folder of an agent ah01 never installed for.
@@ -568,7 +598,7 @@ ah01 has no telemetry and sends nothing anywhere, with one opt-out exception:
 
 - `ah01 --quota` queries Anthropic's usage endpoint for your weekly and 5-hour Claude usage using the login Claude Code already stores on your machine (`.credentials.json` or the macOS keychain). Both windows come from one request, and the answer is cached locally. Set `fetch_claude_usage = false` to use only locally cached values.
 - For Codex, ah01 reads the rate-limit record in the newest session file under `~/.codex/` and selects the weekly and the short-term window by their duration rather than their array position. A short-term value only counts until the reset time the record names, so an old session file never keeps Codex blocked.
-- For context levels, ah01 reads the local session files of the three agents (transcripts, session IDs). Only IDs, paths, token counts, and the size and change time of a Claude transcript (to tell a status line with progress from an idle one) are written to the run directory and `~/.local/state/ah01/`.
+- For context levels, ah01 reads the local session files of the three agents (transcripts, session IDs) and, for an optional Pi worker, the session file it writes inside the run. Only IDs, paths, token counts, and the size and change time of a Claude transcript (to tell a status line with progress from an idle one) are written to the run directory and `~/.local/state/ah01/`.
 - `ah01 --park` reads all Rex sessions, the process table (`ps`), and agent session files, writing a manifest to `~/.local/state/ah01/park/rex-park.json` (mode `0600`, plus up to ten timestamped copies). Command lines are only inspected in memory to recognise shells, agents, models, and unambiguously attributable conversation IDs; the command lines themselves are never stored. Model, effort, and conversation ID of a client you started by hand are read from its options in front of the prompt only: reading stops at the first word that is not an option, so a word from your prompt never ends up in the manifest. Where an agent's conversation ID is ambiguous (for example two agents of the same client in one folder), it is deliberately left empty so `--resume-all` starts a fresh session rather than resuming a guessed conversation. The manifest holds exactly these fields:
   - **Top level:** `schema_version`, `host`, `parked_ts`, `parked_at`, `server_instance` (Rex's id of that server run), `own_block`, `launcher` (path of the `ah01` command), `process_table` (whether the process table could be read), `sessions`.
   - **Per session:** `session_id`, `label`, `active_window_id`, `cwd`, `windows`.
@@ -581,6 +611,7 @@ ah01 has no telemetry and sends nothing anywhere, with one opt-out exception:
 
 - A running board records which file it displays in `~/.local/state/ah01/boards/rex-<block id>.json` (process ID, file path, block ID, timestamp; mode `0600` in a `0700` directory), and removes that file on exit. `ah01 --board --open-pane` reads it to check whether the board already shows the right file, and asks a running board to switch files via `rex-<block id>.target` beside it. A standalone checklist outside a run reads and writes only its Markdown file (plus the board state above). For a run's board it also reads the run's `.session.json` and local runtime state (`rex-status-snapshot.json`, `workers.json`, `.ctx/`, `.runtime/activity.json`) and follows the regular local transcript files of the agents read-only, from where it stopped last time, to show live worker progress and the run's time; it never calls `rex` for this. While a registered worker of the run is working, or when you change the board, it also writes `.runtime/activity.json` under the lock `.runtime/activity.lock` (both mode `0600`). Every change of a board (`add`, `check`, `uncheck`, ticking and undo in the view) holds an advisory lock for the moment of its read and write, so parallel changes never lose each other's ticks. The lock is an empty file `~/.local/state/ah01/boards/lock-<sha256 of the board's real path>.lock` (mode `0600`): nothing is ever put next to a board in your project folder.
 - `ah01 --memory` reads and writes only inside the vault you configured (`memory_vault`), never through a symlink. Besides your notes it keeps `.ah01-memory.lock` (an empty lock file) and `.ah01-sync.json` (per run id the hashes of the decisions and board items already synced, so a sync never writes them twice). Each sync entry ends with a hidden comment `<!-- ah01:sync run=... items=... -->` holding the same hashes, so a lost state file or an interrupted sync never leads to duplicates. If a sync stopped after the day file (a hub or the start page could not be written), the next sync finishes those links first. A damaged state file stops the sync with an error instead of starting over. Each synced decision and done item is shortened to a single line of at most 180 characters (marked with ` […]` when shortened, while the secret check and deduplication hash still use the full original text); at most the 8 newest of each kind are listed per sync, with any older unsynced items only counted and remembered as synced. The sync reads `brief.md`, `decisions.md`, `board.md` and the manifest of the run.
+- Pi's `models.json` is read only by `ah01 --models` (once Pi is enabled or configured) and by `ah01 --doctor` and a Pi spawn (once Pi is enabled), in `$PI_CODING_AGENT_DIR` or otherwise `~/.pi/agent`, as a regular file of at most 1 MiB and keep only provider, model id, name, context window, output limit, reasoning and input kinds. Keys, headers and addresses of a provider are never read into a result, and `auth.json` is never opened.
 - `~/.local/state/ah01/projects/` holds the readable links to the runs (`<Name> (<date>) -> ../runs/<run-id>`). ah01 only creates, replaces and removes its own links there and never follows a symlink while doing so. It reads each run's `brief.md`, `board.md` and manifest to find a name. `.projects.lock` (an empty lock file) and `.projects.synced` (a marker that the first full sync went through) sit beside it in the state directory.
 - `ah01 --install-skill` records the skill folders it wrote to in `~/.local/state/ah01/installed-skills.json` (mode `0600`): per folder the path and the agent, nothing else. `ah01 --uninstall-skill` reads it to know where ah01 itself installed the handbook, and removes the entry of every folder it has dealt with.
 - `ah01 --web` (only while you run it) reads local Rex sessions, windows, blocks, and foreground process status via the `rex` CLI. From `~/.local/state/ah01/` (or `$AH01_STATE_DIR` / `$XDG_STATE_HOME/ah01/`) and any `--state-dir` paths you pass, it reads run bindings, manifests, context records, and `gallery.json`. Conductor transcripts and gallery media files are opened from the absolute paths recorded in those files, which may live outside the state directory. On macOS it optionally reads `~/Library/Preferences/com.superlogical.rex.plist` (and `~/Library/Preferences/.GlobalPreferences.plist` when Rex follows system appearance) plus Rex's local theme bundle (`themes.json` inside `Rex.app`) to mirror your active theme colours. There is no external telemetry and the web UI enforces a strict `default-src 'self'` Content Security Policy so browsers make no third-party requests; when you expose the server through Tailscale Serve, chats, any terminal-capture fallback output, and gallery media are served to the browsers permitted by your tailnet ACLs.

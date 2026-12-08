@@ -1,10 +1,14 @@
 """The two conductor cards: the full start card and the two line turn card agy gets in every
 follow-up turn. Size budgets, the rules that must never slip and the pointers to the guides."""
+import itertools
 import json
 import os
+import subprocess
 import time
+import types
+import unittest
 
-from tests.helpers import IsolatedCase
+from tests.helpers import REPO, IsolatedCase
 
 from ah01 import cards, config, runs
 
@@ -187,6 +191,127 @@ class QuotaWarningTest(IsolatedCase):
                 self.assertIn("`ah01-test --show`", card)
                 self.assertIn("`ah01-test --watch`", card)
                 self.assertLessEqual(measured(card, lang), START_CARD_MAX)
+
+
+FOUR_AGENTS = ("agy", "claude", "codex", "pi")
+THREE_AGENTS = ("agy", "claude", "codex")
+RELEASE_V0215 = "5b43b76"       # the last release before Pi: its cards are the reference without Pi
+
+
+class FourAgentBudgetTest(IsolatedCase):
+    """Pi enabled as a fourth agent: the worst cases of QuotaWarningTest (quota warnings, a 64 character
+    bus, the 114 character bus, the launcher ah01-test, a 98 character vault) still fit every budget, and
+    no card with four agents is longer than the same card with three."""
+
+    def warned_quota(self, lang, agents=FOUR_AGENTS):
+        QuotaWarningTest.warned_quota(self, lang)   # the snapshot of the three agents with a usage source
+        path = runs.runtime_path(self.tmp, "quota.json")
+        with open(path, encoding="utf-8") as handle:
+            snapshot = json.load(handle)
+        snapshot["pi"] = {"enabled": True}
+        with open(path, "w", encoding="utf-8") as handle:
+            json.dump(snapshot, handle)
+        quota = cards.quota_line(self.tmp, cfg=config.Config(path="", enabled_agents=agents), lang=lang)
+        self.assertEqual(quota.count("5h 95%"), 2)
+        return quota
+
+    def cases(self):
+        """(name, card for agents, budget) of every worst case."""
+        bus64 = BUS.replace("project", "ah01-public")
+        vault = QuotaWarningTest.VAULT_98
+
+        def card(lang, agents, bus=BUS, first=False, launcher="ah01", vault_path=""):
+            quota = self.warned_quota(lang, agents)
+            return cards.conductor_card(bus, os.path.join(bus, "board.md"), quota, first, get_ready=first,
+                                        launcher=launcher, lang=lang,
+                                        cfg=config.Config(path="", enabled_agents=agents, memory_vault=vault_path))
+
+        for lang in ("en", "de"):
+            yield lang, "start", lambda a, lang=lang: measured(card(lang, a, first=True), lang), START_CARD_MAX
+            yield lang, "start long bus", lambda a, lang=lang: measured(card(lang, a, LONG_BUS, True), lang), \
+                START_CARD_MAX
+            yield lang, "start long bus ah01-test", \
+                lambda a, lang=lang: measured(card(lang, a, LONG_BUS, True, "ah01-test"), lang), START_CARD_MAX
+            yield lang, "turn", lambda a, lang=lang: len(card(lang, a)), TURN_CARD_MAX
+            yield lang, "turn memory", lambda a, lang=lang: len(card(lang, a, vault_path=vault)), \
+                TURN_CARD_WITH_MEMORY_MAX
+            yield lang, "turn ah01-test", lambda a, lang=lang: len(card(lang, a, launcher="ah01-test")), TURN_CARD_MAX
+            yield lang, "turn bus64", lambda a, lang=lang: len(card(lang, a, bus64)), TURN_CARD_MAX
+            # Over budget with three agents already (see QuotaWarningTest): only "not longer" holds for it.
+            budget = TURN_CARD_MAX if lang == "en" else None
+            yield lang, "turn bus64 ah01-test", lambda a, lang=lang: len(card(lang, a, bus64, launcher="ah01-test")), \
+                budget
+
+    def test_every_worst_case_with_four_agents_fits_and_is_not_longer_than_with_three(self):
+        for lang, name, size, budget in self.cases():
+            with self.subTest(lang=lang, case=name):
+                four, three = size(FOUR_AGENTS), size(THREE_AGENTS)
+                if budget is not None:
+                    self.assertLessEqual(four, budget)
+                self.assertLessEqual(four, three)
+
+    def test_pi_leaves_the_quota_line_without_a_limit_and_shows_up_with_one(self):
+        for lang in ("en", "de"):
+            with self.subTest(lang=lang):
+                quota = self.warned_quota(lang)
+                self.assertEqual(quota, self.warned_quota(lang, THREE_AGENTS))
+                self.assertNotIn("pi", quota.split(" · ")[-1])
+                self.assertFalse(any(part.startswith("pi ") for part in quota.split(" · ")))
+                limits = dict(config.DEFAULT_QUOTA_LIMITS, pi=50)
+                with_limit = cards.quota_line(self.tmp, cfg=config.Config(path="", enabled_agents=FOUR_AGENTS,
+                                                                          quota_limits=limits), lang=lang)
+                self.assertIn("pi ?% (" + ("Grenze" if lang == "de" else "limit") + " 50)", with_limit)
+
+    def test_rule_four_names_pi_in_its_short_form(self):
+        cfg = config.Config(path="", enabled_agents=FOUR_AGENTS)
+        expected = {"de": "4. agy, claude, codex, pi: nach [roles]/Quota, keine Bilder mit claude.",
+                    "en": "4. agy, claude, codex, pi: by [roles]/quota; no images with claude."}
+        for lang, rule in expected.items():
+            with self.subTest(lang=lang):
+                self.assertIn(rule, start_card(lang, cfg).splitlines())
+        three = {"de": "4. agy, claude, codex: nach [roles]/Quota wählen, keine Bilder mit claude.",
+                 "en": "4. Pick from agy, claude, codex by [roles]/quota; no images with claude."}
+        for lang, rule in three.items():
+            with self.subTest(lang=lang, agents=3):
+                self.assertIn(rule, start_card(lang).splitlines())
+
+
+class ThreeAgentCardsUnchangedTest(IsolatedCase):
+    """Without Pi enabled the cards are those of the release before Pi, byte for byte. The reference is
+    the cards.py of that release from git; outside a git checkout the test is skipped. Retire it with the
+    next deliberate change of the cards."""
+
+    @classmethod
+    def setUpClass(cls):
+        try:
+            proc = subprocess.run(["git", "-C", REPO, "show", f"{RELEASE_V0215}:src/ah01/cards.py"],
+                                  capture_output=True, text=True, timeout=10)
+        except (OSError, subprocess.SubprocessError):
+            proc = None
+        if proc is None or proc.returncode != 0:
+            raise unittest.SkipTest(f"cards.py of {RELEASE_V0215} is not available")
+        cls.old = types.ModuleType("ah01._cards_v0215")
+        cls.old.__package__ = "ah01"
+        cls.old.__file__ = cards.__file__       # the same guides and handbook paths
+        exec(compile(proc.stdout, f"{RELEASE_V0215}:src/ah01/cards.py", "exec"), cls.old.__dict__)
+
+    def test_conductor_cards_and_quota_line_are_byte_identical(self):
+        configs = {"default": config.Config(path=""),
+                   "three": config.Config(path="", enabled_agents=THREE_AGENTS),
+                   "two": config.Config(path="", enabled_agents=("claude", "codex")),
+                   "memory": config.Config(path="", memory_vault=QuotaWarningTest.VAULT_98),
+                   "pi table only": config.Config(path="", pi_configured=True, pi_default_model="ollama/x",
+                                                  quota_limits=dict(config.DEFAULT_QUOTA_LIMITS, pi=None))}
+        for lang in ("en", "de"):
+            quota = QuotaWarningTest.warned_quota(self, lang)
+            for label, cfg in configs.items():
+                self.assertEqual(cards.quota_line(self.tmp, cfg=cfg, lang=lang),
+                                 self.old.quota_line(self.tmp, cfg=cfg, lang=lang), (lang, label))
+                for (bus, launcher), first in itertools.product(((BUS, "ah01"), (LONG_BUS, "ah01-test")), (True, False)):
+                    with self.subTest(lang=lang, cfg=label, bus=len(bus), first=first, launcher=launcher):
+                        args = (bus, os.path.join(bus, "board.md"), quota, first)
+                        kwargs = dict(get_ready=first, launcher=launcher, cfg=cfg, lang=lang)
+                        self.assertEqual(cards.conductor_card(*args, **kwargs), self.old.conductor_card(*args, **kwargs))
 
 
 class StartCardTest(IsolatedCase):

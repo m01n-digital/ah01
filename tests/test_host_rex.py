@@ -509,6 +509,23 @@ class EvaluateTest(HostCase):
         self.assertEqual(info["agent_status"], "error")
         self.assertIn("capture: capture broke", info["query_error"])
 
+    def test_missing_answers_are_query_errors_never_an_error_of_the_client(self):
+        # A collector entry before its first query has neither a status nor a process answer.
+        info = self.evaluate(None, {"foreground": {"pid": 1, "name": "pi"}})
+        self.assertEqual((info["agent_status"], info["query_error"]), ("error", "program_status: no answer"))
+        info = self.evaluate({"records": []}, None)
+        self.assertEqual((info["agent_status"], info["query_error"]), ("error", "process: no answer"))
+        info = self.evaluate(None, None)
+        self.assertEqual(info["query_error"], "program_status: no answer")
+        info = self.evaluate(None, None, errors=["program_status: timeout"])
+        self.assertEqual(info["query_error"], "program_status: timeout", "a real error is never doubled")
+
+    def test_an_error_the_client_reports_has_no_query_error(self):
+        pstat = {"records": [{"state": "error", "app": "pi", "msg": "\x1b[31mollama down\x07"}]}
+        info = self.evaluate(pstat, {"foreground": {"pid": 1, "name": "pi"}}, {"name": "local", "agent": "pi"})
+        self.assertEqual((info["agent"], info["agent_status"], info["program_msg"]), ("pi", "error", "ollama down"))
+        self.assertNotIn("query_error", info)
+
     def test_stale_codex_working_record_is_done_when_the_composer_is_visible(self):
         pstat = {"records": [{"state": "working", "app": "codex", "owner": {"pid": os.getpid()}}]}
         proc = {"foreground": {"pid": os.getpid(), "name": "codex"}}
@@ -1244,6 +1261,11 @@ class ScreenTest(unittest.TestCase):
     def test_working_indicators(self):
         self.assertTrue(host_rex.tail_working(["• Working (14s • esc to interrupt)"]))
         self.assertFalse(host_rex.tail_working(["> "]))
+        # Pi's working line: a rule with a Braille spinner, without "(" after the word.
+        for line in ("── ⠋ Working ────", "━━ ⠼  Working ━━", "─⠏ Working"):
+            self.assertTrue(host_rex.tail_working(["", line, "> "]), line)
+        for line in ("Working", "── Working ────", "── ⠋ Workingman", "⠋ Working"):
+            self.assertFalse(host_rex.tail_working([line]), line)
         self.assertTrue(host_rex.working_visible(["esc to cancel  Gemini 3"]))
         self.assertFalse(host_rex.working_visible(["Enter to confirm · esc to cancel"]))
         self.assertTrue(host_rex.codex_idle(["• Done.", "› Ask Codex to do anything"]))
