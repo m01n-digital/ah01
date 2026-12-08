@@ -139,12 +139,12 @@ class LanguageTest(IsolatedCase):
                  ("Spur 1 nur harmlose Routine/Mini-Fixes", "SELBST-CHECK: am Ziel",
                   "Logik-/Layout-/Geräte-/Sicherheitsrisiko -> Spur 2", "Cross-Model",
                   "STATUS: ABGENOMMEN nur für Geprüftes", "Dry-Run ≠ Live-/Fehlerpfad",
-                  "Live erst nach Prüfung am echten Ziel", "inkl. URL")),
+                  "Live erst nach Prüfung am echten Ziel", "Stand + URL")),
                 ("en", ("Fill free slots (max 6) now in parallel", "never queue behind workers"),
                  ("Track 1 only harmless routine/mini fixes", "SELF-CHECK: on target",
                   "logic/layout/device/security risk -> Track 2", "cross-model",
                   "STATUS: APPROVED only for checked scope", "dry run ≠ live/error path",
-                  "Live only after checking the real target", "with URL"))):
+                  "Live only after checking the real target", "sentences + URL"))):
             with self.subTest(lang=lang):
                 card = cards.conductor_card(self.tmp, "", "", True, lang=lang)
                 for part in (*dispatch, *delivery, "--worktree under $WORK_DIR" if lang == "en" else "--worktree unter $WORK_DIR",

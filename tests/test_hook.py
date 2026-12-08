@@ -10,7 +10,7 @@ from unittest import mock
 
 from tests.helpers import IsolatedCase
 
-from ah01 import cards, hook, protocol, runs
+from ah01 import cards, config, hook, protocol, runs
 
 
 def context(out):
@@ -172,14 +172,14 @@ class ClientRoleTests(HookCase):
 
     def test_conductor_card_asks_for_summary_at_the_bottom(self):
         for lang, marker, phrases, turn_phrases in (
-                ("de", "Fazit:", ("ganz unten", "eigener Zeile `Fazit:`", "eigenständig ohne Rückverweis",
-                                  "1-2 Sätze Stand inkl. URL", "offene Entscheidungen nummeriert im Klartext",
+                ("de", "Fazit:", ("unten eigene Zeile `Fazit:`", "eigenständig ohne Rückverweis",
+                                  "1-2 Sätze Stand + URL", "offene Entscheidungen nummeriert im Klartext",
                                   "nichts doppeln", "kein Datei-/Flag-/Commit-Salat"),
-                 ("lange Antwort/Krise: unten eigenständiges `Fazit:`",)),
-                ("en", "Bottom line:", ("at the bottom", "self-contained `Bottom line:` line", "never points back up",
-                                        "1-2 status sentences with URL", "open decisions numbered in plain language",
+                 ("lang/Krise: eigenständig `Fazit:` unten",)),
+                ("en", "Bottom line:", ("at the bottom", "self-contained `Bottom line:` line", "no pointing back",
+                                        "1-2 status sentences + URL", "open decisions numbered in plain language",
                                         "no duplicates", "no file/flag/commit clutter"),
-                 ("long answer/incident: self-contained `Bottom line:` at the bottom",))):
+                 ("long/incident: standalone `Bottom line:` last",))):
             with self.subTest(lang=lang):
                 card = cards.conductor_card(self.bus, "board.md", "q", True, lang=lang)
                 rule = [line for line in card.splitlines() if line.startswith("6. ")]
@@ -290,17 +290,17 @@ class ClientRoleTests(HookCase):
     def test_conductor_card_requires_evidence_before_claims_and_recommendations(self):
         for lang, bottom, rule_needs in (
                 ("en", "advice only with evidence",
-                 ("Unclear? Ask (QUESTION).", "Evidence before claims or advice", "never guess",
-                  "web search/docs ≠ real state",
-                  "nothing \"unused\", \"dead\", \"safe\" without measured evidence",
-                  "never generalize partial measurements", "name measurement gaps",
+                 ("QUESTION only on open choice, missing input, risk", "Evidence first: never guess", "never guess",
+                  "web/docs ≠ real state",
+                  "\"unused\"/\"dead\"/\"safe\" only with measured evidence",
+                  "never generalize partial measurements", "name gaps",
                   "block/delete only with usage evidence", "never guess, not even once refuted")),
                 ("de", "Vorschlag nur belegt",
-                 ("Unklar? RÜCKFRAGE.", "Belegpflicht vor Behauptung/Empfehlung", "nie raten",
-                  "Web-Suche/Doku ≠ realer Zustand",
-                  "nichts „ungenutzt“, „tot“, „sicher“ ohne Messbeleg",
-                  "Teil-Messungen nicht verallgemeinern", "Messlücken offen nennen",
-                  "Sperren/Löschen nur mit Nutzungsbeleg", "nie raten, auch nicht nach Widerlegung"))):
+                 ("RÜCKFRAGE nur bei offener Wahl, Fehlendem, Risiko", "Belegpflicht: nie raten", "nie raten",
+                  "Web/Doku ≠ Ist",
+                  "„ungenutzt/tot/sicher“ nur mit Messbeleg",
+                  "Teil-Messung nie verallgemeinern", "Messlücken nennen",
+                  "Sperren/Löschen nur mit Nutzungsbeleg", "nie raten, auch nach Widerlegung"))):
             card = cards.conductor_card(self.bus, "board.md", "q", True, lang=lang)
             lines = card.split("\n")
             rule = [line for line in lines if line.startswith("2. ")]
@@ -337,12 +337,10 @@ class ClientRoleTests(HookCase):
 
     def test_conductor_card_forbids_unasked_external_viewers(self):
         for lang, needs, turn_needs in (
-                ("en", ("Images only via `ah01 --show`", "`open`/`xdg-open` only on explicit request",
-                        "`--show --replace`", "`--gallery list --json`"),
-                 ("images via `ah01 --show`", "never `open` unasked")),
-                ("de", ("Bilder nur via `ah01 --show`", "`open`/`xdg-open` nur auf ausdrücklichen Wunsch",
-                        "`--show --replace`", "`--gallery list --json`"),
-                 ("Bilder via `ah01 --show`", "nie ungefragt `open`"))):
+                ("en", ("Images only via `ah01 --show`", "`open`/`xdg-open` only when asked"),
+                 ("images `ah01 --show`", "never `open` unasked")),
+                ("de", ("Bilder nur via `ah01 --show`", "`open`/`xdg-open` nur auf Zuruf"),
+                 ("Bilder `ah01 --show`", "nie ungefragt `open`"))):
             card = cards.conductor_card(self.bus, "board.md", "q", True, lang=lang)
             turn = cards.conductor_card(self.bus, "board.md", "q", False, lang=lang)
             for phrase in needs:
@@ -353,6 +351,22 @@ class ClientRoleTests(HookCase):
                     self.assertIn(phrase, turn)
             if lang == "de":
                 self.assertNotRegex(card + turn, "[—–]")
+
+    def test_conductor_cards_keep_the_own_launcher_in_the_gallery_command(self):
+        """Review of 978a59a: the turn card lost the launcher in front of `--show`. The hook takes the short
+        name of AH01_EXECUTABLE, a direct call keeps whatever launcher it is given, also a full path."""
+        custom = os.path.join(self.bin, "ah01-test")
+        os.environ["AH01_EXECUTABLE"] = custom
+        info = dict(bus_dir=self.bus, board_file=os.path.join(self.bus, "board.md"))
+        for lang in ("en", "de"):
+            os.environ["AH01_LANG"] = lang
+            for first in (True, False):
+                with self.subTest(lang=lang, first=first):
+                    self.assertIn("`ah01-test --show`", hook.conductor_card(info, first, False))
+            with self.subTest(lang=lang, call="direct"):
+                turn = cards.conductor_turn_card(self.bus, info["board_file"], "q", launcher=custom,
+                                                 cfg=config.Config(path=""), lang=lang)
+                self.assertIn(f"`{custom} --show`", turn.splitlines()[1])
 
     def test_worker_without_task_file_gets_no_card_until_it_exists(self):
         self.worker(task=None)
@@ -764,7 +778,7 @@ class AgyTests(HookCase):
         def assert_turn(card):
             self.assertEqual(len(card.splitlines()), 2, card)
             self.assertTrue(card.startswith(f"[AH01 | Bus: {self.bus} | Board: board.md | Quota: "))
-            self.assertIn("Evidence first: never guess", card)
+            self.assertIn("never guess, web ≠ reality", card)
             for mark in full_marks:
                 self.assertNotIn(mark, card)
 
