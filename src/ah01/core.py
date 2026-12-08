@@ -1396,7 +1396,8 @@ def effective_effort(kind, effort, model=None):
 def agy_families(models=None):
     """{family: level suffixes in EFFORTS order} from agy model entries (dicts with "slug", or plain slugs).
     Only a real level suffix is split off (`gemini-4-neon-high` -> gemini-4-neon, high; `gemini-pro-orchestrator-neon`
-    stays no family). Without models the known AGY_FAMILIES apply."""
+    stays no family). Without models (None or empty) the known AGY_FAMILIES apply; a non-empty catalog with no
+    level-suffixed models returns {}."""
     if not models:
         return {family: tuple(suffixes) for family, suffixes in AGY_FAMILIES.items()}
     found = {}
@@ -1407,22 +1408,45 @@ def agy_families(models=None):
         family, _, suffix = slug.rpartition("-")
         if family and suffix in AGY_EFFORTS:
             found.setdefault(family, set()).add(suffix)
-    if not found:
-        return agy_families(None)
     return {family: tuple(s for s in AGY_EFFORTS if s in suffixes) for family, suffixes in found.items()}
+
+
+MODELS_CACHE_MAX_BYTES = 1024 * 1024  # 1 MiB
+
+
+def _read_agy_models_cache(bus_dir):
+    """Read and validate the run's models-cache.json without following symlinks or blocking on a FIFO.
+    Returns (fetched_at, models) or None."""
+    if not bus_dir:
+        return None
+    raw = runs.read_regular(runtime(bus_dir, "models-cache.json"), MODELS_CACHE_MAX_BYTES)
+    if raw is None:
+        return None
+    try:
+        cached = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        return None
+    if not isinstance(cached, dict):
+        return None
+    fetched_at = cached.get("fetched_at")
+    if isinstance(fetched_at, bool) or not isinstance(fetched_at, (int, float)) or not math.isfinite(fetched_at):
+        return None
+    models = cached.get("models")
+    if not isinstance(models, list) or not models:
+        return None
+    for entry in models:
+        if not isinstance(entry, dict):
+            return None
+        slug = entry.get("slug")
+        if not isinstance(slug, str) or not slug.strip():
+            return None
+    return fetched_at, models
 
 
 def agy_cached_models(bus_dir=None):
     """The models of the run's models-cache.json of any age, or None. Reads one file, never starts agy."""
-    bus_dir = bus_dir or os.environ.get("BUS_DIR")
-    if not bus_dir:
-        return None
-    try:
-        with open(runtime(bus_dir, "models-cache.json"), encoding="utf-8") as handle:
-            models = json.load(handle).get("models")
-    except (OSError, ValueError, AttributeError):
-        return None
-    return models if isinstance(models, list) else None
+    cached = _read_agy_models_cache(bus_dir or os.environ.get("BUS_DIR"))
+    return cached[1] if cached is not None else None
 
 
 def agy_model_slug(model, effort, models=None):
@@ -1606,17 +1630,9 @@ def agy_models_live():
 def agy_models(bus_dir=None, live=True):
     """agy models: fresh cache, otherwise live, otherwise the old cache, otherwise the known families."""
     cache_path = runtime(bus_dir, "models-cache.json") if bus_dir else None
-    cached = None
-    if cache_path:
-        try:
-            with open(cache_path, encoding="utf-8") as handle:
-                cached = json.load(handle)
-            if not isinstance(cached.get("models"), list) or type(cached.get("fetched_at")) not in (int, float):
-                cached = None
-        except (OSError, ValueError, AttributeError):
-            cached = None
-    if cached and 0 <= time.time() - cached["fetched_at"] < MODELS_CACHE_TTL_S:
-        return cached["models"], "cache"
+    cached = _read_agy_models_cache(bus_dir) if bus_dir else None
+    if cached is not None and 0 <= time.time() - cached[0] < MODELS_CACHE_TTL_S:
+        return cached[1], "cache"
     found = agy_models_live() if live else None
     if found:
         if cache_path and os.path.isdir(bus_dir) and run_open(bus_dir):
@@ -1625,8 +1641,8 @@ def agy_models(bus_dir=None, live=True):
             except OSError:
                 pass
         return found, "live"
-    if cached:
-        return cached["models"], "stale-cache"
+    if cached is not None:
+        return cached[1], "stale-cache"
     fallback = [{"slug": f"{family}-{suffix}", "display_name": f"{family}-{suffix}", "efforts": list(AGY_EFFORTS)}
                 for family, suffixes in AGY_FAMILIES.items() for suffix in suffixes]
     return fallback, "fallback"

@@ -605,11 +605,80 @@ class AgentCommand(CoreCase):
             "gemini-4-neon": ("low", "medium", "high", "xhigh"), "gemini-pro-orchestrator": ("high",),
             "gemini-9-zinc": ("low", "medium")})
         self.assertEqual(core.agy_families(["x-max", "x-low"]), {"x": ("low", "max")})
-        for empty in (None, [], ["no-level-here"]):
+        for empty in (None, []):
             self.assertEqual(core.agy_families(empty), core.AGY_FAMILIES)
+        for no_variants in (["no-level-here"], [{"slug": "gemini-pro-orchestrator-neon"}]):
+            self.assertEqual(core.agy_families(no_variants), {})
         self.assertIn("gemini-4-neon", core.AGY_FAMILIES)
         self.assertNotIn("gemini-4-argon", core.AGY_FAMILIES)
         self.assertNotIn("gemini-3.8-flash", core.AGY_FAMILIES)
+
+    def test_agy_nonempty_catalog_without_variants_skips_fallback(self):
+        only_orch = [{"slug": "gemini-pro-orchestrator-neon", "display_name": "Orchestrator"}]
+        self.assertEqual(core.agy_families(only_orch), {})
+        self.assertEqual(core.agy_model_slug("gemini-4-neon", "high", only_orch), "gemini-4-neon")
+        with tempfile.TemporaryDirectory() as bus:
+            cache_path = core.runtime(bus, "models-cache.json")
+            os.makedirs(os.path.dirname(cache_path), exist_ok=True)
+            with open(cache_path, "w", encoding="utf-8") as handle:
+                json.dump({"fetched_at": time.time(), "models": only_orch}, handle)
+            with mock.patch.dict(os.environ, {"BUS_DIR": bus}):
+                self.assertEqual(core.agy_model_slug("gemini-4-neon", "high"), "gemini-4-neon")
+            report = core.models_report(bus)
+            self.assertEqual(report["agy"]["source"], "cache")
+            self.assertEqual(report["agy"]["families"], {})
+
+    def test_agy_cache_validation_consistent_between_flags_and_models(self):
+        zinc = [{"slug": "gemini-9-zinc-medium"}]
+        bad_payloads = [
+            json.dumps({"fetched_at": "defekt", "models": zinc}),
+            json.dumps({"fetched_at": True, "models": zinc}),
+            '{"fetched_at": NaN, "models": [{"slug": "gemini-9-zinc-medium"}]}',
+            '{"fetched_at": Infinity, "models": [{"slug": "gemini-9-zinc-medium"}]}',
+            json.dumps({"fetched_at": time.time(), "models": []}),
+            json.dumps({"fetched_at": time.time(), "models": ["gemini-9-zinc-medium"]}),
+            json.dumps({"fetched_at": time.time(), "models": [{"slug": ""}]}),
+            json.dumps({"fetched_at": time.time(), "models": [{"slug": "   "}]}),
+            json.dumps({"fetched_at": time.time(), "models": [{"slug": 123}]}),
+            json.dumps({"fetched_at": time.time(), "models": [{}]}),
+            json.dumps([{"slug": "gemini-9-zinc-medium"}]),
+            "{broken json",
+        ]
+        with tempfile.TemporaryDirectory() as bus:
+            cache_path = core.runtime(bus, "models-cache.json")
+            os.makedirs(os.path.dirname(cache_path), exist_ok=True)
+            for payload in bad_payloads:
+                with open(cache_path, "w", encoding="utf-8") as handle:
+                    handle.write(payload)
+                self.assertIsNone(core.agy_cached_models(bus), payload)
+                models, source = core.agy_models(bus, live=False)
+                self.assertEqual(source, "fallback", payload)
+                self.assertFalse(any(m["slug"] == "gemini-9-zinc-medium" for m in models), payload)
+                with mock.patch.dict(os.environ, {"BUS_DIR": bus}):
+                    self.assertEqual(core.agy_model_slug("gemini-9-zinc", "high"), "gemini-9-zinc", payload)
+
+    def test_agy_cache_symlink_and_fifo_never_block(self):
+        with tempfile.TemporaryDirectory() as bus:
+            cache_path = core.runtime(bus, "models-cache.json")
+            os.makedirs(os.path.dirname(cache_path), exist_ok=True)
+            # Symlink to an otherwise valid cache file is rejected (O_NOFOLLOW).
+            real_file = os.path.join(bus, "real-cache.json")
+            with open(real_file, "w", encoding="utf-8") as handle:
+                json.dump({"fetched_at": time.time(), "models": [{"slug": "gemini-9-zinc-medium"}]}, handle)
+            os.symlink(real_file, cache_path)
+            self.assertIsNone(core.agy_cached_models(bus))
+            self.assertEqual(core.agy_models(bus, live=False)[1], "fallback")
+            os.unlink(cache_path)
+            # Symlink to a FIFO and a direct FIFO must neither follow nor block.
+            fifo = os.path.join(bus, "cache.fifo")
+            os.mkfifo(fifo)
+            os.symlink(fifo, cache_path)
+            self.assertIsNone(core.agy_cached_models(bus))
+            self.assertEqual(core.agy_models(bus, live=False)[1], "fallback")
+            os.unlink(cache_path)
+            os.mkfifo(cache_path)
+            self.assertIsNone(core.agy_cached_models(bus))
+            self.assertEqual(core.agy_models(bus, live=False)[1], "fallback")
 
     def test_agy_model_slug_uses_models_and_cache_never_agy(self):
         with mock.patch.object(core.subprocess, "run", side_effect=AssertionError("no subprocess")):
