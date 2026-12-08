@@ -307,8 +307,8 @@ class RexHost:
         try:
             proc = self._run(argv, capture_output=True, text=True, timeout=timeout)
         except subprocess.TimeoutExpired:
-            raise core.HostError(t("Timeout after {timeout:g} s: {command}", timeout=timeout,
-                                   command=" ".join(argv[:3])))
+            raise core.HostTimeout(t("Timeout after {timeout:g} s: {command}", timeout=timeout,
+                                     command=" ".join(argv[:3])))
         except OSError as exc:
             raise core.HostError(t("{program} cannot be executed: {error}", program=argv[0], error=exc))
         if proc.returncode != 0:
@@ -830,15 +830,16 @@ class RexHost:
         if dry:
             return {"block_id": None, "dry_run": True, "layout": layout,
                     "host_argv": rex_argv(args, worker_cmd, json_output=True)}
+        answered = []
         try:
-            res = self.rex_json(args, worker_cmd, timeout=5.0)
+            res = self._split_json(args, worker_cmd, answered)
             out = {"block_id": res["block_ids"][0], "prompt_sent": bool(prompt), "layout": layout}
         except (core.HostError, KeyError, IndexError, TypeError) as exc:
             # Timeout or unreadable answer: the block may exist all the same. Look first, and take it
             # over only with the same proof as before the split: its launcher reported in this run.
             new, unconfirmed = self._find_new_block(ctx, name, before)
             if not new:
-                raise core.HostError(self._unclear(
+                raise self._failure(exc, answered, unconfirmed)(self._unclear(
                     t("rex split for worker {name!r} failed: {error}", name=name, error=exc), name, unconfirmed))
             return {"block_id": new[0], "adopted": True, "prompt_sent": bool(prompt),
                     "note": t("rex split without a clear result ({error}). The new block was found by its "
@@ -875,15 +876,16 @@ class RexHost:
         if dry:
             return {"block_id": None, "dry_run": True, "worker_tab": True,
                     "host_argv": rex_argv(args, worker_cmd, json_output=True)}
+        answered = []
         try:
-            res = self.rex_json(args, worker_cmd, timeout=5.0)
+            res = self._split_json(args, worker_cmd, answered)
             block = res["block_ids"][0]
             window_id = tab.get("window_id") if tab else res["window_id"]
             out = {"block_id": block, "window_id": window_id, "worker_tab": True, "prompt_sent": with_prompt}
         except (core.HostError, KeyError, IndexError, TypeError) as exc:
             new, unconfirmed = self._find_new_block(ctx, name, before, only_other_windows=True)
             if not new:
-                raise core.HostError(self._unclear(
+                raise self._failure(exc, answered, unconfirmed)(self._unclear(
                     t("Worker tab for {name!r} failed: {error}", name=name, error=exc), name, unconfirmed))
             if tab is None:
                 remember_tab(ctx.get("bus_dir"), "worker", title)
@@ -893,8 +895,28 @@ class RexHost:
                               "reported itself in this run.", error=exc)}
         if tab is None:
             remember_tab(ctx.get("bus_dir"), "worker", title)
-            self.label(ctx, block, name)  # `rex window new` names only the window, not the block
+            try:
+                self.label(ctx, block, name)  # `rex window new` names only the window, not the block
+            except core.HostError as exc:
+                # The worker runs already: this is not a failed start.
+                raise core.SpawnUncertain(t("Worker {name!r} was started in block {block}, but the block "
+                                            "could not be labelled: {error}", name=name, block=block, error=exc))
         return out
+
+    def _split_json(self, args, worker_cmd, answered):
+        """`rex split` / `rex window new` with JSON answer. Appends True to `answered` once Rex exited 0."""
+        text = self.call(rex_argv(args, worker_cmd, json_output=True), timeout=5.0)
+        answered.append(True)
+        return self._json(text, " ".join(args[:2]))
+
+    @staticmethod
+    def _failure(exc, answered, unconfirmed):
+        """The error class of a failed split: SpawnUncertain if a worker may run all the same (Rex timed
+        out, answered success without a readable block, or an unconfirmed new block appeared), otherwise
+        HostError (Rex refused the split, nothing was started)."""
+        if answered or unconfirmed or isinstance(exc, core.HostTimeout) or not isinstance(exc, core.HostError):
+            return core.SpawnUncertain
+        return core.HostError
 
     @staticmethod
     def _unclear(message, name, unconfirmed):

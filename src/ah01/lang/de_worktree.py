@@ -13,8 +13,39 @@ MESSAGES = {
     "git worktree remove failed: {error}": "git worktree remove ist gescheitert: {error}",
     "The worker name {name!r} gives no usable worktree folder name.":
         "Aus dem Worker-Namen {name!r} ergibt sich kein brauchbarer Worktree-Ordnername.",
-    "$WORK_DIR {path} is a symlink. Worktrees are only created in and removed from a real folder.":
-        "$WORK_DIR {path} ist ein Symlink. Worktrees werden nur in einem echten Ordner angelegt und daraus entfernt.",
+    "{path} leads through the symlink {link}. Worktrees are only created, checked and removed in real folders.":
+        "{path} führt über den Symlink {link}. Worktrees werden nur in echten Ordnern angelegt, geprüft und "
+        "entfernt.",
+    "{path!r} is not an absolute path.": "{path!r} ist kein absoluter Pfad.",
+    "{path} cannot be read: {error}": "{path} ist nicht lesbar: {error}",
+    "Error: --worktree list: {error}": "Fehler: --worktree list: {error}",
+    "git worktree add failed: {error}. What it had already created (folder or branch) was taken back.":
+        "git worktree add ist gescheitert: {error}. Was schon angelegt war (Ordner oder Branch), wurde "
+        "zurückgenommen.",
+    "git worktree add failed: {error}. Left behind: {path} (branch {branch}); it could not be noted in this run "
+    "({reason}). Check it by hand.":
+        "git worktree add ist gescheitert: {error}. Zurückgeblieben: {path} (Branch {branch}); das ließ sich in "
+        "diesem Lauf nicht eintragen ({reason}). Prüfe es von Hand.",
+    "git worktree add failed: {error}. Left behind and noted in this run: {path} (branch {branch}). Check it "
+    "with `ah01 --worktree list` and remove it with `ah01 --worktree remove {name}`.":
+        "git worktree add ist gescheitert: {error}. Zurückgeblieben und in diesem Lauf eingetragen: {path} "
+        "(Branch {branch}). Prüfe es mit `ah01 --worktree list` und entferne es mit `ah01 --worktree remove "
+        "{name}`.",
+    "a live worker may already work in it": "ein lebender Worker arbeitet womöglich schon darin",
+    "live workers unknown": "lebende Worker unbekannt",
+    "{path} exists again; git's entry was left as it is.":
+        "{path} existiert wieder; der Eintrag von git bleibt unverändert.",
+    "git rev-parse --git-common-dir failed: {error}": "git rev-parse --git-common-dir ist gescheitert: {error}",
+    "git's entry for {path} cannot be found: {error}":
+        "Der Eintrag von git für {path} ist nicht auffindbar: {error}",
+    "git's entry for {path} could not be identified exactly ({count} found); it was left as it is.":
+        "Der Eintrag von git für {path} ließ sich nicht eindeutig bestimmen ({count} gefunden); er bleibt "
+        "unverändert.",
+    "git's entry for {path} is locked (git worktree lock); it was left as it is.":
+        "Der Eintrag von git für {path} ist gesperrt (git worktree lock); er bleibt unverändert.",
+    "the worktree's HEAD cannot be read": "der HEAD des Worktrees ist nicht lesbar",
+    "the worktree's branch cannot be read": "der Branch des Worktrees ist nicht lesbar",
+    "the repository has no HEAD": "das Repository hat keinen HEAD",
     "$WORK_DIR {path} is not a folder.": "$WORK_DIR {path} ist kein Ordner.",
     "$WORK_DIR {path} belongs to another user.": "$WORK_DIR {path} gehört einem anderen Benutzer.",
     "Invalid branch name {branch!r}.": "Ungültiger Branch-Name {branch!r}.",
@@ -45,24 +76,39 @@ MESSAGES = {
     "it already has changes or commits": "er hat schon Änderungen oder Commits",
     "repository {repo} is missing": "Repository {repo} fehlt",
     "not a folder directly in $WORK_DIR": "kein Ordner direkt in $WORK_DIR",
-    "live workers unknown (Rex query failed)": "lebende Worker unbekannt (Rex-Abfrage gescheitert)",
+    "live workers unknown (Rex query failed or workers.json unreadable)":
+        "lebende Worker unbekannt (Rex-Abfrage gescheitert oder workers.json unlesbar)",
     "a live worker still works in it": "ein lebender Worker arbeitet noch darin",
-    "uncommitted or untracked changes": "uncommittete oder ungetrackte Änderungen",
+    "uncommitted, untracked or ignored files": "uncommittete, ungetrackte oder ignorierte Dateien",
+    "merge state unknown: {reason}": "Merge-Stand unbekannt: {reason}",
+    "the branch is checked out in another worktree: {path}":
+        "der Branch ist in einem anderen Worktree ausgecheckt: {path}",
+    "git's entry of the missing folder is locked (git worktree lock)":
+        "der git-Eintrag des fehlenden Ordners ist gesperrt (git worktree lock)",
     "{count} commit(s) not in the repository's HEAD": "{count} Commit(s) nicht im HEAD des Repositorys",
     "the folder is not a worktree that git knows": "der Ordner ist kein Worktree, den git kennt",
     "no worktree of this run is noted under this name": "unter diesem Namen ist kein Worktree dieses Laufs eingetragen",
-    "{path} is not a folder directly in $WORK_DIR {work} (or it is a symlink)":
-        "{path} ist kein Ordner direkt in $WORK_DIR {work} (oder ein Symlink)",
+    "{path} is not a folder directly in $WORK_DIR {work} (or it leads through a symlink)":
+        "{path} ist kein Ordner direkt in $WORK_DIR {work} (oder führt über einen Symlink)",
     "the path is the repository itself": "der Pfad ist das Repository selbst",
-    "live workers unknown (Rex query failed); nothing removed":
-        "lebende Worker unbekannt (Rex-Abfrage gescheitert); nichts entfernt",
-    "a live worker still works in it; close it first with `ah01 --close {name}`":
-        "ein lebender Worker arbeitet noch darin; schließe ihn zuerst mit `ah01 --close {name}`",
+    "live workers unknown (Rex query failed or workers.json unreadable); nothing removed":
+        "lebende Worker unbekannt (Rex-Abfrage gescheitert oder workers.json unlesbar); nichts entfernt",
+    "a live worker still works in it ({workers}); close it first with `ah01 --close {targets}`":
+        "ein lebender Worker arbeitet noch darin ({workers}); schließe ihn zuerst mit `ah01 --close {targets}`",
+    "the branch {branch} is checked out in another worktree ({path}); remove or switch that one first":
+        "der Branch {branch} ist in einem anderen Worktree ausgecheckt ({path}); entferne oder wechsle den "
+        "zuerst",
+    "merge state unknown ({reason}); check it by hand, or --force":
+        "Merge-Stand unbekannt ({reason}); prüfe ihn von Hand, oder --force",
+    "the folder is gone, but the branch {branch} was kept: {error}. The worktree stays noted; run `ah01 "
+    "--worktree remove {name}` again once that is solved.":
+        "der Ordner ist weg, aber der Branch {branch} bleibt erhalten: {error}. Der Worktree bleibt eingetragen; "
+        "führe `ah01 --worktree remove {name}` erneut aus, sobald das gelöst ist.",
     "state unknown": "Zustand unbekannt",
     "the folder is not a worktree that git knows; check it by hand":
         "der Ordner ist kein Worktree, den git kennt; prüfe ihn von Hand",
-    "uncommitted or untracked changes (use --force to discard them)":
-        "uncommittete oder ungetrackte Änderungen (--force verwirft sie)",
+    "uncommitted, untracked or ignored files (use --force to discard them)":
+        "uncommittete, ungetrackte oder ignorierte Dateien (--force verwirft sie)",
     "{count} commit(s) not in the repository's HEAD (merge first, or --force)":
         "{count} Commit(s) nicht im HEAD des Repositorys (erst mergen, oder --force)",
     "dry run: nothing removed": "Dry-Run: nichts entfernt",
@@ -92,7 +138,8 @@ and stay after --close until they are removed.
   list                 All worktrees of the run: branch, path, exists, dirty, unmerged (commits that
                        the repository's HEAD does not contain), active_worker and safe_to_remove.
   remove <NAME...>     Removes worktree and branch. Refused while a live worker works in it, and
-                       without --force also with uncommitted or untracked changes or unmerged commits.
+                       without --force also with uncommitted, untracked or ignored files or with
+                       commits the repository's HEAD does not contain (also on a detached HEAD).
   prune                Removes all worktrees of the run that are safe to remove (with --force: all
                        without a live worker) and lists what was skipped and why.
   --force              Also removes dirty or unmerged worktrees and deletes their branch. Never lifts
@@ -117,8 +164,9 @@ nach --close erhalten, bis sie entfernt werden.
   list                 Alle Worktrees des Laufs: Branch, Pfad, exists, dirty, unmerged (Commits, die
                        der HEAD des Repositorys nicht enthält), active_worker und safe_to_remove.
   remove <NAME...>     Entfernt Worktree und Branch. Verweigert, solange ein lebender Worker darin
-                       arbeitet, und ohne --force auch bei uncommitteten oder ungetrackten Änderungen
-                       oder ungemergten Commits.
+                       arbeitet, und ohne --force auch bei uncommitteten, ungetrackten oder ignorierten
+                       Dateien oder bei Commits, die der HEAD des Repositorys nicht enthält (auch auf
+                       einem detached HEAD).
   prune                Entfernt alle Worktrees des Laufs, die sicher entfernbar sind (mit --force: alle
                        ohne lebenden Worker), und nennt, was übersprungen wurde und warum.
   --force              Entfernt auch geänderte oder ungemergte Worktrees samt Branch. Hebt die anderen

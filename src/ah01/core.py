@@ -80,6 +80,14 @@ class HostError(RuntimeError):
     """A query or action on Rex failed (timeout, exit != 0, invalid JSON)."""
 
 
+class HostTimeout(HostError):
+    """Rex did not answer in time. What it already did is unknown."""
+
+
+class SpawnUncertain(HostError):
+    """A spawn failed after the start was handed to Rex: a worker may already run in the new block."""
+
+
 class UsageError(Exception):
     def __init__(self, message, code=2):
         super().__init__(message)
@@ -2228,7 +2236,7 @@ def cmd_spawn(adapter, prog, argv):
             anchor, i = option_value(argv, i, a)
         elif a in ("--cwd", "-c"):
             cwd, i = option_value(argv, i, a)
-            explicit_cwd = True
+            cwd, explicit_cwd = os.path.abspath(cwd), True   # workers.json keeps it: never relative
         elif is_option(a, "--prompt"):
             prompt, i = option_value(argv, i, "--prompt")
         elif is_option(a, "--model"):
@@ -2282,7 +2290,10 @@ def cmd_spawn(adapter, prog, argv):
                                 prompt=prompt, model=model, effort=effort, launcher=launcher_path(), dry=dry_run())
         except BaseException as exc:
             if tree and not tree.get("dry_run"):
-                worktree_rollback(bus_dir, tree, exc)
+                if isinstance(exc, HostError) and not isinstance(exc, SpawnUncertain):
+                    worktree_rollback(bus_dir, tree)   # failed before Rex started anything: take it back
+                else:
+                    worktree_kept(prog, name, tree, exc)
             raise
         window = res.get("window_id") or ctx["window_id"]
         worker = {"block_id": res.get("block_id"), "window_id": window, "name": name, "agent": kind,
@@ -2292,8 +2303,9 @@ def cmd_spawn(adapter, prog, argv):
                 worker[key] = res[key]
         if tree and res.get("reused") and not tree.get("dry_run"):
             # The host took over a worker that was already running elsewhere: the new worktree is not
-            # its folder. Take it back, keep no note of it.
-            undone = worktree_rollback(bus_dir, tree)
+            # its folder. Take it back, keep no note of it, but only if no other live worker uses it.
+            active, _ = worktree_activity(adapter, ctx, bus_dir, exclude={res.get("block_id")})
+            undone = worktree_rollback(bus_dir, tree, None if active is None else name in active)
             worker["note"] = " ".join(filter(None, (worker.get("note"), t(
                 "The worktree was not used because an already running worker was adopted: {state}",
                 state=t("removed again") if undone["removed"] else t("kept at {path} ({reason})",
@@ -2331,7 +2343,7 @@ def cmd_spawn(adapter, prog, argv):
                 registry_update(bus_dir, add)
             except BaseException as exc:
                 if tree:
-                    worktree_rollback(bus_dir, tree, exc)
+                    worktree_kept(prog, name, tree, exc)   # Rex has started the worker in it already
                 raise
             if res.get("worker_tab") and runs.read_manifest(bus_dir) is not None and run_open(bus_dir):
                 runs.update_manifest(bus_dir, worker_window_id=window)
@@ -2357,14 +2369,47 @@ def spawn_worktree(adapter, ctx, name, base_dir, base, branch):
         raise HostError(t("--worktree: {error}", error=exc))
 
 
-def worktree_rollback(bus_dir, tree, exc=None):
-    """Takes back the worktree a failed or adopting spawn created. Reports a worktree that has to stay."""
+def worktree_rollback(bus_dir, tree, active=False):
+    """Takes back the worktree a spawn created, after a start that provably failed before Rex started
+    anything, or after adopting a worker that already ran elsewhere. `active` (True, False or None for
+    unknown) says whether a live worker uses it. Reports a worktree that has to stay."""
     from . import worktree as wt
-    undone = wt.rollback(bus_dir, tree)
+    undone = wt.rollback(bus_dir, tree, active=active)
     if not undone["removed"]:
         print(t("Warning: the worktree {path} (branch {branch}) of this spawn was kept: {reason}",
                 path=tree["path"], branch=tree["branch"], reason=undone["reason"]), file=sys.stderr)
     return undone
+
+
+def worktree_kept(prog, name, tree, exc):
+    """The start was handed to Rex and its outcome is unclear, or the worker started and only its entry
+    in workers.json failed: a worker may already work in the new worktree. It is never deleted blindly;
+    it stays noted for --worktree list and remove."""
+    print(t("Warning: the worktree {path} (branch {branch}) was kept, because the worker may already work in "
+            "it ({error}). It stays noted: check it with `{prog} --worktree list` and remove it with "
+            "`{prog} --worktree remove {name}` once nobody works in it.", path=tree["path"],
+            branch=tree["branch"], error=str(exc) or type(exc).__name__, prog=prog, name=name), file=sys.stderr)
+
+
+def worktree_activity(adapter, ctx, bus_dir, exclude=()):
+    """(active, error): the worktrees of the run that live workers use right now (see
+    worktree.active_names), or (None, reason) when that is unknown: the Rex query failed, workers.json or
+    worktrees.json cannot be read, or a live worker cannot be assigned. Callers that delete hold the run
+    lock while they ask, so the answer stays true until they are done."""
+    from . import worktree as wt
+    try:
+        live = adapter.live_ids(ctx)
+    except HostError as exc:
+        return None, str(exc)
+    try:
+        reg = runs.read_registry(bus_dir, strict=True)
+        noted = wt.load(bus_dir, strict=True)
+    except (ValueError, wt.WorktreeError) as exc:
+        return None, str(exc)
+    active = wt.active_names(reg, live, noted, exclude)
+    if active is None:
+        return None, t("a live block of the run cannot be assigned to a folder")
+    return active, None
 
 
 @contextlib.contextmanager
@@ -2820,7 +2865,10 @@ def cmd_close(adapter, prog, argv):
     gone = set(closed) | set(already)
     if gone & set(reg):
         registry_update(bus_dir, lambda r: [r.pop(b, None) for b in gone])
-    trees = close_worktrees(bus_dir, reg, gone, live, remove_tree, force)
+    with spawn_lock(bus_dir):
+        # After closing and under the run lock: the live workers are looked at fresh, and no spawn can
+        # start a worker in a worktree between that look and its removal.
+        trees = close_worktrees(adapter, ctx, bus_dir, reg, gone, remove_tree, force)
     for item in trees:
         if item.get("status") in ("refused", "failed"):
             failed.append({"target": item["name"], "error": t("worktree kept: {reason}", reason=item["reason"])})
@@ -2833,24 +2881,38 @@ def cmd_close(adapter, prog, argv):
     return 1 if failed else 0
 
 
-def close_worktrees(bus_dir, reg, gone, live, remove, force):
+def close_worktrees(adapter, ctx, bus_dir, reg, gone, remove, force):
     """The worktrees of the workers that --close just closed: removed with --remove-worktree (same hard
-    checks as --worktree remove), otherwise only reported with their state. Read only without remove."""
+    checks as --worktree remove), otherwise only reported with their state. Read only without remove.
+
+    A closed block belongs to a worktree only through its own entry in workers.json: the worktree object
+    the spawn noted there must name the same path and branch as the run's note. A later worker that merely
+    reuses the name of a closed worktree worker never takes that worktree with it. The caller holds the
+    run lock; the live workers are asked here, fresh."""
     from . import worktree as wt
     if not bus_dir:
         return []
     noted = wt.load(bus_dir)
-    names = [e.get("name") for b, e in reg.items() if b in gone and isinstance(e, dict) and e.get("name") in noted]
+    names = []
+    for block, entry in reg.items():
+        if block not in gone or not isinstance(entry, dict) or not isinstance(entry.get("worktree"), dict):
+            continue
+        rec = noted.get(entry.get("name"))
+        tree = entry["worktree"]
+        if rec and tree.get("path") == rec.get("path") and tree.get("branch") == rec.get("branch"):
+            names.append(entry["name"])
     if not names:
         return []
-    rest = {b: e for b, e in registry_load(bus_dir).items() if b not in gone}
-    active = wt.active_names(rest, set(live) - set(gone), noted)
+    active, error = worktree_activity(adapter, ctx, bus_dir, exclude=gone)
+    if active is None:
+        print(t("Warning: live workers unknown ({error}); nothing is removed.", error=error), file=sys.stderr)
     out = []
     for name in dict.fromkeys(names):
         if remove:
             out.append(wt.remove(bus_dir, name, force=force, active=active))
             continue
-        state = wt.status_of(noted[name], active=name in active, work=runs.work_dir(bus_dir))
+        state = wt.status_of(noted[name], active=None if active is None else name in active,
+                             work=runs.work_dir(bus_dir))
         out.append({"name": name, "status": "kept", "path": state["path"], "branch": state["branch"],
                     "dirty": state["dirty"], "unmerged": state["unmerged"], "commits_ahead": state["commits_ahead"],
                     "note": t("worktree kept; remove it with `ah01 --worktree remove {name}`", name=name)})
@@ -2858,20 +2920,30 @@ def close_worktrees(bus_dir, reg, gone, live, remove, force):
 
 
 def cmd_worktree(adapter, prog, argv):
-    """`--worktree list|remove|prune`: the worktrees of this run, see worktree.main."""
+    """`--worktree list|remove|prune`: the worktrees of this run, see worktree.main. remove and prune run
+    under the run lock and look at the live workers only there."""
     from . import worktree as wt
     ctx = adapter.context()
     try:
-        live = adapter.live_ids(ctx)
+        first = [adapter.live_ids(ctx), None]
     except HostError as exc:
-        live = None
-        print(t("Warning: live workers unknown ({error}); nothing is removed.", error=exc), file=sys.stderr)
+        first = [None, str(exc)]
     bus_dir = ctx.get("bus_dir")  # read after the query: it may have corrected the run after a tab move
     if not bus_dir:
         raise HostError(t("There is no run for this window (no BUS_DIR, no binding in bindings/). Start "
                           "`{prog}` as conductor first or pass the bus through the environment.", prog=prog))
-    active = wt.active_names(registry_load(bus_dir), live, wt.load(bus_dir))
-    return wt.main(argv, bus_dir, active, prog)
+
+    def activity():
+        if first[1] is not None:
+            active, error = None, first[1]
+        else:
+            active, error = worktree_activity(adapter, ctx, bus_dir)
+        first[1] = None   # a later call (under the lock) asks again
+        if active is None:
+            print(t("Warning: live workers unknown ({error}); nothing is removed.", error=error), file=sys.stderr)
+        return active
+
+    return wt.main(argv, bus_dir, activity, prog, lock=lambda: spawn_lock(bus_dir))
 
 
 def _successor_kind(kind):
@@ -3314,6 +3386,8 @@ def close_if_dead(run_dir, state, ids, own_block=None, env=None):
         return None
     if run_state(run_dir, manifest, ids, own_block)[0] != "dead":
         return None
+    if runs.noted_worktrees(run_dir) != []:
+        return None   # worktrees still noted: archiving would hide them from --worktree list
     return runs.archive(run_dir, state, env)
 
 
@@ -3746,6 +3820,16 @@ def cmd_archive(adapter, prog, argv):
         return finish(False, run_id=manifest.get("run_id"), status=manifest.get("status"), state=state_now,
                       error=t("The run is not archived: {reason}. Only when no process and no block of the "
                               "run is alive any more (or with --force).", reason=reason))
+    trees = runs.noted_worktrees(run_dir)
+    if trees != [] and not force:
+        # Archiving moves .runtime with worktrees.json away: the worktrees would stay on disk, but
+        # --worktree list, remove and prune could no longer see them.
+        return finish(False, run_id=manifest.get("run_id"), status=manifest.get("status"), state=state_now,
+                      worktrees=trees, error=t(
+                          "The run is not archived: it still notes worktrees ({names}). Remove them first with "
+                          "`{prog} --worktree remove <NAME>` or `{prog} --worktree prune` (see `{prog} --worktree "
+                          "list`), or archive with --force and clean them up by hand.",
+                          names=", ".join(trees) if trees else t("worktrees.json unreadable"), prog=prog))
     if dry_run():
         return finish(True, run_id=manifest.get("run_id"), status=manifest.get("status"), state=state_now,
                       dry_run=True)
@@ -3753,6 +3837,8 @@ def cmd_archive(adapter, prog, argv):
         result = runs.archive(run_dir, state)
     except (RunError, OSError) as exc:
         return finish(False, run_id=manifest.get("run_id"), error=str(exc))
+    if trees:
+        result["worktrees_left"] = trees
     return finish(True, state=state_now, **{k: v for k, v in result.items() if k != "bus_dir"})
 
 

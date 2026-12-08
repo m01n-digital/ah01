@@ -214,6 +214,7 @@ From here the conductor runs the workflow using the commands below. You can invo
 - Python 3.10 or newer. Zero third-party packages.
 - At least one of the agent CLIs `claude`, `codex`, `agy` (two or more for cross-model review).
 - macOS, or Linux as a Rex server host (the native Rex desktop app is currently macOS-only).
+- Optional: `git`, only for isolated worker worktrees (`--spawn NAME --worktree`).
 
 ## Who this is for (subscription note)
 
@@ -494,7 +495,7 @@ Turn on the shared memory with `ah01 --init --memory-vault PATH` (alias `--vault
 | `ah01 --prompt NAME [--wait] TEXT` | Send a follow-up prompt. `--wait` confirms that the worker really started a turn. |
 | `ah01 --send-key NAME KEY...` | Send keys, for example `esc`, `enter`, `y`. |
 | `ah01 --close NAME... [--remove-worktree] [--force]` | Close workers of this run. Conductor, board and gallery are protected. A worker's worktree stays and is reported under `worktrees`; `--remove-worktree` removes it with the checks below. |
-| `ah01 --worktree list [--json]` / `remove NAME... [--force]` / `prune [--force]` | The worktrees of this run with `dirty`, `unmerged`, `active_worker` and `safe_to_remove`. Removal only touches folders directly in `$WORK_DIR`, never while a live worker uses them, and without `--force` never with uncommitted changes or commits the repository's `HEAD` does not contain. See `ah01 --worktree --help`. |
+| `ah01 --worktree list [--json]` / `remove NAME... [--force]` / `prune [--force]` | The worktrees of this run with `dirty`, `unmerged`, `active_worker` and `safe_to_remove`. Removal only touches folders directly in `$WORK_DIR` (never through a symlink), never while a live worker uses them or that is unknown, and without `--force` never with uncommitted, untracked or ignored files or commits the repository's `HEAD` does not contain, including those of a detached `HEAD`. See `ah01 --worktree --help`. |
 | `ah01 --show [--replace] [--caption TEXT] [--no-open] PATH...` | Append media and jump to the first named item, or replace the selection. |
 | `ah01 --gallery [FILE]` | Browse here. Use `--open-pane`, `--toggle-pane`, `list [--json]`, `remove`, `prune`, `clear` or `--path` to manage the gallery. |
 | `ah01 --board [FILE]` | The live board in this terminal. See [The live board](#the-live-board). |
@@ -507,7 +508,7 @@ Turn on the shared memory with `ah01 --init --memory-vault PATH` (alias `--vault
 | `ah01 --successor [--handover FILE]` | Start the successor conductor in the same run. Aliases: `--nachfolger`, and `--handoff` for `--handover`. |
 | `ah01 --handover-check [--json]` | Reports whether the old pane can close (`ready_to_close`) and whether input still needs to be taken over (`needs_takeover`). Alias: `--handoff-check`. |
 | `ah01 --continue` | Re-attach to the last run of this window after a crash and resume the conductor's conversation. |
-| `ah01 --archive [RUN] [--force]` | Archive a run: protocol files stay, everything else moves to the work directory. |
+| `ah01 --archive [RUN] [--force]` | Archive a run: protocol files stay, everything else moves to the work directory. A run that still notes worktrees is only archived with `--force`. |
 | `ah01 --park [--no-stop] [--dry-run]` | Record all Rex sessions, windows, blocks, boards, and unambiguously identified agent conversations, then stop Rex. |
 | `ah01 --resume-all [--session LABEL\|ID] [--dry-run] [--json]` | Recover from a current park manifest or from the live Rex blocks after an unplanned restart. The report identifies the source. Use `--file PATH` to select a specific manifest. If an agent is already running in a block without confirming its parked conversation, it leaves the block alone, reports `already_running`, and prints the command to resume by hand (only a provably empty `agy` restart is replaced automatically). |
 | `ah01 --doctor [--json]` | Check Rex, Python, agent CLIs, config, skill and hooks. |

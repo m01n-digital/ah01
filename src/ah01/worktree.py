@@ -7,15 +7,25 @@ $BUS_DIR/.runtime/worktrees.json, locked and written atomically like workers.jso
 worker: after `--close` the worktree stays visible until it is removed on purpose.
 
 Removing is guarded by checks that hold in every case, even with --force: the worktree must be noted in
-this run, its real path must lie directly in the run's $WORK_DIR (never the repository itself, never
-through a symlink), and no live worker of the run may still work in it. Without --force, uncommitted or
-untracked changes and commits that the repository's current HEAD does not contain also stop the removal.
+this run, its path must lie directly in the run's $WORK_DIR, and neither that path, $WORK_DIR nor the
+repository may lead through a symlink (only the macOS system aliases /tmp, /var and /etc are accepted at the
+very start of a path). No live worker of the run may still work in it, and an unreadable worker registry
+or a live worker that cannot be assigned counts as such. Without --force, uncommitted, untracked or ignored
+files and commits that the repository's current HEAD does not contain also stop the removal: the
+commit of the worktree's real HEAD (detached or on another branch) counts as well as the noted branch.
+
+Creating, removing and pruning run under the spawn lock of the run (core.spawn_lock): a removal never
+takes the folder away from a spawn that is still starting a worker in it. Git's own administration is
+only touched for the one worktree in question, never through a repository wide `git worktree prune`.
 AH01_DRY_RUN=1 creates, deletes and writes nothing.
 """
+import contextlib
 import fcntl
 import json
 import os
 import re
+import shutil
+import stat
 import subprocess
 import sys
 import time
@@ -35,10 +45,16 @@ COMPACT_KEYS = ("path", "branch", "repo", "base_commit")
 GIT_ENV_DROP = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY",
                 "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE", "GIT_CEILING_DIRECTORIES",
                 "GIT_DISCOVERY_ACROSS_FILESYSTEM", "GIT_PREFIX")
+# The only symlinks a checked path may pass: the system aliases of macOS, and only as the first component.
+SYSTEM_ALIASES = {"/tmp": "/private/tmp", "/var": "/private/var", "/etc": "/private/etc"}
 
 
 class WorktreeError(Exception):
     """A worktree could not be created, checked or removed. The message is meant for people."""
+
+
+class GitTimeout(WorktreeError):
+    """git did not answer in time. What it already did is unknown."""
 
 
 # ---------------------------------------------------------------------------
@@ -62,8 +78,8 @@ def git(args, cwd, timeout=GIT_TIMEOUT_S):
     except FileNotFoundError:
         raise WorktreeError(t("git was not found on this machine. Install Git to use --worktree."))
     except subprocess.TimeoutExpired:
-        raise WorktreeError(t("git {command} did not answer within {seconds} seconds.",
-                              command=args[0] if args else "", seconds=int(timeout)))
+        raise GitTimeout(t("git {command} did not answer within {seconds} seconds.",
+                           command=args[0] if args else "", seconds=int(timeout)))
     except OSError as exc:
         raise WorktreeError(t("git could not be started: {error}", error=exc))
 
@@ -91,12 +107,29 @@ def _is_ancestor(repo, older, newer):
 
 
 def _git_worktrees(repo):
-    """Real paths of all worktrees git knows for `repo`."""
-    res = git(["worktree", "list", "--porcelain"], repo)
+    """{real path: {"head", "branch", "detached", "locked", "prunable"}} of every worktree git knows for
+    `repo`. NUL separated output, so a path with a line break is read correctly; a git older than 2.36
+    without -z falls back to lines."""
+    res = git(["worktree", "list", "--porcelain", "-z"], repo)
+    if res.returncode == 129:   # usage error: this git has no -z yet
+        res = git(["worktree", "list", "--porcelain"], repo)
+        records = [block.split("\n") for block in res.stdout.split("\n\n")]
+    else:
+        records = [block.split("\0") for block in res.stdout.split("\0\0")]
     if res.returncode != 0:
         raise WorktreeError(t("git worktree list failed: {error}", error=_detail(res)))
-    return {os.path.realpath(line[len("worktree "):]) for line in res.stdout.splitlines()
-            if line.startswith("worktree ")}
+    out = {}
+    for fields in records:
+        rec = {}
+        for field in fields:
+            if field:
+                key, _, value = field.partition(" ")
+                rec[key] = value
+        if rec.get("worktree"):
+            out[os.path.realpath(rec["worktree"])] = {
+                "head": rec.get("HEAD") or None, "branch": rec.get("branch") or None,
+                "detached": "detached" in rec, "locked": "locked" in rec, "prunable": "prunable" in rec}
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -112,14 +145,34 @@ def slug(name):
     return text
 
 
+def canonical(path):
+    """The absolute, normalised `path` after checking every component: none may be a symlink, except the
+    macOS system aliases /tmp, /var and /etc as the first component when they point exactly at /private/...
+    (they are replaced by their target). Components that do not exist yet are fine. Raises WorktreeError."""
+    if not isinstance(path, str) or not path or "\0" in path or not os.path.isabs(path):
+        raise WorktreeError(t("{path!r} is not an absolute path.", path=path))
+    parts = [part for part in os.path.normpath(path).split(os.sep) if part]
+    current = os.sep
+    for index, part in enumerate(parts):
+        current = os.path.join(current, part)
+        if os.path.islink(current):
+            target = SYSTEM_ALIASES.get(current) if index == 0 else None
+            if not target or os.path.realpath(current) != target:
+                raise WorktreeError(t("{path} leads through the symlink {link}. Worktrees are only created, "
+                                      "checked and removed in real folders.", path=path, link=current))
+            current = target
+        elif not os.path.lexists(current):
+            return os.path.join(current, *parts[index + 1:])
+    return current
+
+
 def work_root(bus_dir, env=None, create=False):
-    """$WORK_DIR of the run, checked: not a symlink itself, a folder of this user. Created with 0700 if asked."""
-    work = runs.work_dir(bus_dir, env)
+    """$WORK_DIR of the run, checked: no symlink on the way (see canonical), a folder of this user.
+    Created with 0700 if asked. Returns the canonical path."""
+    work = canonical(runs.work_dir(bus_dir, env))
     if create and not os.path.lexists(work):
         os.makedirs(work, mode=0o700, exist_ok=True)
-    if os.path.islink(work):
-        raise WorktreeError(t("$WORK_DIR {path} is a symlink. Worktrees are only created in and removed from a "
-                              "real folder.", path=work))
+        work = canonical(work)
     if os.path.lexists(work):
         if not os.path.isdir(work):
             raise WorktreeError(t("$WORK_DIR {path} is not a folder.", path=work))
@@ -128,13 +181,33 @@ def work_root(bus_dir, env=None, create=False):
     return work
 
 
+def managed_path(path, work):
+    """The canonical path if `path` is a folder wt-* directly in $WORK_DIR `work` (or a name there that
+    does not exist any more), with no symlink on the way. Otherwise None."""
+    try:
+        real, root = canonical(path), canonical(work)
+    except WorktreeError:
+        return None
+    name = os.path.basename(real)
+    if os.path.dirname(real) != root or not name.startswith(PREFIX) or name in (".", ".."):
+        return None
+    if os.path.lexists(real) and not os.path.isdir(real):
+        return None
+    return real
+
+
 def inside_work(path, work):
-    """True if `path` is, resolved, a direct child folder wt-* of the resolved $WORK_DIR and not a symlink."""
-    if not path or "\0" in path or os.path.islink(path):
-        return False
-    real, root = os.path.realpath(path), os.path.realpath(work)
-    return (os.path.dirname(real) == root and os.path.basename(real).startswith(PREFIX)
-            and os.path.normpath(path) == os.path.join(root, os.path.basename(real)))
+    """True if `path` is a folder wt-* directly in $WORK_DIR, with no symlink on the way."""
+    return managed_path(path, work) is not None
+
+
+def check_repo(repo):
+    """The noted repository, checked before any git call: an existing folder with no symlink on the way.
+    A repository that was renamed and replaced by a symlink to it is refused. Returns the canonical path."""
+    real = canonical(repo)
+    if not os.path.isdir(real):
+        raise WorktreeError(t("repository {repo} is missing", repo=repo))
+    return real
 
 
 def check_branch(repo, branch):
@@ -152,16 +225,18 @@ def check_branch(repo, branch):
 
 
 def check_base(repo, base):
-    """Full commit id of the base ref (default HEAD). Refs that look like options are refused."""
+    """Full commit id of the base ref (default HEAD). Refs that look like options are refused. The
+    repository's own HEAD must name a commit as well, even with an explicit base: it is what a removal
+    later checks the work against."""
     ref = base or "HEAD"
     if ref.startswith("-") or "\0" in ref or any(ch.isspace() for ch in ref):
         raise WorktreeError(t("Invalid base ref {ref!r}.", ref=ref))
-    commit = _commit(repo, ref)
-    if not commit:
-        if base:
-            raise WorktreeError(t("The base ref {ref!r} names no commit in {repo}.", ref=ref, repo=repo))
+    if not _commit(repo, "HEAD"):
         raise WorktreeError(t("The repository {repo} has no commit yet. Make a first commit before starting a "
                               "worker with --worktree.", repo=repo))
+    commit = _commit(repo, ref)
+    if not commit:
+        raise WorktreeError(t("The base ref {ref!r} names no commit in {repo}.", ref=ref, repo=repo))
     return commit
 
 
@@ -189,20 +264,30 @@ def registry_path(bus_dir):
     return runs.runtime_path(bus_dir, REGISTRY)
 
 
-def load(bus_dir):
-    """{worker name: record} from worktrees.json. Read only, no lock (os.replace is atomic)."""
+def load(bus_dir, strict=False):
+    """{worker name: record} from worktrees.json. Read only, no lock (os.replace is atomic).
+
+    A missing file is an empty registry. An unreadable one is empty too, or with strict=True a
+    WorktreeError: whoever writes or decides about removal must not take it for "nothing noted"."""
     if not bus_dir:
         return {}
     try:
         with open(registry_path(bus_dir), encoding="utf-8") as handle:
             data = json.load(handle)
-    except (OSError, ValueError, TypeError):
+        if not isinstance(data, dict):
+            raise ValueError("not a JSON object")
+    except FileNotFoundError:
         return {}
-    return {name: rec for name, rec in data.items() if isinstance(rec, dict)} if isinstance(data, dict) else {}
+    except (OSError, ValueError, TypeError) as exc:
+        if strict:
+            raise WorktreeError(t("{path} cannot be read: {error}", path=registry_path(bus_dir), error=exc))
+        return {}
+    return {name: rec for name, rec in data.items() if isinstance(rec, dict)}
 
 
 def update(bus_dir, mutate):
-    """Read-modify-write of worktrees.json under an exclusive lock, written atomically. Not in a dry run."""
+    """Read-modify-write of worktrees.json under an exclusive lock, written atomically. Not in a dry run.
+    An unreadable registry is never overwritten (WorktreeError)."""
     if runs.dry_run() or not bus_dir:
         return False
     from . import core
@@ -211,7 +296,7 @@ def update(bus_dir, mutate):
     lock_fd = os.open(runs.runtime_path(bus_dir, LOCK), os.O_RDWR | os.O_CREAT, 0o600)
     try:
         fcntl.flock(lock_fd, fcntl.LOCK_EX)
-        data = load(bus_dir)
+        data = load(bus_dir, strict=True)
         mutate(data)
         core.write_atomic(target, json.dumps(data, ensure_ascii=False, indent=2))
     finally:
@@ -223,28 +308,34 @@ def compact(record):
     return {key: record.get(key) for key in COMPACT_KEYS}
 
 
+def run_lock(bus_dir):
+    """The spawn lock of the run (core.spawn_lock): creating, removing and pruning never overlap."""
+    from . import core
+    return core.spawn_lock(bus_dir)
+
+
 # ---------------------------------------------------------------------------
 # Create
 # ---------------------------------------------------------------------------
 
 def plan(bus_dir, name, base_dir, base=None, branch=None, env=None):
     """Checks everything and computes the worktree of worker `name` without creating anything."""
-    if name in load(bus_dir):
-        rec = load(bus_dir)[name]
+    noted = load(bus_dir, strict=True)
+    if name in noted:
         raise WorktreeError(t("A worktree for worker {name!r} is still noted in this run ({path}). Remove it "
                               "first with `ah01 --worktree remove {name}` or choose another name.",
-                              name=name, path=rec.get("path")))
+                              name=name, path=noted[name].get("path")))
     folder = slug(name)
     repo, sub = find_repo(base_dir)
+    repo = check_repo(repo)
     base_commit = check_base(repo, base)
     branch = check_branch(repo, branch if branch is not None else BRANCH_PREFIX + folder)
     work = work_root(bus_dir, env)
-    path = os.path.join(os.path.realpath(work) if os.path.lexists(work) else work, PREFIX + folder)
+    path = os.path.join(work, PREFIX + folder)
     if os.path.lexists(path):
         raise WorktreeError(t("The folder {path} already exists. It is never overwritten: choose another worker "
                               "name or clean up that folder first.", path=path))
-    root = os.path.realpath(repo)
-    if os.path.realpath(path) == root or root.startswith(os.path.realpath(path) + os.sep):
+    if path == repo or repo.startswith(path + os.sep):
         raise WorktreeError(t("The worktree {path} would contain the repository itself.", path=path))
     return {"name": name, "path": path, "branch": branch, "repo": repo, "base_commit": base_commit,
             "subpath": sub, "base_ref": base or "HEAD"}
@@ -267,6 +358,7 @@ def _start_folder(rec, created):
 
 def create(bus_dir, name, base_dir, base=None, branch=None, env=None):
     """Creates the worktree for worker `name` and notes it. In a dry run only the plan comes back.
+    The caller holds the run lock (run_lock).
 
     Returns the record: name, path, branch, repo, base_commit, subpath, cwd (start folder of the worker),
     created_at, and dry_run: true in a dry run."""
@@ -274,13 +366,18 @@ def create(bus_dir, name, base_dir, base=None, branch=None, env=None):
     if runs.dry_run(env):
         return dict(rec, cwd=_start_folder(rec, created=False), dry_run=True)
     work = work_root(bus_dir, env, create=True)
-    rec["path"] = os.path.join(os.path.realpath(work), os.path.basename(rec["path"]))
+    rec["path"] = os.path.join(work, os.path.basename(rec["path"]))
     if os.path.lexists(rec["path"]):
         raise WorktreeError(t("The folder {path} already exists. It is never overwritten: choose another worker "
                               "name or clean up that folder first.", path=rec["path"]))
-    res = git(["worktree", "add", "-b", rec["branch"], "--", rec["path"], rec["base_commit"]], rec["repo"],
-              timeout=GIT_ADD_TIMEOUT_S)
+    try:
+        res = git(["worktree", "add", "-b", rec["branch"], "--", rec["path"], rec["base_commit"]], rec["repo"],
+                  timeout=GIT_ADD_TIMEOUT_S)
+    except GitTimeout as exc:
+        _failed_add(bus_dir, rec, str(exc), timed_out=True, env=env)
+        raise
     if res.returncode != 0:
+        _failed_add(bus_dir, rec, _detail(res), timed_out=False, env=env)
         raise WorktreeError(t("git worktree add failed: {error}", error=_detail(res)))
     if not inside_work(rec["path"], work):
         # Never expected: then the folder is not ours to keep or to delete. Leave it, report it.
@@ -291,125 +388,273 @@ def create(bus_dir, name, base_dir, base=None, branch=None, env=None):
     try:
         update(bus_dir, lambda data: data.__setitem__(name, rec))
     except BaseException:
-        rollback(bus_dir, rec)
+        rollback(bus_dir, rec, env=env)
         raise
     return rec
 
 
-def rollback(bus_dir, rec):
-    """Takes back a worktree that THIS call created: worktree, branch and note. Only if it is still
-    untouched (clean, branch still on its base commit); otherwise it stays and the result says why.
+def _failed_add(bus_dir, rec, error, timed_out, env=None):
+    """`git worktree add` failed or timed out, possibly after it had created folder and branch (a failing
+    post-checkout hook does exactly that). Looks at what is really there: nothing, then the plain error
+    follows. A clean leftover of a failure is taken back. Anything else (and anything after a timeout,
+    when git may still have been at work) is noted in this run and named in the error."""
+    try:
+        folder = os.path.lexists(rec["path"])
+        branch = _branch_head(rec["repo"], rec["branch"]) is not None
+        known = rec["path"] in _git_worktrees(rec["repo"])
+    except WorktreeError:
+        folder = branch = known = True   # unknown: assume the worst, keep and note
+    if not (folder or branch or known):
+        return
+    if not timed_out:
+        undone = rollback(bus_dir, dict(rec, cwd=rec["path"]), env=env)
+        if undone["removed"]:
+            raise WorktreeError(t("git worktree add failed: {error}. What it had already created (folder or "
+                                  "branch) was taken back.", error=error))
+    note = dict(rec, cwd=rec["path"], created_at=time.time(), incomplete=True, error=error)
+    try:
+        update(bus_dir, lambda data: data.__setitem__(rec["name"], note))
+    except (WorktreeError, OSError) as exc:
+        raise WorktreeError(t("git worktree add failed: {error}. Left behind: {path} (branch {branch}); it "
+                              "could not be noted in this run ({reason}). Check it by hand.", error=error,
+                              path=rec["path"], branch=rec["branch"], reason=exc))
+    raise WorktreeError(t("git worktree add failed: {error}. Left behind and noted in this run: {path} (branch "
+                          "{branch}). Check it with `ah01 --worktree list` and remove it with `ah01 --worktree "
+                          "remove {name}`.", error=error, path=rec["path"], branch=rec["branch"], name=rec["name"]))
+
+
+def rollback(bus_dir, rec, active=False, env=None):
+    """Takes back a worktree that THIS call created: worktree, branch and note. Only if it is provably
+    untouched: no live worker in it (`active` False), clean including ignored files, its HEAD still on the
+    base commit and on its own branch, and that branch still on the base commit. Otherwise it stays noted
+    and the result says why. Never a repository wide `git worktree prune`.
     Returns {"removed": bool, "reason": str|None}."""
     try:
-        state = status_of(rec, active=False)
-        if state["dirty"] or (state["branch_head"] and state["branch_head"] != rec.get("base_commit")):
+        if active is None or active:
+            return {"removed": False, "reason": t("a live worker may already work in it") if active
+                    else t("live workers unknown")}
+        work = work_root(bus_dir, env)
+        path, repo = managed_path(rec.get("path") or "", work), check_repo(rec.get("repo") or "")
+        if path is None:
+            return {"removed": False, "reason": t("not a folder directly in $WORK_DIR")}
+        state = status_of(rec, active=False, work=work)
+        base = rec.get("base_commit")
+        if state["registered_in_git"] is None:
+            return {"removed": False, "reason": "; ".join(state["reasons"]) or t("state unknown")}
+        if (state["dirty"] or state["unmerged_unknown"]
+                or (state["branch_head"] and state["branch_head"] != base)
+                or (state["worktree_head"] and state["worktree_head"] != base)
+                or (state["exists"] and state["worktree_branch"] != rec.get("branch"))
+                or state["checked_out_elsewhere"]
+                or (state["exists"] and not state["registered_in_git"])):
             return {"removed": False, "reason": t("it already has changes or commits")}
         if state["exists"]:
-            res = git(["worktree", "remove", "--", rec["path"]], rec["repo"])
+            res = git(["worktree", "remove", "--", path], repo)
             if res.returncode != 0:
                 return {"removed": False, "reason": _detail(res)}
-        else:
-            git(["worktree", "prune"], rec["repo"])
+        elif state["registered_in_git"]:
+            drop_admin_entry(repo, path)
         if state["branch_head"]:
-            git(["branch", "-D", "--end-of-options", rec["branch"]], rec["repo"])
+            res = git(["branch", "-D", "--end-of-options", rec["branch"]], repo)
+            if res.returncode != 0:
+                return {"removed": False, "reason": t("branch kept: {error}", error=_detail(res))}
         update(bus_dir, lambda data: data.pop(rec["name"], None))
         return {"removed": True, "reason": None}
     except (WorktreeError, OSError) as exc:
         return {"removed": False, "reason": str(exc)}
 
 
+def drop_admin_entry(repo, path):
+    """Removes git's administration entry <git-common-dir>/worktrees/<entry> of the one missing worktree
+    `path`, and only that: its gitdir file must name exactly `path` (no symlink followed), exactly one
+    entry may match, and it must not be locked. The repository wide `git worktree prune` would also drop
+    the entries of other worktrees that are only missing for a while (an unmounted disk)."""
+    if os.path.lexists(path):
+        raise WorktreeError(t("{path} exists again; git's entry was left as it is.", path=path))
+    res = git(["rev-parse", "--git-common-dir"], repo)
+    common = res.stdout.strip()
+    if res.returncode != 0 or not common:
+        raise WorktreeError(t("git rev-parse --git-common-dir failed: {error}", error=_detail(res)))
+    folder = os.path.join(canonical(os.path.normpath(os.path.join(repo, common))), "worktrees")
+    matches = []
+    try:
+        entries = sorted(os.listdir(folder))
+    except OSError as exc:
+        raise WorktreeError(t("git's entry for {path} cannot be found: {error}", path=path, error=exc))
+    for entry in entries:
+        admin = os.path.join(folder, entry)
+        gitdir = os.path.join(admin, "gitdir")
+        try:
+            if not stat.S_ISDIR(os.lstat(admin).st_mode) or not stat.S_ISREG(os.lstat(gitdir).st_mode):
+                continue
+            with open(gitdir, encoding="utf-8") as handle:
+                named = handle.read().rstrip("\n")
+        except (OSError, ValueError):
+            continue
+        named = os.path.normpath(os.path.join(admin, named))   # relative with worktree.useRelativePaths
+        try:
+            if os.path.basename(named) == ".git" and canonical(os.path.dirname(named)) == path:
+                matches.append(admin)
+        except WorktreeError:
+            continue
+    if len(matches) != 1:
+        raise WorktreeError(t("git's entry for {path} could not be identified exactly ({count} found); it was "
+                              "left as it is.", path=path, count=len(matches)))
+    if os.path.lexists(os.path.join(matches[0], "locked")):
+        raise WorktreeError(t("git's entry for {path} is locked (git worktree lock); it was left as it is.",
+                              path=path))
+    shutil.rmtree(matches[0])
+
+
 # ---------------------------------------------------------------------------
 # Status
 # ---------------------------------------------------------------------------
 
-def active_names(reg, live, worktrees):
-    """Worktree names a live worker of the run still works in, or None if that is unknown (live is None).
+def active_names(reg, live, worktrees, exclude=()):
+    """{worktree name: [live workers that still work in it]}, or None if that is unknown: no live list
+    (live is None), an unreadable worker registry (reg is None), or a live block of the run whose entry
+    cannot be assigned (not readable, neither name nor start folder, or a relative start folder).
 
     A worker counts by its name and by the folder it was started in (cwd in workers.json): a reviewer
-    started with --cwd inside another worker's worktree protects it as well."""
-    if live is None:
+    started with --cwd inside another worker's worktree protects it as well. Blocks in `exclude` (just
+    closed, or adopted by this spawn) do not count."""
+    if live is None or reg is None:
         return None
-    names = set()
-    roots = {name: os.path.realpath(rec.get("path") or "") for name, rec in worktrees.items()}
-    for block, entry in (reg or {}).items():
-        if block not in live or not isinstance(entry, dict):
+    out = {}
+    roots = {}
+    for name, rec in worktrees.items():
+        try:
+            roots[name] = canonical(rec.get("path") or "")
+        except WorktreeError:
+            roots[name] = os.path.realpath(rec.get("path") or "") if rec.get("path") else ""
+    for block, entry in reg.items():
+        if block not in live or block in exclude:
             continue
-        if entry.get("name") in worktrees:
-            names.add(entry["name"])
+        if not isinstance(entry, dict):
+            return None
         tree = entry.get("worktree") if isinstance(entry.get("worktree"), dict) else {}
-        for folder in (entry.get("cwd"), tree.get("path")):
-            if not folder:
-                continue
+        name, folders = entry.get("name"), [f for f in (entry.get("cwd"), tree.get("path")) if f]
+        if not name and not folders:
+            return None
+        label = name or block
+        if name in worktrees:
+            out.setdefault(name, []).append(label)
+        for folder in folders:
+            if not isinstance(folder, str) or not os.path.isabs(folder):
+                return None
             real = os.path.realpath(folder)
-            names.update(name for name, root in roots.items() if root and (real == root
-                                                                          or real.startswith(root + os.sep)))
-    return names
+            for wname, root in roots.items():
+                if root and (real == root or real.startswith(root + os.sep)) and label not in out.get(wname, []):
+                    out.setdefault(wname, []).append(label)
+    return out
+
+
+def _workers_in(active, name):
+    """Names of the live workers in worktree `name`, as far as `active` knows them."""
+    found = active.get(name) if isinstance(active, dict) else None
+    return list(found) if found else [name]
 
 
 def status_of(rec, active, work=None):
-    """Live state of one worktree. `active` is True, False or None (unknown)."""
+    """Live state of one worktree. `active` is True, False or None (unknown).
+
+    unmerged is True when a commit of the noted branch or of the worktree's real HEAD (detached or on
+    another branch, also read from git's entry when the folder is gone) is not in the repository's HEAD,
+    and also when that cannot be checked (unmerged_unknown)."""
     path, repo, branch = rec.get("path") or "", rec.get("repo") or "", rec.get("branch") or ""
     out = dict(name=rec.get("name"), path=path, branch=branch, repo=repo, base_commit=rec.get("base_commit"),
-               exists=bool(path) and os.path.isdir(path) and not os.path.islink(path), registered_in_git=None,
-               active_worker=active, dirty=None, unmerged=None, commits_ahead=None, branch_head=None,
-               repo_head=None, inside_work_dir=None if work is None else inside_work(path, work),
-               safe_to_remove=False, reasons=[])
+               exists=False, registered_in_git=None, active_worker=active, dirty=None, ignored=None,
+               unmerged=None, unmerged_unknown=False, commits_ahead=None, branch_head=None, worktree_head=None,
+               worktree_branch=None, detached=None, checked_out_elsewhere=[], repo_head=None,
+               inside_work_dir=None if work is None else inside_work(path, work), safe_to_remove=False,
+               reasons=[])
+    if rec.get("incomplete"):
+        out["incomplete"] = True
     reasons = out["reasons"]
-    if not os.path.isdir(repo):
-        reasons.append(t("repository {repo} is missing", repo=repo))
-        return out
     try:
-        out["registered_in_git"] = os.path.realpath(path) in _git_worktrees(repo)
+        repo = check_repo(repo)
+        real = canonical(path)
+        out["exists"] = os.path.isdir(real) and not os.path.islink(real)
+        listing = _git_worktrees(repo)
+        entry = listing.get(real)
+        out["registered_in_git"] = entry is not None
         out["branch_head"] = _branch_head(repo, branch) if branch else None
         out["repo_head"] = _commit(repo, "HEAD")
+        unclear = []
         if out["exists"]:
-            res = git(["status", "--porcelain", "--untracked-files=all"], path)
+            head = git(["rev-parse", "--verify", "--quiet", "HEAD^{commit}"], real)
+            out["worktree_head"] = head.stdout.strip() if head.returncode == 0 and head.stdout.strip() else None
+            if not out["worktree_head"]:
+                unclear.append(t("the worktree's HEAD cannot be read"))
+            sym = git(["symbolic-ref", "--short", "-q", "HEAD"], real)
+            if sym.returncode == 0:
+                out["worktree_branch"], out["detached"] = sym.stdout.strip(), False
+            elif sym.returncode == 1:
+                out["detached"] = True
+            else:
+                unclear.append(t("the worktree's branch cannot be read"))
+            res = git(["status", "--porcelain", "-z", "--untracked-files=all", "--ignored=matching"], real)
             if res.returncode != 0:
                 raise WorktreeError(t("git status failed: {error}", error=_detail(res)))
-            out["dirty"] = bool(res.stdout.strip())
+            changes = [item for item in res.stdout.split("\0") if item]
+            out["ignored"] = any(item.startswith("!! ") for item in changes)
+            out["dirty"] = bool(changes)
         else:
-            out["dirty"] = False
-        if out["branch_head"]:
-            if not out["repo_head"]:
-                out["unmerged"] = True
-            else:
-                out["unmerged"] = not _is_ancestor(repo, out["branch_head"], out["repo_head"])
-                if out["unmerged"]:
-                    res = git(["rev-list", "--count", f"{out['repo_head']}..{out['branch_head']}"], repo)
-                    out["commits_ahead"] = int(res.stdout.strip()) if res.returncode == 0 and \
-                        res.stdout.strip().isdigit() else None
-                else:
-                    out["commits_ahead"] = 0
-        else:
-            out["unmerged"] = False
+            out["dirty"] = out["ignored"] = False
+            if entry is not None:
+                # The folder is gone, git's entry is still there: its HEAD is still a commit of this worktree.
+                out["worktree_head"], out["detached"] = entry["head"], entry["detached"]
+                if entry["branch"] and entry["branch"].startswith("refs/heads/"):
+                    out["worktree_branch"] = entry["branch"][len("refs/heads/"):]
+        out["checked_out_elsewhere"] = sorted(p for p, e in listing.items()
+                                              if p != real and branch and e["branch"] == "refs/heads/" + branch)
+        heads = list(dict.fromkeys(h for h in (out["branch_head"], out["worktree_head"]) if h))
+        if not out["repo_head"] and heads:
+            unclear.append(t("the repository has no HEAD"))
+        missing = [h for h in heads if out["repo_head"] and not _is_ancestor(repo, h, out["repo_head"])]
+        if missing:
+            res = git(["rev-list", "--count", *missing, "--not", out["repo_head"]], repo)
+            count = res.stdout.strip()
+            out["commits_ahead"] = int(count) if res.returncode == 0 and count.isdigit() else None
+        elif not unclear:
+            out["commits_ahead"] = 0
+        out["unmerged"] = bool(missing or unclear)
+        out["unmerged_unknown"] = bool(unclear)
     except WorktreeError as exc:
         reasons.append(str(exc))
         return out
     if out["inside_work_dir"] is False:
         reasons.append(t("not a folder directly in $WORK_DIR"))
     if active is None:
-        reasons.append(t("live workers unknown (Rex query failed)"))
+        reasons.append(t("live workers unknown (Rex query failed or workers.json unreadable)"))
     elif active:
         reasons.append(t("a live worker still works in it"))
     if out["dirty"]:
-        reasons.append(t("uncommitted or untracked changes"))
-    if out["unmerged"]:
+        reasons.append(t("uncommitted, untracked or ignored files"))
+    for item in unclear:
+        reasons.append(t("merge state unknown: {reason}", reason=item))
+    if missing:
         reasons.append(t("{count} commit(s) not in the repository's HEAD", count=out["commits_ahead"]
                          if out["commits_ahead"] is not None else "?"))
     if out["exists"] and out["registered_in_git"] is False:
         reasons.append(t("the folder is not a worktree that git knows"))
+    for other in out["checked_out_elsewhere"]:
+        reasons.append(t("the branch is checked out in another worktree: {path}", path=other))
+    if not out["exists"] and entry is not None and entry["locked"]:
+        reasons.append(t("git's entry of the missing folder is locked (git worktree lock)"))
     out["safe_to_remove"] = not reasons
     return out
 
 
 def status(bus_dir, active=None, env=None):
-    """State of all worktrees of the run, sorted by name. `active` is a set of names or None (unknown)."""
+    """State of all worktrees of the run, sorted by name. `active` is a set or dict of names in use, or
+    None (unknown). An unreadable worktrees.json is a WorktreeError, never an empty list."""
     try:
         work = runs.work_dir(bus_dir, env)
     except (TypeError, ValueError):
         work = None
     return [status_of(rec, None if active is None else name in active, work)
-            for name, rec in sorted(load(bus_dir).items())]
+            for name, rec in sorted(load(bus_dir, strict=True).items())]
 
 
 # ---------------------------------------------------------------------------
@@ -417,10 +662,15 @@ def status(bus_dir, active=None, env=None):
 # ---------------------------------------------------------------------------
 
 def remove(bus_dir, name, force=False, active=None, env=None):
-    """Removes the worktree of worker `name` after the hard checks. Never raises for a refusal.
+    """Removes the worktree of worker `name` after the hard checks. Never raises for a refusal. The
+    caller holds the run lock and took `active` under it.
 
-    Returns {"name", "status": removed|refused|failed|dry_run, "reason", "path", "branch", ...}."""
-    rec = load(bus_dir).get(name)
+    Returns {"name", "status": removed|refused|failed|dry_run, "reason", "path", "branch", ...}. The note
+    stays unless worktree folder, git's entry and branch are really gone: a partial result is "failed"."""
+    try:
+        rec = load(bus_dir, strict=True).get(name)
+    except WorktreeError as exc:
+        return {"name": name, "status": "failed", "reason": str(exc)}
     if rec is None:
         return {"name": name, "status": "refused", "reason": t("no worktree of this run is noted under this name")}
     base = {"name": name, "path": rec.get("path"), "branch": rec.get("branch")}
@@ -433,27 +683,36 @@ def remove(bus_dir, name, force=False, active=None, env=None):
 
     try:
         work = work_root(bus_dir, env)
+        repo = check_repo(rec.get("repo") or "")
     except WorktreeError as exc:
         return refused(str(exc))
-    path, repo = rec.get("path") or "", rec.get("repo") or ""
     # Hard checks, --force never lifts them.
-    if not inside_work(path, work) and not (not os.path.lexists(path) and _plain_child(path, work)):
-        return refused(t("{path} is not a folder directly in $WORK_DIR {work} (or it is a symlink)",
-                         path=path, work=work))
-    if not repo or os.path.realpath(path) == os.path.realpath(repo):
+    path = managed_path(rec.get("path") or "", work)
+    if path is None:
+        return refused(t("{path} is not a folder directly in $WORK_DIR {work} (or it leads through a symlink)",
+                         path=rec.get("path"), work=work))
+    if path == repo or repo.startswith(path + os.sep):
         return refused(t("the path is the repository itself"))
-    is_active = None if active is None else name in active
-    if is_active is None:
-        return refused(t("live workers unknown (Rex query failed); nothing removed"))
-    if is_active:
-        return refused(t("a live worker still works in it; close it first with `ah01 --close {name}`", name=name))
+    if active is None:
+        return refused(t("live workers unknown (Rex query failed or workers.json unreadable); nothing removed"))
+    if name in active:
+        workers = _workers_in(active, name)
+        return refused(t("a live worker still works in it ({workers}); close it first with `ah01 --close "
+                         "{targets}`", workers=", ".join(workers), targets=" ".join(workers)))
     state = status_of(rec, active=False, work=work)
     if state["registered_in_git"] is None or (state["exists"] and state["dirty"] is None):
         return dict(base, status="failed", reason="; ".join(state["reasons"]) or t("state unknown"))
     if state["exists"] and not state["registered_in_git"]:
         return refused(t("the folder is not a worktree that git knows; check it by hand"), state)
+    if state["checked_out_elsewhere"]:
+        return refused(t("the branch {branch} is checked out in another worktree ({path}); remove or switch "
+                         "that one first", branch=rec.get("branch"), path=", ".join(state["checked_out_elsewhere"])),
+                       state)
     if not force and state["dirty"]:
-        return refused(t("uncommitted or untracked changes (use --force to discard them)"), state)
+        return refused(t("uncommitted, untracked or ignored files (use --force to discard them)"), state)
+    if not force and state["unmerged_unknown"]:
+        return refused(t("merge state unknown ({reason}); check it by hand, or --force",
+                         reason="; ".join(state["reasons"])), state)
     if not force and state["unmerged"]:
         return refused(t("{count} commit(s) not in the repository's HEAD (merge first, or --force)",
                          count=state["commits_ahead"] if state["commits_ahead"] is not None else "?"), state)
@@ -466,40 +725,35 @@ def remove(bus_dir, name, force=False, active=None, env=None):
             if res.returncode != 0:
                 return dict(base, status="failed", reason=t("git worktree remove failed: {error}",
                                                             error=_detail(res)))
-        else:
-            git(["worktree", "prune"], repo)
-        branch_note = None
+        elif state["registered_in_git"]:
+            drop_admin_entry(repo, path)
         if state["branch_head"]:
             res = git(["branch", "-D" if force else "-d", "--end-of-options", rec["branch"]], repo)
             if res.returncode != 0 and not force and not state["unmerged"] \
                     and state["branch_head"] == rec.get("base_commit"):
                 res = git(["branch", "-D", "--end-of-options", rec["branch"]], repo)
             if res.returncode != 0:
-                branch_note = t("branch kept: {error}", error=_detail(res))
+                return dict(base, status="failed", folder_removed=True, branch_deleted=False,
+                            reason=t("the folder is gone, but the branch {branch} was kept: {error}. The worktree "
+                                     "stays noted; run `ah01 --worktree remove {name}` again once that is solved.",
+                                     branch=rec["branch"], error=_detail(res), name=name))
         update(bus_dir, lambda data: data.pop(name, None))
     except (WorktreeError, OSError) as exc:
         return dict(base, status="failed", reason=str(exc))
-    out = dict(base, status="removed", reason=None, forced=bool(force), dirty=state["dirty"],
-               unmerged=state["unmerged"], branch_deleted=branch_note is None and bool(state["branch_head"]))
-    if branch_note:
-        out["note"] = branch_note
-    return out
-
-
-def _plain_child(path, work):
-    """A path that is gone is still checked by its name: directly in $WORK_DIR, called wt-*."""
-    if not path or "\0" in path:
-        return False
-    root = os.path.realpath(work)
-    parent = os.path.realpath(os.path.dirname(path))
-    return parent == root and os.path.basename(path).startswith(PREFIX) and os.path.basename(path) not in ("", ".", "..")
+    return dict(base, status="removed", reason=None, forced=bool(force), dirty=state["dirty"],
+                unmerged=state["unmerged"], branch_deleted=bool(state["branch_head"]))
 
 
 def prune(bus_dir, force=False, active=None, env=None):
     """Removes every worktree of the run that no live worker uses and that (without --force) is clean and
     merged. Returns {"removed": [...], "skipped": [...], "failed": [...]}; skipped entries carry the reason."""
     out = {"removed": [], "skipped": [], "failed": []}
-    for name in sorted(load(bus_dir)):
+    try:
+        names = sorted(load(bus_dir, strict=True))
+    except WorktreeError as exc:
+        out["failed"].append({"name": REGISTRY, "status": "failed", "reason": str(exc)})
+        return out
+    for name in names:
         res = remove(bus_dir, name, force=force, active=active, env=env)
         if res["status"] in ("removed", "dry_run"):
             out["removed"].append(res)
@@ -530,7 +784,8 @@ and stay after --close until they are removed.
   list                 All worktrees of the run: branch, path, exists, dirty, unmerged (commits that
                        the repository's HEAD does not contain), active_worker and safe_to_remove.
   remove <NAME...>     Removes worktree and branch. Refused while a live worker works in it, and
-                       without --force also with uncommitted or untracked changes or unmerged commits.
+                       without --force also with uncommitted, untracked or ignored files or with
+                       commits the repository's HEAD does not contain (also on a detached HEAD).
   prune                Removes all worktrees of the run that are safe to remove (with --force: all
                        without a live worker) and lists what was skipped and why.
   --force              Also removes dirty or unmerged worktrees and deletes their branch. Never lifts
@@ -575,8 +830,10 @@ def _print_result(item):
         print("  " + item["note"])
 
 
-def main(argv, bus_dir, active, prog="ah01", env=None):
-    """`--worktree list|remove|prune`. `active` is a set of worktree names in use, or None (unknown)."""
+def main(argv, bus_dir, active, prog="ah01", env=None, lock=None):
+    """`--worktree list|remove|prune`. `active` is a set or dict of worktree names in use, None (unknown),
+    or a callable that returns one: then remove and prune ask it only under `lock` (the run lock), so the
+    picture of the live workers is fresh and no spawn starts in between."""
     from .core import UsageError
     verb, rest = (argv[0], argv[1:]) if argv else ("", [])
     flags = {a for a in rest if a.startswith("-")}
@@ -585,16 +842,29 @@ def main(argv, bus_dir, active, prog="ah01", env=None):
     if allowed is None or flags - allowed or (names and verb != "remove") or (verb == "remove" and not names):
         raise UsageError(help_text(prog).split("\n\n")[0], 2)
     as_json = "--json" in flags
+
+    def snapshot():
+        return active() if callable(active) else active
+
     if verb == "list":
-        items = status(bus_dir, active, env)
+        try:
+            items = status(bus_dir, snapshot(), env)
+        except WorktreeError as exc:
+            print(t("Error: --worktree list: {error}", error=exc), file=sys.stderr)
+            return 1
         if as_json:
             print(json.dumps({"bus_dir": bus_dir, "worktrees": items}, ensure_ascii=False, indent=2))
         else:
             _print_status(items)
         return 0
     force = "--force" in flags
+    with (lock() if lock else contextlib.nullcontext()):
+        current = snapshot()
+        if verb == "remove":
+            results = [remove(bus_dir, name, force=force, active=current, env=env) for name in dict.fromkeys(names)]
+        else:
+            out = prune(bus_dir, force=force, active=current, env=env)
     if verb == "remove":
-        results = [remove(bus_dir, name, force=force, active=active, env=env) for name in dict.fromkeys(names)]
         if as_json:
             print(json.dumps({"ok": all(r["status"] in ("removed", "dry_run") for r in results),
                               "results": results}, ensure_ascii=False, indent=2))
@@ -602,7 +872,6 @@ def main(argv, bus_dir, active, prog="ah01", env=None):
             for item in results:
                 _print_result(item)
         return 0 if all(r["status"] in ("removed", "dry_run") for r in results) else 1
-    out = prune(bus_dir, force=force, active=active, env=env)
     if as_json:
         print(json.dumps(dict(out, ok=not out["failed"]), ensure_ascii=False, indent=2))
     else:

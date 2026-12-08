@@ -138,6 +138,14 @@ MESSAGES = {
     "--worktree: {error}": "--worktree: {error}",
     "Warning: the worktree {path} (branch {branch}) of this spawn was kept: {reason}":
         "Warnung: Der Worktree {path} (Branch {branch}) dieses Spawns bleibt erhalten: {reason}",
+    "Warning: the worktree {path} (branch {branch}) was kept, because the worker may already work in it "
+    "({error}). It stays noted: check it with `{prog} --worktree list` and remove it with `{prog} --worktree "
+    "remove {name}` once nobody works in it.":
+        "Warnung: Der Worktree {path} (Branch {branch}) bleibt erhalten, weil der Worker womöglich schon darin "
+        "arbeitet ({error}). Er bleibt eingetragen: prüfe ihn mit `{prog} --worktree list` und entferne ihn mit "
+        "`{prog} --worktree remove {name}`, sobald niemand mehr darin arbeitet.",
+    "a live block of the run cannot be assigned to a folder":
+        "ein lebender Block des Laufs lässt sich keinem Ordner zuordnen",
     "The worktree was not used because an already running worker was adopted: {state}":
         "Der Worktree wurde nicht genutzt, weil ein bereits laufender Worker übernommen wurde: {state}",
     "removed again": "wieder entfernt",
@@ -207,6 +215,13 @@ MESSAGES = {
     "There is no run for this window. Pass a run id or a directory.":
         "Für dieses Fenster gibt es keinen Lauf. Lauf-ID oder Ordner angeben.",
     "{run_dir} has no readable manifest.": "{run_dir} hat kein lesbares Manifest.",
+    "The run is not archived: it still notes worktrees ({names}). Remove them first with `{prog} --worktree "
+    "remove <NAME>` or `{prog} --worktree prune` (see `{prog} --worktree list`), or archive with --force and "
+    "clean them up by hand.":
+        "Der Lauf wird nicht abgeschlossen: Er führt noch Worktrees ({names}). Entferne sie zuerst mit "
+        "`{prog} --worktree remove <NAME>` oder `{prog} --worktree prune` (siehe `{prog} --worktree list`), oder "
+        "schließe ihn mit --force ab und räume sie von Hand auf.",
+    "worktrees.json unreadable": "worktrees.json unlesbar",
     "The run is not archived: {reason}. Only when no process and no block of the run is alive any more (or with "
     "--force).":
         "Der Lauf wird nicht abgeschlossen: {reason}. Erst wenn kein Prozess und kein Block des Laufs mehr lebt "

@@ -1365,15 +1365,38 @@ def pid_alive(pid):
     return True
 
 
-def read_registry(bus_dir):
+def read_registry(bus_dir, strict=False):
     """workers.json of a run: {block_id: {name, agent, model, ...}}. Read only, no lock needed
-    (os.replace is atomic)."""
+    (os.replace is atomic).
+
+    A missing file is an empty registry. An unreadable one (broken JSON, no object) is empty as well,
+    or with strict=True a ValueError: a decision about deleting work must not take it for "no workers"."""
     try:
         with open(runtime_path(bus_dir, "workers.json"), encoding="utf-8") as handle:
             data = json.load(handle)
-        return data if isinstance(data, dict) else {}
-    except (OSError, ValueError, TypeError):
+        if not isinstance(data, dict):
+            raise ValueError("workers.json is not a JSON object")
+        return data
+    except FileNotFoundError:
         return {}
+    except (OSError, ValueError, TypeError) as exc:
+        if strict:
+            raise ValueError(f"{runtime_path(bus_dir, 'workers.json')}: {exc}")
+        return {}
+
+
+def noted_worktrees(bus_dir):
+    """Names of the worktrees the run still notes in .runtime/worktrees.json (see worktree.py): [] without
+    the file, None if it cannot be read. Archiving moves .runtime away, and with it every way to manage
+    those worktrees."""
+    try:
+        with open(runtime_path(bus_dir, "worktrees.json"), encoding="utf-8") as handle:
+            data = json.load(handle)
+    except FileNotFoundError:
+        return []
+    except (OSError, ValueError, TypeError):
+        return None
+    return sorted(data) if isinstance(data, dict) else None
 
 
 def last_change(run_dir):
