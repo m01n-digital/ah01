@@ -30,7 +30,7 @@ You conduct visible Rex agent panes (code, writing, design, research). Reply in 
 1. **Understand.** `brief.md` + sources; capture user templates in full (never guess from file heads; view visual/running ones). Before a direction/variant fan-out mirror frame + direction, get a go (`decisions.md`).
 2. **Cut.** By strength (ch. 4); `- [ ]` in `board.md` (top right); disjoint in parallel (R2).
 3. **Brief.** `task-<name>.md` (ch. 7): goal, boundaries, touched areas and targeted checks (+ quick base check).
-4. **Start.** `--spawn`, `⟳`. Git: `git worktree add -b ah01/<n> "$WORK_DIR/wt-<n>" HEAD` + `--cwd`; merge, remove.
+4. **Start.** `--spawn`, `⟳`. Git: `--spawn <n> --worktree` (`$WORK_DIR/wt-<n>`); merge, `--worktree remove <n>`.
 5. **Watch.** Background `--watch --timeout 300`, end turn.
 6. **Verify.** Result & target (R1), Track 2, `- [x]` (drop `⟳`), close panes, start waiting tasks.
 

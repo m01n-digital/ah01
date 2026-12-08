@@ -59,10 +59,11 @@ MESSAGES = {
         "`{prog} --watch` erneut starten.",
     " {parked} open board item(s) are parked without ⟳ while {slots} worker slot(s) are free: "
     "start independent tasks on separate files in parallel now. Never queue them behind a running worker. "
-    "In one repo use git worktrees under $WORK_DIR or disjoint file scopes.":
+    "In one repo use git worktrees (`{prog} --spawn <name> --worktree`) under $WORK_DIR or disjoint file scopes.":
         " Auf dem Board parken {parked} offene Punkte (ohne ⟳) bei {slots} freien Worker-Plätzen: "
         "Starte unabhängige Aufgaben an getrennten Dateien sofort parallel. Nie hinter laufende Worker hängen. "
-        "Nutze im selben Repo git worktrees unter $WORK_DIR oder getrennte Dateigrenzen.",
+        "Nutze im selben Repo git worktrees (`{prog} --spawn <name> --worktree`) unter $WORK_DIR oder getrennte "
+        "Dateigrenzen.",
     "Usage: {prog} --watch [{target}|NAME ...] [--timeout SECONDS]":
         "Aufruf: {prog} --watch [{target}|NAME ...] [--timeout SEKUNDEN]",
     "--timeout expects seconds.": "--timeout erwartet Sekunden.",
@@ -130,7 +131,22 @@ MESSAGES = {
     "Unknown transcript format": "Unbekanntes Transcript-Format",
     "Session file not readable: {error}": "Sitzungsdatei nicht lesbar: {error}",
     "Usage: {prog} --handover-check [--json]": "Aufruf: {prog} --handover-check [--json]",
-    "Usage: {prog} --close <name|{target_id}...> [--force]": "Aufruf: {prog} --close <name|{target_id}...> [--force]",
+    "Usage: {prog} --close <name|{target_id}...> [--remove-worktree] [--force]":
+        "Aufruf: {prog} --close <name|{target_id}...> [--remove-worktree] [--force]",
+    "--base and --branch only work together with --worktree.":
+        "--base und --branch wirken nur zusammen mit --worktree.",
+    "--worktree: {error}": "--worktree: {error}",
+    "Warning: the worktree {path} (branch {branch}) of this spawn was kept: {reason}":
+        "Warnung: Der Worktree {path} (Branch {branch}) dieses Spawns bleibt erhalten: {reason}",
+    "The worktree was not used because an already running worker was adopted: {state}":
+        "Der Worktree wurde nicht genutzt, weil ein bereits laufender Worker übernommen wurde: {state}",
+    "removed again": "wieder entfernt",
+    "kept at {path} ({reason})": "erhalten unter {path} ({reason})",
+    "worktree kept: {reason}": "Worktree bleibt erhalten: {reason}",
+    "worktree kept; remove it with `ah01 --worktree remove {name}`":
+        "Worktree bleibt erhalten; entferne ihn mit `ah01 --worktree remove {name}`",
+    "Warning: live workers unknown ({error}); nothing is removed.":
+        "Warnung: lebende Worker unbekannt ({error}); es wird nichts entfernt.",
     "the own conductor block or a different session is protected":
         "der eigene Dirigenten-Block oder eine andere Sitzung ist geschützt",
     "handover still open; run --handover-check": "Handover noch offen; --handover-check ausführen",
@@ -200,12 +216,14 @@ MESSAGES = {
             [--resume-session ID] [--name TEXT] [PROMPT...]
        {prog} --spawn <NAME> [--kind agy|claude|codex] [--model M] [--effort E]
             [--direction right|below|left|above] [--block BLOCK_ID] [--cwd DIR] [--prompt TEXT]
+            [--worktree [--base REF] [--branch NAME]]
        {prog} --list | --workers
        {prog} --watch [NAME|BLOCK_ID ...] [--timeout SECONDS]
        {prog} --read <NAME|BLOCK_ID> [--lines N]
        {prog} --prompt <NAME|BLOCK_ID> [--wait] [--timeout SECONDS] [--] <TEXT>
        {prog} --send-key <NAME|BLOCK_ID> <KEY...>
-       {prog} --close <NAME|BLOCK_ID...> [--force]
+       {prog} --close <NAME|BLOCK_ID...> [--remove-worktree] [--force]
+       {prog} --worktree list|remove <NAME...>|prune [--force] [--json] | --worktree --help
        {prog} --successor [--agent agy|claude|codex] [--model M] [--effort E] [--handover PATH]
        {prog} --handover-check [--json]
        {prog} --quota | --models
@@ -239,6 +257,9 @@ Workers:
                              enters it in the registry of the run. The conductor keeps at least 60 % width.
                              By default six workers form a 2x3 grid below the board. Beyond the configured
                              limit, workers go to a tab "<topic> workers".
+                             --worktree starts it in its own Git worktree $WORK_DIR/wt-<NAME> on the new
+                             branch ah01/<NAME> (or --branch) from HEAD (or --base) of the repository
+                             around --cwd. Existing branches and folders are never overwritten.
   --list, --workers          All workers with status, model, effort and context as JSON. Read only.
                              Status: working, idle, done, blocked, unknown or error (query failed).
                              context_percent is measured, never estimated; context_status is ok or unknown.
@@ -259,6 +280,12 @@ Workers:
                              Put text that starts with -- behind a separate --.
   --send-key <TARGET> <KEY...>  Sends keys (for example esc, enter, y, ctrl+c) to a worker.
   --close <TARGET...>        Closes workers of this run. Board and conductor blocks are never closed.
+                             A worker's worktree stays and is reported under "worktrees";
+                             --remove-worktree removes it with the checks of --worktree remove.
+  --worktree list|remove|prune
+                             The worktrees of this run: state, safe removal (refused while a live worker
+                             uses it, and without --force with uncommitted changes or unmerged commits).
+                             Help: {prog} --worktree --help
 
 Conductor chat:
   --web                      Open the conductor chat server. See {prog} --web --help
@@ -371,12 +398,14 @@ Examples:
             [--resume-session ID] [--name TEXT] [PROMPT...]
        {prog} --spawn <NAME> [--kind agy|claude|codex] [--model M] [--effort E]
             [--direction right|below|left|above] [--block BLOCK_ID] [--cwd ORDNER] [--prompt TEXT]
+            [--worktree [--base REF] [--branch NAME]]
        {prog} --list | --workers
        {prog} --watch [NAME|BLOCK_ID ...] [--timeout SEKUNDEN]
        {prog} --read <NAME|BLOCK_ID> [--lines N]
        {prog} --prompt <NAME|BLOCK_ID> [--wait] [--timeout SEKUNDEN] [--] <TEXT>
        {prog} --send-key <NAME|BLOCK_ID> <TASTE...>
-       {prog} --close <NAME|BLOCK_ID...> [--force]
+       {prog} --close <NAME|BLOCK_ID...> [--remove-worktree] [--force]
+       {prog} --worktree list|remove <NAME...>|prune [--force] [--json] | --worktree --help
        {prog} --successor [--agent agy|claude|codex] [--model M] [--effort E] [--handover PFAD]
        {prog} --handover-check [--json]
        {prog} --quota | --models
@@ -410,6 +439,9 @@ Worker:
                              und trägt ihn in die Registry des Laufs ein. Der Dirigent behält mindestens 60 %
                              Breite. Standardmäßig bilden sechs Worker ein 2×3-Raster unter dem Board. Weitere
                              Worker öffnen sich ab der eingestellten Grenze im Tab "<Thema> workers".
+                             --worktree startet ihn in einem eigenen Git-Worktree $WORK_DIR/wt-<NAME> auf
+                             dem neuen Branch ah01/<NAME> (oder --branch) ab HEAD (oder --base) des
+                             Repositorys um --cwd. Bestehende Branches und Ordner werden nie überschrieben.
   --list, --workers          Alle Worker mit Status, Modell, Effort und Kontext als JSON. Rein lesend.
                              Status: working, idle, done, blocked, unknown oder error (Abfrage gescheitert).
                              context_percent ist gemessen, nie geschätzt; context_status ist ok oder unknown.
@@ -431,6 +463,12 @@ Worker:
                              Text, der mit -- beginnt, hinter ein eigenes -- setzen.
   --send-key <ZIEL> <TASTE...>  Sendet Tasten (etwa esc, enter, y, ctrl+c) an einen Worker.
   --close <ZIEL...>          Schließt Worker dieses Laufs. Board- und Dirigenten-Blöcke werden nie geschlossen.
+                             Der Worktree eines Workers bleibt und wird unter "worktrees" gemeldet;
+                             --remove-worktree entfernt ihn mit den Prüfungen von --worktree remove.
+  --worktree list|remove|prune
+                             Die Worktrees dieses Laufs: Zustand, sicheres Entfernen (verweigert, solange ein
+                             lebender Worker ihn nutzt, und ohne --force bei uncommitteten Änderungen oder
+                             ungemergten Commits). Hilfe: {prog} --worktree --help
 
 Dirigenten-Chat:
   --web                      Chatserver für aktive Dirigenten starten. Hilfe unter {prog} --web --help

@@ -779,7 +779,7 @@ class RexHost:
                                        "first or choose another name.", name=name, block=existing[0]))
             # An earlier attempt already created the block, and its worker launcher reported itself in
             # this run's registry (an entry with only a PID): adopt it instead of creating a second one.
-            res = {"block_id": existing[0], "adopted": True, "prompt_sent": False,
+            res = {"block_id": existing[0], "adopted": True, "reused": True, "prompt_sent": False,
                    "note": t("Adopted the existing block with this label, no new split. Check with --read "
                              "whether the start prompt arrived.")}
             return dict(res, window_id=existing[1], worker_tab=True) if existing[1] else res

@@ -106,7 +106,7 @@ class LanguageTest(IsolatedCase):
                     self.assertTrue(hint.startswith(base))
                     action = ("sofort parallel", "Nie hinter laufende Worker") if lang == "de" else (
                         "in parallel now", "Never queue them behind a running worker")
-                    for part in (*counts, *action, "git worktree", "$WORK_DIR"):
+                    for part in (*counts, *action, "git worktree", "$WORK_DIR", "ah01 --spawn <name> --worktree"):
                         self.assertIn(part, hint)
                     self.assertEqual(core.watch_hint("ah01", outcome, kinds, 0, 4), base)
                     self.assertEqual(core.watch_hint("ah01", outcome, kinds, 2, 0), base)
@@ -147,7 +147,8 @@ class LanguageTest(IsolatedCase):
                   "Live only after checking the real target", "with URL"))):
             with self.subTest(lang=lang):
                 card = cards.conductor_card(self.tmp, "", "", True, lang=lang)
-                for part in (*dispatch, *delivery, "git worktree", "$WORK_DIR", "localhost", "--watch"):
+                for part in (*dispatch, *delivery, "--worktree under $WORK_DIR" if lang == "en" else "--worktree unter $WORK_DIR",
+                             "localhost", "--watch"):
                     self.assertIn(part, card)
 
     def test_conductor_card_puts_templates_and_direction_before_the_fan_out(self):

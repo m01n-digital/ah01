@@ -38,3 +38,23 @@ class GalleryCliTest(IsolatedCase):
         self.assertEqual(self.cli("--gallery", "list").stdout.strip(), path + " · Round 1")
         self.assertEqual(self.cli("--gallery", "clear").returncode, 0)
         self.assertEqual(self.cli("--gallery", "list").stdout, "")
+
+
+class WorktreeCliTest(IsolatedCase):
+    def test_worktree_help_and_usage_errors_outside_rex(self):
+        for lang, title in (("en", "Isolated Git worktrees"), ("de", "Isolierte Git-Worktrees")):
+            for argv in (("--worktree", "--help"), ("--worktree", "-h"), ("--worktree", "prune", "--help")):
+                with self.subTest(lang=lang, argv=argv):
+                    result = self.cli("--lang", lang, *argv)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertIn(title, result.stdout)
+                    self.assertIn("--remove-worktree", result.stdout)
+        result = self.cli("--worktree")
+        self.assertEqual((result.returncode, result.stdout), (2, ""))
+        self.assertIn("--worktree list", result.stderr)
+
+    def test_spawn_base_and_branch_need_worktree(self):
+        for extra in (("--base", "HEAD"), ("--branch", "topic")):
+            result = self.cli("--lang", "de", "--spawn", "builder", *extra)
+            self.assertEqual(result.returncode, 2, result.stderr)
+            self.assertIn("nur zusammen mit --worktree", result.stderr)

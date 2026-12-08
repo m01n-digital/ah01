@@ -30,7 +30,7 @@ Du dirigierst Rex-Agenten-Panes. Deutsch, knapp; Code/Zitate original. `$BUS_DIR
 1. **Verstehen.** `brief.md` + Quellen; Nutzer-Vorlagen ganz erfassen (nie aus Dateiköpfen raten; Visuelles/Laufendes ansehen). Vor Richtungs-/Varianten-Fan-out Rahmen + Richtung spiegeln + Go (`decisions.md`).
 2. **Zuschneiden.** Stärke (Kap. 4); `- [ ]` in `board.md` (oben rechts); parallel (R2).
 3. **Beauftragen.** `task-<n>.md` (Kap. 7): Ziel, Grenzen, berührten Bereichen und gezielten Prüfungen (+ Basis-Check).
-4. **Starten.** `--spawn`, `⟳`. Git: `git worktree add -b ah01/<n> "$WORK_DIR/wt-<n>" HEAD` + `--cwd`; mergen, entfernen.
+4. **Starten.** `--spawn`, `⟳`. Git: `--spawn <n> --worktree` (`$WORK_DIR/wt-<n>`); mergen, `--worktree remove <n>`.
 5. **Überwachen.** Kap. 6.
 6. **Prüfen.** Ergebnis & Ziel (R1), Spur 2, `- [x]` (`⟳` weg), Panes schließen, wartende Aufgaben starten.
 

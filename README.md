@@ -79,7 +79,7 @@ What actually happens in the 60 seconds after you type `ah01` in a Rex terminal:
    > *Starting `claude` with its standard model at `medium` for the importer refactor, and `codex` with its flagship model at `high` afterwards for the cross-model security review.*
 
    The same flow works across disciplines: for example, building a new web page or layout with `claude`, running technical and security checks with `codex`, having `agy` (`design_and_copy`) review visual craft, UX, images, and copy, and inspecting rendered samples in `ah01 --show` before anything goes live.
-3. **Uninterrupted worker panes, non-blocking watch.** The conductor starts independent tasks in parallel, each in its own pane below the board without taking focus. Workers sharing a Git repo can use isolated `git worktree` directories under `$WORK_DIR`. Once the batch has started, the conductor runs `ah01 --watch` in the background and ends its turn so your chat stays responsive. Each event or timeout reports free worker slots and parked board items, so the conductor can start the next independent tasks.
+3. **Uninterrupted worker panes, non-blocking watch.** The conductor starts independent tasks in parallel, each in its own pane below the board without taking focus. Workers sharing a Git repo get their own isolated `git worktree` under `$WORK_DIR` with `ah01 --spawn NAME --worktree`: a fresh branch `ah01/NAME`, no manual `git worktree add`, and `ah01 --worktree remove NAME` cleans up only once the work is merged. Once the batch has started, the conductor runs `ah01 --watch` in the background and ends its turn so your chat stays responsive. Each event or timeout reports free worker slots and parked board items, so the conductor can start the next independent tasks.
 4. **Target verification, then cross-model sign-off.** When the worker writes `STATUS: DONE` in `result-<name>.md`, the conductor inspects the real output first. For real deliveries, an independent reviewer from another model family checks fit and safety against the real target (`STATUS: APPROVED`). For web UI, design, images, and editorial copy, technical checks alone are not enough: a design- and copy-strong reviewer judges UX, visuals, and content critically, and the conductor inspects real rendered samples (never shipping unseen visual work after a handover on a tech-only approval) before ticking off the board, closing finished panes, and showing you the result.
 5. **Clean baton pass before context degrades.** At 80 % context by default, the conductor answers open questions, writes a short `handover.md` and starts its successor in the same run (`ah01 --successor`). The successor reads the handover, `decisions.md` if present, the brief and the board, then checks `ah01 --list` and `ah01 --handover-check --json`. Before closing the old pane at `ready_to_close: true`, it takes over all late messages (even answered ones) and pending input, recording new instructions in `decisions.md`. The successor first checks open tasks and results against the real product and system facts instead of passing on the predecessor's premises unseen. Historical tasks, results and images are read only as needed.
 
@@ -106,6 +106,7 @@ My wishes (use the default where I wrote "default"):
 
 Steps:
 1. Check the prerequisites and tell me what is missing: `rex` on PATH, Python 3.10 or newer,
+   `git` (only needed for isolated worker worktrees, `ah01 --spawn NAME --worktree`),
    and which of the CLIs `claude`, `codex`, `agy` are installed. If I left the conductor on
    "default" and neither `agy` nor `claude` is installed and enabled (only `codex` is), the
    automatic choice would fall on codex: stop and ask me first, and tell me that agy or claude
@@ -486,12 +487,14 @@ Turn on the shared memory with `ah01 --init --memory-vault PATH` (alias `--vault
 |---|---|
 | `ah01 [--agy\|--claude\|--codex] [--model M] [--effort E] [--name TEXT] [PROMPT]` | Start a conductor in the current Rex block. Creates a new run. `--name` gives the run a name you can find again (see [Architecture](#architecture)). |
 | `ah01 --spawn NAME --kind AGENT [--model M] [--effort E] --prompt "▶ title"` | Open a visible worker pane without taking focus. The worker reads `task-NAME.md`. |
+| `ah01 --spawn NAME --worktree [--base REF] [--branch NAME] [--cwd DIR] ...` | Start the worker in its own Git worktree `$WORK_DIR/wt-NAME` on a new branch `ah01/NAME` from `HEAD` (or `--base`) of the repository around `--cwd`, in the same subfolder. Existing branches and folders are never overwritten; if the start fails, the new worktree is taken back. |
 | `ah01 --watch [NAME ...] [--timeout S]` | Wait for the next event: question, result, status change, context level, a worker stopped by its rate limit. Exit 124 on timeout. |
 | `ah01 --list` | All workers with status, model and context level as JSON. |
 | `ah01 --read NAME [--lines N]` | The last visible lines of a worker. |
 | `ah01 --prompt NAME [--wait] TEXT` | Send a follow-up prompt. `--wait` confirms that the worker really started a turn. |
 | `ah01 --send-key NAME KEY...` | Send keys, for example `esc`, `enter`, `y`. |
-| `ah01 --close NAME...` | Close workers of this run. Conductor, board and gallery are protected. |
+| `ah01 --close NAME... [--remove-worktree] [--force]` | Close workers of this run. Conductor, board and gallery are protected. A worker's worktree stays and is reported under `worktrees`; `--remove-worktree` removes it with the checks below. |
+| `ah01 --worktree list [--json]` / `remove NAME... [--force]` / `prune [--force]` | The worktrees of this run with `dirty`, `unmerged`, `active_worker` and `safe_to_remove`. Removal only touches folders directly in `$WORK_DIR`, never while a live worker uses them, and without `--force` never with uncommitted changes or commits the repository's `HEAD` does not contain. See `ah01 --worktree --help`. |
 | `ah01 --show [--replace] [--caption TEXT] [--no-open] PATH...` | Append media and jump to the first named item, or replace the selection. |
 | `ah01 --gallery [FILE]` | Browse here. Use `--open-pane`, `--toggle-pane`, `list [--json]`, `remove`, `prune`, `clear` or `--path` to manage the gallery. |
 | `ah01 --board [FILE]` | The live board in this terminal. See [The live board](#the-live-board). |
@@ -514,7 +517,7 @@ Turn on the shared memory with `ah01 --init --memory-vault PATH` (alias `--vault
 | `ah01 --install-hooks [--target T]` / `--uninstall-hooks` | Register or remove the hook in the agents' config files. |
 | `ah01 --help` / `ah01 --version` | Full help, version. |
 
-`AH01_DRY_RUN=1` turns a start, `--spawn`, `--successor`, `--close`, `--archive`, `--park`, and `--resume-all` into dry runs that print what they would do without acting. A dry run of `--resume-all` never starts the Rex server: if Rex is offline, it previews a saved manifest or reports that live recovery needs Rex.
+`AH01_DRY_RUN=1` turns a start, `--spawn` (including `--worktree`), `--successor`, `--close`, `--worktree remove` and `prune`, `--archive`, `--park`, and `--resume-all` into dry runs that print what they would do without acting. A dry run of `--resume-all` never starts the Rex server: if Rex is offline, it previews a saved manifest or reports that live recovery needs Rex.
 
 ## Architecture
 

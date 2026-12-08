@@ -2709,6 +2709,19 @@ class Spawn(CoreCase):
         with self.assertRaises(core.HostError):
             core.cmd_spawn(FakeAdapter(None), "ah01", ["scout", "--kind", "claude"])
 
+    def test_registry_notes_the_worker_folder_and_worktree_options_need_worktree(self):
+        self.fake_bin("claude")
+        folder = os.path.join(self.tmp, "project")
+        os.makedirs(folder)
+        code, out, _ = self.run_json(core.cmd_spawn, self.adapter, "ah01", ["builder", "--claude", "--cwd", folder])
+        self.assertEqual(code, 0)
+        self.assertEqual(core.registry_load(self.bus)["block:new"]["cwd"], folder)
+        self.assertNotIn("worktree", out["result"]["worker"])
+        for extra in (["--base", "HEAD"], ["--branch", "topic"], ["--base=main"]):
+            with self.assertRaises(core.UsageError, msg=extra):
+                core.cmd_spawn(self.adapter, "ah01", ["scout", "--claude", *extra])
+        self.assertEqual(len(self.adapter.spawned), 1)
+
     def spawned_cwd(self, *argv):
         """Spawns a claude worker and returns the folder the host was asked to start it in."""
         self.fake_bin("claude")

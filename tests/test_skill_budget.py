@@ -61,6 +61,14 @@ class SkillBudgetTest(unittest.TestCase):
                 with self.subTest(file=name, token=token):
                     self.assertIn(token, text)
 
+    def test_handbooks_use_the_built_in_worktree_commands(self):
+        for name in ("SKILL.md", "SKILL.de.md"):
+            text = read_skill(name)
+            with self.subTest(file=name):
+                self.assertIn("`--spawn <n> --worktree`", text)
+                self.assertIn("`--worktree remove <n>`", text)
+                self.assertNotIn("git worktree add", text, "the manual chain is replaced by --worktree")
+
     def test_handbooks_encode_the_three_new_core_rules(self):
         checks = {
             "SKILL.md": {

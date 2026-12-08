@@ -1737,8 +1737,8 @@ def watch_hint(prog, outcome, kinds, free_slots=0, parked_count=0):
     if outcome in ("event", "timeout", "no_workers") and parked_count > 0 and free_slots > 0 and "rate_limit" not in kinds:
         hint += t(" {parked} open board item(s) are parked without ⟳ while {slots} worker slot(s) are free: "
                   "start independent tasks on separate files in parallel now. Never queue them behind a running worker. "
-                  "In one repo use git worktrees under $WORK_DIR or disjoint file scopes.",
-                  parked=parked_count, slots=free_slots)
+                  "In one repo use git worktrees (`{prog} --spawn <name> --worktree`) under $WORK_DIR or disjoint "
+                  "file scopes.", parked=parked_count, slots=free_slots, prog=prog)
     return hint
 
 
@@ -2129,6 +2129,18 @@ def with_context(bus_dir, workers, cache=None):
     return workers
 
 
+def with_worktree(bus_dir, workers):
+    """Adds the compact worktree object (path, branch, repo, base_commit) of a worktree worker from
+    workers.json. One read of the registry, no git call."""
+    reg = registry_load(bus_dir) if bus_dir else {}
+    for worker in workers:
+        tree = (reg.get(worker.get("block_id")) or {}).get("worktree") if isinstance(
+            reg.get(worker.get("block_id")), dict) else None
+        if isinstance(tree, dict):
+            worker["worktree"] = {key: tree.get(key) for key in ("path", "branch", "repo", "base_commit")}
+    return workers
+
+
 def cmd_list(adapter):
     ctx = adapter.context()
     try:
@@ -2144,6 +2156,7 @@ def cmd_list(adapter):
                     "effective_effort": entry.get("effective_effort")}
                    for block, entry in reg.items() if isinstance(entry, dict)]
         with_context(bus_dir, workers)
+        with_worktree(bus_dir, workers)
         print(json.dumps({"result": dict(out, agents=workers), "query_error": str(exc)}, ensure_ascii=False, indent=2))
         print(t("Error: rex session inspect failed: {error}", error=exc), file=sys.stderr)
         return 1
@@ -2152,6 +2165,7 @@ def cmd_list(adapter):
     bus_dir = ctx.get("bus_dir")
     out = {"window_id": ctx.get("window_id"), "bus_dir": bus_dir, "host": adapter.NAME}
     with_context(bus_dir, workers)
+    with_worktree(bus_dir, workers)
     print(json.dumps({"result": dict(out, agents=workers)}, ensure_ascii=False, indent=2))
     return 0
 
@@ -2198,7 +2212,7 @@ def implicit_worker_cwd(cwd, bus_dir, env=None):
 
 def cmd_spawn(adapter, prog, argv):
     name, kind, direction, anchor, cwd, prompt, model, effort = "", None, "", "", os.getcwd(), "", None, None
-    explicit_cwd = False
+    explicit_cwd, use_worktree, base, branch = False, False, None, None
     i = 0
     while i < len(argv):
         a = argv[i]
@@ -2221,6 +2235,12 @@ def cmd_spawn(adapter, prog, argv):
             model, i = option_value(argv, i, "--model")
         elif is_option(a, "--effort"):
             effort, i = option_value(argv, i, "--effort")
+        elif a == "--worktree":
+            use_worktree, i = True, i + 1
+        elif is_option(a, "--base"):
+            base, i = option_value(argv, i, "--base")
+        elif is_option(a, "--branch"):
+            branch, i = option_value(argv, i, "--branch")
         elif not a.startswith("-") and not name:
             name, i = a, i + 1
         else:
@@ -2228,6 +2248,8 @@ def cmd_spawn(adapter, prog, argv):
     if not name:
         raise UsageError(t("Usage: {prog} --spawn <name> [--kind agy|claude|codex] [--model <m>] "
                            "[--effort <e>] [--prompt '▶ ...']", prog=prog), 2)
+    if (base is not None or branch is not None) and not use_worktree:
+        raise UsageError(t("--base and --branch only work together with --worktree."), 2)
     kind = kind or default_kind()
     if kind not in VALID_AGENTS:
         raise UsageError(t("Invalid agent {agent!r} (allowed: agy, claude, codex).", agent=kind), 2)
@@ -2248,17 +2270,39 @@ def cmd_spawn(adapter, prog, argv):
                           "`{prog}` as conductor first or pass the bus through the environment.", prog=prog))
     if not dry_run():
         require_installed(kind)
-    if not explicit_cwd:
+    if not explicit_cwd and not use_worktree:
         cwd = implicit_worker_cwd(cwd, bus_dir)
     with spawn_lock(bus_dir):
-        res = adapter.spawn(ctx, name=name, kind=kind, direction=direction, anchor=anchor, cwd=cwd, prompt=prompt,
-                            model=model, effort=effort, launcher=launcher_path(), dry=dry_run())
+        tree = None
+        if use_worktree:
+            tree = spawn_worktree(adapter, ctx, name, cwd, base, branch)
+            cwd = tree["cwd"]
+        try:
+            res = adapter.spawn(ctx, name=name, kind=kind, direction=direction, anchor=anchor, cwd=cwd,
+                                prompt=prompt, model=model, effort=effort, launcher=launcher_path(), dry=dry_run())
+        except BaseException as exc:
+            if tree and not tree.get("dry_run"):
+                worktree_rollback(bus_dir, tree, exc)
+            raise
         window = res.get("window_id") or ctx["window_id"]
         worker = {"block_id": res.get("block_id"), "window_id": window, "name": name, "agent": kind,
                   "model": model, "effort": effort, "effective_effort": effective}
         for key in ("adopted", "prompt_sent", "note", "dry_run", "host_argv", "worker_tab", "layout"):
             if key in res:
                 worker[key] = res[key]
+        if tree and res.get("reused") and not tree.get("dry_run"):
+            # The host took over a worker that was already running elsewhere: the new worktree is not
+            # its folder. Take it back, keep no note of it.
+            undone = worktree_rollback(bus_dir, tree)
+            worker["note"] = " ".join(filter(None, (worker.get("note"), t(
+                "The worktree was not used because an already running worker was adopted: {state}",
+                state=t("removed again") if undone["removed"] else t("kept at {path} ({reason})",
+                                                                      path=tree["path"], reason=undone["reason"])))))
+            tree = None
+        if tree:
+            from . import worktree as wt
+            worker["worktree"] = dict(wt.compact(tree), cwd=tree["cwd"],
+                                      **({"dry_run": True} if tree.get("dry_run") else {}))
         if not res.get("dry_run"):
             now = time.time()
 
@@ -2277,13 +2321,50 @@ def cmd_spawn(adapter, prog, argv):
                     entry["worker_tab"] = True  # own tab "<topic> workers": the block is not in the conductor's window
                 if prompt and res.get("prompt_sent", True):
                     entry["last_prompt_at"] = now
+                if not res.get("adopted") or not entry.get("cwd"):
+                    entry["cwd"] = cwd  # the folder the worker works in: --worktree list sees who uses a worktree
+                if tree:
+                    entry["worktree"] = worker["worktree"]
                 reg[res["block_id"]] = entry
 
-            registry_update(bus_dir, add)
+            try:
+                registry_update(bus_dir, add)
+            except BaseException as exc:
+                if tree:
+                    worktree_rollback(bus_dir, tree, exc)
+                raise
             if res.get("worker_tab") and runs.read_manifest(bus_dir) is not None and run_open(bus_dir):
                 runs.update_manifest(bus_dir, worker_window_id=window)
     print(json.dumps({"result": {"worker": worker}}, ensure_ascii=False, indent=2))
     return 0
+
+
+def spawn_worktree(adapter, ctx, name, base_dir, base, branch):
+    """Creates (or in a dry run plans) the worktree of a new worker. A worker of that name that is still
+    alive in this run gets no new worktree: the spawn would only adopt it."""
+    from . import worktree as wt
+    bus_dir = ctx["bus_dir"]
+    reg = registry_load(bus_dir)
+    if any(isinstance(e, dict) and e.get("name") == name for e in reg.values()):
+        live = adapter.live_ids(ctx)
+        block = next((b for b, e in reg.items() if isinstance(e, dict) and e.get("name") == name and b in live), None)
+        if block:
+            raise HostError(t("Worker {name!r} is already running as {block}. Run `--close {name}` "
+                              "first or choose another name.", name=name, block=block))
+    try:
+        return wt.create(bus_dir, name, base_dir, base=base, branch=branch)
+    except wt.WorktreeError as exc:
+        raise HostError(t("--worktree: {error}", error=exc))
+
+
+def worktree_rollback(bus_dir, tree, exc=None):
+    """Takes back the worktree a failed or adopting spawn created. Reports a worktree that has to stay."""
+    from . import worktree as wt
+    undone = wt.rollback(bus_dir, tree)
+    if not undone["removed"]:
+        print(t("Warning: the worktree {path} (branch {branch}) of this spawn was kept: {reason}",
+                path=tree["path"], branch=tree["branch"], reason=undone["reason"]), file=sys.stderr)
+    return undone
 
 
 @contextlib.contextmanager
@@ -2656,11 +2737,15 @@ def cmd_handover_check(adapter, prog, argv):
 
 
 def cmd_close(adapter, prog, argv):
-    """Closes only workers of this run and reports only real success."""
+    """Closes only workers of this run and reports only real success.
+
+    The worktree of a closed worktree worker stays unless --remove-worktree is given; its state is
+    reported under "worktrees" either way, so it is not forgotten."""
     force = "--force" in argv
-    argv = [a for a in argv if a != "--force"]
+    remove_tree = "--remove-worktree" in argv
+    argv = [a for a in argv if a not in ("--force", "--remove-worktree")]
     if not argv:
-        raise UsageError(t("Usage: {prog} --close <name|{target_id}...> [--force]", prog=prog,
+        raise UsageError(t("Usage: {prog} --close <name|{target_id}...> [--remove-worktree] [--force]", prog=prog,
                            target_id=adapter.TARGET_ID), 2)
     ctx = adapter.context()
     workers = adapter.list_workers(ctx)
@@ -2735,11 +2820,58 @@ def cmd_close(adapter, prog, argv):
     gone = set(closed) | set(already)
     if gone & set(reg):
         registry_update(bus_dir, lambda r: [r.pop(b, None) for b in gone])
+    trees = close_worktrees(bus_dir, reg, gone, live, remove_tree, force)
+    for item in trees:
+        if item.get("status") in ("refused", "failed"):
+            failed.append({"target": item["name"], "error": t("worktree kept: {reason}", reason=item["reason"])})
     for item in failed:
         print(t("Error: --close {target}: {error}", target=item["target"], error=item["error"]), file=sys.stderr)
-    print(json.dumps({"ok": not failed, "closed": closed, "already_closed": already, "failed": failed},
-                     ensure_ascii=False))
+    out = {"ok": not failed, "closed": closed, "already_closed": already, "failed": failed}
+    if trees:
+        out["worktrees"] = trees
+    print(json.dumps(out, ensure_ascii=False))
     return 1 if failed else 0
+
+
+def close_worktrees(bus_dir, reg, gone, live, remove, force):
+    """The worktrees of the workers that --close just closed: removed with --remove-worktree (same hard
+    checks as --worktree remove), otherwise only reported with their state. Read only without remove."""
+    from . import worktree as wt
+    if not bus_dir:
+        return []
+    noted = wt.load(bus_dir)
+    names = [e.get("name") for b, e in reg.items() if b in gone and isinstance(e, dict) and e.get("name") in noted]
+    if not names:
+        return []
+    rest = {b: e for b, e in registry_load(bus_dir).items() if b not in gone}
+    active = wt.active_names(rest, set(live) - set(gone), noted)
+    out = []
+    for name in dict.fromkeys(names):
+        if remove:
+            out.append(wt.remove(bus_dir, name, force=force, active=active))
+            continue
+        state = wt.status_of(noted[name], active=name in active, work=runs.work_dir(bus_dir))
+        out.append({"name": name, "status": "kept", "path": state["path"], "branch": state["branch"],
+                    "dirty": state["dirty"], "unmerged": state["unmerged"], "commits_ahead": state["commits_ahead"],
+                    "note": t("worktree kept; remove it with `ah01 --worktree remove {name}`", name=name)})
+    return out
+
+
+def cmd_worktree(adapter, prog, argv):
+    """`--worktree list|remove|prune`: the worktrees of this run, see worktree.main."""
+    from . import worktree as wt
+    ctx = adapter.context()
+    try:
+        live = adapter.live_ids(ctx)
+    except HostError as exc:
+        live = None
+        print(t("Warning: live workers unknown ({error}); nothing is removed.", error=exc), file=sys.stderr)
+    bus_dir = ctx.get("bus_dir")  # read after the query: it may have corrected the run after a tab move
+    if not bus_dir:
+        raise HostError(t("There is no run for this window (no BUS_DIR, no binding in bindings/). Start "
+                          "`{prog}` as conductor first or pass the bus through the environment.", prog=prog))
+    active = wt.active_names(registry_load(bus_dir), live, wt.load(bus_dir))
+    return wt.main(argv, bus_dir, active, prog)
 
 
 def _successor_kind(kind):
@@ -3634,7 +3766,7 @@ VERBS = {
     "--watch": "watch", "--models": "models", "--quota": "quota", "--status": "quota",
     "--successor": "successor", "--nachfolger": "successor",
     "--handover-check": "handover-check", "--handoff-check": "handover-check",
-    "--archive": "archive", "--park": "park", "--resume-all": "resume-all",
+    "--archive": "archive", "--park": "park", "--resume-all": "resume-all", "--worktree": "worktree",
 }
 
 
@@ -3643,12 +3775,14 @@ def usage_text(prog):
             [--resume-session ID] [--name TEXT] [PROMPT...]
        {prog} --spawn <NAME> [--kind agy|claude|codex] [--model M] [--effort E]
             [--direction right|below|left|above] [--block BLOCK_ID] [--cwd DIR] [--prompt TEXT]
+            [--worktree [--base REF] [--branch NAME]]
        {prog} --list | --workers
        {prog} --watch [NAME|BLOCK_ID ...] [--timeout SECONDS]
        {prog} --read <NAME|BLOCK_ID> [--lines N]
        {prog} --prompt <NAME|BLOCK_ID> [--wait] [--timeout SECONDS] [--] <TEXT>
        {prog} --send-key <NAME|BLOCK_ID> <KEY...>
-       {prog} --close <NAME|BLOCK_ID...> [--force]
+       {prog} --close <NAME|BLOCK_ID...> [--remove-worktree] [--force]
+       {prog} --worktree list|remove <NAME...>|prune [--force] [--json] | --worktree --help
        {prog} --successor [--agent agy|claude|codex] [--model M] [--effort E] [--handover PATH]
        {prog} --handover-check [--json]
        {prog} --quota | --models
@@ -3682,6 +3816,9 @@ Workers:
                              enters it in the registry of the run. The conductor keeps at least 60 % width.
                              By default six workers form a 2x3 grid below the board. Beyond the configured
                              limit, workers go to a tab "<topic> workers".
+                             --worktree starts it in its own Git worktree $WORK_DIR/wt-<NAME> on the new
+                             branch ah01/<NAME> (or --branch) from HEAD (or --base) of the repository
+                             around --cwd. Existing branches and folders are never overwritten.
   --list, --workers          All workers with status, model, effort and context as JSON. Read only.
                              Status: working, idle, done, blocked, unknown or error (query failed).
                              context_percent is measured, never estimated; context_status is ok or unknown.
@@ -3702,6 +3839,12 @@ Workers:
                              Put text that starts with -- behind a separate --.
   --send-key <TARGET> <KEY...>  Sends keys (for example esc, enter, y, ctrl+c) to a worker.
   --close <TARGET...>        Closes workers of this run. Board and conductor blocks are never closed.
+                             A worker's worktree stays and is reported under "worktrees";
+                             --remove-worktree removes it with the checks of --worktree remove.
+  --worktree list|remove|prune
+                             The worktrees of this run: state, safe removal (refused while a live worker
+                             uses it, and without --force with uncommitted changes or unmerged commits).
+                             Help: {prog} --worktree --help
 
 Conductor chat:
   --web                      Open the conductor chat server. See {prog} --web --help
@@ -3849,6 +3992,10 @@ def _main(argv, prog, adapter=None):
     if verb in ("park", "resume-all"):
         from . import park
         return park.main(verb, prog, rest)
+    if verb == "worktree" and (not rest or "--help" in rest or "-h" in rest):
+        from . import worktree
+        print(worktree.help_text(prog), end="", file=sys.stdout if rest else sys.stderr)
+        return 0 if rest else 2
     if adapter is None:
         from . import host_rex
         adapter = host_rex.RexHost()
@@ -3870,6 +4017,8 @@ def _main(argv, prog, adapter=None):
         return cmd_read(adapter, prog, rest)
     if verb == "close":
         return cmd_close(adapter, prog, rest)
+    if verb == "worktree":
+        return cmd_worktree(adapter, prog, rest)
     if verb == "handover-check":
         return cmd_handover_check(adapter, prog, rest)
     return cmd_successor(adapter, prog, rest)

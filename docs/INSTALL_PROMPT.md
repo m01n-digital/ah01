@@ -23,6 +23,7 @@ My wishes (use the default where I wrote "default"):
 
 Steps:
 1. Check the prerequisites and tell me what is missing: `rex` on PATH, Python 3.10 or newer,
+   `git` (only needed for isolated worker worktrees, `ah01 --spawn NAME --worktree`),
    and which of the CLIs `claude`, `codex`, `agy` are installed. If I left the conductor on
    "default" and neither `agy` nor `claude` is installed and enabled (only `codex` is), the
    automatic choice would fall on codex: stop and ask me first, and tell me that agy or claude
@@ -104,6 +105,8 @@ Do not start a conductor and do not run `ah01 --park`. Ask me before anything th
 | Shared memory vault | `--memory-vault PATH` (or `none` to turn it off); step 9 asks you after setup and runs `ah01 --memory init <path> --set-config` | optional (off by default; asked, never created without your yes) |
 | Handbook as a skill for the enabled agents | `--install-skill` | not installed |
 | Hook entries for the enabled agents | `--install-hooks` | not installed |
+
+Isolated Git worktrees need no setup either: `ah01 --spawn NAME --worktree` gives a worker its own branch and folder under `$WORK_DIR`, and `ah01 --worktree list|remove|prune` shows and cleans them up safely (see `ah01 --worktree --help`). Only `git` has to be installed.
 
 The live board needs no setup: it opens at the top right of the window when a conductor starts, and it shows live worker progress by itself. To stop it from opening, or to name the Markdown editor behind its key `e`, edit `[board]` in the config file (`auto_open`, `editor_command`, `viewer_command`); the README describes the three settings.
 

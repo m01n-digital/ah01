@@ -895,6 +895,22 @@ class SkillTest(IsolatedCase):
             result[installed] = proc.stdout
         return result
 
+    def test_378014b_handbooks_are_known_packaged_versions(self):
+        """The handbooks of v0.2.8 to v0.2.11 (manual git worktree line) stay recognised for upgrade and uninstall."""
+        repo = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        known = installer._PREVIOUS_PACKAGED_SHA256["SKILL.md"]
+        for digest in ("d2fec07b85d3a07c48a41bfffe681f13fa83e45b242520bca3a5e8f153f1cc7d",
+                       "fe1121092fe00833e9252bac6c8c757a0c129bd897eedb5abde3a64eedba45f5"):
+            self.assertIn(digest, known)
+        for suffix in (".md", ".de.md"):
+            proc = subprocess.run(["git", "-C", repo, "show", f"378014b:src/ah01/skills/SKILL{suffix}"],
+                                  capture_output=True, check=False)
+            if proc.returncode != 0 or not proc.stdout:
+                continue            # no history available (for example an unpacked sdist)
+            self.assertIn(hashlib.sha256(proc.stdout).hexdigest(), known)
+            with open(os.path.join(repo, "src", "ah01", "skills", f"SKILL{suffix}"), "rb") as handle:
+                self.assertNotIn(hashlib.sha256(handle.read()).hexdigest(), known, "the current handbook is not legacy")
+
     def test_33a950c_review_profiles_are_known_packaged_versions(self):
         """The profiles shipped before the host-safety paragraph stay recognised for upgrade and uninstall."""
         repo = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))

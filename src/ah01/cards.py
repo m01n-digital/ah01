@@ -249,7 +249,7 @@ def conductor_card(bus_dir, board_file, quota, first, get_ready=False, launcher=
             "Teil-Messungen nicht verallgemeinern, Messlücken offen nennen; Sperren/Löschen nur mit Nutzungsbeleg. "
             "Kein Nutzer-Test auf Verdacht: selbst belegen, fixen.",
             "3. Code, Builds, Deploys, Bilder delegieren (task-<name>.md), außer auf Zuruf. Vorlagen ganz erfassen, "
-            f"vor Varianten-Fan-out Go holen. Freie Plätze (max. {slots}) sofort parallel (git worktree unter "
+            f"vor Varianten-Fan-out Go holen. Freie Plätze (max. {slots}) sofort parallel (--worktree unter "
             "$WORK_DIR), nie hinter laufende Worker.",
             f"4. {enabled}: nach [roles] und Quota wählen, keine Bilder mit claude.",
             "5. Nutzerarbeit nie ungefragt überschreiben. Spur 1 nur harmlose Routine/Mini-Fixes (SELBST-CHECK: "
@@ -275,7 +275,7 @@ def conductor_card(bus_dir, board_file, quota, first, get_ready=False, launcher=
             "never generalize partial measurements, name measurement gaps; block/delete only with usage evidence. "
             "No user tests on guesses: verify, fix yourself first.",
             "3. Delegate code, builds, deploys, images (task-<name>.md) unless asked to build. Capture templates in "
-            f"full, get a go before a variant fan-out. Fill free slots (max {slots}) now in parallel (git worktree "
+            f"full, get a go before a variant fan-out. Fill free slots (max {slots}) now in parallel (--worktree "
             "under $WORK_DIR), never queue behind workers.",
             f"4. Pick from {enabled} by [roles] and quota; no images with claude.",
             "5. Never overwrite user work unasked. Track 1 only harmless routine/mini fixes (SELF-CHECK: on "

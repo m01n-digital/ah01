@@ -52,6 +52,8 @@ _PREVIOUS_PACKAGED_SHA256 = {
         "0617c8d8a943ad74ff2c8e204ac0ca07c0659ed4e79383007ff5eeb57d8a98e9",  # 04c2689 DE
         "cfe68d96b28c1a4faaa271187e1e33e1d4ba78f070684827bcb61096ca160cda",  # 6e91ffb EN (v0.2.1-v0.2.7)
         "6222dbfd7ee9e2345dc28025137c0fac011dfdc617133cabcaddbbe30655736d",  # 6e91ffb DE (v0.2.1-v0.2.7)
+        "d2fec07b85d3a07c48a41bfffe681f13fa83e45b242520bca3a5e8f153f1cc7d",  # 378014b EN (v0.2.8-v0.2.11)
+        "fe1121092fe00833e9252bac6c8c757a0c129bd897eedb5abde3a64eedba45f5",  # 378014b DE (v0.2.8-v0.2.11)
     }),
     "DESIGN_AND_CONTENT.md": frozenset({
         "ee75ae8fc9dbf7221ef292477c92809beacd714e39f6d8152faa421bd65a95d5",  # 1f52652 EN
