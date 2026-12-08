@@ -1,50 +1,45 @@
 # Leitfaden für Design, UI, Medien, Texte
 
-Für Fall 5 in `SKILL.md` und öffentliche Texte; bindend für alle Rollen.
+Für Fall 5 in `SKILL.md` und öffentliche Texte; bindend für alle Rollen. Prüfumfang und Verhältnismäßigkeit: `REVIEW_PROFILES.md`.
 
-## 1. Entwurfs-Gate vor Massenbau oder parallelem Varianten-Fan-out
+## 1. Entwurfs-Gate vor Massenbau oder Varianten-Fan-out
 
 `R5` verbietet nur Reviewer-Prüfungen auf Papierplänen, nie frühe Nutzer-Freigaben.
-- **Vorlagen zuerst ganz erfassen:** Lies bei bestehenden Nutzerarbeiten oder Vorlagen die relevanten Kern-Dateien vollständig (nie aus Dateiköpfen raten; Großes per Read-Only-Scout), sieh dir visuelle, laufende oder animierte Vorlagen echt an oder rendere sie.
-- **Kein paralleler Fan-out auf ungeprüfter Auslegung:** Auch wenn mehrere Vorschläge oder Varianten gefragt sind, spiegle knapp die aus den Vorlagen abgeleiteten Rahmenbedingungen und die geplante Richtung und hole ein kurzes Go (`$BUS_DIR/decisions.md`), bevor parallele Builder loslaufen, auch sobald der Nutzer nach deinem Verständnis fragt.
-- Neue Navigation/IA, Layouts, Stile, Serien aus Seiten/Assets erst nach Nutzer-Freigabe: knappes Konzept oder **1 echte Referenzseite** mit gerenderten Screenshots (Desktop, Mobil) per `ah01 --show`.
-- Präferenzen, Ausschlüsse vorab wörtlich in `decisions.md`.
+- **Vorlagen zuerst ganz erfassen:** Kern-Dateien bestehender Nutzerarbeiten vollständig lesen (nie aus Dateiköpfen raten; Großes per Read-Only-Scout), Visuelles, Laufendes oder Animiertes echt ansehen oder rendern.
+- **Kein paralleler Fan-out auf ungeprüfter Auslegung:** Rahmen und Richtung knapp spiegeln und ein kurzes Go (`$BUS_DIR/decisions.md`) holen, bevor parallele Builder loslaufen.
+- Neue Navigation, Layouts, Stile oder Serien erst nach Freigabe von knappem Konzept oder **1 echte Referenzseite** (Screenshots Desktop und Mobil per `ah01 --show`). Präferenzen wörtlich in `decisions.md`.
 
 ## 2. Vorlagen-Treue
 
-- Nutzer-Vorlagen und -Arbeiten sind ab Minute eins verbindlicher Rahmen, nicht erst nach einer neuen Entwurfs-Freigabe: nie still uminterpretieren, eigenmächtig erweitern oder fremde Elemente dazuerfinden.
-- Freigegebene Entwürfe, Konzeptbilder, Referenzseiten binden Stil, Grafiken, Typografie, Aufbau; Ideen aus vorherigem Brainstorming nie still hineinmischen.
-- Jede Abweichung, Ergänzung oder jeder Stilbruch erfordert vorab eine `RÜCKFRAGE`.
+- Nutzer-Vorlagen sind ab Minute eins verbindlich: nie still uminterpretieren, eigenmächtig erweitern oder fremde Elemente dazuerfinden.
+- Freigegebene Entwürfe binden Stil, Grafiken, Typografie, Aufbau; Ideen aus vorherigem Brainstorming nie still hineinmischen. Abweichungen nur nach `RÜCKFRAGE`.
 
 ## 3. Material- und Passungs-Sperre
 
-- Bild, Zitat, Beispiel, Referenzprojekt müssen zu Seite oder Artikel passen.
-- Fehlt echtes Material (Projektbilder, Referenzen, Primärquellen): stoppe sofort und stelle eine `RÜCKFRAGE`.
-- Lücken nie still aus einem dünnen Prototyp-Bestand, beliebigen Platzhaltern oder fremden Branchen auffüllen.
+- Bild, Zitat, Beispiel, Referenz müssen zu Seite oder Artikel passen.
+- Fehlt echtes Material (Projektbilder, Referenzen, Quellen): stoppe sofort und stelle eine `RÜCKFRAGE`; nie aus dünnem Prototyp-Bestand, beliebigen Platzhaltern oder fremden Branchen auffüllen.
 
 ## 4. Echtheits-Sperre
 
-- Nur 100 % echte Aufnahmen, Demo-Videos, Screenshots, Prüfnachweise vom Zielsystem.
-- Verboten: Gestellte Scheinläufe, geskriptete Fake-Interaktionen, „No-Tools“-Abkürzungen.
+- Nur echte Aufnahmen, Screenshots und Nachweise vom Zielsystem; verboten sind gestellte Scheinläufe, geskriptete Fake-Interaktionen und „No-Tools“-Abkürzungen.
 - Echte Aufnahme oder Lauf blockiert: stoppe sofort und stelle eine `RÜCKFRAGE`.
 
 ## 5. Review: nie nur Technik
 
-- **Technik (`codex`):** HTTP 200, Links, Build, `scrollWidth`, JSON-LD, Sicherheit.
-- **Gestaltung/Inhalt (`[roles]` `design_and_copy`):** UX-Sinn, Navigation, Bildzuschnitt/-qualität, Passung, Textqualität.
-- **Erst Nutzer-Sichtung, dann Härtung:** Animation, 3D-Bewegung, Shader/Look, Spielgefühl, Sound, Kreativ-Prototypen spürt der Nutzer live in Sekunden, KI per Standbild/1-fps-Video/Metrik nie sicher (offene Prüflücke für Live-Sichtung melden): Basis-Check (baut, kein Crash, Vorschau läuft), sofort zeigen; vor Nutzer-Go auf Richtung/Bewegung keine Performance-, CSP-, Reduced-Motion- oder Review-Schleifen, volle Spur-2-Härtung danach, vor Deploy/Übergabe.
-- **Blind-Review bei Visuellem (UI, Design, 3D, Bilder, Video):** Ein frischer Prüfer ohne Chat-Vorgeschichte sichtet **zuerst blind** nur nackte Ergebnisbilder (keine selbstbeschrifteten Builder-Vergleichstafeln) neben der reinen freigegebenen Vorlage, **ohne** `result-<builder>.md` und Auftrags-Checkliste. Erstes Urteil nur zum Gesamtbild (Stil, Proportionen, Qualität, Passung zur Vorlage); erst nach bestandenem Erstblick Bericht, Technik-Metriken, Detail-Checkliste.
-- **Kritisches Urteil:** Klarer UX-, Navigations-, Design-, Inhalts-Unsinn (doppelte Menüs, leblose Textwände, falsche Referenzen) heißt immer `STATUS: NACHBESSERUNG NÖTIG`, auch gegen den Builder-Auftrag.
+- **Technik:** Build, Links, `scrollWidth`. **Gestaltung/Inhalt (`design_and_copy`):** UX, Navigation, Bildzuschnitt, Passung, Textqualität.
+- **Erst Nutzer-Sichtung, dann Härtung:** Animation, 3D, Look, Spielgefühl, Sound und Prototypen nach Basis-Check (baut, kein Crash, läuft) sofort zeigen; keine Performance-, CSP- oder Review-Schleifen vor dem Nutzer-Go. Gefühl und Geschmack nie per Standbild abnehmen, sondern als offene Prüflücke melden.
+- **Blind-Review bei Visuellem:** Ein frischer Prüfer sieht zuerst nur nackte Ergebnisbilder neben der freigegebenen Vorlage, ohne Bericht und Checkliste; Details erst danach.
+- **Kritisches Urteil:** doppelte Menüs, leblose Textwände, falsche Referenzen sind `STATUS: NACHBESSERUNG NÖTIG`, auch gegen den Builder-Auftrag.
 
 ## 6. Sichtprüfung vor Deploy/Release
 
-- Vor Deploy/Live-Meldung gerenderte Ansichten neuer/geänderter Seiten selbst sichten (Desktop und Mobil, nicht nur Teil-Screenshots) und relevante per `ah01 --show` zeigen.
-- **Sichtprüfungs-Sperre nach Handover:** Ungesehenes (UI, Design, Inhalt) nie nur auf Technik-`STATUS: ABGENOMMEN` live schalten: erst eigene Sichtung oder ausdrückliche Nutzer-Freigabe (`decisions.md`).
-- **CMS-Zugang:** Login-URL, Benutzer, Passwort neuer Websites im Passwortmanager (falls vorhanden) sichern; Bericht/Bus nur Eintrag, Login-URL.
-- **Öffentliche Produkttexte:** Release Notes, Changelog, README-Einstieg, Installationsanleitung: nie Nebenaufgabe eines Code-Release-Workers. Bei neuen Funktionen oder Handbuch-Änderungen Einstiegsflächen mitprüfen (README-Überblick, Installationsanleitung, vollständige Setup- und Update-Befehle samt `--install-skill`), Review per `text` / `design_and_copy`, Release Notes vor Veröffentlichung selbst sichten, dem Nutzer vorlegen.
+- Neue oder geänderte Seiten vor Deploy gerendert selbst sichten (Desktop und Mobil, nicht nur Teil-Screenshots) und relevante per `ah01 --show` zeigen.
+- **Sichtprüfungs-Sperre nach Handover:** Ungesehenes nie nur auf Technik-`STATUS: ABGENOMMEN` live schalten; erst eigene Sichtung oder Nutzer-Freigabe.
+- **CMS-Zugang** neuer Websites im Passwortmanager (falls vorhanden); Bericht und Bus nur Eintrag und Login-URL.
+- **Öffentliche Produkttexte:** Release Notes, README-Einstieg, Installationsanleitung sind nie Nebenaufgabe eines Code-Release-Workers: Einstiegsflächen und vollständige Setup- und Update-Befehle samt `--install-skill` mitprüfen (`text` / `design_and_copy`), dem Nutzer vorlegen.
 
 ## 7. Galerie-Hygiene
 
 - Neue Runde: `ah01 --show --replace PFAD...`; `--show` hängt nur an.
-- Bewertungen per `--gallery list --json` lesen, in `decisions.md` sichern (`0 ▲` = neue Richtung, abgelehnten Stil nie wiederholen).
-- Ab 13 Einträgen: `--replace`, `--gallery remove`/`prune --downvoted` (Originale bleiben).
+- Bewertungen per `--gallery list --json` in `decisions.md` sichern (`0 ▲` = neue Richtung, abgelehnten Stil nie wiederholen).
+- Ab 13 Einträgen: `--replace`, `--gallery remove` oder `prune --downvoted` (Originale bleiben).

@@ -195,53 +195,51 @@ class StartCardTest(IsolatedCase):
             ("You are the conductor.", "Always reply in English.", REPLY_RULE["en"], "Read it once in full.",
              "First: UI, design, media, copy -> DESIGN_AND_CONTENT.md; servers,"),
             ("1. Brief (brief.md) first", "real build/check/preview path in every task",
-             "instructions/corrections in decisions.md at once"),
+             "instructions/corrections in decisions.md at once", "Never overwrite user work unasked."),
             ("2. Finish tasks, required parts, own fixes, don't over-ask;",
              "QUESTION only on open choice, missing input, risk", "user confused = hard stop, explain/show first",
              "Evidence first: never guess", "web/docs ≠ real state",
-             "\"unused\"/\"dead\"/\"safe\" only with measured evidence",
-             "never generalize partial measurements", "name gaps", "block/delete only with usage evidence",
+             "\"unused\"/\"dead\"/\"safe\" only with measured evidence", "never generalize partial measurements",
+             "name gaps", "block/delete only with usage evidence",
              "never guess, not even once refuted", "No user tests on guesses: verify, fix yourself first."),
             ("3. Delegate code, builds, deploys, images (task-<name>.md)", "unless asked to build",
              "Capture templates in full", "get a go before a variant fan-out", "Fill free slots (max 6) now in parallel",
              "--worktree under $WORK_DIR", "never queue behind workers"),
             ("4. Pick from", "by [roles]/quota", "no images with claude."),
-            ("5. Never overwrite user work unasked.", "Track 1 only harmless routine/mini fixes",
-             "SELF-CHECK: on target", "logic/layout/device/security risk -> Track 2",
-             "STATUS: APPROVED only for checked scope", "dry run ≠ live/error path",
-             "Live only after checking the real target", "no localhost for servers",
-             "Images only via `ah01 --show`",
-             "`open`/`xdg-open` only when asked"),
+            ("5. Review proportionately (no review circus, no monster tasks; trifles never block; "
+             "\"try it out\" = local first, no release reflex).",
+             "Track 1: routine, mini fixes, takeover with backup", "SELF-CHECK: on target",
+             "logic/layout/device/security risk -> Track 2 (cross-model)",
+             "Live only after checking the real target", "(no localhost)",
+             "Images only via `ah01 --show`", "`open`/`xdg-open` only when asked"),
             ("6. Run `ah01 --watch` after the batch", "parked items/free slots even on timeout",
-             "at the bottom", "self-contained `Bottom line:` line at the bottom, no pointing back",
-             "1-2 status sentences + URL", "open decisions numbered in plain language",
-             "advice only with evidence", "no duplicates", "no file/flag/commit clutter"),
+             "self-contained `Bottom line:` at the bottom", "1-2 status sentences + URL", "open decisions numbered",
+             "advice only with evidence"),
         ),
         "de": (
             ("Du bist der Dirigent.", "Antworte immer auf Deutsch.", REPLY_RULE["de"], "Lies es einmal ganz."),
             ("1. Erst Steckbrief (brief.md)", "echter Build-/Prüf-/Vorschauweg in jeden Auftrag",
-             "Vorgaben/Korrekturen sofort in decisions.md"),
+             "Vorgaben/Korrekturen sofort in decisions.md", "Nutzerarbeit nie ungefragt überschreiben."),
             ("2. Aufträge, Pflichtteile, eigene Fixes durchziehen, nicht zerfragen;",
              "RÜCKFRAGE nur bei offener Wahl, Fehlendem, Risiko", "Unverständnis = harter Stopp, erst erklären/zeigen",
              "Belegpflicht: nie raten", "Web/Doku ≠ Ist", "„ungenutzt/tot/sicher“ nur mit Messbeleg",
-             "Teil-Messung nie verallgemeinern", "Messlücken nennen",
-             "Sperren/Löschen nur mit Nutzungsbeleg", "nie raten, auch nach Widerlegung",
+             "Teil-Messung nie verallgemeinern", "Sperren/Löschen nur mit Nutzungsbeleg",
+             "Messlücken nennen", "nie raten, auch nach Widerlegung",
              "Kein Nutzer-Test auf Verdacht: selbst belegen/fixen."),
             ("3. Code, Builds, Deploys, Bilder delegieren (task-<name>.md)", "außer auf Zuruf",
              "Vorlagen ganz erfassen", "vor Varianten-Fan-out Go holen",
              "Freie Plätze (max. 6) sofort parallel", "--worktree unter $WORK_DIR",
              "nie hinter laufende Worker"),
             ("4. ", "nach [roles]/Quota wählen", "keine Bilder mit claude."),
-            ("5. Nutzerarbeit nie ungefragt überschreiben.", "Spur 1 nur harmlose Routine/Mini-Fixes",
-             "SELBST-CHECK: am Ziel", "Logik-/Layout-/Geräte-/Sicherheitsrisiko -> Spur 2",
-             "STATUS: ABGENOMMEN nur für Geprüftes", "Dry-Run ≠ Live-/Fehlerpfad",
-             "Live erst nach Prüfung am echten Ziel", "kein localhost für Server",
-             "Bilder nur via `ah01 --show`",
-             "`open`/`xdg-open` nur auf Zuruf"),
+            ("5. Verhältnismäßig prüfen (kein Prüf-Zirkus, keine Monster-Aufträge; Kleinkram blockiert nicht; "
+             "„Ausprobieren“ = erst lokal, kein Release-Reflex).",
+             "Spur 1: Routine, Mini-Fixes, Übernahme mit Backup", "SELBST-CHECK: am Ziel",
+             "Logik-/Layout-/Geräte-/Sicherheitsrisiko -> Spur 2 (Cross-Model)",
+             "Live erst nach Prüfung am echten Ziel", "(kein localhost)",
+             "Bilder nur via `ah01 --show`", "`open`/`xdg-open` nur auf Zuruf"),
             ("6. Nach dem Batch `ah01 --watch`", "auch bei Timeout Geparktes/freie Plätze prüfen",
-             "unten eigene Zeile `Fazit:`", "eigenständig ohne Rückverweis", "1-2 Sätze Stand + URL",
-             "offene Entscheidungen nummeriert im Klartext", "Vorschlag nur belegt", "nichts doppeln",
-             "kein Datei-/Flag-/Commit-Salat"),
+             "eigenständiges `Fazit:` unten", "1-2 Sätze Stand + URL", "offene Entscheidungen nummeriert",
+             "Vorschlag nur belegt"),
         ),
     }
 
@@ -327,12 +325,11 @@ class TurnCardTest(IsolatedCase):
     def test_anchor_names_the_rules_that_slip_first(self):
         for lang, needs in (
                 ("en", ("Conductor, English.", REPLY_RULE["en"], "Finish tasks, don't over-ask",
-                        "confusion = stop", "never guess", "web ≠ reality",
-                        "name gaps", "delegate, parallel", "images `ah01 --show`", "never `open` unasked",
-                        "long/incident: standalone `Bottom line:` last")),
+                        "confusion = stop", "never guess, name gaps", "review proportionately, no review circus",
+                        "images `ah01 --show`", "never `open` unasked", "long: `Bottom line:` last")),
                 ("de", ("Dirigent, Deutsch.", REPLY_RULE["de"], "Durchziehen, nie zerfragen", "Unverständnis: Stopp",
-                        "nie raten", "Web ≠ Ist", "Lücken nennen", "parallel delegieren", "Bilder `ah01 --show`",
-                        "nie ungefragt `open`", "lang/Krise: eigenständig `Fazit:` unten"))):
+                        "nie raten, Lücken nennen", "verhältnismäßig prüfen, kein Prüf-Zirkus", "Bilder `ah01 --show`",
+                        "nie ungefragt `open`", "lang: `Fazit:` unten"))):
             anchor = turn_card(lang).splitlines()[1]
             for phrase in needs:
                 with self.subTest(lang=lang, phrase=phrase):
@@ -447,9 +444,9 @@ class CounterweightRuleTest(IsolatedCase):
         """Tightening must not turn the open rule into an absolute ban nor drop the self-contained bottom line."""
         for lang, start_open, turn_open, start_bottom, turn_bottom in (
                 ("de", "`open`/`xdg-open` nur auf Zuruf", "nie ungefragt `open`",
-                 "eigenständig ohne Rückverweis", "lang/Krise: eigenständig `Fazit:` unten"),
+                 "eigenständiges `Fazit:` unten", "lang: `Fazit:` unten"),
                 ("en", "`open`/`xdg-open` only when asked", "never `open` unasked",
-                 "self-contained `Bottom line:`", "long/incident: standalone `Bottom line:` last")):
+                 "self-contained `Bottom line:`", "long: `Bottom line:` last")):
             with self.subTest(lang=lang):
                 card, anchor = start_card(lang), turn_card(lang).splitlines()[1]
                 self.assertIn(start_open, card)
@@ -470,3 +467,30 @@ class CounterweightRuleTest(IsolatedCase):
                 review = handbook[handbook.index("## 5."):handbook.index("## 6.")]
                 self.assertIn("`ah01 --show --replace`", review)
                 self.assertIn("`--gallery list --json`", review)
+
+
+class ProportionalityBrakeTest(IsolatedCase):
+    """Skill diet after v0.2.15: the start card and the turn anchor carry the brake against the review circus,
+    and both cards got shorter than in v0.2.15 instead of growing."""
+    V0215 = {"en": (2161, 510), "de": (2148, 519)}     # measured start card, turn card
+    START = {"de": "5. Verhältnismäßig prüfen (kein Prüf-Zirkus, keine Monster-Aufträge; Kleinkram blockiert nicht; "
+                   "„Ausprobieren“ = erst lokal, kein Release-Reflex).",
+             "en": "5. Review proportionately (no review circus, no monster tasks; trifles never block; "
+                   "\"try it out\" = local first, no release reflex)."}
+    ANCHOR = {"de": "verhältnismäßig prüfen, kein Prüf-Zirkus", "en": "review proportionately, no review circus"}
+
+    def test_start_card_rule_five_opens_with_the_brake(self):
+        for lang, brake in self.START.items():
+            with self.subTest(lang=lang):
+                self.assertTrue(start_card(lang).splitlines()[6].startswith(brake))
+
+    def test_turn_anchor_carries_the_brake(self):
+        for lang, brake in self.ANCHOR.items():
+            with self.subTest(lang=lang):
+                self.assertEqual(turn_card(lang).splitlines()[1].count(brake), 1)
+
+    def test_both_cards_are_shorter_than_in_v0_2_15(self):
+        for lang, (start, turn) in self.V0215.items():
+            with self.subTest(lang=lang):
+                self.assertLess(measured(start_card(lang), lang), start)
+                self.assertLess(len(turn_card(lang)), turn)

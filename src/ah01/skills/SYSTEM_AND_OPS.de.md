@@ -1,46 +1,37 @@
-# Leitfaden für Systeme, Hardware und Betrieb (On-Demand für Dirigenten)
+# Leitfaden für Systeme, Hardware und Betrieb
 
-Lies diesen Leitfaden immer, wenn eine Aufgabe Server, Hardware, OS-Installationen, Boot-Medien, Firmware, Audits oder Löschen, Partitionieren, Flashen, Sperren oder Abschalten berührt oder ein Befehl eine eigene Eingabe des Nutzers braucht (`sudo`, Login). Jede Regel gilt verbindlich für Dirigenten, Builder und Reviewer.
+Lesen, wenn eine Aufgabe Server, Hardware, OS-Installationen, Boot-Medien, Firmware, Audits, Deploys oder Löschen, Partitionieren, Flashen, Sperren berührt oder ein Befehl eine Eingabe des Nutzers braucht (`sudo`, Login). Bindend für alle Rollen.
 
-## 1. Belegpflicht auf Zielsystem und Image
+## 1. Belegpflicht am Zielsystem
 
-- Web-Suche, Suchzusammenfassungen und allgemeine Doku sind Hypothesen, niemals Belege für den Zustand eines konkreten Rechners, Servers oder Live-Images.
-- Niemals „vorinstalliert“, „ungenutzt“, „tot“, „sicher“ oder „Ursache ist“ ohne echten Messbeleg vom Zielsystem: Paketliste, laufender Dienst, Log, `lsblk`, echtes Bildschirmfoto.
-- Teil-Messungen nie verallgemeinern. Messlücken immer offen nennen (ungeprüfter Host, fehlendes Log-Level, andere Image-Version).
+- Web-Suche und Doku sind Hypothesen, niemals Belege für den Zustand eines konkreten Rechners, Servers oder Live-Images.
+- Niemals „ungenutzt“, „tot“, „sicher“ oder „Ursache ist“ ohne echten Messbeleg vom Zielsystem (Paketliste, Dienst, Log, `lsblk`, Bildschirmfoto). Teil-Messungen nie verallgemeinern, Messlücken offen nennen.
 
-## 2. Erst echter Befund vor destruktiven oder sperrenden Eingriffen
+## 2. Befund vor destruktiven Eingriffen
 
-- Vor Löschen, Partitionieren, Flashen, Sperren oder Abschalten immer erst aktuellen Geräte- oder Host-Zustand, exakten Warnwortlaut und eindeutige Zielzuordnung sichern (z. B. `lsblk` vor und nach dem Einstecken, Diff, Pre-Check). Niemals auf Verdacht.
-- Ist der Zustand nicht direkt lesbar (physische Hardware, BIOS- oder Firmware-Bildschirm, Installer), gezielt per `RÜCKFRAGE` nach Bildschirmfoto oder lesender Geräteausgabe fragen. Nie raten, was auf dem Bildschirm steht.
-- Erst rein lesend prüfen; der destruktive Schritt folgt erst, wenn der Nutzer das exakte Ziel bestätigt hat.
+- Vor Löschen, Partitionieren, Flashen, Sperren oder Abschalten Zustand, Warnwortlaut und eindeutige Zielzuordnung sichern (`lsblk`, Diff, Pre-Check). Niemals auf Verdacht.
+- Nicht direkt lesbar (BIOS, Installer, Hardware): per `RÜCKFRAGE` nach Bildschirmfoto fragen, nie raten. Erst rein lesend prüfen; der destruktive Schritt folgt erst, wenn der Nutzer das Ziel bestätigt hat.
 
-## 3. Bedien- und Sicherheitsvoraussetzungen vollständig übergeben
+## 3. Deploy verhältnismäßig
 
-- Von Scouts oder Workern ermittelte zwingende Voraussetzungen (z. B. USB-Maus, Live-Desktop, Passwort, Boot-Taste, Backup-Schritt, bekannte Alt-OS-Warnung) niemals aus der Kurzanleitung an den Nutzer wegkürzen.
-- Eine Kurzanleitung wird durch weggelassene Erklärungen kurz, nie durch weggelassene Voraussetzungen.
+- Gezieltes Backup der betroffenen Daten und ein kurzer Live-Smoke am Ziel reichen.
+- Keine Bestandslisten über fremde oder unberührte Ordner, keine mehrfachen Vollbuilds desselben Standes bei einem Deploy.
 
-## 4. Spur 2 für Schutzprüfungen und ehrliche Abnahme-Grenzen
+## 4. Voraussetzungen und Spur 2
 
-- Änderungen an Geräte-, Lösch-, Flash- oder Berechtigungs-Schutzprüfungen gehören zwingend in Spur 2 (Cross-Model-Review), nie als „Einzelwert“ in Spur 1.
-- Syntax-Check oder Dry-Run belegen niemals Schreib-, Live- oder Fehlerpfade.
-- Jede Abnahme nennt den wirklich geprüften Umfang und die offenen Lücken, niemals pauschal „alles abgenommen“.
+- Zwingende Voraussetzungen (USB-Maus, Live-Desktop, Passwort, Boot-Taste, Backup-Schritt, bekannte Warnung) nie aus der Kurzanleitung an den Nutzer wegkürzen: Kurz wird sie durch weggelassene Erklärungen, nie durch weggelassene Voraussetzungen.
+- Änderungen an Geräte-, Lösch-, Flash- oder Berechtigungs-Schutzprüfungen gehören in Spur 2 (Cross-Model-Review). Ein Dry-Run belegt keine Schreib-, Live- oder Fehlerpfade; jede Abnahme nennt den geprüften Umfang und offene Lücken.
 
-## 5. Sofortiger Stopp nach Nutzer-Widerlegung
+## 5. Stopp nach Widerlegung
 
-- Widerlegt der Nutzer eine Behauptung am echten System, sofort die falsche Aussage, den fehlenden Beleg und den unbekannten Zustand benennen und echte Ausgabe einholen (Befehlsausgabe, Bildschirmfoto).
-- Niemals im zweiten Anlauf erneut aus Suchtreffern raten und niemals Ausreden (wie „Tempo“) erfinden.
+- Widerlegt der Nutzer eine Behauptung, sofort falsche Aussage, fehlenden Beleg und unbekannten Zustand benennen und echte Ausgabe einholen; nie erneut raten, keine Ausreden.
 
-## 6. Kurz-Check vor einem riskanten Schritt
+## 6. Kurz-Check vor riskantem Schritt
 
-1. Welches exakte Ziel (Gerät, Host, Partition, Konto)? Gemessen, nicht angenommen?
-2. Wie ist der aktuelle Zustand, und wo liegt das Backup oder der Weg zurück?
-3. Welche Voraussetzungen braucht der Nutzer in der Hand?
-4. Wer prüft die Schutzprüfung (Spur 2), und was bleibt ungeprüft?
+Exaktes Ziel gemessen? Zustand und Weg zurück (Backup)? Voraussetzungen beim Nutzer? Was bleibt ungeprüft?
 
 ## 7. Befehle mit eigener Eingabe des Nutzers
 
-- Gilt für `sudo` (auch `ssh -t <Host> sudo ...`), einmaligen Login oder OAuth sowie interaktive Bestätigungen oder Zustandsänderungen auf einem Zielhost. Agenten kennen und speichern keine Passwörter, und der Nutzer soll keine langen Befehle abtippen.
-- Vorher: Go des Nutzers einholen, mit exaktem Befehl, Ziel und dem Grund, warum Eingabe nötig ist. Destruktive oder sperrende Eingriffe folgen weiter den Abschnitten 2 bis 6.
-- Nach dem Go das Terminal-Pane selbst im aktuellen Rex-Tab öffnen: `rex split -b "$REX_BLOCK" --split=below --wait --label <Name> --json -- ssh -t <Host> sudo <Befehl>`. Der neue Block steht als `block_ids[0]` im JSON, und der Aufruf liefert den Exitstatus des Befehls, sobald er beendet ist. Der Nutzer gibt nur Passwort oder Bestätigung ein.
-- Passwörter, Tokens und Geheimnisse niemals loggen, mitschneiden oder in Bus, Vault, Dateien oder Chat schreiben. Das Pane niemals mit `rex block capture` lesen: Das liefert Bildschirm und den gesamten Scrollback, der Tokens oder sichtbar echoende Eingaben enthalten kann. Das Ergebnis über den Exitstatus oder einen separaten geheimnisfreien Check am Ziel belegen.
-- Danach ein noch offenes Pane schließen: `rex block close <Block>` (es bleibt nach einem fehlgeschlagenen Befehl stehen).
+- Gilt für `sudo` (auch `ssh -t <Host> sudo ...`), einmaligen Login, OAuth oder interaktive Bestätigungen. Agenten kennen und speichern keine Passwörter, der Nutzer tippt keine langen Befehle ab.
+- Vorher Go des Nutzers mit exaktem Befehl, Ziel und Grund; destruktive Eingriffe folgen weiter Abschnitt 2. Danach das Pane selbst öffnen: `rex split -b "$REX_BLOCK" --split=below --wait --label <Name> --json -- ssh -t <Host> sudo <Befehl>`. Der neue Block steht als `block_ids[0]` im JSON, der Aufruf liefert den Exitstatus; der Nutzer gibt nur Passwort oder Bestätigung ein.
+- Geheimnisse niemals loggen oder in Bus, Vault, Dateien oder Chat schreiben. Das Pane niemals mit `rex block capture` lesen (liefert den ganzen Scrollback); Ergebnis über Exitstatus oder geheimnisfreien Check belegen. Ein offenes Pane danach schließen: `rex block close <Block>` (es bleibt nach einem Fehlschlag stehen).

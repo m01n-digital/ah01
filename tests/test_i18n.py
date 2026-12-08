@@ -136,14 +136,12 @@ class LanguageTest(IsolatedCase):
         from ah01 import cards
         for lang, dispatch, delivery in (
                 ("de", ("Freie Plätze (max. 6) sofort parallel", "nie hinter laufende Worker"),
-                 ("Spur 1 nur harmlose Routine/Mini-Fixes", "SELBST-CHECK: am Ziel",
-                  "Logik-/Layout-/Geräte-/Sicherheitsrisiko -> Spur 2", "Cross-Model",
-                  "STATUS: ABGENOMMEN nur für Geprüftes", "Dry-Run ≠ Live-/Fehlerpfad",
+                 ("Verhältnismäßig prüfen (kein Prüf-Zirkus", "Spur 1: Routine, Mini-Fixes, Übernahme mit Backup",
+                  "SELBST-CHECK: am Ziel", "Logik-/Layout-/Geräte-/Sicherheitsrisiko -> Spur 2", "Cross-Model",
                   "Live erst nach Prüfung am echten Ziel", "Stand + URL")),
                 ("en", ("Fill free slots (max 6) now in parallel", "never queue behind workers"),
-                 ("Track 1 only harmless routine/mini fixes", "SELF-CHECK: on target",
-                  "logic/layout/device/security risk -> Track 2", "cross-model",
-                  "STATUS: APPROVED only for checked scope", "dry run ≠ live/error path",
+                 ("Review proportionately (no review circus", "Track 1: routine, mini fixes, takeover with backup",
+                  "SELF-CHECK: on target", "logic/layout/device/security risk -> Track 2", "cross-model",
                   "Live only after checking the real target", "sentences + URL"))):
             with self.subTest(lang=lang):
                 card = cards.conductor_card(self.tmp, "", "", True, lang=lang)

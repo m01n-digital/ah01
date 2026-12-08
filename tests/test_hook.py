@@ -172,14 +172,13 @@ class ClientRoleTests(HookCase):
 
     def test_conductor_card_asks_for_summary_at_the_bottom(self):
         for lang, marker, phrases, turn_phrases in (
-                ("de", "Fazit:", ("unten eigene Zeile `Fazit:`", "eigenständig ohne Rückverweis",
-                                  "1-2 Sätze Stand + URL", "offene Entscheidungen nummeriert im Klartext",
-                                  "nichts doppeln", "kein Datei-/Flag-/Commit-Salat"),
-                 ("lang/Krise: eigenständig `Fazit:` unten",)),
-                ("en", "Bottom line:", ("at the bottom", "self-contained `Bottom line:` line", "no pointing back",
-                                        "1-2 status sentences + URL", "open decisions numbered in plain language",
-                                        "no duplicates", "no file/flag/commit clutter"),
-                 ("long/incident: standalone `Bottom line:` last",))):
+                ("de", "Fazit:", ("Lang/Krise: eigenständiges `Fazit:` unten", "1-2 Sätze Stand + URL",
+                                  "offene Entscheidungen nummeriert", "Vorschlag nur belegt"),
+                 ("lang: `Fazit:` unten",)),
+                ("en", "Bottom line:", ("Long/incident: self-contained `Bottom line:` at the bottom",
+                                        "1-2 status sentences + URL", "open decisions numbered",
+                                        "advice only with evidence"),
+                 ("long: `Bottom line:` last",))):
             with self.subTest(lang=lang):
                 card = cards.conductor_card(self.bus, "board.md", "q", True, lang=lang)
                 rule = [line for line in card.splitlines() if line.startswith("6. ")]
@@ -824,7 +823,7 @@ class AgyTests(HookCase):
         def assert_turn(card):
             self.assertEqual(len(card.splitlines()), 2, card)
             self.assertTrue(card.startswith(f"[AH01 | Bus: {self.bus} | Board: board.md | Quota: "))
-            self.assertIn("never guess, web ≠ reality", card)
+            self.assertIn("never guess, name gaps; review proportionately, no review circus", card)
             for mark in full_marks:
                 self.assertNotIn(mark, card)
 
