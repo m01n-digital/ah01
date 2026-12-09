@@ -22,14 +22,14 @@ Für Fall 5 in `SKILL.md` und öffentliche Texte; bindend für alle Rollen. Prü
 
 ## 4. Echtheits-Sperre
 
-- Nur echte Aufnahmen, Screenshots und Nachweise vom Zielsystem; verboten sind gestellte Scheinläufe, geskriptete Fake-Interaktionen und „No-Tools“-Abkürzungen.
+- Nur echte Aufnahmen, Screenshots, Nachweise vom Zielsystem; verboten sind gestellte Scheinläufe, geskriptete Fake-Interaktionen, „No-Tools“-Abkürzungen.
 - Echte Aufnahme oder Lauf blockiert: stoppe sofort und stelle eine `RÜCKFRAGE`.
 
 ## 5. Review: nie nur Technik
 
 - **Technik:** Build, Links, `scrollWidth`. **Gestaltung/Inhalt (`design_and_copy`):** UX, Navigation, Bildzuschnitt, Passung, Textqualität.
-- **Erst Nutzer-Sichtung, dann Härtung:** Animation, 3D, Look, Spielgefühl, Sound, Prototypen: schnell nur das reine Grundbild (Aufbau, Kamera, Proportionen) bauen und nach Basis-Check (baut, kein Crash, läuft) früh zeigen. Nie still alles fertigbauen: keine Varianten, Tageszeiten, Wetter, Mobil- oder Poster-Serien, keine Code-Härtung, keine Performance-, CSP- oder Review-Schleifen vor dem Nutzer-Go. Gefühl, Geschmack nie per Standbild abnehmen: offene Prüflücke.
-- **Blind-Review bei Visuellem:** Vor dem Zeigen einer Vorlagen-Umsetzung genau **1 kurzer blinder Vorlagen-Check**: Ein frischer Prüfer sieht nur nackte Ergebnisbilder neben der freigegebenen Vorlage, ohne Bericht und Checkliste, und meldet grobe Abweichungen (Perspektive, Proportionen, Alt-Flickwerk); Details erst danach.
+- **Erst Nutzer-Sichtung, dann Härtung:** Animation, 3D, Look, Spielgefühl, Sound, Prototypen: schnell nur das reine Grundbild (Aufbau, Kamera, Proportionen) bauen, Basis-Check (baut, kein Crash, läuft), bei Vorlage den Blind-Check unten, dann früh zeigen. Nie still alles fertigbauen: keine Varianten, Tageszeiten, Wetter, Mobil- oder Poster-Serien, keine Code-Härtung, keine Performance-, CSP- oder Review-Schleifen vor dem Nutzer-Go. Gefühl, Geschmack nie per Standbild abnehmen: offene Prüflücke.
+- **Blind-Review bei Visuellem:** Vor dem Zeigen genau **1 kurzer blinder Vorlagen-Check**: Ein frischer Prüfer sieht nur nackte Ergebnisbilder neben der freigegebenen Vorlage, ohne Bericht und Checkliste, und meldet grobe Abweichungen (Perspektive, Proportionen, Alt-Flickwerk); Details erst danach.
 - **Kritisches Urteil:** doppelte Menüs, leblose Textwände, falsche Referenzen sind `STATUS: NACHBESSERUNG NÖTIG`, auch gegen den Builder-Auftrag.
 
 ## 6. Sichtprüfung vor Deploy/Release
