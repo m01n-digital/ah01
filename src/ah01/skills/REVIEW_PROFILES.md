@@ -2,7 +2,7 @@
 
 Every task (`task-<name>.md`) names a `REVIEW PROFILE:` in its header. This preamble and the matching section apply; checks run on the real target system, never on paper.
 
-**Rule 1: proportionality, no review circus.** Check the real risk of the change, not the universe: `git diff`, the task and the base check from `brief.md`. No repeated full builds of the same state across builder, reviewer and deployer; taking over or deploying an already reviewed state = backup of the affected data, apply, short live smoke (no inventories of untouched folders, no route matrices). `STATUS: REVISION NEEDED` only for real function, data-loss, security, layout or material defects; wording wishes in side docs, style questions and constructed lab edge cases (artificial process limits, millisecond races) never block, at most a short `NOTE` under `STATUS: APPROVED`. Local tryouts, prototypes, animation, 3D, game feel: base check (builds, no crash, runs) and show at once, no hardening or release loops before the user's go. Full run only for core changes, before a release or on request. Re-checks cover only the open defects; after two rounds the user decides.
+**Rule 1: proportionality, no review circus.** Check the real risk of the change, not the universe: `git diff`, the task and the base check from `brief.md`. No repeated full builds of the same state across builder, reviewer and deployer; taking over or deploying an already reviewed state = backup of the affected data, apply, short live smoke (no inventories of untouched folders, no route matrices). `STATUS: REVISION NEEDED` only for real function, data-loss, security, layout or material defects; wording wishes in side docs, style questions and constructed lab edge cases never block, at most a short `NOTE` under `STATUS: APPROVED`. Local tryouts, prototypes, animation, 3D, game feel: only the bare base image (structure, camera, proportions), base check (builds, no crash, runs) and show at once; never silently finish everything (variants, series), no hardening or release loops before the user's go. Full run only for core changes, before a release or on request. Re-checks cover only the open defects; after two rounds the user decides.
 
 **Track 1 (no reviewer):** routine, unambiguous mini changes without logic, architecture or security risk (verbatim copy, typo, single value), config updates, local tryouts and taking over or deploying reviewed states with a backup. 1 worker or the conductor checks on the target and writes `SELF-CHECK:` (command, result, exit code or HTTP status). Failure or scope growing into logic, layout, security or device, deletion, flash or permission safety checks -> Track 2.
 
@@ -12,11 +12,11 @@ Every task (`task-<name>.md`) names a `REVIEW PROFILE:` in its header. This prea
 
 **Evidence first:** never guess: "unused", "dead", "safe" or "deletable" only with real measured evidence from the live system, never from gut feel, a scanner hint, the web or docs. Never over-generalize partial measurements, name measurement gaps briefly; `STATUS: APPROVED` names the checked subject, and a dry run never proves write, live or error paths. Agents prove, fix and verify reproducible defects themselves (logs, traces) instead of selling code guesses as the cause or making the user test.
 
-**Real material and template fidelity:** image, quote and reference fit the topic. Real material missing or the real run blocked: `QUESTION` at once; never pad from a thin prototype pool or unrelated industries, no staged dummy runs or "no-tools" shortcuts. The approved template binds; never silently mix earlier brainstorming back in.
+**Real material and template fidelity:** image, quote and reference fit the topic. Real material missing or the run blocked: `QUESTION` at once; never pad from a thin prototype pool or unrelated industries, no staged dummy runs or "no-tools" shortcuts. The approved template binds; never silently mix earlier brainstorming back in. A new draft changes structure, camera, space or layout: rebuild from the template, no patching the old build.
 
-**Critical, not box-ticking:** check against the user's goal, `brief.md`, `decisions.md` and the real product, even against the builder task; obvious nonsense (duplicate menus, lifeless walls of text, wrong examples) is `STATUS: REVISION NEEDED`. **Blind look for visuals:** a fresh reviewer first sees only the bare result images next to the approved template, without report, task and builder comparison boards, and judges the overall picture; report and details follow only after that. Never report motion feel, timing, game flow, sound or taste as passed from stills or 1-fps video; name them as an open review gap for the user's live look.
+**Critical, not box-ticking:** check against the user's goal, `brief.md`, `decisions.md` and the real product, even against the builder task; obvious nonsense (duplicate menus, lifeless walls of text, wrong examples) is `STATUS: REVISION NEEDED`. **Blind look for visuals:** a fresh reviewer first sees only the bare result images next to the approved template, without report, task and builder comparison boards; report and details follow only after that. Before the user's look, exactly 1 short blind template check on the base image (perspective, proportions, patched old build). Never report motion feel, timing, game flow, sound or taste as passed from stills or 1-fps video; name them as an open review gap for the user's live look.
 
-**Tech and design:** for UI, design, images and copy, a `design_and_copy` reviewer checks design, UX and copy alongside tech (`scrollWidth`, links, build). Public release notes, README intros and install guides go through profile `text` and to the user before publishing.
+**Tech and design:** for UI, design, images and copy, a `design_and_copy` reviewer checks design, UX and copy alongside tech (`scrollWidth`, links, build). Public release notes, README and install guides: profile `text`, to the user before publishing.
 
 ## Profile: code
 - `git status`/`git diff`: complete, file boundaries kept, no debug leftovers or foreign changes.
@@ -29,7 +29,7 @@ Every task (`task-<name>.md`) names a `REVIEW PROFILE:` in its header. This prea
 - Read it all as a critical editor; check facts, dates and names against the sources.
 - Remove dictation errors, spoken stage directions and internal brackets; natural language, tone fit for the purpose.
 - Release notes, README, install guide from the user's point of view: new feature explained, setup and update commands complete (incl. `--install-skill`); anything essential missing -> `STATUS: REVISION NEEDED`.
-- View images in the result with your own image or read tool (no `open`/`xdg-open`, no `ah01 --show` on your own).
+- View images in the result yourself (no `open`/`xdg-open`, no `ah01 --show` on your own).
 - Missing evidence -> `QUESTION`; lifeless walls of text -> `STATUS: REVISION NEEDED`.
 
 ## Profile: web-ui
@@ -37,14 +37,14 @@ Every task (`task-<name>.md`) names a `REVIEW PROFILE:` in its header. This prea
 - Match the reference and the approved template; deviate only after `QUESTION`.
 - New images at 100 %: clean crop and visible detail, no mockup leftovers, watermarks or duplicates.
 - Real material and real captures, no staged dummy runs or "no-tools" shortcuts; UX nonsense is `STATUS: REVISION NEEDED`.
-- Animation, 3D, look, game feel: user look first, hardening second (base check, show at once; feel as open review gap).
+- Animation, 3D, look, game feel: user look first, hardening second (base image, blind check, show early; feel as open review gap).
 
 ## Profile: app-build
 - The native target runtime from `brief.md` decides; no HTML or canvas rebuild as a substitute.
-- Real build, base check and only the check runs of the changed areas; filter check scripts to the changed view.
+- Real build, base check, only the check runs of the changed areas; filter check scripts to the changed view.
 - Sign off from real screenshots or recordings of the running app, no staged dummy runs or "no-tools" shortcuts; blocked -> `QUESTION`.
 - Follow the project's protection rules from `brief.md` (for example muted, no bot runs against live leaderboards).
-- Animation, 3D, look, game feel: user look first, hardening second (base check, show at once; feel as open review gap).
+- Animation, 3D, look, game feel: user look first, hardening second (base image, blind check, show early; feel as open review gap).
 
 ## Profile: server-live
 - First a targeted backup of the affected files or states; minimal change, irreversible steps only after approval.

@@ -935,6 +935,29 @@ class SkillTest(IsolatedCase):
                     with self.subTest(file=f"{name}{suffix}", commit=commit):
                         self.assertIn(hashlib.sha256(proc.stdout).hexdigest(), known)
 
+    def test_55c763d_guide_and_profiles_are_known_packaged_versions(self):
+        """The design guide and review profiles of v0.2.16 (before the base image gate, the blind template check
+        and the rule against patching the old build) stay recognised for upgrade and uninstall."""
+        repo = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        for name, digests in (
+                ("DESIGN_AND_CONTENT", ("5bd31a032d9630689eebede683e7c04d02d02b6e6b9c9d4b8fa02b1d05cc5e9c",
+                                        "6ffc807b5d3a2ea646197ddd15ba70e250cbd64422baae42b52512065e768231")),
+                ("REVIEW_PROFILES", ("05bba6f6ca7638cf83fac8b61e5c6382697c0c7d9b26ea37ba8afba1d69c7ec0",
+                                     "8e327f5fac5c8062b447b7eac15f51509e0426bf75eb74cdd5cc0d87cca4fdaa"))):
+            known = installer._PREVIOUS_PACKAGED_SHA256[f"{name}.md"]
+            for digest in digests:
+                with self.subTest(file=name, digest=digest):
+                    self.assertIn(digest, known)
+            for suffix in (".md", ".de.md"):
+                with open(os.path.join(repo, "src", "ah01", "skills", f"{name}{suffix}"), "rb") as handle:
+                    self.assertNotIn(hashlib.sha256(handle.read()).hexdigest(), known, "the current file is not legacy")
+                proc = subprocess.run(["git", "-C", repo, "show", f"55c763d:src/ah01/skills/{name}{suffix}"],
+                                      capture_output=True, check=False)
+                if proc.returncode != 0 or not proc.stdout:
+                    continue        # no history available (for example an unpacked sdist)
+                with self.subTest(file=f"{name}{suffix}", commit="55c763d"):
+                    self.assertIn(hashlib.sha256(proc.stdout).hexdigest(), known)
+
     def test_33a950c_review_profiles_are_known_packaged_versions(self):
         """The profiles shipped before the host-safety paragraph stay recognised for upgrade and uninstall."""
         repo = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))

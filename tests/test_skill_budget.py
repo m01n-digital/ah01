@@ -679,6 +679,69 @@ class DesignGuideTest(unittest.TestCase):
             self.assertEqual(positions, sorted(positions), name)
 
 
+class BaseImageGateTest(unittest.TestCase):
+    """No review loops before the user's go means: build only the bare base image fast and show it early, never
+    finish everything silently up front; one short blind template check guards that first look, and a newly
+    approved draft is rebuilt from the template instead of patching the old build."""
+    GUIDE = {
+        "DESIGN_AND_CONTENT.de.md": {
+            2: ("**Kein Alt-Flickwerk:**", "Aufbau, Kamera, Raum oder Layout", "aus der Vorlage neu aufsetzen",
+                "nie Altes still weiterflicken"),
+            5: ("schnell nur das reine Grundbild (Aufbau, Kamera, Proportionen)", "früh zeigen",
+                "Nie still alles fertigbauen", "Varianten, Tageszeiten, Wetter, Mobil- oder Poster-Serien",
+                "keine Code-Härtung", "genau **1 kurzer blinder Vorlagen-Check**",
+                "(Perspektive, Proportionen, Alt-Flickwerk)"),
+        },
+        "DESIGN_AND_CONTENT.md": {
+            2: ("**No patching the old build:**", "structure, camera, space or layout",
+                "rebuild cleanly from the template", "never silently patch the old one"),
+            5: ("build only the bare base image (structure, camera, proportions) fast", "show it early",
+                "Never silently finish everything up front", "variants, times of day, weather, mobile or poster series",
+                "no code hardening", "exactly **1 short blind template check**",
+                "(perspective, proportions, patched old build)"),
+        },
+    }
+    PROFILES = {
+        "REVIEW_PROFILES.de.md": {
+            "**Regel 1:": ("nur das reine Grundbild (Aufbau, Kamera, Proportionen)", "nie still alles fertigbauen"),
+            "**Echtes Material und Vorlagen-Treue:**": ("Neuer Entwurf ändert Aufbau, Kamera, Raum oder Layout",
+                                                        "neu aus der Vorlage aufsetzen, kein Alt-Flickwerk"),
+            "**Kritisch statt Abhaken:**": ("Vor der Nutzer-Sichtung genau 1 kurzer blinder Vorlagen-Check am Grundbild",
+                                            "(Perspektive, Proportionen, Alt-Flickwerk)"),
+        },
+        "REVIEW_PROFILES.md": {
+            "**Rule 1:": ("only the bare base image (structure, camera, proportions)", "never silently finish everything"),
+            "**Real material and template fidelity:**": ("A new draft changes structure, camera, space or layout",
+                                                         "rebuild from the template, no patching the old build"),
+            "**Critical, not box-ticking:**": ("Before the user's look, exactly 1 short blind template check on the base "
+                                               "image", "(perspective, proportions, patched old build)"),
+        },
+    }
+    VISUAL_PROFILES = {"REVIEW_PROFILES.de.md": "(Grundbild, Blind-Check, früh zeigen;",
+                       "REVIEW_PROFILES.md": "(base image, blind check, show early;"}
+
+    def test_design_guide_builds_the_base_image_first_and_never_patches_the_old_build(self):
+        for name, sections in self.GUIDE.items():
+            text = read_skill(name)
+            for number, phrases in sections.items():
+                body = section(text, f"## {number}.")
+                for phrase in phrases:
+                    with self.subTest(file=name, section=number, phrase=phrase):
+                        self.assertIn(phrase, body)
+
+    def test_review_profiles_carry_the_base_image_gate(self):
+        for name, rules in self.PROFILES.items():
+            head = preamble(name)
+            for lead, phrases in rules.items():
+                rule = paragraph(head, lead)
+                for phrase in phrases:
+                    with self.subTest(file=name, rule=lead, phrase=phrase):
+                        self.assertIn(phrase, rule)
+            for key in ("web-ui", "app-build"):
+                with self.subTest(file=name, profile=key):
+                    self.assertIn(self.VISUAL_PROFILES[name], profile(name, key))
+
+
 class SystemAndOpsGuideTest(unittest.TestCase):
     REQUIRED = {
         "SYSTEM_AND_OPS.md": (
