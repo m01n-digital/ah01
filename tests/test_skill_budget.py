@@ -132,7 +132,8 @@ class ProportionalityBrakeTest(unittest.TestCase):
             "Materialfehlern",
             "Formulierungswünsche in Nebendoku, Stilfragen und konstruierte Labor-Extremfälle",
             "blockieren nie, höchstens knapper `HINWEIS` unter `STATUS: ABGENOMMEN`",
-            "Basis-Check (baut, kein Crash, läuft) und sofort zeigen",
+            "schnell bauen, Basis-Check (baut, kein Crash, läuft), bei freigegebener Vorlage genau 1 kurzer blinder "
+            "Vorlagen-Check (Perspektive, Proportionen, Alt-Flickwerk; auch in Spur 1), dann früh zeigen",
             "keine Härtungs- oder Release-Schleifen vor dem Nutzer-Go",
             "nach zwei Runden entscheidet der Nutzer"),
         "REVIEW_PROFILES.md": (
@@ -144,7 +145,8 @@ class ProportionalityBrakeTest(unittest.TestCase):
             "`STATUS: REVISION NEEDED` only for real function, data-loss, security, layout or material defects",
             "wording wishes in side docs, style questions and constructed lab edge cases",
             "never block, at most a short `NOTE` under `STATUS: APPROVED`",
-            "base check (builds, no crash, runs) and show at once",
+            "built fast, base check (builds, no crash, runs), with an approved template exactly 1 short blind template "
+            "check (perspective, proportions, patched old build; also in Track 1), then show early",
             "no hardening or release loops before the user's go",
             "after two rounds the user decides"),
     }
@@ -281,7 +283,8 @@ class ReviewProfilesTest(unittest.TestCase):
                         "gegen Nutzerziel, `brief.md`, `decisions.md` und das echte Produkt, auch gegen den Builder-Auftrag",
                         "doppelte Menüs, leblose Textwände", "**Blind-Sichtung bei Visuellem:**",
                         "zuerst nur die nackten Ergebnisbilder neben der freigegebenen Vorlage",
-                        "ohne Bericht, Auftrag und Builder-Vergleichstafeln", "erst danach folgen Bericht und Details",
+                        "ohne Bericht, Auftrag und Builder-Vergleichstafeln", "und urteilt über das Gesamtbild",
+                        "erst danach folgen Bericht und Details",
                         "nie aus Standbildern oder 1-fps-Video als bestanden melden",
                         "offene Prüflücke für die Live-Sichtung des Nutzers"),
                     "**Technik und Gestaltung:**": (
@@ -308,7 +311,8 @@ class ReviewProfilesTest(unittest.TestCase):
                         "against the user's goal, `brief.md`, `decisions.md` and the real product, even against the builder task",
                         "duplicate menus, lifeless walls of text", "**Blind look for visuals:**",
                         "first sees only the bare result images next to the approved template",
-                        "without report, task and builder comparison boards", "report and details follow only after that",
+                        "without report, task and builder comparison boards", "and judges the overall picture",
+                        "report and details follow only after that",
                         "Never report motion feel, timing, game flow, sound or taste as passed from stills or 1-fps video",
                         "open review gap for the user's live look"),
                     "**Tech and design:**": (
@@ -677,6 +681,76 @@ class DesignGuideTest(unittest.TestCase):
             body = section(read_skill(name), "## 5.")
             positions = [body.index(lead) for lead in order]
             self.assertEqual(positions, sorted(positions), name)
+
+    def test_first_look_order_is_base_image_base_check_blind_check_then_show(self):
+        for name, order in (("DESIGN_AND_CONTENT.md", ("bare base image", "run the base check", "the blind check below",
+                                                       "then show it early", "**Blind review")),
+                            ("DESIGN_AND_CONTENT.de.md", ("reine Grundbild", "bauen, Basis-Check", "den Blind-Check unten",
+                                                          "dann früh zeigen", "**Blind-Review"))):
+            body = section(read_skill(name), "## 5.")
+            positions = [body.index(step) for step in order]
+            self.assertEqual(positions, sorted(positions), name)
+
+
+class BaseImageGateTest(unittest.TestCase):
+    """No review loops before the user's go means: build only the bare base image fast and show it early, never
+    finish everything silently up front; one short blind template check guards that first look, and a newly
+    approved draft is rebuilt from the template instead of patching the old build."""
+    GUIDE = {
+        "DESIGN_AND_CONTENT.de.md": {
+            2: ("**Kein Alt-Flickwerk:**", "Aufbau, Kamera, Raum oder Layout", "aus der Vorlage neu aufsetzen",
+                "nie Altes still weiterflicken"),
+            5: ("schnell nur das reine Grundbild (Aufbau, Kamera, Proportionen)", "früh zeigen",
+                "Nie still alles fertigbauen", "Varianten, Tageszeiten, Wetter, Mobil- oder Poster-Serien",
+                "keine Code-Härtung", "genau **1 kurzer blinder Vorlagen-Check**",
+                "(Perspektive, Proportionen, Alt-Flickwerk)"),
+        },
+        "DESIGN_AND_CONTENT.md": {
+            2: ("**No patching the old build:**", "structure, camera, space or layout",
+                "rebuild cleanly from the template", "never silently patch the old one"),
+            5: ("build only the bare base image (structure, camera, proportions) fast", "show it early",
+                "Never silently finish everything up front", "variants, times of day, weather, mobile or poster series",
+                "no code hardening", "exactly **1 short blind template check**",
+                "(perspective, proportions, patched old build)"),
+        },
+    }
+    PROFILES = {
+        "REVIEW_PROFILES.de.md": {
+            "**Regel 1:": ("nur das reine Grundbild (Aufbau, Kamera, Proportionen)", "nie still alles fertigbauen",
+                           "genau 1 kurzer blinder Vorlagen-Check (Perspektive, Proportionen, Alt-Flickwerk"),
+            "**Echtes Material und Vorlagen-Treue:**": ("Neuer Entwurf ändert Aufbau, Kamera, Raum oder Layout",
+                                                        "neu aus der Vorlage aufsetzen, kein Alt-Flickwerk"),
+        },
+        "REVIEW_PROFILES.md": {
+            "**Rule 1:": ("only the bare base image (structure, camera, proportions)", "never silently finish everything",
+                          "exactly 1 short blind template check (perspective, proportions, patched old build"),
+            "**Real material and template fidelity:**": ("A new draft changes structure, camera, space or layout",
+                                                         "rebuild from the template, no patching the old build"),
+        },
+    }
+    VISUAL_PROFILES = {"REVIEW_PROFILES.de.md": "(Grundbild, Blind-Check, früh zeigen;",
+                       "REVIEW_PROFILES.md": "(base image, blind check, show early;"}
+
+    def test_design_guide_builds_the_base_image_first_and_never_patches_the_old_build(self):
+        for name, sections in self.GUIDE.items():
+            text = read_skill(name)
+            for number, phrases in sections.items():
+                body = section(text, f"## {number}.")
+                for phrase in phrases:
+                    with self.subTest(file=name, section=number, phrase=phrase):
+                        self.assertIn(phrase, body)
+
+    def test_review_profiles_carry_the_base_image_gate(self):
+        for name, rules in self.PROFILES.items():
+            head = preamble(name)
+            for lead, phrases in rules.items():
+                rule = paragraph(head, lead)
+                for phrase in phrases:
+                    with self.subTest(file=name, rule=lead, phrase=phrase):
+                        self.assertIn(phrase, rule)
+            for key in ("web-ui", "app-build"):
+                with self.subTest(file=name, profile=key):
+                    self.assertIn(self.VISUAL_PROFILES[name], profile(name, key))
 
 
 class SystemAndOpsGuideTest(unittest.TestCase):

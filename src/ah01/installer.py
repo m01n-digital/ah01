@@ -39,7 +39,8 @@ from .i18n import t
 SKILL_NAME = "ah01"
 INSTALLED_FILES = ("SKILL.md", "DESIGN_AND_CONTENT.md", "REVIEW_PROFILES.md", "SYSTEM_AND_OPS.md")
 # SHA-256 digests of unmodified previous packaged skill files (cf11691, 1113b14, 33a950c, 750e5c3, 1f52652, 04c2689,
-# a659868, 9901a72, 51f2d3f, 0b7c028, ba956a1, 4bf74e5, eea4dd3, 1a35968, 9bf06be, cd2b928, e3d2ef8, 378014b;
+# a659868, 9901a72, 51f2d3f, 0b7c028, ba956a1, 4bf74e5, eea4dd3, 1a35968, 9bf06be, cd2b928, e3d2ef8, 378014b,
+# 55c763d;
 # EN & DE), so upgrades preserve existing user backups and --uninstall-skill removes clean legacy installs.
 _PREVIOUS_PACKAGED_SHA256 = {
     "SKILL.md": frozenset({
@@ -73,6 +74,8 @@ _PREVIOUS_PACKAGED_SHA256 = {
         "87ed29c0cfea2caf7ea768c4344efc2273b1877746ee06a25588ce4143abfc4b",  # 1a35968 DE (v0.2.10-v0.2.13)
         "f673d3cab29f03c8c03afdb54580582bc7df8e9328e2ecaf06d6d1c25423046a",  # cd2b928 EN (v0.2.14-v0.2.15)
         "4b8f0df8880b9f24035a328c7a9ad47c7818f3a81da8301a7bb1268c5580077e",  # cd2b928 DE (v0.2.14-v0.2.15)
+        "5bd31a032d9630689eebede683e7c04d02d02b6e6b9c9d4b8fa02b1d05cc5e9c",  # 55c763d EN (v0.2.16)
+        "6ffc807b5d3a2ea646197ddd15ba70e250cbd64422baae42b52512065e768231",  # 55c763d DE (v0.2.16)
     }),
     "REVIEW_PROFILES.md": frozenset({
         "d5f1f6a92b028f1d29b4bdd083d5bb3677e1d422e6436370f52248e4610e47a7",  # cf11691 EN
@@ -103,6 +106,8 @@ _PREVIOUS_PACKAGED_SHA256 = {
         "3b8b11dc4f01d1ffc04046b38cced7c7238ae8f58a4e7e5778c4a6a26001e4b2",  # 1a35968 DE (v0.2.10-v0.2.13)
         "2cae3c5b3f40e9dab683a06e1597f7156c59e7ec1bb857589768f845b864030b",  # e3d2ef8 EN (v0.2.14-v0.2.15)
         "cf5ce8800f466fae5fe8833ae504436d69d3c89217d8bdbe90b077559e289fb7",  # e3d2ef8 DE (v0.2.14-v0.2.15)
+        "05bba6f6ca7638cf83fac8b61e5c6382697c0c7d9b26ea37ba8afba1d69c7ec0",  # 55c763d EN (v0.2.16)
+        "8e327f5fac5c8062b447b7eac15f51509e0426bf75eb74cdd5cc0d87cca4fdaa",  # 55c763d DE (v0.2.16)
     }),
     "SYSTEM_AND_OPS.md": frozenset({
         "5f3e446e8b3b100f3509eae2aa746d03c09ca3195bc3244193a7d66575d971ea",  # 04c2689 EN

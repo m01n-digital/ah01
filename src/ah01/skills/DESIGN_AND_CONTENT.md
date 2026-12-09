@@ -13,6 +13,7 @@ Applies to branch 5 of `SKILL.md` and public copy; binds all roles. Review scope
 
 - The user's templates bind from minute one: never silently reinterpret them, extend them on your own or add foreign elements.
 - Approved drafts bind style, graphics, typography and structure; never silently mix ideas from earlier brainstorming back in. Deviate only after `QUESTION`.
+- **No patching the old build:** when a newly approved draft changes structure, camera, space or layout, rebuild cleanly from the template, never silently patch the old one.
 
 ## 3. Hard material and topical-fit gate
 
@@ -27,8 +28,8 @@ Applies to branch 5 of `SKILL.md` and public copy; binds all roles. Review scope
 ## 5. Review: never tech alone
 
 - **Tech:** build, links, `scrollWidth`. **Design/content (`design_and_copy`):** UX, navigation, image crop, topical fit, copy quality.
-- **User look first, hardening second:** show animation, 3D, look, game feel, sound and prototypes right after a base check (builds, no crash, runs); no performance, CSP or review loops before the user's go. Never sign off feel and taste from stills; report them as an open review gap.
-- **Blind review for visuals:** a fresh reviewer first sees only bare result images next to the approved template, without report and checklist; details follow after that.
+- **User look first, hardening second:** for animation, 3D, look, game feel, sound and prototypes build only the bare base image (structure, camera, proportions) fast, run the base check (builds, no crash, runs), with an approved template the blind check below, then show it early. Never silently finish everything up front: no variants, times of day, weather, mobile or poster series, no code hardening and no performance, CSP or review loops before the user's go. Never sign off feel and taste from stills; report them as an open review gap.
+- **Blind review for visuals:** before showing it, exactly **1 short blind template check**: a fresh reviewer first sees only bare result images next to the approved template, without report and checklist, and catches gross deviations (perspective, proportions, patched old build); details follow after that.
 - **Critical judgement:** duplicate menus, lifeless walls of text, wrong references are `STATUS: REVISION NEEDED`, even against the builder task.
 
 ## 6. Visual inspection before deploy/release
