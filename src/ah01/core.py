@@ -1747,15 +1747,18 @@ QUESTION_PATTERNS = (
 # Codex's start dialog for a new version (with auto_update off, or postponed for a running session) only
 # counts as a whole: its head and, below it in the same lines, one of its options. Each line must have the
 # real shape and end there, in the binary the option reads "Update now (runs `<command>`)": the head
-# "Update available!" alone or with "<old> -> <new>", the options "Update now" (optional "(...)") and
+# "Update available · <old> -> <new>" (0.172.0, no "!") or the older "Update available!" alone or with a
+# version change (also with "·"), the options "Update now" (optional "(runs ...)" only) and
 # "Skip until next version", frame characters aside. English prose behind them, a quoted line ("> ...") or
 # an explaining list line ("- ...", "* ...") is neither head nor option.
 _FRAME = "│┃|║╎"
 _VERSION = r"v?\d[\w.+-]*"
+_CHANGE = r"\s*(?:->|→|=>)\s*"
 CODEX_UPDATE_HEAD = re.compile(
-    rf"^[\s{_FRAME}]*(?:[^\w\s>*#+-]+\s*)?Update available!(?:\s+{_VERSION}(?:\s*(?:->|→|=>)\s*{_VERSION})?)?[\s{_FRAME}]*$")
+    rf"^[\s{_FRAME}]*(?:[^\w\s>*#+-]+\s*)?Update available"
+    rf"(?:!(?:\s*·?\s*{_VERSION}(?:{_CHANGE}{_VERSION})?)?|\s*·?\s*{_VERSION}{_CHANGE}{_VERSION})[\s{_FRAME}]*$")
 CODEX_UPDATE_OPTION = re.compile(
-    rf"^[\s{_FRAME}❯›»●○◦▸▶]*(?:\d+[.)]\s*)?(Update now|Skip until next version)(?:(?<=now)\s*\(.*\))?[\s{_FRAME}]*$")
+    rf"^[\s{_FRAME}❯›»●○◦▸▶]*(?:\d+[.)]\s*)?(Update now|Skip until next version)(?:(?<=now)\s*\(runs\b[^)]*\))?[\s{_FRAME}]*$")
 QUOTED = (re.compile(r"`[^`]*`"), re.compile(r"[\"„“”][^\"„“”]*[\"„“”]"))
 # Below a fence (```) that is still open only real TUI dialog technique counts as a question, never
 # quoted code: the dialog heads and options themselves, or a question line with a selection menu or

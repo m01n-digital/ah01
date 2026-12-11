@@ -321,6 +321,25 @@ class Questions(CoreCase):
                 if "›" in dialog[0]:  # below an open fence the dialog needs its selection marker
                     self.assertIsNotNone(core.find_question(["```", "> quoted", head, ""] + dialog)[0], (head, dialog))
 
+    def test_codex_0172_modal_head_without_exclamation(self):
+        """The real 0.172.0 modal head has no "!"; bare heads and loose option brackets stay no dialog."""
+        modal = ["Update available · 0.0.0 → 9.9.9", "",
+                 "› 1. Update now (runs `brew upgrade --cask codex`)", "  2. Skip", "  3. Skip until next version", "",
+                 "Press enter to continue"]
+        for tail in (modal, ["```"] + modal, ["```", "> quoted"] + modal):
+            digest, labels = core.find_question(tail)
+            self.assertIsNotNone(digest, tail)
+            self.assertIn("Update available!", labels)
+        for head in ("Update available · 0.0.0 -> 9.9.9", "✨ Update available! · 0.0.0 => 9.9.9", "✨ Update available!"):
+            self.assertIsNotNone(core.find_question([head, ""] + modal[2:5])[0], head)
+        review = ["Update available!", "", "1. Update now (recommended)", "2. Skip (for this session)",
+                  "3. Skip until next version (dismiss reminders)"]
+        self.assertEqual(core.find_question(review), (None, []))
+        self.assertEqual(core.find_question(["```"] + review), (None, []))
+        self.assertEqual(core.find_question(["Update available", ""] + modal[2:5]), (None, []))
+        self.assertEqual(core.find_question(["Update available", "", "  1. Update now", "  3. Skip until next version"]),
+                         (None, []))
+
     def test_quoted_word_is_no_question(self):
         self.assertEqual(core.find_question(["Put `QUESTION: ...` at the top of the report."]), (None, []))
         self.assertEqual(core.find_question(['The rule says "Do you want to proceed" is a prompt.']), (None, []))
