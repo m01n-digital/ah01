@@ -28,7 +28,7 @@ import time
 import urllib.error
 import urllib.request
 
-from . import __version__, agents, cards, config, i18n, pi_agent, protocol, runs
+from . import __version__, agents, cards, config, i18n, pi_agent, protocol, runs, updater
 from .agents import AGENT_MAP, VALID_AGENTS  # noqa: F401  (part of the core interface)
 from .i18n import t
 from .runs import RunError  # noqa: F401  (part of the core interface)
@@ -1742,6 +1742,9 @@ QUESTION_PATTERNS = (
     ("Enter to select", re.compile(r"\benter to select\b", re.I)),
     ("Esc to cancel", re.compile(r"\benter\b.*\besc to cancel\b|\besc to cancel\b.*\benter\b", re.I)),
     ("[y/N]", re.compile(r"\[[yY]/[nN]\]|\([yY]/[nN]\)")),
+    # Codex's start dialog for a new version (with auto_update off, or postponed for a running session).
+    ("Update available!", re.compile(r"^[\s│┃|║╎]*(?:[^\w\s]+\s*)?Update available!")),
+    ("Skip until next version", re.compile(r"^[\s│┃|║╎>❯›»•●○◦▸▶*·-]*(?:\d+[.)]\s*)?Skip until next version\b")),
     ("QUESTION", protocol.PANE_QUESTION),  # the protocol word of a worker, English or German
 )
 QUOTED = (re.compile(r"`[^`]*`"), re.compile(r"[\"„“”][^\"„“”]*[\"„“”]"))
@@ -4264,6 +4267,8 @@ def start(adapter, prog, opts):
             print(t("{prog}: archiving old runs skipped ({error})", prog=prog,
                     error=f"{type(exc).__name__}: {exc}"), file=sys.stderr)
 
+    # [updates] auto_update: update the agent CLI now, before it replaces this process. Never stops the start.
+    updater.maybe_auto_update(kind, cfg=cfg, env=env)
     payload = json.dumps({"kind": kind, "prompt": initial_prompt, "worker": worker, "model": opts["model"],
                           "effort": opts["effort"], "prog": prog, "resume": resume_id,
                           "system_prompt": system_prompt, "session_file": session_file, "name": session_name})
@@ -4403,6 +4408,7 @@ def usage_text(prog):
        {prog} --board [FILE] | --board --open-pane|--toggle-pane|--path [FILE]
        {prog} --board list [FILE] | add [-s SECTION] TEXT | check QUERY | uncheck QUERY | edit | --help
        {prog} --memory init|log|concept|recent|search|links|status|sync ... | --memory --help
+       {prog} --update-agents [--agent agy|claude|codex|pi|all] [--check] [--dry-run] [--force] [--json]
        {prog} --doctor | --init | --config | --install-skill | --uninstall-skill | --install-hooks
        {prog} --uninstall-hooks | --version | --help
 
@@ -4537,11 +4543,16 @@ Setup:
          [--quota-limit AGENT=PERCENT|none ...] [--session-limit AGENT=PERCENT|none ...]
          [--handover-threshold PERCENT] [--worker-rotation PERCENT] [--agy-window-tokens TOKENS]
          [--max-workers-in-window N] [--conductor-prefix TEXT] [--memory-vault PATH|none]
-         [--install-skill] [--install-hooks]
+         [--auto-update on|off] [--install-skill] [--install-hooks]
                              Writes config.toml without asking anything. --quota-limit is the weekly
                              limit, --session-limit the limit of the rolling 5 hour window.
   --config [--json]          Shows the active configuration, including the editable [roles] list
                              (which agent is preferred for which kind of task).
+  --update-agents [--agent agy|claude|codex|pi|all] [--check] [--dry-run] [--force] [--json]
+                             Updates the agent CLIs with their own update command, one at a time, with a
+                             timeout and a retry cooldown. Codex waits while another Codex session runs
+                             (--force overrides). --check only shows versions. Works without Rex. With
+                             auto_update = true in [updates] of config.toml it also runs before each start.
   --install-skill [--target claude|codex|agy|all] [--dir PATH] [--lang en|de]
                              Installs the handbook (SKILL.md, DESIGN_AND_CONTENT.md, REVIEW_PROFILES.md,
                              SYSTEM_AND_OPS.md) as a skill.

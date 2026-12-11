@@ -1,5 +1,5 @@
 """config.toml: which agents are used, who conducts, weekly and 5 hour quota limits, roles, context
-thresholds, language, and the optional Pi worker ([pi]).
+thresholds, language, agent CLI updates ([updates]), and the optional Pi worker ([pi]).
 
 Location: $AH01_CONFIG, otherwise $XDG_CONFIG_HOME/ah01/config.toml, otherwise ~/.config/ah01/config.toml.
 A missing file means defaults. A broken file never stops ah01: the defaults apply and the problem is
@@ -82,6 +82,13 @@ PI_FLAGS_NO_VALUE = ("--no-mcp", "--no-extensions", "-ne", "--no-skills", "-ns",
 PI_FLAGS_ONE_VALUE = ("--tools", "-t", "--exclude-tools", "-xt", "--extension", "-e", "--skill", "--prompt-template",
                       "--theme", "--use-theme", "--mcp-config")
 PI_EXTRA_ARGS_MAX = 32
+# [updates]: agent CLI updates before a start. Off by default: a public launcher never changes global
+# programs unasked. `ah01 --update-agents` works either way.
+DEFAULT_AUTO_UPDATE = False
+DEFAULT_UPDATE_CHECK_INTERVAL_HOURS = 6
+DEFAULT_UPDATE_TIMEOUT_SECONDS = 120
+UPDATE_CHECK_INTERVAL_RANGE = (1, 168)
+UPDATE_TIMEOUT_RANGE = (15, 600)
 DEFAULT_PI_MAX_PARALLEL = 1   # one local model, one GPU: a second Pi worker at once only slows both down
 PI_TEXT_MAX = 200
 
@@ -121,6 +128,10 @@ class Config:
     pi_max_parallel: int = DEFAULT_PI_MAX_PARALLEL  # [pi] Pi workers that may be active at the same time (1..12)
     pi_extra_args: tuple = ()                  # [pi] further Pi options of a fixed list (see pi_extra_args)
     pi_configured: bool = False                # the file has a [pi] table
+    auto_update: bool = DEFAULT_AUTO_UPDATE    # [updates] update agy, claude, codex before a start
+    update_check_interval_hours: int = DEFAULT_UPDATE_CHECK_INTERVAL_HOURS  # [updates] 1..168
+    update_timeout_seconds: int = DEFAULT_UPDATE_TIMEOUT_SECONDS            # [updates] 15..600
+    updates_configured: bool = False           # the file has an [updates] table
 
     def is_enabled(self, kind):
         return kind in self.enabled_agents
@@ -141,6 +152,15 @@ class Config:
         """The agents of the limit tables: the default ones, and pi when it shows (see shows_pi)."""
         return agents.listed_agents(("pi",) if self.shows_pi() else ())
 
+    def shows_updates(self):
+        """[updates] is written to the file once it is there or differs from the defaults: a file without it
+        stays byte for byte as it was."""
+        return self.updates_configured or self.update_settings() != Config(path="").update_settings()
+
+    def update_settings(self):
+        return {"auto_update": self.auto_update, "check_interval_hours": self.update_check_interval_hours,
+                "timeout_seconds": self.update_timeout_seconds}
+
     def pi_settings(self):
         return {"default_model": self.pi_default_model, "default_effort": self.pi_default_effort,
                 "offline": self.pi_offline, "max_parallel": self.pi_max_parallel,
@@ -160,7 +180,7 @@ class Config:
                "agy_window_tokens": self.agy_window_tokens, "fetch_claude_usage": self.fetch_claude_usage,
                "board_auto_open": self.board_auto_open, "board_editor_command": list(self.board_editor),
                "board_viewer_command": list(self.board_viewer), "memory_vault": self.memory_vault,
-               "warnings": list(self.warnings)}
+               "updates": self.update_settings(), "warnings": list(self.warnings)}
         if self.shows_pi():
             out["pi"] = self.pi_settings()
         return out
@@ -579,6 +599,30 @@ def _pi(data, warnings):
     return found
 
 
+def _whole(value, default, low, high, name, warnings):
+    """A whole number from low to high, otherwise the default (reported unless the value is missing)."""
+    if type(value) is int and low <= value <= high:
+        return value
+    if value is not None:
+        warnings.append(f"{name} = {value!r} is not a whole number from {low} to {high}, using {default}.")
+    return default
+
+
+def _updates(data, warnings):
+    """The settings of [updates] as keyword arguments of Config."""
+    table = _table(data, "updates", warnings)
+    auto = table.get("auto_update", DEFAULT_AUTO_UPDATE)
+    if not isinstance(auto, bool):
+        warnings.append(f"updates.auto_update = {auto!r} is not true or false, using false.")
+        auto = DEFAULT_AUTO_UPDATE
+    return {"auto_update": auto,
+            "update_check_interval_hours": _whole(table.get("check_interval_hours"), DEFAULT_UPDATE_CHECK_INTERVAL_HOURS,
+                                                  *UPDATE_CHECK_INTERVAL_RANGE, "updates.check_interval_hours", warnings),
+            "update_timeout_seconds": _whole(table.get("timeout_seconds"), DEFAULT_UPDATE_TIMEOUT_SECONDS,
+                                             *UPDATE_TIMEOUT_RANGE, "updates.timeout_seconds", warnings),
+            "updates_configured": isinstance(data.get("updates"), dict)}
+
+
 def from_data(data, path, exists=True):
     """Builds a validated Config from parsed TOML. Unknown keys are ignored, bad values are replaced
     by the default and reported in warnings. Every value is checked for its type before it is used:
@@ -684,6 +728,7 @@ def from_data(data, path, exists=True):
     vault = "" if vault.strip().lower() in _NO_LIMIT else vault.strip()
 
     pi = _pi(data, warnings)
+    updates = _updates(data, warnings)
 
     return Config(path=path, exists=exists, language=language, enabled_agents=tuple(enabled),
                   conductor=conductor, quota_limits=limits, session_limits=session_limits, roles=roles,
@@ -691,7 +736,7 @@ def from_data(data, path, exists=True):
                   worker_rotation_percent=rotation, agy_window_tokens=window, fetch_claude_usage=fetch,
                   board_auto_open=auto_open, board_editor=editor, board_viewer=viewer,
                   conductor_prefix=prefix, warnings=tuple(warnings), max_workers_in_window=workers,
-                  memory_vault=vault, **pi)
+                  memory_vault=vault, **pi, **updates)
 
 
 _cache = {}
@@ -810,6 +855,19 @@ def render(cfg):
         "",
     ]
 
+    updates = [] if not cfg.shows_updates() else [
+        "[updates]",
+        "# Update the agent CLIs (agy, claude, codex) with their own update command before ah01 starts them.",
+        "# false = only when you run `ah01 --update-agents`. A running Codex session is never updated under",
+        "# its feet; a failed update is retried after 60 minutes at the earliest.",
+        f"auto_update = {'true' if cfg.auto_update else 'false'}",
+        "# Hours between two update checks of claude and agy (1 to 168). Codex reads its own version cache.",
+        f"check_interval_hours = {cfg.update_check_interval_hours}",
+        "# Seconds one update may take before it is stopped and the installed version starts (15 to 600).",
+        f"timeout_seconds = {cfg.update_timeout_seconds}",
+        "",
+    ]
+
     return "\n".join([
         "# ah01 configuration. Written by `ah01 --init`, safe to edit by hand.",
         "# Show the active values: ah01 --config",
@@ -878,13 +936,14 @@ def render(cfg):
         "# ({file} is replaced by the path of board.md), and the built-in board block is not opened.",
         "viewer_command = [" + ", ".join(_toml_string(part) for part in cfg.board_viewer) + "]",
         "",
+        *updates,
         *pi,
     ])
 
 
 def init(env=None, language=None, enabled=None, conductor=None, quota_limits=None, handover=None,
          rotation=None, session_limits=None, max_workers_in_window=None, conductor_prefix=None,
-         agy_window_tokens=None, memory_vault=None):
+         agy_window_tokens=None, memory_vault=None, auto_update=None):
     """Creates or updates config.toml without asking anything.
 
     Values that are not passed keep what the existing file says (or the default). The [roles] list is
@@ -950,6 +1009,8 @@ def init(env=None, language=None, enabled=None, conductor=None, quota_limits=Non
     elif not _valid_worker_count(max_workers_in_window):
         raise ValueError(t("--max-workers-in-window expects a whole number from 1 to 12, got {value!r}.",
                            value=max_workers_in_window))
+    if auto_update is not None and not isinstance(auto_update, bool):
+        raise ValueError(t("--auto-update expects on or off."))
     roles = current.roles
     if not current.exists or (language != current.language and _is_default_roles(roles, current.language)):
         roles = default_roles(language)
@@ -970,7 +1031,11 @@ def init(env=None, language=None, enabled=None, conductor=None, quota_limits=Non
                  pi_default_model=current.pi_default_model, pi_default_effort=current.pi_default_effort,
                  pi_offline=current.pi_offline, pi_max_parallel=current.pi_max_parallel,
                  pi_extra_args=current.pi_extra_args,
-                 pi_configured=current.pi_configured)
+                 pi_configured=current.pi_configured,
+                 auto_update=current.auto_update if auto_update is None else auto_update,
+                 update_check_interval_hours=current.update_check_interval_hours,
+                 update_timeout_seconds=current.update_timeout_seconds,
+                 updates_configured=current.updates_configured)
     data = render(new).encode("utf-8")
     old = None
     if os.path.lexists(path):

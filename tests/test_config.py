@@ -913,6 +913,80 @@ class PiConfigTest(IsolatedCase):
             config.init(enabled=["gpt"])
 
 
+class UpdatesConfigTest(IsolatedCase):
+    """[updates]: off by default, validated, and only written once it is used."""
+
+    def parsers(self):
+        return BrokenFileTest.parsers(self)
+
+    def load_with(self, switch, text):
+        return BrokenFileTest.load_with(self, switch, text)
+
+    def test_defaults(self):
+        cfg = config.load()
+        self.assertEqual((cfg.auto_update, cfg.update_check_interval_hours, cfg.update_timeout_seconds),
+                         (False, 6, 120))
+        self.assertEqual(cfg.as_dict()["updates"], {"auto_update": False, "check_interval_hours": 6,
+                                                    "timeout_seconds": 120})
+        self.assertNotIn("[updates]", config.render(cfg))
+
+    def test_values_with_both_parsers(self):
+        text = "[updates]\nauto_update = true\ncheck_interval_hours = 24\ntimeout_seconds = 300\n"
+        for name, switch in self.parsers():
+            with self.subTest(parser=name):
+                cfg = self.load_with(switch, text)
+                self.assertEqual((cfg.auto_update, cfg.update_check_interval_hours, cfg.update_timeout_seconds,
+                                  cfg.warnings), (True, 24, 300, ()))
+                again = self.load_with(switch, config.render(cfg))
+                self.assertEqual(config.render(again), config.render(cfg))
+                self.assertIn("\n[updates]\n", config.render(again))
+                for line in ("auto_update = true", "check_interval_hours = 24", "timeout_seconds = 300"):
+                    self.assertIn(f"\n{line}\n", config.render(again))
+
+    def test_bad_values_fall_back_with_a_warning(self):
+        for line, field, default in (("auto_update = \"yes\"", "auto_update", False),
+                                     ("auto_update = 1", "auto_update", False),
+                                     ("check_interval_hours = 0", "update_check_interval_hours", 6),
+                                     ("check_interval_hours = 169", "update_check_interval_hours", 6),
+                                     ("check_interval_hours = 2.5", "update_check_interval_hours", 6),
+                                     ("timeout_seconds = 14", "update_timeout_seconds", 120),
+                                     ("timeout_seconds = 601", "update_timeout_seconds", 120),
+                                     ("timeout_seconds = true", "update_timeout_seconds", 120)):
+            for name, switch in self.parsers():
+                with self.subTest(line=line, parser=name):
+                    cfg = self.load_with(switch, f"[updates]\n{line}\n")
+                    self.assertEqual(getattr(cfg, field), default)
+                    self.assertEqual(len(cfg.warnings), 1)
+                    self.assertIn("updates.", cfg.warnings[0])
+        for name, switch in self.parsers():
+            cfg = self.load_with(switch, "updates = true\n")
+            self.assertFalse(cfg.auto_update)
+            self.assertIn("updates = True is not a table", cfg.warnings[0])
+
+    def test_limits_are_accepted(self):
+        for hours, seconds in ((1, 15), (168, 600)):
+            cfg = self.load_with(self.parsers()[0][1],
+                                 f"[updates]\ncheck_interval_hours = {hours}\ntimeout_seconds = {seconds}\n")
+            self.assertEqual((cfg.update_check_interval_hours, cfg.update_timeout_seconds, cfg.warnings),
+                             (hours, seconds, ()))
+
+    def test_init_switches_it_and_keeps_it(self):
+        result = config.init(auto_update=True)
+        self.assertTrue(result["config"].auto_update)
+        with open(self.config_file, encoding="utf-8") as handle:
+            text = handle.read()
+        self.assertIn("[updates]\n", text)
+        self.assertIn("\nauto_update = true\n", text)
+        kept = config.init(handover=70)["config"]
+        self.assertTrue(kept.auto_update)
+        off = config.init(auto_update=False)["config"]
+        self.assertFalse(off.auto_update)
+        with open(self.config_file, encoding="utf-8") as handle:
+            self.assertIn("\nauto_update = false\n", handle.read(), "a table that is there stays")
+        with self.assertRaisesRegex(ValueError, "--auto-update expects on or off"):
+            config.init(auto_update="yes")
+
+
 class PiExtraArgsTest(unittest.TestCase):
     """[pi] extra_args against the parser of Pi 1.5.2: only listed options, each with exactly its values."""
 

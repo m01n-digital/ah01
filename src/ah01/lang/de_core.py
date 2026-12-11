@@ -295,6 +295,7 @@ MESSAGES = {
        {prog} --board [FILE] | --board --open-pane|--toggle-pane|--path [FILE]
        {prog} --board list [FILE] | add [-s SECTION] TEXT | check QUERY | uncheck QUERY | edit | --help
        {prog} --memory init|log|concept|recent|search|links|status|sync ... | --memory --help
+       {prog} --update-agents [--agent agy|claude|codex|pi|all] [--check] [--dry-run] [--force] [--json]
        {prog} --doctor | --init | --config | --install-skill | --uninstall-skill | --install-hooks
        {prog} --uninstall-hooks | --version | --help
 
@@ -429,11 +430,16 @@ Setup:
          [--quota-limit AGENT=PERCENT|none ...] [--session-limit AGENT=PERCENT|none ...]
          [--handover-threshold PERCENT] [--worker-rotation PERCENT] [--agy-window-tokens TOKENS]
          [--max-workers-in-window N] [--conductor-prefix TEXT] [--memory-vault PATH|none]
-         [--install-skill] [--install-hooks]
+         [--auto-update on|off] [--install-skill] [--install-hooks]
                              Writes config.toml without asking anything. --quota-limit is the weekly
                              limit, --session-limit the limit of the rolling 5 hour window.
   --config [--json]          Shows the active configuration, including the editable [roles] list
                              (which agent is preferred for which kind of task).
+  --update-agents [--agent agy|claude|codex|pi|all] [--check] [--dry-run] [--force] [--json]
+                             Updates the agent CLIs with their own update command, one at a time, with a
+                             timeout and a retry cooldown. Codex waits while another Codex session runs
+                             (--force overrides). --check only shows versions. Works without Rex. With
+                             auto_update = true in [updates] of config.toml it also runs before each start.
   --install-skill [--target claude|codex|agy|all] [--dir PATH] [--lang en|de]
                              Installs the handbook (SKILL.md, DESIGN_AND_CONTENT.md, REVIEW_PROFILES.md,
                              SYSTEM_AND_OPS.md) as a skill.
@@ -482,6 +488,7 @@ Examples:
        {prog} --board [DATEI] | --board --open-pane|--toggle-pane|--path [DATEI]
        {prog} --board list [DATEI] | add [-s ABSCHNITT] TEXT | check SUCHTEXT | uncheck SUCHTEXT | edit | --help
        {prog} --memory init|log|concept|recent|search|links|status|sync ... | --memory --help
+       {prog} --update-agents [--agent agy|claude|codex|pi|all] [--check] [--dry-run] [--force] [--json]
        {prog} --doctor | --init | --config | --install-skill | --uninstall-skill | --install-hooks
        {prog} --uninstall-hooks | --version | --help
 
@@ -623,11 +630,17 @@ Einrichtung:
          [--quota-limit AGENT=PROZENT|none ...] [--session-limit AGENT=PROZENT|none ...]
          [--handover-threshold PROZENT] [--worker-rotation PROZENT] [--agy-window-tokens TOKENS]
          [--max-workers-in-window N] [--conductor-prefix TEXT] [--memory-vault PFAD|none]
-         [--install-skill] [--install-hooks]
+         [--auto-update on|off] [--install-skill] [--install-hooks]
                              Schreibt die config.toml ohne Rückfragen. --quota-limit ist die
                              Wochengrenze, --session-limit die Grenze des rollierenden 5-Stunden-Fensters.
   --config [--json]          Zeigt die aktive Konfiguration, einschließlich der editierbaren
                              [roles]-Liste (welcher Agent für welche Aufgabenart bevorzugt wird).
+  --update-agents [--agent agy|claude|codex|pi|all] [--check] [--dry-run] [--force] [--json]
+                             Aktualisiert die Agenten-CLIs mit ihrem eigenen Update-Befehl, einen nach
+                             dem anderen, mit Zeitlimit und Wartezeit nach Fehlschlägen. Codex wartet,
+                             solange eine andere Codex-Session läuft (--force übergeht das). --check zeigt
+                             nur Versionen. Geht auch ohne Rex. Mit auto_update = true in [updates] der
+                             config.toml läuft es auch vor jedem Start.
   --install-skill [--target claude|codex|agy|all] [--dir PFAD] [--lang en|de]
                              Installiert das Handbuch (SKILL.md, DESIGN_AND_CONTENT.md, REVIEW_PROFILES.md,
                              SYSTEM_AND_OPS.md) als Skill.

@@ -41,7 +41,7 @@ class BasicCliTest(IsolatedCase):
         self.assertEqual(english.returncode, 0, english.stderr)
         for word in ("--spawn", "--watch", "--list", "--read", "--prompt", "--send-key", "--close", "--quota",
                      "--models", "--successor", "--handover", "--handover-check", "--park", "--resume-all",
-                     "--doctor", "--init", "--install-skill", "--version"):
+                     "--doctor", "--init", "--install-skill", "--version", "--update-agents", "--auto-update"):
             self.assertIn(word, english.stdout)
         german = self.cli("--lang", "de", "--help")
         self.assertEqual(german.returncode, 0, german.stderr)
@@ -205,6 +205,40 @@ class DoctorTest(NoSystemAgents):
         self.assertTrue(all(info["registered"] for info in result["hooks"].values()))
         self.assertEqual(result["hooks"]["claude"]["statusline"], "ours")
         self.assertIn("codex_hooks_feature", result["warnings"])  # config.toml does not enable hooks
+
+
+class UpdateAgentsCliTest(NoSystemAgents):
+    """Only the parts that never look for an agent CLI run as a real `ah01` process here: the rest of
+    --update-agents is covered with fake agents in test_updater.py."""
+
+    def test_usage_and_help(self):
+        for argv in (("--update-agents", "--bogus"), ("--update-agents", "--agent", "vim"), ("--update-agents", "--agent")):
+            result = self.cli(*argv)
+            self.assertEqual(result.returncode, 2, argv)
+            self.assertNotIn("Traceback", result.stderr)
+        result = self.cli("--update-agents", "--help")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("--check", result.stdout)
+        german = self.cli("--lang", "de", "--update-agents", "--help")
+        self.assertIn("Aktualisiert die Agenten-CLIs", german.stdout)
+
+    def test_init_auto_update_and_config(self):
+        result = self.cli("--config")
+        self.assertIn("agent updates:           off, by hand with ah01 --update-agents", result.stdout)
+        result = self.cli("--init", "--auto-update", "on")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(config.load().auto_update)
+        self.assertIn("agent updates:           before each start (checks every 6 h, timeout 120 s)", result.stdout)
+        data = json.loads(self.cli("--config", "--json").stdout)
+        self.assertEqual(data["updates"], {"auto_update": True, "check_interval_hours": 6, "timeout_seconds": 120})
+        self.assertEqual(self.cli("--init", "--auto-update=off").returncode, 0)
+        config._cache.clear()
+        self.assertFalse(config.load().auto_update)
+        result = self.cli("--init", "--auto-update", "maybe")
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("--auto-update expects on or off", result.stderr)
+        german = self.cli("--lang", "de", "--config")
+        self.assertIn("Agenten-Updates:         aus, von Hand mit ah01 --update-agents", german.stdout)
 
 
 class InitTest(NoSystemAgents):

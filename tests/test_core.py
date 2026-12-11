@@ -260,6 +260,19 @@ class Questions(CoreCase):
             self.assertTrue(core.find_question([row])[0])
             self.assertTrue(core.find_question(["```", row])[0])
 
+    def test_codex_update_dialog(self):
+        screen = ["✨ Update available! 0.172.0 -> 0.177.1", "",
+                  "› 1. Update now (runs `brew upgrade --cask codex`)", "  2. Skip", "  3. Skip until next version",
+                  "", "Press enter to continue"]
+        digest, labels = core.find_question(screen)
+        self.assertIsNotNone(digest)
+        self.assertIn("Update available!", labels)
+        self.assertIn("Skip until next version", labels)
+        for sample in (["The new release notes say Update available! for codex."],
+                       ["Choose `Skip until next version` in the dialog."],
+                       ['He wrote "Update available!" in the README.']):
+            self.assertEqual(core.find_question(sample), (None, []), sample)
+
     def test_quoted_word_is_no_question(self):
         self.assertEqual(core.find_question(["Put `QUESTION: ...` at the top of the report."]), (None, []))
         self.assertEqual(core.find_question(['The rule says "Do you want to proceed" is a prompt.']), (None, []))
@@ -2991,6 +3004,47 @@ class Spawn(CoreCase):
             self.assertEqual(self.run_json(core.start, self.adapter, "ah01", opts)[0], 0)
         self.assertEqual(os.environ["WORK_DIR"], cwd)
         self.assertEqual(os.listdir(cwd), [], "no nested work/<run> inside the work folder")
+
+    def test_start_updates_the_agent_once_right_before_it_starts(self):
+        from ah01 import updater
+        self.configure('[quota]\nfetch_claude_usage = false\n')
+        self.fake_bin("claude")
+        self.write(os.path.join(self.bus, "task-builder.md"), "# Build\n")
+        order = []
+
+        def execv(*args):
+            order.append(("execv",))
+            raise SystemExit(0)
+
+        kind, opts = core.parse_start(["--worker", "builder", "--kind", "claude", "--bus", self.bus, "--", "▶ go"],
+                                      "ah01")
+        with mock.patch.object(updater, "maybe_auto_update",
+                               side_effect=lambda kind, cfg=None, env=None: order.append(("update", kind, cfg))) as auto, \
+                mock.patch("os.execv", side_effect=execv):
+            self.assertEqual(self.run_json(core.start, self.adapter, "ah01", opts)[0], 0)
+            self.assertEqual(auto.call_count, 1)
+        self.assertEqual([step[0] for step in order], ["update", "execv"])
+        self.assertEqual(order[0][1], "claude")
+        self.assertIsInstance(order[0][2], config.Config)
+        # A dry run never updates.
+        os.environ["AH01_DRY_RUN"] = "1"
+        with mock.patch.object(updater, "maybe_auto_update") as auto:
+            self.assertEqual(self.run_json(core.start, self.adapter, "ah01", opts)[0], 0)
+            auto.assert_not_called()
+
+    def test_a_failing_update_never_stops_the_start(self):
+        from ah01 import updater
+        self.configure('[quota]\nfetch_claude_usage = false\n[updates]\nauto_update = true\n')
+        self.fake_bin("claude")
+        self.write(os.path.join(self.bus, "task-builder.md"), "# Build\n")
+        kind, opts = core.parse_start(["--worker", "builder", "--kind", "claude", "--bus", self.bus, "--", "▶ go"],
+                                      "ah01")
+        with mock.patch.object(updater, "_auto_update", side_effect=OSError("disk full")), \
+                mock.patch("os.execv", side_effect=SystemExit(0)) as execv:
+            code, _, err = self.run_json(core.start, self.adapter, "ah01", opts)
+        self.assertEqual(code, 0)
+        execv.assert_called_once()
+        self.assertIn("update of claude skipped (OSError: disk full)", err)
 
     def test_list_reports_context_and_query_errors(self):
         self.adapter.workers = [worker("builder", status="idle")]

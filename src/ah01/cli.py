@@ -1,7 +1,7 @@
 """Entry point of the `ah01` command.
 
 Setup commands are handled here: --version, --doctor, --init, --config, --install-skill,
---uninstall-skill, --install-hooks, --uninstall-hooks, the two commands the agent CLIs call themselves
+--uninstall-skill, --install-hooks, --uninstall-hooks, --update-agents (see updater.py), the two commands the agent CLIs call themselves
 (--hook, --statusline), the live board (--board, see board.main) and the shared memory (--memory, see
 memory.main), which both work without Rex. Everything else (starting a
 conductor, worker verbs, --park, --resume-all and --help) goes to core.main. After a Rex restart,
@@ -19,8 +19,8 @@ from .i18n import t
 INIT_USAGE = ("ah01 --init [--lang en|de] [--agents a,b,c] [--conductor auto|agy|claude|codex] "
               "[--quota-limit AGENT=PERCENT|none ...] [--session-limit AGENT=PERCENT|none ...] "
               "[--handover-threshold PERCENT] [--worker-rotation PERCENT] [--agy-window-tokens TOKENS] "
-              "[--max-workers-in-window N] [--conductor-prefix TEXT] [--memory-vault PATH|none] [--install-skill] "
-              "[--install-hooks] [--json]")
+              "[--max-workers-in-window N] [--conductor-prefix TEXT] [--memory-vault PATH|none] [--auto-update on|off] "
+              "[--install-skill] [--install-hooks] [--json]")
 
 
 class CliError(Exception):
@@ -147,7 +147,7 @@ def cmd_init(argv, lang=None):
     opts = _options(argv, flags=("--install-skill", "--install-hooks", "--wrap-statusline", "--json"),
                     valued=("--agents", "--conductor", "--handover-threshold", "--handoff-threshold",
                             "--worker-rotation", "--agy-window-tokens", "--max-workers-in-window", "--conductor-prefix",
-                            "--memory-vault", "--vault"),
+                            "--memory-vault", "--vault", "--auto-update"),
                     repeated=("--quota-limit", "--session-limit"), usage=INIT_USAGE)
     current = config.load()
     found = agents.installed_agents()
@@ -173,9 +173,15 @@ def cmd_init(argv, lang=None):
         except ValueError:
             raise CliError(t("--max-workers-in-window expects a whole number from 1 to 12, got {value!r}.",
                              value=workers))
+    auto_update = opts.get("--auto-update")
+    if auto_update is not None:
+        word = auto_update.strip().lower()
+        if word not in ("on", "off", "true", "false", "yes", "no"):
+            raise CliError(t("--auto-update expects on or off."))
+        auto_update = word in ("on", "true", "yes")
     try:
         result = config.init(
-            agy_window_tokens=window, max_workers_in_window=workers, conductor_prefix=opts.get("--conductor-prefix"),
+            auto_update=auto_update, agy_window_tokens=window, max_workers_in_window=workers, conductor_prefix=opts.get("--conductor-prefix"),
             language=lang, enabled=enabled, conductor=opts.get("--conductor"),
             memory_vault=opts.get("--memory-vault", opts.get("--vault")),
             quota_limits=_limits(opts["--quota-limit"], "--quota-limit"),
@@ -251,6 +257,13 @@ def _memory_text(cfg):
     return t("{path} (missing, create it with ah01 --memory init)", path=vault)
 
 
+def _updates_text(cfg):
+    if cfg.auto_update:
+        return t("before each start (checks every {hours} h, timeout {seconds} s)",
+                 hours=cfg.update_check_interval_hours, seconds=cfg.update_timeout_seconds)
+    return t("off, by hand with ah01 --update-agents (on: ah01 --init --auto-update on)")
+
+
 def _config_text(cfg, conductor):
     def shown(limit):
         return ", ".join(f"{kind} {limit(kind) if limit(kind) is not None else 'none'}"
@@ -279,6 +292,7 @@ def _config_text(cfg, conductor):
         t("  board editor:            {value}",
           value=" ".join(cfg.board_editor) or t("$VISUAL or $EDITOR, otherwise the system default")),
         t("  memory vault:            {value}", value=_memory_text(cfg)),
+        t("  agent updates:           {value}", value=_updates_text(cfg)),
         *pi,
         t("  roles (preferred agent per kind of task, edit [roles] in config.toml):"),
         *(f"    {name + ':':<{width}} {value}" for name, value in cfg.roles.items()),
@@ -425,6 +439,9 @@ def main(argv=None):
         if first == "--memory":
             from . import memory
             return memory.main(argv[1:])
+        if first == "--update-agents":
+            from . import updater
+            return updater.cmd_update_agents(argv[1:])
         if first == "--init":
             return cmd_init(argv[1:], lang)
         if first == "--config":

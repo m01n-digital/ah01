@@ -448,6 +448,11 @@ editor_command = []                            # the editor behind the key e, e.
                                                # empty: $VISUAL or $EDITOR, then the system default
 viewer_command = []                            # an own viewer instead of the built-in board,
                                                # e.g. ["glow", "{file}"]
+
+[updates]                                      # optional, see "Agent CLI updates" below
+auto_update = false                            # true: update agy, claude, codex before each start
+check_interval_hours = 6                       # hours between two update checks (1 to 168)
+timeout_seconds = 120                          # one update may take this long (15 to 600)
 ```
 
 ### Weekly and 5-hour limits
@@ -493,6 +498,18 @@ extra_args = ["--no-mcp"]            # further Pi options from the list below, n
 The conductor spawns it like any other worker: `ah01 --spawn NAME --kind pi --model provider/model` (short: `--pi`). ah01 always passes an explicit provider: `provider/model` is split at the first slash (`mlx/org/model` keeps `org/model` as the model), and a bare model id has to name exactly one provider in Pi's `models.json`, otherwise the spawn stops with a clear message. `ah01 --models` lists the models of that file (in `$PI_CODING_AGENT_DIR`, otherwise `~/.pi/agent`) with their context windows. ah01 reads only names, ids and limits there, never keys, headers or addresses, and never opens `auth.json`.
 
 A Pi worker gets its task card as a system prompt, also when it is spawned without a first prompt, and writes its session to a file of its own inside the run, `.runtime/pi-sessions/`. From that file ah01 reads its context level, its compactions and its live steps on the board. `ah01 --quota` lists Pi without a usage source (no limit unless you set one), and `ah01 --watch` reports an error Pi itself shows, such as an unreachable model server, as an event. A Pi worker resumes no conversation: spawn a fresh one instead. A first prompt for Pi must not start with `@` (Pi would attach that file instead of sending the text): write `▶ @...`. After a model change inside Pi, ah01 measures the context against the window of the new model from `models.json`, or shows none if it is not listed there. A Pi opened by hand outside a run is never restarted by `--resume-all`.
+
+### Agent CLI updates
+
+`ah01 --update-agents` updates agy, claude and codex (as far as they are enabled and installed) with their own command: `agy update`, `claude update`, `codex update`. Pi only with `--agent pi`. `--check` only shows the installed versions, known updates, running sessions and cooldowns; `--dry-run` shows what would run; `--json` prints the result for scripts. It works without Rex.
+
+With `auto_update = true` in `[updates]` (or `ah01 --init --auto-update on`) the same happens right before ah01 starts an agent, so a worker never gets stuck in an update dialog. It is off by default: a launcher should not change your programs unasked. A normal start stays fast and offline: nothing runs while Codex's own `version.json` names no newer version, while agy's own updater has just checked, or while ah01 checked Claude Code within `check_interval_hours`. When an update does run:
+
+- One update per agent at a time. Starts in parallel (for example `--resume-all`) wait for it and then start the new version.
+- No questions (no input, `NONINTERACTIVE=1`) and a hard timeout; after it the whole update process group is stopped and the installed version starts.
+- Only a version that really changed counts. A failed, timed out or ineffective update waits 60 minutes before the next try (longer if the same version keeps failing), so a start never loops. `--force` ignores that wait.
+- Codex is never updated while another Codex session runs: a Homebrew update removes files of the old version that the running session still uses. The start then says so and goes on; `ah01 --update-agents --force` updates anyway.
+- Anything that goes wrong is one line in the terminal, and the agent starts as it is. `AH01_DRY_RUN=1` and `AH01_ISOLATED=1` never update.
 
 ### Non-interactive setup & language
 
@@ -547,12 +564,13 @@ Turn on the shared memory with `ah01 --init --memory-vault PATH` (alias `--vault
 | `ah01 --resume-all [--session LABEL\|ID] [--dry-run] [--json]` | Recover from a current park manifest or from the live Rex blocks after an unplanned restart. The report identifies the source. Use `--file PATH` to select a specific manifest. If an agent is already running in a block without confirming its parked conversation, it leaves the block alone, reports `already_running`, and prints the command to resume by hand (only a provably empty `agy` restart is replaced automatically). |
 | `ah01 --doctor [--json]` | Check Rex, Python, agent CLIs, config, skill and hooks. |
 | `ah01 --init ...` / `ah01 --config [--json]` | Write and show the configuration. |
+| `ah01 --update-agents [--agent A\|all] [--check] [--dry-run] [--force] [--json]` | Update the agent CLIs with their own update command. See [Agent CLI updates](#agent-cli-updates). |
 | `ah01 --install-skill [--target T] [--dir PATH]` | Install the handbook as a skill for claude, codex, agy or into any directory. |
 | `ah01 --uninstall-skill [--target T] [--json]` | Remove the installed handbook again: only from the folders `--install-skill` recorded, and only files that still are the packaged handbook byte for byte. `--target` names an agent yourself. |
 | `ah01 --install-hooks [--target T]` / `--uninstall-hooks` | Register or remove the hook in the agents' config files. |
 | `ah01 --help` / `ah01 --version` | Full help, version. |
 
-`AH01_DRY_RUN=1` turns a start, `--spawn` (including `--worktree`), `--successor`, `--close`, `--worktree remove` and `prune`, `--archive`, `--park`, and `--resume-all` into dry runs that print what they would do without acting. A dry run of `--resume-all` never starts the Rex server: if Rex is offline, it previews a saved manifest or reports that live recovery needs Rex.
+`AH01_DRY_RUN=1` turns a start, `--spawn` (including `--worktree`), `--successor`, `--close`, `--worktree remove` and `prune`, `--archive`, `--park`, `--resume-all`, and `--update-agents` into dry runs that print what they would do without acting. A dry run of `--resume-all` never starts the Rex server: if Rex is offline, it previews a saved manifest or reports that live recovery needs Rex.
 
 ## Architecture
 
@@ -571,6 +589,7 @@ src/ah01/
   hook.py       role cards, context thresholds and turn bookkeeping for the three agents
   cards.py      the text of every card and notice, English and German
   config.py     config.toml
+  updater.py    agent CLI updates: --update-agents and the optional update before a start
   pi_agent.py   the optional Pi worker: its models.json (without keys) and an explicit provider per model
   installer.py  skill and hook installation
   doctor.py     --doctor
@@ -616,6 +635,7 @@ ah01 has no telemetry and sends nothing anywhere, with one opt-out exception:
 
 - A running board records which file it displays in `~/.local/state/ah01/boards/rex-<block id>.json` (process ID, file path, block ID, timestamp; mode `0600` in a `0700` directory), and removes that file on exit. `ah01 --board --open-pane` reads it to check whether the board already shows the right file, and asks a running board to switch files via `rex-<block id>.target` beside it. A standalone checklist outside a run reads and writes only its Markdown file (plus the board state above). For a run's board it also reads the run's `.session.json` and local runtime state (`rex-status-snapshot.json`, `workers.json`, `.ctx/`, `.runtime/activity.json`) and follows the regular local transcript files of the agents read-only, from where it stopped last time, to show live worker progress and the run's time; it never calls `rex` for this. While a registered worker of the run is working, or when you change the board, it also writes `.runtime/activity.json` under the lock `.runtime/activity.lock` (both mode `0600`). Every change of a board (`add`, `check`, `uncheck`, ticking and undo in the view) holds an advisory lock for the moment of its read and write, so parallel changes never lose each other's ticks. The lock is an empty file `~/.local/state/ah01/boards/lock-<sha256 of the board's real path>.lock` (mode `0600`): nothing is ever put next to a board in your project folder.
 - `ah01 --memory` reads and writes only inside the vault you configured (`memory_vault`), never through a symlink. Besides your notes it keeps `.ah01-memory.lock` (an empty lock file) and `.ah01-sync.json` (per run id the hashes of the decisions and board items already synced, so a sync never writes them twice). Each sync entry ends with a hidden comment `<!-- ah01:sync run=... items=... -->` holding the same hashes, so a lost state file or an interrupted sync never leads to duplicates. If a sync stopped after the day file (a hub or the start page could not be written), the next sync finishes those links first. A damaged state file stops the sync with an error instead of starting over. Each synced decision and done item is shortened to a single line of at most 180 characters (marked with ` […]` when shortened, while the secret check and deduplication hash still use the full original text); at most the 8 newest of each kind are listed per sync, with any older unsynced items only counted and remembered as synced. The sync reads `brief.md`, `decisions.md`, `board.md` and the manifest of the run.
+- Agent CLI updates (only with `ah01 --update-agents` or `auto_update = true`): ah01 runs `<agent> --version`, reads the update caches of the agents (`$CODEX_HOME/version.json` or `~/.codex/version.json`, `~/.gemini/antigravity-cli/last_check.timestamp` and `updater/update_status.json`, `.last-update-result.json` in Claude Code's config folder) as regular files of at most 64 KiB, never through a symlink, and lists the process table (`ps`) to find running Codex sessions; command lines are only looked at in memory. The update commands themselves contact the servers of their makers. ah01 keeps `~/.local/state/ah01/updates/` (mode `0700`): `state.json` (mode `0600`; per agent the time of the last check and attempt, its outcome, the versions before and after, and the end of a retry cooldown) and one empty lock file per agent.
 - Pi's `models.json` is read only by `ah01 --models` (once Pi is enabled or configured) and by `ah01 --doctor` and a Pi spawn (once Pi is enabled), in `$PI_CODING_AGENT_DIR` or otherwise `~/.pi/agent`, as a regular file of at most 1 MiB (never through a symlink), keeping only provider, model id, name, context window, output limit, reasoning and input kinds. Keys, headers and addresses of a provider are never read into a result, and `auth.json` is never opened.
 - `~/.local/state/ah01/projects/` holds the readable links to the runs (`<Name> (<date>) -> ../runs/<run-id>`). ah01 only creates, replaces and removes its own links there and never follows a symlink while doing so. It reads each run's `brief.md`, `board.md` and manifest to find a name. `.projects.lock` (an empty lock file) and `.projects.synced` (a marker that the first full sync went through) sit beside it in the state directory.
 - `ah01 --install-skill` records the skill folders it wrote to in `~/.local/state/ah01/installed-skills.json` (mode `0600`): per folder the path and the agent, nothing else. `ah01 --uninstall-skill` reads it to know where ah01 itself installed the handbook, and removes the entry of every folder it has dealt with.

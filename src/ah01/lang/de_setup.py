@@ -6,6 +6,12 @@ MESSAGES = {
         "Das Dirigenten-Präfix muss 1 bis 16 Zeichen lang sein und darf weder Steuerzeichen noch · enthalten. "
         "Die Namen old, alt, board und gallery sind reserviert.",
     "  conductor prefix:        {value}": "  Dirigenten-Präfix:       {value}",
+    "  agent updates:           {value}": "  Agenten-Updates:         {value}",
+    "before each start (checks every {hours} h, timeout {seconds} s)":
+        "vor jedem Start (Prüfung alle {hours} h, Zeitlimit {seconds} s)",
+    "off, by hand with ah01 --update-agents (on: ah01 --init --auto-update on)":
+        "aus, von Hand mit ah01 --update-agents (an: ah01 --init --auto-update on)",
+    "--auto-update expects on or off.": "--auto-update erwartet on oder off.",
     # cli.py
     "unchanged": "unverändert",
     "created": "angelegt",
