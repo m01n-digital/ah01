@@ -450,6 +450,29 @@ def _settings(cfg):
     return hours * 3600, timeout_s
 
 
+def update_command(kind, binary):
+    """The argv of the update command for the binary found on PATH, or None without a binary.
+
+    Codex finds its install method (brew, npm, ...) from the path it is started by. Behind a symlink chain
+    (~/.local/bin/codex -> /opt/homebrew/bin/codex -> .../Caskroom/codex/<version>/bin/codex) it reports
+    "Could not detect the Codex installation method", so codex is updated through the resolved file, but
+    only if that is an executable regular file; a broken link or a loop keeps `binary`. Other agents and
+    plain files are never rewritten. Versions are always read through `binary` (a cask upgrade deletes the
+    old version folder, the link then points to the new one), never through the resolved path."""
+    if not binary:
+        return None
+    target = binary
+    if kind == "codex":
+        try:
+            if os.path.islink(binary):
+                real = os.path.realpath(binary)
+                if os.path.isfile(real) and os.access(real, os.X_OK):
+                    target = real
+        except (OSError, ValueError):
+            target = binary
+    return [target, "update"]
+
+
 def status(kind, env, cfg, now, entries=None, table=None, own_pid=None, versions=True):
     """What is known about one agent without changing anything."""
     interval_s, _ = _settings(cfg)
@@ -459,7 +482,7 @@ def status(kind, env, cfg, now, entries=None, table=None, own_pid=None, versions
             "installed_version": None, "latest_version": None, "update_available": None,
             "active_processes": [], "cooldown_until": cooldown_until(entry, now),
             "last_outcome": entry.get("last_outcome"), "last_check_ts": _number(entry.get("last_check_ts")),
-            "command": [binary, "update"] if binary else None}
+            "command": update_command(kind, binary)}
     info["cooldown_active"] = info["cooldown_until"] is not None
     if not binary:
         return info
@@ -631,7 +654,7 @@ def _auto_update(kind, cfg, env, err, table, clock):
             _say(err, t("ah01: updating {agent} ({before} -> {latest})...", agent=kind, before=before or "?", latest=latest))
         else:
             _say(err, t("ah01: checking for an update of {agent} ({before})...", agent=kind, before=before or "?"))
-        code, _ = run_update([binary, "update"], timeout_s, env)
+        code, _ = run_update(update_command(kind, binary), timeout_s, env)
         after = installed_version(agents.find_agent_binary(kind, env) or binary, env)
         outcome = outcome_of(code, before, after, latest)
         ended = clock()
@@ -713,7 +736,7 @@ def _update_one(kind, info, opts, env, cfg, table, out, err, started):
         if info["cooldown_active"] and not opts["force"]:
             return "skipped_cooldown"
         binary = agents.find_agent_binary(kind, env)
-        info.update(binary=binary, installed=bool(binary), command=[binary, "update"] if binary else None)
+        info.update(binary=binary, installed=bool(binary), command=update_command(kind, binary))
         if not binary:
             return "not_installed"
         before = installed_version(binary, env)
@@ -750,7 +773,7 @@ def _update_one(kind, info, opts, env, cfg, table, out, err, started):
         if not capture:
             print(t("{agent}: running {command} ...", agent=kind, command=" ".join(info["command"])), file=out)
             out.flush()
-        code, output = run_update([binary, "update"], timeout_s, env, capture=capture)
+        code, output = run_update(info["command"], timeout_s, env, capture=capture)
         after = installed_version(agents.find_agent_binary(kind, env) or binary, env)
         outcome = outcome_of(code, before, after, latest)
         info.update(exit_code=code, version_after=after, output=output if capture else None)

@@ -855,3 +855,116 @@ class ReviewFixTest(UpdaterCase):
         with mock.patch("os.lstat", foreign):
             self.assertEqual(updater.read_state(), {})
             self.assertFalse(updater.private_folder(self.state_dir()))
+
+
+class CodexSymlinkTest(UpdaterCase):
+    """codex behind a symlink chain (Homebrew cask) is updated through the resolved file."""
+
+    SCRIPT = """#!/bin/sh
+D="{data}"
+echo "$0 $*" >> "$D/codex.calls"
+case "$1" in
+  --version) echo "codex-cli {version}"; exit 0 ;;
+  update)
+    case "$0" in
+      */local_bin/*) echo "Error: Could not detect the Codex installation method." >&2; exit 1 ;;
+    esac
+    new="{cask}/0.177.1/bin"
+    mkdir -p "$new" || exit 1
+    sed 's/{version}/0.177.1/' "$0" > "$new/codex" && chmod +x "$new/codex" || exit 1
+    ln -sf "$new/codex" "{brew}/codex" || exit 1
+    rm -rf "{cask}/0.172.0"
+    echo "Updated to 0.177.1"; exit 0 ;;
+esac
+exit 0
+"""
+
+    def setUp(self):
+        super().setUp()
+        self.cask = os.path.join(self.tmp, "Caskroom", "codex")
+        self.brew = os.path.join(self.tmp, "brew_bin")
+        self.local = os.path.join(self.tmp, "local_bin")
+        real_dir = os.path.join(self.cask, "0.172.0", "bin")
+        for folder in (real_dir, self.brew, self.local):
+            os.makedirs(folder)
+        self.real = os.path.join(real_dir, "codex")
+        self.write(self.real, self.SCRIPT.format(data=self.data, cask=self.cask, brew=self.brew,
+                                                 version="0.172.0"))
+        os.chmod(self.real, 0o755)
+        os.symlink(self.real, os.path.join(self.brew, "codex"))
+        self.link = os.path.join(self.local, "codex")
+        os.symlink(os.path.join(self.brew, "codex"), self.link)
+        link = self.link
+        patch = mock.patch.object(agents, "find_agent_binary", lambda kind, env=None: link if kind == "codex" else None)
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.codex_cache("0.177.1")
+
+    def run_cmd(self, *argv):
+        out, err = io.StringIO(), io.StringIO()
+        code = updater.cmd_update_agents(list(argv), out=out, err=err, table=lambda: [])
+        return code, out.getvalue(), err.getvalue()
+
+    def test_command_is_the_resolved_file_but_binary_stays_the_link(self):
+        self.assertEqual(updater.update_command("codex", self.link), [os.path.realpath(self.link), "update"])
+        info = updater.status("codex", dict(os.environ), self.cfg(), time.time(), entries={}, versions=False)
+        self.assertEqual((info["binary"], info["command"]), (self.link, [self.real_path(), "update"]))
+        code, out, _ = self.run_cmd("--dry-run", "--agent", "codex", "--json")
+        data = json.loads(out)["agents"]["codex"]
+        self.assertEqual((data["binary"], data["command"]), (self.link, [self.real_path(), "update"]))
+
+    def real_path(self):
+        return os.path.realpath(self.real)
+
+    def test_update_agents_updates_through_the_link_and_measures_afterwards(self):
+        code, out, _ = self.run_cmd("--agent", "codex", "--json")
+        data = json.loads(out)["agents"]["codex"]
+        self.assertEqual(code, 0)
+        self.assertEqual((data["status"], data["installed_version"], data["version_after"]),
+                         ("updated", "0.172.0", "0.177.1"))
+        self.assertEqual((data["binary"], data["command"]), (self.link, [self.real_path(), "update"]))
+        self.assertFalse(os.path.exists(os.path.join(self.cask, "0.172.0")), "the old folder is gone")
+
+    def test_plain_output_names_the_command_that_runs(self):
+        code, out, _ = self.run_cmd("--agent", "codex")
+        self.assertEqual(code, 0)
+        self.assertIn(f"codex: running {self.real_path()} update ...", out)
+
+    def test_auto_update_goes_through_the_resolved_file_too(self):
+        outcome, err = self.auto("codex")
+        self.assertEqual(outcome, "updated")
+        self.assertIn("codex updated (0.172.0 -> 0.177.1)", err)
+
+    def test_fake_refuses_the_link_itself(self):
+        # Guards the test setup: through the link the fake behaves like the real Codex.
+        done = updater.run_update([self.link, "update"], 30, dict(os.environ), capture=True)
+        self.assertEqual(done[0], 1)
+        self.assertIn("Could not detect", done[1])
+
+    def test_edge_cases_keep_the_binary(self):
+        plain = os.path.join(self.tmp, "plain_codex")
+        self.write(plain, "#!/bin/sh\nexit 0\n")
+        os.chmod(plain, 0o755)
+        self.assertEqual(updater.update_command("codex", plain), [plain, "update"])
+        self.assertEqual(updater.update_command("codex", None), None)
+        self.assertEqual(updater.update_command("codex", ""), None)
+        # Other agents are never resolved, even behind a link.
+        claude_link = os.path.join(self.tmp, "claude_link")
+        os.symlink(plain, claude_link)
+        for kind in ("claude", "agy", "pi"):
+            self.assertEqual(updater.update_command(kind, claude_link), [claude_link, "update"], kind)
+        # Broken link, loop, not executable and not a regular file.
+        broken = os.path.join(self.tmp, "broken")
+        os.symlink(os.path.join(self.tmp, "nowhere"), broken)
+        loop_a, loop_b = os.path.join(self.tmp, "loop_a"), os.path.join(self.tmp, "loop_b")
+        os.symlink(loop_b, loop_a)
+        os.symlink(loop_a, loop_b)
+        data_file = os.path.join(self.tmp, "data.txt")
+        self.write(data_file, "x")
+        os.chmod(data_file, 0o644)
+        data_link = os.path.join(self.tmp, "data_link")
+        os.symlink(data_file, data_link)
+        folder_link = os.path.join(self.tmp, "folder_link")
+        os.symlink(self.brew, folder_link)
+        for path in (broken, loop_a, data_link, folder_link):
+            self.assertEqual(updater.update_command("codex", path), [path, "update"], path)
