@@ -13,13 +13,18 @@ MESSAGES = {
     "ah01: updating {agent} ({before} -> {latest})...": "ah01: aktualisiere {agent} ({before} -> {latest}) ...",
     "ah01: checking for an update of {agent} ({before})...": "ah01: suche Update für {agent} ({before}) ...",
     "ah01: {agent} updated ({before} -> {after}).": "ah01: {agent} aktualisiert ({before} -> {after}).",
-    "ah01: update of {agent} stopped after {seconds} s, starting the installed version. Next try in 60 minutes.":
+    "ah01: update of {agent} stopped after {seconds} s, starting the installed version. "
+    "Next try in {minutes} minutes at the earliest.":
         "ah01: Update von {agent} nach {seconds} s abgebrochen, die installierte Version startet. "
-        "Nächster Versuch in 60 Minuten.",
+        "Nächster Versuch frühestens in {minutes} Minuten.",
     "ah01: update of {agent} did not work ({outcome}), starting the installed version. "
-    "Next try in 60 minutes at the earliest.":
+    "Next try in {minutes} minutes at the earliest.":
         "ah01: Update von {agent} hat nicht geklappt ({outcome}), die installierte Version startet. "
-        "Nächster Versuch frühestens in 60 Minuten.",
+        "Nächster Versuch frühestens in {minutes} Minuten.",
+    "ah01: an update of {agent} is running right now, waiting up to {seconds} s before the start ...":
+        "ah01: Gerade läuft ein Update von {agent}, der Start wartet bis zu {seconds} s ...",
+    "ah01: the update of {agent} still runs after {seconds} s, starting anyway.":
+        "ah01: Das Update von {agent} läuft nach {seconds} s noch, Start trotzdem.",
     # Folder, state and lock
     "The update folder {path} leads through the symlink {link}.":
         "Der Update-Ordner {path} führt über den Symlink {link}.",
@@ -57,6 +62,7 @@ MESSAGES = {
     "no update known": "kein Update bekannt",
     "unknown until checked online": "unbekannt bis zur Online-Prüfung",
     "running: {count}": "laufend: {count}",
+    "running: unknown (process list failed)": "laufend: unbekannt (Prozessliste fehlgeschlagen)",
     "cooldown until {until}": "Wartezeit bis {until}",
     "{agent}: {version}, {details}": "{agent}: {version}, {details}",
     "not enabled in config.toml": "in der config.toml nicht aktiviert",
@@ -67,9 +73,22 @@ MESSAGES = {
     "skipped, another Codex session is running (--force updates anyway, which can break it)":
         "übersprungen, eine andere Codex-Session läuft (--force aktualisiert trotzdem, das kann sie stören)",
     "updated {before} -> {after}": "aktualisiert {before} -> {after}",
+    "updated meanwhile by another run ({after})": "inzwischen von einem anderen Aufruf aktualisiert ({after})",
     "up to date ({after})": "aktuell ({after})",
-    "update ran, but the version stayed {after} (newer: {latest}); next automatic try in 60 minutes":
-        "Update lief, aber die Version blieb {after} (neuer: {latest}); nächster automatischer Versuch in 60 Minuten",
+    "not updated: the update ran, but the version stayed {after} (newer: {latest}); "
+    "next automatic try in {minutes} minutes at the earliest":
+        "nicht aktualisiert: Das Update lief, aber die Version blieb {after} (neuer: {latest}); "
+        "nächster automatischer Versuch frühestens in {minutes} Minuten",
+    "no readable version after the update ({binary} --version)":
+        "nach dem Update keine lesbare Version ({binary} --version)",
+    "ah01: --force: updating codex although it is unknown whether a Codex session runs "
+    "(the process list failed). A running session can break and then needs a restart.":
+        "ah01: --force: aktualisiere codex, obwohl unklar ist, ob eine Codex-Session läuft "
+        "(die Prozessliste schlug fehl). Eine laufende Session kann dabei kaputtgehen und braucht dann einen Neustart.",
+    "ah01: --force: updating codex although {count} Codex process(es) run (PID {pids}). "
+    "They can break and then need a restart.":
+        "ah01: --force: aktualisiere codex, obwohl {count} Codex-Prozess(e) laufen (PID {pids}). "
+        "Sie können dabei kaputtgehen und brauchen dann einen Neustart.",
     "update failed (exit code {code}){error}": "Update fehlgeschlagen (Exit-Code {code}){error}",
     "update stopped after the timeout": "Update nach dem Zeitlimit abgebrochen",
     "another update of this agent is still running": "ein anderes Update dieses Agenten läuft noch",

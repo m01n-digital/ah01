@@ -636,10 +636,10 @@ Einrichtung:
   --config [--json]          Zeigt die aktive Konfiguration, einschließlich der editierbaren
                              [roles]-Liste (welcher Agent für welche Aufgabenart bevorzugt wird).
   --update-agents [--agent agy|claude|codex|pi|all] [--check] [--dry-run] [--force] [--json]
-                             Aktualisiert die Agenten-CLIs mit ihrem eigenen Update-Befehl, einen nach
-                             dem anderen, mit Zeitlimit und Wartezeit nach Fehlschlägen. Codex wartet,
-                             solange eine andere Codex-Session läuft (--force übergeht das). --check zeigt
-                             nur Versionen. Geht auch ohne Rex. Mit auto_update = true in [updates] der
+                             Aktualisiert die Agenten-CLIs nacheinander mit ihrem eigenen Update-Befehl,
+                             mit Zeitlimit und Wartezeit nach Fehlschlägen. Codex wartet, solange eine
+                             andere Codex-Session läuft (--force übergeht das). --check zeigt nur
+                             Versionen. Geht auch ohne Rex. Mit auto_update = true in [updates] der
                              config.toml läuft es auch vor jedem Start.
   --install-skill [--target claude|codex|agy|all] [--dir PFAD] [--lang en|de]
                              Installiert das Handbuch (SKILL.md, DESIGN_AND_CONTENT.md, REVIEW_PROFILES.md,

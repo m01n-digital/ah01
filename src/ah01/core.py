@@ -1742,11 +1742,13 @@ QUESTION_PATTERNS = (
     ("Enter to select", re.compile(r"\benter to select\b", re.I)),
     ("Esc to cancel", re.compile(r"\benter\b.*\besc to cancel\b|\besc to cancel\b.*\benter\b", re.I)),
     ("[y/N]", re.compile(r"\[[yY]/[nN]\]|\([yY]/[nN]\)")),
-    # Codex's start dialog for a new version (with auto_update off, or postponed for a running session).
-    ("Update available!", re.compile(r"^[\s│┃|║╎]*(?:[^\w\s]+\s*)?Update available!")),
-    ("Skip until next version", re.compile(r"^[\s│┃|║╎>❯›»•●○◦▸▶*·-]*(?:\d+[.)]\s*)?Skip until next version\b")),
     ("QUESTION", protocol.PANE_QUESTION),  # the protocol word of a worker, English or German
 )
+# Codex's start dialog for a new version (with auto_update off, or postponed for a running session) only
+# counts as a whole: its head and, below it in the same lines, one of its options. A quoted line ("> ...")
+# or an explaining list line ("- ...", "* ...") is neither head nor option.
+CODEX_UPDATE_HEAD = re.compile(r"^[\s│┃|║╎]*(?:[^\w\s>*#+-]+\s*)?Update available!")
+CODEX_UPDATE_OPTION = re.compile(r"^[\s│┃|║╎❯›»●○◦▸▶]*(?:\d+[.)]\s*)?(Update now|Skip until next version)\b")
 QUOTED = (re.compile(r"`[^`]*`"), re.compile(r"[\"„“”][^\"„“”]*[\"„“”]"))
 # Below a fence (```) that is still open only real TUI dialog technique counts as a question, never
 # quoted code: the dialog heads and options themselves, or a question line with a selection menu or
@@ -1792,7 +1794,7 @@ def tui_dialog_line(lines, index):
     line = lines[index]
     if TUI_PROMPT.search(line) or TRUST_OPTION.fullmatch(line):
         return True
-    if not any(pattern.search(line) for _, pattern in QUESTION_PATTERNS):
+    if not any(pattern.search(line) for _, pattern in QUESTION_PATTERNS) and not CODEX_UPDATE_HEAD.search(line):
         return False
     return any(TUI_MENU.search(below) for below in lines[index + 1:])
 
@@ -1828,12 +1830,24 @@ def code_block_rows(lines):
     return rows
 
 
+def codex_update_dialog(texts):
+    """[(index, label)] of Codex's update dialog in {index: line} (unquoted, not yet a question line): the
+    head "Update available!" and the options below it. Nothing without both."""
+    heads = [index for index, text in texts.items() if CODEX_UPDATE_HEAD.search(text)]
+    options = [(index, match.group(1)) for index, text in texts.items()
+               for match in [CODEX_UPDATE_OPTION.search(text)] if match]
+    heads = [head for head in heads if any(index > head for index, _ in options)]
+    if not heads:
+        return []
+    return [(index, "Update available!") for index in heads] + [hit for hit in options if hit[0] > min(heads)]
+
+
 def find_question(tail):
     """(fingerprint, labels) of an open question in the visible lines of a block, or (None, [])."""
     masked = code_block_rows(tail)
     offset = max(0, len(tail) - PROMPT_LINES)
     window = tail[offset:]
-    hits = []
+    hits, texts = [], {}
     for index, line in enumerate(window):
         if offset + index in masked:  # quoted code in the chat is not an open question
             continue
@@ -1844,6 +1858,10 @@ def find_question(tail):
             if pattern.search(text):
                 hits.append((index, label))
                 break
+        else:
+            texts[index] = text
+    hits += codex_update_dialog(texts)
+    hits.sort()
     if not hits:
         return None, []
     hit_rows = {index for index, _ in hits}

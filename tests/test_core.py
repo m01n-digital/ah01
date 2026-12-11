@@ -273,6 +273,27 @@ class Questions(CoreCase):
                        ['He wrote "Update available!" in the README.']):
             self.assertEqual(core.find_question(sample), (None, []), sample)
 
+    def test_codex_update_dialog_needs_its_whole_context(self):
+        """Quoted or explaining lines are no dialog, and head or option alone are none either."""
+        for sample in (["> Update available! is the English heading."],
+                       ["- Skip until next version is the third option."],
+                       ["> Update available! is the English heading.", "- Skip until next version is the third option."],
+                       ["* Update available! means a newer Codex exists.", "> 1. Update now", "> 3. Skip until next version"],
+                       ["✨ Update available! 0.172.0 -> 0.177.1", "", "Press enter to continue"],
+                       ["  3. Skip until next version"],
+                       ["› 1. Update now", "  3. Skip until next version", "✨ Update available! 0.172.0 -> 0.177.1"]):
+            self.assertEqual(core.find_question(sample), (None, []), sample)
+        dialog = ["✨ Update available! 0.172.0 -> 0.177.1", "",
+                  "› 1. Update now (runs `brew upgrade --cask codex`)", "  2. Skip", "  3. Skip until next version"]
+        digest, labels = core.find_question(["Earlier: > Update available! was quoted."] + dialog)
+        self.assertIsNotNone(digest)
+        self.assertIn("Update available!", labels)
+        self.assertIn("Update now", labels)
+        self.assertIn("Skip until next version", labels)
+        # Below a code fence that is still open the real dialog counts, quoted dialog text does not.
+        self.assertIsNotNone(core.find_question(["```", "> Update available! (quoted)"] + dialog)[0])
+        self.assertEqual(core.find_question(["```", "Update available!", "Skip until next version"]), (None, []))
+
     def test_quoted_word_is_no_question(self):
         self.assertEqual(core.find_question(["Put `QUESTION: ...` at the top of the report."]), (None, []))
         self.assertEqual(core.find_question(['The rule says "Do you want to proceed" is a prompt.']), (None, []))

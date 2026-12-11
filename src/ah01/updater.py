@@ -18,12 +18,21 @@ What keeps a normal start fast (no network, no lock, no file written):
 What keeps an update safe:
 - One lock per agent (<state>/updates/<agent>.lock, flock). Parallel starts wait a little for the one that
   updates and then start the new version; a lock that does not come in time is skipped (fail open).
-- A hard timeout; the whole process group of the update is ended after it. No input (stdin is /dev/null,
-  NONINTERACTIVE=1 for Homebrew).
-- The installed version is read again after the update: only a real change counts as updated. A failed,
-  timed out or ineffective update blocks the next try for RETRY_COOLDOWN_S (no loop on every start).
-- codex is not updated while another codex process runs: a Homebrew cask update removes the folder of the
-  old version, and with it files a running Codex still needs. --update-agents --force overrides this.
+- A start that does not update itself (auto_update = false, a fast path reason) still waits a bounded
+  time while another ah01 holds the update lock of that agent, so it never starts in the middle of an
+  install. That check only reads: it creates neither the folder nor the lock.
+- --update-agents looks at state, cooldown, binary and version again once it holds the lock, so a second
+  parallel call never repeats an update that just failed or just happened.
+- A hard timeout; the whole process group of the update is ended after it (SIGTERM, a short wait for the
+  whole group, then SIGKILL to the group). No input (stdin is /dev/null, NONINTERACTIVE=1 for Homebrew).
+- The installed version is read again after the update: only a real change counts as updated, a missing
+  binary or a failing --version afterwards counts as failed. A failed, timed out or ineffective update
+  blocks the next try for RETRY_COOLDOWN_S (no loop on every start).
+- codex is not updated while another codex process runs, or while that is unknown (ps failed): a Homebrew
+  cask update removes the folder of the old version, and with it files a running Codex still needs.
+  --update-agents --force overrides this and says so on stderr before the update starts.
+- Everything ah01 reads here (state.json, the caches of the agents) is read as a regular file in a folder
+  of this user without a symlink on the whole way (besides the macOS aliases /tmp, /var, /etc).
 """
 import errno
 import fcntl
@@ -51,10 +60,11 @@ STATE_MAX_BYTES = 256 * 1024
 OUTPUT_TAIL = 2000
 AGY_LATEST = "Already on the latest version."
 INTERPRETERS = ("node", "bun", "deno")
-FAILURES = ("failed", "timeout", "lock_timeout")
+FAILURES = ("failed", "timeout", "lock_timeout", "unchanged")   # exit 1 of --update-agents
 USAGE = "ah01 --update-agents [--agent agy|claude|codex|pi|all] [--check] [--dry-run] [--force] [--json]"
 
-_VERSION = re.compile(r"(?<![\w.])v?(\d+(?:\.\d+){0,3})(?:-([0-9A-Za-z][0-9A-Za-z.-]*))?(?:\+[0-9A-Za-z.-]+)?(?![\w])")
+# At least two parts (1.5, 0.172.0): a single number is no version ("Error 127: launcher failed").
+_VERSION = re.compile(r"(?<![\w.])v?(\d+(?:\.\d+){1,3})(?:-([0-9A-Za-z][0-9A-Za-z.-]*))?(?:\+[0-9A-Za-z.-]+)?(?![\w])")
 
 
 class UsageError(Exception):
@@ -102,13 +112,16 @@ def compare(a, b):
 
 
 def installed_version(binary, env=None):
-    """`<binary> --version` as version text, or None (not runnable, no version in its answer, timeout)."""
+    """`<binary> --version` as version text, or None (not runnable, exit code other than 0, no version in
+    its answer, timeout)."""
     if not binary:
         return None
     try:
         done = subprocess.run([binary, "--version"], stdin=subprocess.DEVNULL, capture_output=True,
                               timeout=VERSION_TIMEOUT_S, env=dict(os.environ if env is None else env))
     except (OSError, subprocess.SubprocessError):
+        return None
+    if done.returncode != 0:
         return None
     out = (done.stdout or b"").decode("utf-8", "replace") + "\n" + (done.stderr or b"").decode("utf-8", "replace")
     return version_text(out)
@@ -122,8 +135,25 @@ def _home(env):
     return env.get("HOME") or os.path.expanduser("~")
 
 
+def private_folder(folder):
+    """True for an existing real folder of this user without a symlink on the whole way (besides the macOS
+    aliases /tmp, /var and /etc as first component). Only reads."""
+    try:
+        if runs.symlink_on_path(folder):
+            return False
+        info = os.lstat(folder)
+    except OSError:
+        return False
+    if not stat.S_ISDIR(info.st_mode):
+        return False
+    return not hasattr(os, "getuid") or info.st_uid == os.getuid()
+
+
 def read_json(path, max_bytes=CACHE_MAX_BYTES):
-    """A JSON object from a regular file, never through a symlink, a FIFO or a device; None otherwise."""
+    """A JSON object from a regular file in a private folder (see private_folder), never through a
+    symlink, a FIFO or a device; None otherwise."""
+    if not private_folder(os.path.dirname(os.path.abspath(path))):
+        return None
     data = runs.read_regular(path, max_bytes)
     if data is None:
         return None
@@ -135,6 +165,8 @@ def read_json(path, max_bytes=CACHE_MAX_BYTES):
 
 
 def _regular_mtime(path):
+    if not private_folder(os.path.dirname(os.path.abspath(path))):
+        return None
     try:
         info = os.lstat(path)
     except OSError:
@@ -177,14 +209,19 @@ def claude_fresh(env, installed, interval_s, now):
 # ---------------------------------------------------------------------------
 
 def _process_table():
-    """[(pid, args)] of all processes, from `ps -eo pid=,args=`."""
+    """[(pid, args)] of all processes, from `ps -eo pid=,args=`. Raises OSError when ps fails (exit code
+    other than 0) or lists nothing: an unknown process table must never read as "nothing runs"."""
     done = subprocess.run(["ps", "-eo", "pid=,args="], stdin=subprocess.DEVNULL, capture_output=True,
                           timeout=VERSION_TIMEOUT_S)
+    if done.returncode != 0:
+        raise OSError(errno.EIO, f"ps ended with exit code {done.returncode}")
     rows = []
-    for line in done.stdout.decode("utf-8", "replace").splitlines():
+    for line in (done.stdout or b"").decode("utf-8", "replace").splitlines():
         pid, _, args = line.strip().partition(" ")
         if pid.isdigit():
             rows.append((int(pid), args.strip()))
+    if not rows:
+        raise OSError(errno.EIO, "ps listed no process")
     return rows
 
 
@@ -245,7 +282,8 @@ def ensure_updates_dir(env=None):
 
 
 def read_state(env=None):
-    """{agent: {...}} from state.json, {} when it is missing or unreadable. Only reads."""
+    """{agent: {...}} from state.json, {} when it is missing or unreadable, or when the update folder is
+    no private folder of this user (a symlink on the way, another owner). Only reads."""
     data = read_json(os.path.join(updates_dir(env), "state.json"), STATE_MAX_BYTES) or {}
     entries = data.get("agents")
     if not isinstance(entries, dict):
@@ -317,18 +355,35 @@ def write_entry(kind, entry, env=None):
 # Running an update
 # ---------------------------------------------------------------------------
 
-def _end_group(proc):
-    """SIGTERM to the whole process group of `proc`, a short wait, then SIGKILL."""
-    for sig, grace in ((signal.SIGTERM, KILL_GRACE_S), (signal.SIGKILL, KILL_GRACE_S)):
+def _group_alive(pgid):
+    """True while any process of the group `pgid` still exists (EPERM: it exists, but is not ours)."""
+    try:
+        os.killpg(pgid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def _end_group(proc, pgid=None):
+    """Ends the whole process group of `proc` (its own session: pgid == pid). SIGTERM to the group, then a
+    short wait until no process of the group is left, not only its leader; then SIGKILL to the group while
+    any member still lives. The leader is reaped on the way, so its zombie never counts as alive."""
+    pgid = proc.pid if pgid is None else pgid
+    for sig in (signal.SIGTERM, signal.SIGKILL):
         try:
-            os.killpg(proc.pid, sig)
+            os.killpg(pgid, sig)
         except (ProcessLookupError, PermissionError):
             pass
-        try:
-            proc.wait(timeout=grace)
-            return
-        except subprocess.TimeoutExpired:
-            continue
+        deadline = time.monotonic() + KILL_GRACE_S
+        while True:
+            proc.poll()
+            if not _group_alive(pgid):
+                return
+            if time.monotonic() >= deadline:
+                break
+            time.sleep(0.05)
 
 
 def run_update(argv, timeout_s, env=None, capture=False):
@@ -341,23 +396,24 @@ def run_update(argv, timeout_s, env=None, capture=False):
     try:
         out, _ = proc.communicate(timeout=timeout_s)
     except subprocess.TimeoutExpired:
-        _end_group(proc)
+        _end_group(proc, proc.pid)
         try:
             out, _ = proc.communicate(timeout=KILL_GRACE_S)
         except (subprocess.TimeoutExpired, ValueError, OSError):
             out = b""
         return None, (out or b"").decode("utf-8", "replace")[-OUTPUT_TAIL:]
     except BaseException:
-        _end_group(proc)
+        _end_group(proc, proc.pid)
         raise
     return proc.returncode, (out or b"").decode("utf-8", "replace")[-OUTPUT_TAIL:]
 
 
 def outcome_of(code, before, after, target):
-    """updated, up_to_date, unchanged, failed or timeout for a finished update command."""
+    """updated, up_to_date, unchanged, failed or timeout for a finished update command. Exit 0 without a
+    readable version afterwards (binary gone, --version fails) is failed, never up_to_date."""
     if code is None:
         return "timeout"
-    if code != 0:
+    if code != 0 or not after:
         return "failed"
     if before and after and compare(after, before) == 1:
         return "updated"
@@ -469,9 +525,55 @@ def _quick_skip(kind, env, cfg, now, entry):
     return None, None, None
 
 
+def _minutes_until(until, now):
+    """Whole minutes (rounded up, at least 1) from now until the end of a cooldown."""
+    if _number(until) is None:
+        return RETRY_COOLDOWN_S // 60
+    return max(1, int(-(-(until - now) // 60)))
+
+
+def wait_for_update(kind, env, err, wait_s):
+    """Waits at most wait_s seconds while another process holds the update lock of `kind`, so a start never
+    lands in the middle of an install. Only reads: it never creates the update folder or the lock file, and
+    an unsafe folder (symlink on the way, another owner) or a lock that is no regular file is ignored.
+    Returns None (nobody updates), "waited" (the lock came free) or "wait_timeout" (started anyway)."""
+    folder = updates_dir(env)
+    if not private_folder(folder):
+        return None
+    try:
+        fd = os.open(os.path.join(folder, f"{kind}.lock"),
+                     os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | getattr(os, "O_CLOEXEC", 0))
+    except OSError:
+        return None
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return None
+        deadline = time.monotonic() + max(0.0, wait_s)
+        announced = False
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)    # free: nobody holds it exclusively
+                return "waited" if announced else None
+            except BlockingIOError:
+                pass
+            if not announced:
+                _say(err, t("ah01: an update of {agent} is running right now, waiting up to {seconds} s before "
+                            "the start ...", agent=kind, seconds=int(wait_s)))
+                announced = True
+            if time.monotonic() >= deadline:
+                _say(err, t("ah01: the update of {agent} still runs after {seconds} s, starting anyway.",
+                            agent=kind, seconds=int(wait_s)))
+                return "wait_timeout"
+            time.sleep(LOCK_POLL_S)
+    finally:
+        os.close(fd)        # also lets go of the shared lock
+
+
 def maybe_auto_update(kind, cfg=None, env=None, err=None, table=None, clock=time.time):
     """Updates the agent CLI `kind` before a start when [updates] auto_update is on and an update is due.
-    Returns what happened (a word for tests and logs) and never raises: a start is never stopped here."""
+    Without an own update (auto_update off, a fast path reason) it still waits a bounded time for an update
+    another process runs right now (wait_for_update). Returns what happened (a word for tests and logs) and
+    never raises: a start is never stopped here."""
     env = os.environ if env is None else env
     err = sys.stderr if err is None else err
     if env.get("AH01_DRY_RUN") == "1" or env.get("AH01_ISOLATED") == "1" or kind not in AUTO_AGENTS:
@@ -481,6 +583,8 @@ def maybe_auto_update(kind, cfg=None, env=None, err=None, table=None, clock=time
             from . import config
             cfg = config.load(env)
         if not getattr(cfg, "auto_update", False):
+            _, timeout_s = _settings(cfg)
+            wait_for_update(kind, env, err, timeout_s + LOCK_EXTRA_WAIT_S)
             return "off"
         return _auto_update(kind, cfg, env, err, table, clock)
     except Exception as exc:   # fail open: the agent starts in any case
@@ -494,6 +598,7 @@ def _auto_update(kind, cfg, env, err, table, clock):
     entry = read_state(env).get(kind, {})
     reason, installed, latest = _quick_skip(kind, env, cfg, started, entry)
     if reason:
+        wait_for_update(kind, env, err, timeout_s + LOCK_EXTRA_WAIT_S)
         return reason
     folder = ensure_updates_dir(env)
     fd = acquire(os.path.join(folder, f"{kind}.lock"), timeout_s + LOCK_EXTRA_WAIT_S)
@@ -529,15 +634,20 @@ def _auto_update(kind, cfg, env, err, table, clock):
         code, _ = run_update([binary, "update"], timeout_s, env)
         after = installed_version(agents.find_agent_binary(kind, env) or binary, env)
         outcome = outcome_of(code, before, after, latest)
-        write_entry(kind, _entry_after(entry, outcome, before, after, latest, clock(), interval_s), env)
+        ended = clock()
+        new = _entry_after(entry, outcome, before, after, latest, ended, interval_s)
+        write_entry(kind, new, env)
+        minutes = _minutes_until(new.get("cooldown_until"), ended)
         if outcome == "updated":
             _say(err, t("ah01: {agent} updated ({before} -> {after}).", agent=kind, before=before or "?", after=after))
         elif outcome == "timeout":
             _say(err, t("ah01: update of {agent} stopped after {seconds} s, starting the installed version. "
-                        "Next try in 60 minutes.", agent=kind, seconds=timeout_s))
+                        "Next try in {minutes} minutes at the earliest.", agent=kind, seconds=timeout_s,
+                        minutes=minutes))
         elif outcome in ("failed", "unchanged"):
             _say(err, t("ah01: update of {agent} did not work ({outcome}), starting the installed version. "
-                        "Next try in 60 minutes at the earliest.", agent=kind, outcome=outcome))
+                        "Next try in {minutes} minutes at the earliest.", agent=kind, outcome=outcome,
+                        minutes=minutes))
         return outcome
     finally:
         release(fd)
@@ -585,16 +695,40 @@ def _clock_text(ts):
     return time.strftime("%Y-%m-%d %H:%M", time.localtime(ts)) if ts else "-"
 
 
-def _update_one(kind, info, opts, env, cfg, table, capture):
-    """Runs the update of one agent for --update-agents under its lock (cooldown and a running Codex were
-    checked before; a Codex that started meanwhile is checked again here). Returns the status word."""
+def _update_one(kind, info, opts, env, cfg, table, out, err, started):
+    """Runs the update of one agent for --update-agents under its lock. Whoever held the lock before may
+    have changed everything, so under the lock state.json, the cooldown, the binary, the installed version
+    and (codex) a running session are looked at again. Returns the status word."""
     interval_s, timeout_s = _settings(cfg)
     folder = ensure_updates_dir(env)
     fd = acquire(os.path.join(folder, f"{kind}.lock"), timeout_s + LOCK_EXTRA_WAIT_S)
     if fd is None:
         return "lock_timeout"
     try:
+        now = time.time()
         entry = read_state(env).get(kind, {})
+        info["cooldown_until"] = cooldown_until(entry, now)
+        info["cooldown_active"] = info["cooldown_until"] is not None
+        info["last_outcome"] = entry.get("last_outcome")
+        if info["cooldown_active"] and not opts["force"]:
+            return "skipped_cooldown"
+        binary = agents.find_agent_binary(kind, env)
+        info.update(binary=binary, installed=bool(binary), command=[binary, "update"] if binary else None)
+        if not binary:
+            return "not_installed"
+        before = installed_version(binary, env)
+        info["installed_version"] = before
+        last = _number(entry.get("last_attempt_ts"))
+        if last is not None and last >= started and entry.get("last_outcome") in ("updated", "up_to_date"):
+            info["version_after"] = before
+            return "done_by_other"
+        latest = None
+        if kind == "codex":
+            cached, dismissed = codex_cache(env)
+            info["latest_version"], info["dismissed_version"] = cached, dismissed
+            order = compare(cached, before) if cached else None
+            info["update_available"] = None if order is None else (order == 1 and compare(cached, dismissed) != 0)
+            latest = cached if info["update_available"] else None
         try:
             running = active_processes(kind, table)
         except (OSError, subprocess.SubprocessError):
@@ -604,13 +738,30 @@ def _update_one(kind, info, opts, env, cfg, table, capture):
             if not opts["force"]:
                 return "skipped_active"
             info["forced_while_active"] = True
-        before = info["installed_version"]
-        latest = info.get("latest_version") if info.get("update_available") else None
-        code, output = run_update([info["binary"], "update"], timeout_s, env, capture=capture)
-        after = installed_version(agents.find_agent_binary(kind, env) or info["binary"], env)
+            if running is None:
+                warning = t("ah01: --force: updating codex although it is unknown whether a Codex session runs "
+                            "(the process list failed). A running session can break and then needs a restart.")
+            else:
+                warning = t("ah01: --force: updating codex although {count} Codex process(es) run (PID {pids}). "
+                            "They can break and then need a restart.", count=len(running),
+                            pids=", ".join(str(pid) for pid in running))
+            _say(err, warning)          # before the update starts, not only afterwards in the report
+        capture = opts["json"]
+        if not capture:
+            print(t("{agent}: running {command} ...", agent=kind, command=" ".join(info["command"])), file=out)
+            out.flush()
+        code, output = run_update([binary, "update"], timeout_s, env, capture=capture)
+        after = installed_version(agents.find_agent_binary(kind, env) or binary, env)
         outcome = outcome_of(code, before, after, latest)
         info.update(exit_code=code, version_after=after, output=output if capture else None)
-        write_entry(kind, _entry_after(entry, outcome, before, after, latest, time.time(), interval_s), env)
+        if code == 0 and not after:
+            info["error"] = t("no readable version after the update ({binary} --version)", binary=binary)
+        ended = time.time()
+        new = _entry_after(entry, outcome, before, after, latest, ended, interval_s)
+        write_entry(kind, new, env)
+        info["cooldown_until"] = cooldown_until(new, ended)
+        info["cooldown_active"] = info["cooldown_until"] is not None
+        info["retry_minutes"] = _minutes_until(info["cooldown_until"], ended) if info["cooldown_active"] else None
         return outcome
     finally:
         release(fd)
@@ -618,7 +769,8 @@ def _update_one(kind, info, opts, env, cfg, table, capture):
 
 def cmd_update_agents(argv, out=None, err=None, table=None):
     """`ah01 --update-agents`. Exit 0 when every agent is current, updated or skipped for a reason, 1 when
-    an update failed or timed out, 2 for a usage error."""
+    an update failed, timed out, waited too long for the lock or ran without bringing the known newer
+    version (unchanged), 2 for a usage error."""
     from . import config
     out = sys.stdout if out is None else out
     err = sys.stderr if err is None else err
@@ -663,11 +815,8 @@ def cmd_update_agents(argv, out=None, err=None, table=None):
         elif dry:
             info["status"] = "planned"
         else:
-            if not opts["json"]:
-                print(t("{agent}: running {command} ...", agent=kind, command=" ".join(info["command"])), file=out)
-                out.flush()
             try:
-                info["status"] = _update_one(kind, info, opts, env, cfg, table, capture=opts["json"])
+                info["status"] = _update_one(kind, info, opts, env, cfg, table, out, err, now)
             except OSError as exc:
                 info["status"], info["error"] = "failed", str(exc)
         failed = failed or info["status"] in FAILURES
@@ -697,6 +846,8 @@ def _line(kind, info, opts):
         parts = [news]
         if info["active_processes"]:
             parts.append(t("running: {count}", count=len(info["active_processes"])))
+        elif info["active_processes"] is None:
+            parts.append(t("running: unknown (process list failed)"))
         if info["cooldown_active"]:
             parts.append(t("cooldown until {until}", until=_clock_text(info["cooldown_until"])))
         return t("{agent}: {version}, {details}", agent=kind, version=before, details=", ".join(parts))
@@ -709,8 +860,11 @@ def _line(kind, info, opts):
         "skipped_active": t("skipped, another Codex session is running (--force updates anyway, which can break it)"),
         "updated": t("updated {before} -> {after}", before=before, after=info.get("version_after") or "?"),
         "up_to_date": t("up to date ({after})", after=info.get("version_after") or before),
-        "unchanged": t("update ran, but the version stayed {after} (newer: {latest}); next automatic try in 60 minutes",
-                       after=info.get("version_after") or before, latest=info.get("latest_version") or "?"),
+        "done_by_other": t("updated meanwhile by another run ({after})", after=info.get("version_after") or before),
+        "unchanged": t("not updated: the update ran, but the version stayed {after} (newer: {latest}); "
+                       "next automatic try in {minutes} minutes at the earliest",
+                       after=info.get("version_after") or before, latest=info.get("latest_version") or "?",
+                       minutes=info.get("retry_minutes") or RETRY_COOLDOWN_S // 60),
         "failed": t("update failed (exit code {code}){error}", code=info.get("exit_code", "-"),
                     error=f": {info['error']}" if info.get("error") else ""),
         "timeout": t("update stopped after the timeout"),

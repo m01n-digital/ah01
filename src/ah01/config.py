@@ -39,7 +39,9 @@ DEFAULT_ROLES_DE = {
     "code": "claude (größere Programmieraufgaben, Komponenten, Refactoring und Build-Pipelines)",
     "backend_and_infra": "codex (Backend, Shell, Server, DNS und Infrastruktur)",
     "review_and_security": "codex (unabhängige Code-, Technik- und Sicherheitsprüfung, nicht Gestaltung/Text; bei Code von codex prüfen claude oder agy)",
-    "design_and_copy": "agy (Gestaltungs-, UX-, Bild- und Inhaltsprüfung, Art Direction, Layout, Schreiben und Lektorat)",
+    # German copy is written and edited by claude: agy writes English well, German less so.
+    "design_and_copy": "agy (Design-, UX-, Bild- und Sichtprüfung, Art Direction, Layout, englische Texte); "
+                       "deutsche Texte & Lektorat: claude",
     "images": "agy, codex (claude erzeugt keine Bilder)",
     "research": "jeder aktivierte Agent mit freier Quota",
 }
@@ -60,6 +62,14 @@ _PREVIOUS_DEFAULT_ROLES = {
             "backend_and_infra": "codex (Backend, Shell, Server, DNS und Infrastruktur)",
             "review_and_security": "codex (unabhängige Code- und Sicherheitsprüfung, bei Code von codex prüfen claude oder agy)",
             "design_and_copy": "agy (visuelle Prüfung, Art Direction, Layout, Schreiben und Lektorat)",
+            "images": "agy, codex (claude erzeugt keine Bilder)",
+            "research": "jeder aktivierte Agent mit freier Quota",
+        },
+        {   # until 0.2.18
+            "code": "claude (größere Programmieraufgaben, Komponenten, Refactoring und Build-Pipelines)",
+            "backend_and_infra": "codex (Backend, Shell, Server, DNS und Infrastruktur)",
+            "review_and_security": "codex (unabhängige Code-, Technik- und Sicherheitsprüfung, nicht Gestaltung/Text; bei Code von codex prüfen claude oder agy)",
+            "design_and_copy": "agy (Gestaltungs-, UX-, Bild- und Inhaltsprüfung, Art Direction, Layout, Schreiben und Lektorat)",
             "images": "agy, codex (claude erzeugt keine Bilder)",
             "research": "jeder aktivierte Agent mit freier Quota",
         },

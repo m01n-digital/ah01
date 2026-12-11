@@ -14,6 +14,8 @@ from tests.helpers import IsolatedCase
 
 from ah01 import agents, config, updater
 
+REAL_PROCESS_TABLE = updater._process_table      # UpdaterCase replaces it; the ps tests use a fake ps
+
 FAKE = """#!/bin/sh
 D="{data}"
 echo "$*" >> "$D/{kind}.calls"
@@ -549,3 +551,307 @@ class CommandTest(UpdaterCase):
         i18n.set_language("de")
         code, out, _ = self.run_cmd("--check")
         self.assertIn("codex: 0.172.0, Update verfügbar: 0.177.1", out)
+
+
+class ReviewFixTest(UpdaterCase):
+    """Regressions of the cross-model review of 0.2.19 (findings 1 to 6)."""
+
+    def run_cmd(self, *argv, table=None):
+        out, err = io.StringIO(), io.StringIO()
+        code = updater.cmd_update_agents(list(argv), out=out, err=err, table=table)
+        return code, out.getvalue(), err.getvalue()
+
+    # 1. A failing ps is an unknown process table, and --force warns before the update starts.
+    def test_failing_ps_is_unknown_and_never_reads_as_nothing_runs(self):
+        for script in ("#!/bin/sh\nexit 1\n", "#!/bin/sh\nexit 0\n"):
+            with self.subTest(script=script):
+                self.fake_bin("ps", script)
+                with self.assertRaises(OSError):
+                    REAL_PROCESS_TABLE()
+                with self.assertRaises(OSError):
+                    updater.active_processes("codex", REAL_PROCESS_TABLE)
+
+    def test_failing_ps_skips_the_codex_update_before_a_start_and_by_hand(self):
+        self.fake_bin("ps", "#!/bin/sh\necho 'ps: broken' >&2\nexit 1\n")
+        self.agent("codex", "0.172.0", self.bump("0.177.1"))
+        self.codex_cache("0.177.1")
+        self.assertEqual(self.auto("codex", table=REAL_PROCESS_TABLE)[0], "skipped_active")
+        os.unlink(os.path.join(self.state_dir(), "state.json"))
+        code, out, _ = self.run_cmd("--agent", "codex", "--json", table=REAL_PROCESS_TABLE)
+        data = json.loads(out)
+        self.assertEqual((code, data["agents"]["codex"]["status"], data["agents"]["codex"]["active_processes"]),
+                         (0, "skipped_active", None))
+        self.assertEqual(self.updates("codex"), [])
+        code, out, _ = self.run_cmd("--agent", "codex", "--check", table=REAL_PROCESS_TABLE)
+        self.assertIn("running: unknown (process list failed)", out)
+
+    def test_force_warns_on_stderr_before_the_update_runs(self):
+        self.agent("codex", "0.172.0", self.bump("0.177.1"))
+        self.codex_cache("0.177.1")
+        err = io.StringIO()
+        seen = []
+        real = updater.run_update
+
+        def spy(*args, **kwargs):
+            seen.append(err.getvalue())
+            return real(*args, **kwargs)
+        for table, expected in ((lambda: [(4242, "codex")], "1 Codex process(es) run (PID 4242)"),
+                                (REAL_PROCESS_TABLE, "unknown whether a Codex session runs")):
+            with self.subTest(expected=expected):
+                if table is REAL_PROCESS_TABLE:
+                    self.fake_bin("ps", "#!/bin/sh\nexit 1\n")
+                seen.clear()
+                err.seek(0)
+                err.truncate()
+                with mock.patch.object(updater, "run_update", spy):
+                    code = updater.cmd_update_agents(["--agent", "codex", "--force", "--json"],
+                                                     out=io.StringIO(), err=err, table=table)
+                self.assertIn(code, (0, 1))
+                self.assertEqual(len(seen), 1)
+                self.assertIn("--force: updating codex although", seen[0], "warning before the update command")
+                self.assertIn(expected, seen[0])
+
+    # 2. The timeout ends the whole process group, also a child that ignores SIGTERM.
+    def test_timeout_kills_a_child_that_ignores_sigterm(self):
+        pidfile = os.path.join(self.data, "stubborn.pid")
+        script = os.path.join(self.bin, "stubborn-update")
+        self.write(script, "#!/bin/sh\n"
+                           f"sh -c 'trap \"\" TERM; echo $$ > \"{pidfile}\"; while :; do sleep 1; done' &\n"
+                           "sleep 60\n")
+        os.chmod(script, 0o755)
+        with mock.patch.object(updater, "KILL_GRACE_S", 1):
+            code, _ = updater.run_update([script], 1, capture=True)
+        self.assertIsNone(code)
+        with open(pidfile, encoding="utf-8") as handle:
+            stubborn = int(handle.read())
+        deadline = time.monotonic() + 2       # launchd or init still has to reap the killed orphan
+        while time.monotonic() < deadline:
+            try:
+                os.kill(stubborn, 0)
+            except ProcessLookupError:
+                break
+            time.sleep(0.05)
+        else:
+            try:
+                os.kill(stubborn, 9)
+            except ProcessLookupError:
+                pass
+            self.fail("a child that ignores SIGTERM survived the timeout")
+
+    def test_end_group_waits_for_the_group_not_only_its_leader(self):
+        proc = mock.Mock(pid=4321)
+        proc.poll.return_value = 0                        # the leader is gone at once, a child is not
+        sent = []
+        ticks = iter(range(1000))
+        with mock.patch("os.killpg", side_effect=lambda pgid, sig: sent.append((pgid, sig))), \
+                mock.patch.object(updater, "_group_alive", lambda pgid: updater.signal.SIGKILL not in
+                                  [sig for _, sig in sent]), \
+                mock.patch.object(updater, "KILL_GRACE_S", 3), mock.patch("time.sleep"), \
+                mock.patch("time.monotonic", lambda: next(ticks)):
+            updater._end_group(proc, 4321)
+        self.assertEqual(sent, [(4321, updater.signal.SIGTERM), (4321, updater.signal.SIGKILL)])
+        self.assertGreaterEqual(proc.poll.call_count, 2, "the leader is reaped while the group is watched")
+
+    # 3. A start without its own update waits for an update that runs right now.
+    def hold_codex_lock(self):
+        fd = updater.acquire(os.path.join(updater.ensure_updates_dir(), "codex.lock"), 0)
+        self.addCleanup(updater.release, fd)
+        return fd
+
+    def test_start_with_auto_update_off_waits_for_a_running_update(self):
+        self.agent("codex", "0.172.0", self.bump("0.177.1"))
+        fd = updater.acquire(os.path.join(updater.ensure_updates_dir(), "codex.lock"), 0)
+        result = []
+        started = time.monotonic()
+        waiter = threading.Thread(target=lambda: result.append(self.auto("codex", cfg=self.cfg(auto_update=False))))
+        waiter.start()
+        time.sleep(0.6)
+        self.assertTrue(waiter.is_alive(), "the start waits while the lock is held")
+        updater.release(fd)
+        waiter.join(10)
+        outcome, err = result[0]
+        self.assertEqual(outcome, "off")
+        self.assertGreaterEqual(time.monotonic() - started, 0.6)
+        self.assertIn("an update of codex is running right now, waiting up to 125 s", err)
+        self.assertEqual(self.calls("codex"), [])
+
+    def test_fast_path_reasons_wait_too_and_time_out_fail_open(self):
+        self.agent("codex", "0.172.0", self.bump("0.177.1"))
+        self.hold_codex_lock()
+        with mock.patch.object(updater, "LOCK_EXTRA_WAIT_S", 0):
+            for cfg in (self.cfg(auto_update=False, update_timeout_seconds=1), self.cfg(update_timeout_seconds=1)):
+                with self.subTest(auto_update=cfg.auto_update):
+                    started = time.monotonic()
+                    outcome, err = self.auto("codex", cfg=cfg)
+                    self.assertGreaterEqual(time.monotonic() - started, 0.9)
+                    self.assertEqual(outcome, "off" if not cfg.auto_update else "no_hint")
+                    self.assertIn("still runs after 1 s, starting anyway", err)
+        self.assertEqual(self.updates("codex"), [])
+
+    def test_waiting_only_reads_and_skips_guarded_or_unsafe_folders(self):
+        self.agent("codex", "0.172.0")
+        with mock.patch("time.sleep") as sleep:
+            self.assertEqual(self.auto("codex", cfg=self.cfg(auto_update=False)), ("off", ""))
+            sleep.assert_not_called()
+        self.assertFalse(os.path.exists(self.state_dir()), "no folder, no lock file")
+        self.hold_codex_lock()
+        for env in ({"AH01_ISOLATED": "1"}, {"AH01_DRY_RUN": "1"}):
+            with self.subTest(env=env):
+                self.assertEqual(self.auto("codex", cfg=self.cfg(auto_update=False), **env), ("off", ""))
+        # A lock behind a symlinked state folder is not ours: no waiting for it.
+        moved = os.path.join(self.tmp, "real-state")
+        os.rename(self.state, moved)
+        os.symlink(moved, self.state)
+        started = time.monotonic()
+        self.assertEqual(self.auto("codex", cfg=self.cfg(auto_update=False)), ("off", ""))
+        self.assertLess(time.monotonic() - started, 0.5)
+
+    # 4. Parallel --update-agents look at state, cooldown and version again under the lock.
+    def parallel(self, *argv):
+        results = []
+        first = threading.Thread(target=lambda: results.append(self.run_cmd(*argv)))
+        first.start()
+        time.sleep(0.4)
+        second = threading.Thread(target=lambda: results.append(self.run_cmd(*argv)))
+        second.start()
+        first.join(30)
+        second.join(30)
+        return [json.loads(out)["agents"]["codex"] | {"code": code} for code, out, _ in results]
+
+    def test_parallel_manual_update_respects_the_cooldown_just_set(self):
+        self.agent("codex", "0.172.0", "sleep 1; exit 4")
+        self.codex_cache("0.177.1")
+        first, second = self.parallel("--agent", "codex", "--json")
+        self.assertEqual((first["status"], first["code"]), ("failed", 1))
+        self.assertEqual((second["status"], second["code"]), ("skipped_cooldown", 0))
+        self.assertEqual(len(self.updates("codex")), 1)
+
+    def test_parallel_manual_update_does_not_repeat_a_finished_one(self):
+        self.agent("codex", "0.172.0", "sleep 1; " + self.bump("0.177.1"))
+        self.codex_cache("0.177.1")
+        first, second = self.parallel("--agent", "codex", "--json")
+        self.assertEqual(first["status"], "updated")
+        self.assertEqual((second["status"], second["version_after"], second["code"]), ("done_by_other", "0.177.1", 0))
+        self.assertEqual(len(self.updates("codex")), 1)
+        self.assertIn("updated meanwhile by another run (0.177.1)",
+                      updater._line("codex", dict(second, status="done_by_other"), {}))
+
+    def test_binary_gone_under_the_lock_is_not_installed(self):
+        self.agent("claude", "2.1.345", "exit 0")
+        info = updater.status("claude", os.environ, self.cfg(), time.time(), {}, lambda: [])
+        os.unlink(os.path.join(self.bin, "claude"))
+        opts = {"force": False, "json": True}
+        status = updater._update_one("claude", info, opts, os.environ, self.cfg(), lambda: [], io.StringIO(),
+                                     io.StringIO(), time.time())
+        self.assertEqual((status, info["installed"]), ("not_installed", False))
+
+    # 5. Exit codes of --version and the real outcome of an update.
+    def test_failing_version_command_is_no_version(self):
+        for body, expected in (('echo "Error 127: launcher failed"; exit 127', None),
+                               ('echo "Error 127: launcher failed"; exit 0', None),
+                               ('echo "codex-cli 0.172.0"; exit 1', None),
+                               ('echo "codex-cli 0.172.0"; exit 0', "0.172.0")):
+            with self.subTest(body=body):
+                self.write(os.path.join(self.bin, "vtest"), f"#!/bin/sh\n{body}\n")
+                os.chmod(os.path.join(self.bin, "vtest"), 0o755)
+                self.assertEqual(updater.installed_version(os.path.join(self.bin, "vtest")), expected)
+        for text in ("Error 127: launcher failed", "127", "exit 2"):
+            self.assertIsNone(updater.parse_version(text), text)
+            self.assertIsNone(updater.version_text(text), text)
+
+    def test_binary_gone_after_the_update_is_failed(self):
+        self.agent("claude", "2.1.345", 'rm -f "$0"; exit 0')
+        code, out, _ = self.run_cmd("--agent", "claude", "--json")
+        claude = json.loads(out)["agents"]["claude"]
+        self.assertEqual((code, claude["status"], claude["version_after"]), (1, "failed", None))
+        self.assertIn("no readable version after the update", claude["error"])
+        self.assertIsNotNone(self.entries()["claude"]["cooldown_until"])
+        self.assertEqual(updater.outcome_of(0, "2.1.345", None, None), "failed")
+        self.assertEqual(updater.outcome_of(0, None, None, None), "failed")
+
+    def test_unchanged_codex_target_is_not_updated_by_hand(self):
+        self.agent("codex", "0.172.0", "exit 0")
+        self.codex_cache("0.177.1")
+        code, out, _ = self.run_cmd("--agent", "codex", "--json")
+        data = json.loads(out)
+        self.assertEqual((code, data["ok"], data["agents"]["codex"]["status"]), (1, False, "unchanged"))
+        self.write(os.path.join(self.state_dir(), "state.json"), "{}")
+        code, out, _ = self.run_cmd("--agent", "codex")
+        self.assertEqual(code, 1)
+        self.assertIn("not updated: the update ran, but the version stayed 0.172.0 (newer: 0.177.1); "
+                      "next automatic try in", out)
+        self.assertIn("minutes at the earliest", out)
+        # Before a start it stays fail open with a cooldown.
+        self.write(os.path.join(self.state_dir(), "state.json"), "{}")
+        outcome, err = self.auto("codex")
+        self.assertEqual(outcome, "unchanged")
+        self.assertIn("Next try in 60 minutes at the earliest", err)
+
+    def test_timeout_and_repeated_failure_name_the_real_cooldown(self):
+        self.agent("codex", "0.172.0", "exit 0")
+        self.codex_cache("0.177.1")
+        self.write(os.path.join(self.state_dir(), "state.json"), json.dumps({"agents": {"codex": {
+            "cooldown_until": time.time() - 1, "failed_target_version": "0.177.1"}}}))
+        outcome, err = self.auto("codex")
+        self.assertEqual(outcome, "unchanged")
+        self.assertIn("Next try in 360 minutes at the earliest", err)
+        self.agent("claude", "2.1.345", "sleep 30")
+        with mock.patch.object(updater, "KILL_GRACE_S", 1):
+            outcome, err = self.auto("claude", cfg=self.cfg(update_timeout_seconds=1))
+        self.assertEqual(outcome, "timeout")
+        self.assertIn("stopped after 1 s, starting the installed version. Next try in 60 minutes at the earliest", err)
+
+    # 6. Reading also refuses a symlink anywhere on the way and folders of others.
+    def test_state_behind_a_symlinked_parent_is_not_read(self):
+        self.agent("codex", "0.172.0", self.bump("0.177.1"))
+        self.codex_cache("0.177.1")
+        foreign = os.path.join(self.tmp, "foreign-state")
+        self.write(os.path.join(foreign, "updates", "state.json"), json.dumps({"agents": {"codex": {
+            "cooldown_until": time.time() + 9999, "last_outcome": "failed"}}}))
+        os.makedirs(os.path.dirname(self.state))
+        os.symlink(foreign, self.state)
+        self.assertEqual(updater.read_state(), {})
+        outcome, err = self.auto("codex")
+        self.assertEqual(outcome, "error", "no foreign cooldown taken over; the write path refuses the link")
+        self.assertIn("symlink", err)
+        self.assertEqual(self.updates("codex"), [])
+
+    def test_caches_behind_a_symlinked_parent_are_not_read(self):
+        real = os.path.join(self.tmp, "elsewhere")
+        self.write(os.path.join(real, ".codex", "version.json"), json.dumps({"latest_version": "9.9.9"}))
+        os.symlink(os.path.join(real, ".codex"), os.path.join(self.home, ".codex"))
+        self.assertEqual(updater.codex_cache(os.environ), (None, None))
+        link = os.path.join(self.tmp, "link")
+        os.symlink(real, link)
+        self.assertEqual(updater.codex_cache(dict(os.environ, CODEX_HOME=os.path.join(link, ".codex"))), (None, None))
+        self.assertEqual(updater.codex_cache(dict(os.environ, CODEX_HOME=os.path.join(real, ".codex")))[0], "9.9.9")
+        # agy and claude: the same caches count only without a symlink on the way.
+        agy = os.path.join(real, ".gemini", "antigravity-cli")
+        self.write(os.path.join(agy, "last_check.timestamp"), "")
+        self.write(os.path.join(agy, "updater", "update_status.json"),
+                   json.dumps({"success": True, "message": updater.AGY_LATEST}))
+        self.assertTrue(updater.agy_fresh({"HOME": real}, 3600, time.time()))
+        self.assertFalse(updater.agy_fresh({"HOME": link}, 3600, time.time()))
+        self.write(os.path.join(real, "claude", ".last-update-result.json"),
+                   json.dumps({"outcome": "success", "version_to": "2.1.345"}))
+        self.assertTrue(updater.claude_fresh({"CLAUDE_CONFIG_DIR": os.path.join(real, "claude")}, "2.1.345", 3600,
+                                             time.time()))
+        self.assertFalse(updater.claude_fresh({"CLAUDE_CONFIG_DIR": os.path.join(link, "claude")}, "2.1.345", 3600,
+                                              time.time()))
+
+    def test_folders_of_another_user_are_not_read(self):
+        self.write(os.path.join(self.state_dir(), "state.json"), json.dumps({"agents": {"codex": {
+            "cooldown_until": time.time() + 9999}}}))
+        self.assertIn("codex", updater.read_state())
+        real_lstat = os.lstat
+
+        def foreign(path, *args, **kwargs):
+            info = real_lstat(path, *args, **kwargs)
+            if os.path.abspath(path) == os.path.abspath(self.state_dir()):
+                return os.stat_result((info.st_mode, info.st_ino, info.st_dev, info.st_nlink, os.getuid() + 1,
+                                       info.st_gid, info.st_size, int(info.st_atime), int(info.st_mtime),
+                                       int(info.st_ctime)))
+            return info
+        with mock.patch("os.lstat", foreign):
+            self.assertEqual(updater.read_state(), {})
+            self.assertFalse(updater.private_folder(self.state_dir()))

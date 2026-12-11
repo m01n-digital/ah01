@@ -395,7 +395,36 @@ class RolesTest(IsolatedCase):
         self.assertIn("not design/copy", config.DEFAULT_ROLES["review_and_security"])
         self.assertIn("design, UX, image & content review", config.DEFAULT_ROLES["design_and_copy"])
         self.assertIn("nicht Gestaltung/Text", config.DEFAULT_ROLES_DE["review_and_security"])
-        self.assertIn("Gestaltungs-, UX-, Bild- und Inhaltsprüfung", config.DEFAULT_ROLES_DE["design_and_copy"])
+        self.assertIn("Design-, UX-, Bild- und Sichtprüfung", config.DEFAULT_ROLES_DE["design_and_copy"])
+
+    def test_german_copy_belongs_to_claude_in_the_german_default(self):
+        """German: agy for design, UX, images, visual review and English copy; claude writes and edits German
+        copy. The English default keeps agy for all copy."""
+        role = config.DEFAULT_ROLES_DE["design_and_copy"]
+        self.assertEqual(role, "agy (Design-, UX-, Bild- und Sichtprüfung, Art Direction, Layout, englische Texte); "
+                               "deutsche Texte & Lektorat: claude")
+        self.assertTrue(role.startswith("agy ("))
+        self.assertNotIn("Schreiben und Lektorat", role)
+        self.assertEqual(config.default_roles("de")["design_and_copy"], role)
+        self.assertEqual(config.DEFAULT_ROLES["design_and_copy"],
+                         "agy (design, UX, image & content review, art direction, layout, natural writing, editing)")
+        # A fresh German config.toml carries the new split, an English one stays as it was.
+        config.init(language="de")
+        self.assertEqual(config.load().roles["design_and_copy"], role)
+        with open(self.config_file, encoding="utf-8") as handle:
+            self.assertIn("deutsche Texte & Lektorat: claude", handle.read())
+        config.init(language="en")
+        self.assertEqual(config.load().roles, config.DEFAULT_ROLES)
+
+    def test_the_german_default_of_0_2_18_still_counts_as_untouched(self):
+        old = dict(config.DEFAULT_ROLES_DE,
+                   design_and_copy="agy (Gestaltungs-, UX-, Bild- und Inhaltsprüfung, Art Direction, Layout, "
+                                   "Schreiben und Lektorat)")
+        self.assertIn(old, config._PREVIOUS_DEFAULT_ROLES["de"])
+        cfg = config.Config(path=self.config_file, exists=True, language="de", roles=old)
+        self.write(self.config_file, config.render(cfg))
+        config._cache.clear()
+        self.assertEqual(config.init(language="en")["config"].roles, config.DEFAULT_ROLES)
 
     def test_user_roles_replace_the_proposal_with_any_names(self):
         text = ('[roles]\ncode = "codex"\nmobile = "claude (Swift, Kotlin)"\ndocs = ["agy", "claude"]\n'
