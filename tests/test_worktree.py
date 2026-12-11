@@ -1602,6 +1602,45 @@ class PersistentWorkDir(GitCase):
         self.assertEqual(wt.remove(self.bus, "old", active=set())["status"], "refused")
         self.assertTrue(os.path.isdir(rec["path"]))
 
+    def test_symlink_at_the_new_work_folder_does_not_block_a_valid_legacy_worktree(self):
+        # The case of the review: <state>/work is a symlink, the clean legacy worktree in /tmp/ah01-work is
+        # still listed as removable, and remove and prune have to agree with that.
+        rec = self.legacy_worktree()
+        second = self.legacy_worktree("second")
+        elsewhere = os.path.join(self.tmp, "elsewhere")
+        os.makedirs(elsewhere)
+        os.symlink(elsewhere, os.path.join(self.state, "work"))
+        with self.assertRaises(wt.WorktreeError):
+            wt.work_root(self.bus)
+        state = {item["name"]: item for item in wt.status(self.bus, set())}["old"]
+        self.assertEqual((state["inside_work_dir"], state["safe_to_remove"]), (True, True))
+        self.assertEqual(wt.remove(self.bus, "old", active={"old"})["status"], "refused")
+        res = wt.remove(self.bus, "old", active=set())
+        self.assertEqual(res["status"], "removed", res)
+        self.assertFalse(os.path.exists(rec["path"]))
+        out = wt.prune(self.bus, active=set())
+        self.assertEqual([item["name"] for item in out["removed"]], ["second"], out)
+        self.assertFalse(os.path.exists(second["path"]))
+        self.assertEqual((self.branches(), wt.load(self.bus)), ({"main"}, {}))
+        self.assertEqual(os.listdir(elsewhere), [], "nothing is created behind the symlink")
+
+    def test_broken_work_folder_still_refuses_a_worktree_outside_the_legacy_folder(self):
+        # Neither $WORK_DIR nor the legacy folder fits: the $WORK_DIR error is the reason, nothing goes.
+        del os.environ["AH01_WORK_ROOT"]
+        rec = wt.create(self.bus, "builder", self.repo)
+        work = os.path.join(self.state, "work")
+        os.rename(work, work + "-moved")
+        os.symlink(work + "-moved", work)
+        res = wt.remove(self.bus, "builder", force=True, active=set())
+        self.assertEqual(res["status"], "refused", res)
+        self.assertIn("symlink", res["reason"])
+        self.assertTrue(os.path.isdir(os.path.join(work + "-moved", os.path.basename(self.bus), "wt-builder")))
+        self.assertEqual(wt.prune(self.bus, force=True, active=set())["removed"], [])
+        os.unlink(work)
+        os.rename(work + "-moved", work)
+        self.assertEqual(wt.remove(self.bus, "builder", active=set())["status"], "removed")
+        self.assertFalse(os.path.exists(rec["path"]))
+
     def test_legacy_root_of_another_user_is_refused(self):
         rec = self.legacy_worktree()
         real_lstat = os.lstat

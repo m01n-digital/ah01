@@ -51,7 +51,7 @@ GIT_ENV_DROP = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", 
                 "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE", "GIT_CEILING_DIRECTORIES",
                 "GIT_DISCOVERY_ACROSS_FILESYSTEM", "GIT_PREFIX")
 # The only symlinks a checked path may pass: the system aliases of macOS, and only as the first component.
-SYSTEM_ALIASES = {"/tmp": "/private/tmp", "/var": "/private/var", "/etc": "/private/etc"}
+SYSTEM_ALIASES = runs.SYSTEM_ALIASES
 
 
 class WorktreeError(Exception):
@@ -819,17 +819,26 @@ def remove(bus_dir, name, force=False, active=None, env=None):
         return out
 
     try:
-        work = work_root(bus_dir, env)
         repo = check_repo(rec.get("repo") or "")
     except WorktreeError as exc:
         return refused(str(exc))
-    # Hard checks, --force never lifts them.
-    path = managed_path(rec.get("path") or "", work)
-    legacy = legacy_root(bus_dir, env) if path is None else None
-    old = managed_path(rec.get("path") or "", legacy) if legacy else None
-    if old is not None:
-        path, work = old, legacy   # a worktree that ah01 0.2.17 or older created in /tmp/ah01-work
+    # Hard checks, --force never lifts them. The responsible folder is $WORK_DIR or, for a worktree that
+    # ah01 0.2.17 or older created in /tmp/ah01-work, legacy_root. A broken $WORK_DIR (a symlink on its way,
+    # a foreign folder) does not block a valid legacy worktree; it only refuses when neither folder fits.
+    work_error, path = None, None
+    try:
+        work = work_root(bus_dir, env)
+        path = managed_path(rec.get("path") or "", work)
+    except WorktreeError as exc:
+        work, work_error = None, str(exc)
     if path is None:
+        legacy = legacy_root(bus_dir, env)
+        old = managed_path(rec.get("path") or "", legacy) if legacy else None
+        if old is not None:
+            path, work = old, legacy
+    if path is None:
+        if work_error:
+            return refused(work_error)
         return refused(t("{path} is not a folder directly in $WORK_DIR {work} (or it leads through a symlink)",
                          path=rec.get("path"), work=work))
     if path == repo or repo.startswith(path + os.sep):

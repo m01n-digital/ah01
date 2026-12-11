@@ -10,6 +10,7 @@ import os
 import shutil
 import signal
 import sqlite3
+import stat
 import tempfile
 import time
 import unittest
@@ -2913,10 +2914,12 @@ class Spawn(CoreCase):
                 self.assertFalse(os.path.exists(work))
             finally:
                 os.chmod(root, 0o700)
+            # An existing work folder of this user with the wrong mode is made private (0700) and used.
             os.makedirs(work)
             os.chmod(work, 0o600)
             try:
-                self.assertEqual(os.path.realpath(self.spawned_cwd()), home)
+                self.assertEqual(self.spawned_cwd(), work)
+                self.assertEqual(stat.S_IMODE(os.stat(work).st_mode), 0o700)
             finally:
                 os.chmod(work, 0o700)
         self.assertEqual(self.spawned_cwd(), work, "a usable folder is taken again")
@@ -2942,13 +2945,35 @@ class Spawn(CoreCase):
             finally:
                 os.chmod(root, 0o700)
             self.assertEqual(self.spawned_cwd(), work)
-            # The folder exists but cannot be entered.
+            # The folder exists with a wrong mode: the real start makes it private (0700), the dry run
+            # plans the same folder and changes nothing.
             os.makedirs(work, mode=0o600)
             try:
-                self.assertEqual(os.path.realpath(self.spawned_cwd()), home)
+                self.assertEqual(self.spawned_cwd(), work)
+                self.assertEqual(stat.S_IMODE(os.stat(work).st_mode), 0o600)
             finally:
                 os.chmod(work, 0o700)
         self.assertEqual(self.spawned_cwd(), work)
+
+    def test_symlink_on_the_way_to_the_work_dir_is_refused_in_dry_run_and_real_start(self):
+        # The parent of the run folder is a symlink into another folder: neither start may create or
+        # choose the run folder behind it (the same check as the worktree creation).
+        os.chdir(self.home)
+        home = os.path.realpath(self.home)
+        elsewhere = os.path.join(self.tmp, "elsewhere")
+        os.makedirs(elsewhere)
+        root = os.path.join(self.tmp, "linked-root")
+        os.symlink(elsewhere, root)
+        os.environ["AH01_WORK_ROOT"] = root
+        for dry in (True, False):
+            with self.subTest(dry=dry):
+                if dry:
+                    os.environ["AH01_DRY_RUN"] = "1"
+                else:
+                    os.environ.pop("AH01_DRY_RUN", None)
+                self.assertEqual(os.path.realpath(self.spawned_cwd()), home)
+                self.assertEqual(core.implicit_worker_cwd(self.home, self.bus), self.home)
+                self.assertEqual(os.listdir(elsewhere), [], "nothing is created behind the symlink")
 
     def test_relative_work_root_gives_spawn_and_worker_the_same_folder(self):
         # The case of the review: AH01_WORK_ROOT=work, spawn from home, the worker starts in its folder.

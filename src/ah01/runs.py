@@ -127,19 +127,62 @@ def legacy_work_dir(bus_dir):
     return os.path.join(LEGACY_WORK_ROOT, os.path.basename(os.path.normpath(bus_dir)) or "default")
 
 
+# macOS system aliases: /tmp, /var and /etc are symlinks to /private/..., allowed as first path component only
+SYSTEM_ALIASES = {"/tmp": "/private/tmp", "/var": "/private/var", "/etc": "/private/etc"}
+
+
+def symlink_on_path(path):
+    """The first symlink among the existing components of the absolute `path` (the folder itself
+    included), or None. The macOS system aliases /tmp, /var and /etc count as real folders when they are
+    the first component and point exactly at /private/... (as in worktree.canonical)."""
+    parts = [part for part in os.path.normpath(os.path.abspath(path)).split(os.sep) if part]
+    current = os.sep
+    for index, part in enumerate(parts):
+        current = os.path.join(current, part)
+        if os.path.islink(current):
+            target = SYSTEM_ALIASES.get(current) if index == 0 else None
+            if not target or os.path.realpath(current) != target:
+                return current
+            current = target
+        elif not os.path.lexists(current):
+            return None
+    return None
+
+
+def _private_mkdir(path):
+    """Creates the folder `path` with mode 0700, independent of the umask. Its parent must exist."""
+    os.mkdir(path, 0o700)
+    os.chmod(path, 0o700)
+
+
 def ensure_work_dir(path):
-    """Creates $WORK_DIR `path` (and missing parents) and checks it: a real folder, no symlink, of this
-    user. A folder created here gets mode 0700. Returns the path; raises OSError otherwise."""
-    if not os.path.lexists(path):
-        os.makedirs(path, mode=0o700, exist_ok=True)
-        info = os.lstat(path)
-        if stat.S_ISDIR(info.st_mode) and (not hasattr(os, "getuid") or info.st_uid == os.getuid()):
-            os.chmod(path, 0o700)
+    """Creates $WORK_DIR `path` (and missing parents) and checks it: no symlink on the whole way (besides
+    the macOS system aliases, see symlink_on_path), a real folder of this user. Folders created here and an
+    existing $WORK_DIR of this user get mode 0700, whatever the umask. Returns the path; raises OSError
+    otherwise and then creates nothing through a symlink."""
+    path = os.path.normpath(os.path.abspath(path))
+    link = symlink_on_path(path)
+    if link:
+        raise OSError(errno.ELOOP, t("$WORK_DIR {path} leads through the symlink {link}.", path=path, link=link))
+    missing, parent = [], path
+    while not os.path.lexists(parent) and os.path.dirname(parent) != parent:
+        missing.append(parent)
+        parent = os.path.dirname(parent)
+    for folder in reversed(missing):
+        try:
+            _private_mkdir(folder)
+        except FileExistsError:
+            pass   # created at the same time by another process: the checks below decide
+        link = symlink_on_path(folder)
+        if link:
+            raise OSError(errno.ELOOP, t("$WORK_DIR {path} leads through the symlink {link}.", path=path, link=link))
     info = os.lstat(path)
     if not stat.S_ISDIR(info.st_mode):
         raise OSError(errno.ENOTDIR, t("$WORK_DIR {path} is not a real folder.", path=path))
     if hasattr(os, "getuid") and info.st_uid != os.getuid():
         raise OSError(errno.EPERM, t("$WORK_DIR {path} belongs to another user.", path=path))
+    if stat.S_IMODE(info.st_mode) != 0o700:
+        os.chmod(path, 0o700)
     return path
 
 
@@ -1532,10 +1575,29 @@ def _free_target(target):
     return f"{target}.{n}"
 
 
-def _move(source, target):
-    """Moves an entry without following a symlink. Nothing is deleted."""
+def _private_dirs(root, folder):
+    """Creates `folder` below the checked folder `root` (ensure_work_dir) step by step with mode 0700.
+    An existing component must be a real folder, never a symlink. Raises OSError."""
+    rel = os.path.relpath(folder, root)
+    if rel == os.curdir:
+        return
+    if rel == os.pardir or rel.startswith(os.pardir + os.sep) or os.path.isabs(rel):
+        raise OSError(errno.EINVAL, t("{path} is not inside $WORK_DIR {work}.", path=folder, work=root))
+    current = root
+    for part in rel.split(os.sep):
+        current = os.path.join(current, part)
+        try:
+            _private_mkdir(current)
+        except FileExistsError:
+            pass
+        if not stat.S_ISDIR(os.lstat(current).st_mode):
+            raise OSError(errno.ENOTDIR, t("$WORK_DIR {path} is not a real folder.", path=current))
+
+
+def _move(source, target, root):
+    """Moves an entry into $WORK_DIR `root` without following a symlink. Nothing is deleted."""
     target = _free_target(target)
-    os.makedirs(os.path.dirname(target), mode=0o700, exist_ok=True)
+    _private_dirs(root, os.path.dirname(target))
     try:
         os.rename(source, target)
     except OSError as exc:
@@ -1548,11 +1610,15 @@ def _move(source, target):
 def enforce_allow_list(run_dir, target_dir):
     """Leaves only regular protocol files in the run directory. Everything else moves to target_dir.
 
+    target_dir is checked with ensure_work_dir before the first move (and only created if something moves):
+    a symlink there or on its way, a foreign or no folder stops the archive before anything moved.
     Returns (kept, moved) with paths relative to the run directory."""
-    kept, moved = [], []
+    kept, moved, checked = [], [], []
 
     def away(rel):
-        target = _move(os.path.join(run_dir, rel), os.path.join(target_dir, rel))
+        if not checked:
+            checked.append(ensure_work_dir(target_dir))
+        target = _move(os.path.join(run_dir, rel), os.path.join(checked[0], rel), checked[0])
         moved.append({"from": rel, "to": target})
 
     def attachments(rel, depth):

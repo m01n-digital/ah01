@@ -17,6 +17,7 @@ import re
 import shutil
 import signal
 import sqlite3
+import stat
 import struct
 import subprocess
 import sys
@@ -1992,10 +1993,10 @@ def result_info(bus_dir, name):
     path = os.path.join(bus_dir, f"result-{name}.md")
     info = {"file": path, "exists": False}
     try:
-        stat = os.stat(path)
+        st = os.stat(path)
     except OSError:
         return info
-    info.update(exists=True, mtime=stat.st_mtime, mtime_ns=stat.st_mtime_ns)
+    info.update(exists=True, mtime=st.st_mtime, mtime_ns=st.st_mtime_ns)
     try:
         with open(path, encoding="utf-8", errors="replace") as handle:
             first = next((line.strip() for line in handle.read(4096).splitlines() if line.strip()), "")
@@ -2533,9 +2534,15 @@ def implicit_worker_cwd(cwd, bus_dir, env=None):
         work = runs.work_dir(bus_dir, env)
         if dry_run(env):
             # Nothing is created in a dry run. It still shows what the real start would decide: an
-            # existing folder must be enterable, a missing one creatable below its nearest ancestor.
+            # existing folder must be enterable, a missing one creatable below its nearest ancestor, and
+            # no symlink may lie on the way (the same check as runs.ensure_work_dir).
+            if runs.symlink_on_path(work):
+                return cwd
             if os.path.lexists(work):
-                return work if os.path.isdir(work) and os.access(work, os.R_OK | os.X_OK) else cwd
+                # The real start makes an existing folder of this user private (0700) and then enters it.
+                info = os.lstat(work)
+                own = not hasattr(os, "getuid") or info.st_uid == os.getuid()
+                return work if stat.S_ISDIR(info.st_mode) and own else cwd
             parent = os.path.dirname(work)
             while not os.path.lexists(parent) and os.path.dirname(parent) != parent:
                 parent = os.path.dirname(parent)

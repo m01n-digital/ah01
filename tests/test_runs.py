@@ -80,6 +80,36 @@ class PlacesTest(IsolatedCase):
         with self.assertRaises(OSError):
             runs.ensure_work_dir(plain)
 
+    def test_ensure_work_dir_refuses_a_symlink_on_the_way_and_makes_folders_private(self):
+        elsewhere = os.path.join(self.tmp, "elsewhere")
+        os.makedirs(elsewhere)
+        parent = os.path.join(self.tmp, "linked-state", "work")
+        os.makedirs(os.path.dirname(parent))
+        os.symlink(elsewhere, parent)
+        with self.assertRaises(OSError):
+            runs.ensure_work_dir(os.path.join(parent, "20260101-0900-demo-abcd"))
+        self.assertEqual(os.listdir(elsewhere), [], "nothing is created behind the symlink")
+        found = runs.symlink_on_path(os.path.join(parent, "x", "y"))   # /tmp may come back as /private/tmp
+        self.assertEqual(os.path.realpath(os.path.dirname(found)), os.path.realpath(os.path.dirname(parent)))
+        self.assertEqual(os.path.basename(found), "work")
+        self.assertIsNone(runs.symlink_on_path(os.path.join(self.tmp, "missing", "x")))
+        # New parents and the folder itself get 0700 whatever the umask; an existing folder of this user
+        # with another mode is made private as well.
+        old = os.umask(0o022)
+        try:
+            work = os.path.join(self.tmp, "new-state", "work", "20260101-0900-demo-abcd")
+            runs.ensure_work_dir(work)
+        finally:
+            os.umask(old)
+        for folder in (work, os.path.dirname(work), os.path.dirname(os.path.dirname(work))):
+            self.assertEqual(stat.S_IMODE(os.stat(folder).st_mode), 0o700, folder)
+        os.chmod(work, 0o755)
+        runs.ensure_work_dir(work)
+        self.assertEqual(stat.S_IMODE(os.stat(work).st_mode), 0o700)
+        if sys.platform == "darwin":
+            # The macOS system alias /tmp -> /private/tmp is the only symlink allowed, as the first component.
+            self.assertIsNone(runs.symlink_on_path("/tmp/ah01-test-never-created/x"))
+
     def test_dry_run_flag(self):
         self.assertFalse(runs.dry_run())
         os.environ["AH01_DRY_RUN"] = "1"
@@ -657,6 +687,49 @@ class ArchiveTest(IsolatedCase):
         with self.assertRaises(runs.RunError):
             runs.archive(link, self.state)
         self.assertTrue(os.path.isfile(os.path.join(self.run_dir, "scratch.bin")))  # nothing was touched
+
+    def test_archive_checks_the_work_dir_before_the_first_move(self):
+        target = runs.work_dir(self.run_dir)
+        root = os.path.dirname(target)
+        elsewhere = os.path.join(self.tmp, "elsewhere")
+        os.makedirs(elsewhere)
+        os.makedirs(root)
+        for link in (target, root):   # the run's $WORK_DIR itself, then its parent
+            with self.subTest(link=link):
+                if link == root:
+                    os.rmdir(root)
+                os.symlink(elsewhere, link)
+                try:
+                    with self.assertRaises(OSError):
+                        runs.archive(self.run_dir, self.state)
+                finally:
+                    os.unlink(link)
+                self.assertEqual(os.listdir(elsewhere), [], "nothing moved through the symlink")
+                self.assertTrue(os.path.isfile(os.path.join(self.run_dir, "scratch.bin")))
+                self.assertNotEqual(runs.read_manifest(self.run_dir).get("status"), "archived")
+
+    def test_archive_creates_private_folders_and_none_when_nothing_moves(self):
+        # The case of the review: only a hidden file in attachments/ moves, so $WORK_DIR is created as a
+        # parent of attachments/ and must still be 0700 under the standard umask.
+        os.unlink(os.path.join(self.run_dir, "scratch.bin"))
+        shutil.rmtree(os.path.join(self.run_dir, runs.RUNTIME))
+        old = os.umask(0o022)
+        try:
+            result = runs.archive(self.run_dir, self.state)
+        finally:
+            os.umask(old)
+        target = result["work_dir"]
+        for folder in (target, os.path.join(target, "attachments")):
+            self.assertEqual(stat.S_IMODE(os.stat(folder).st_mode), 0o700, folder)
+        self.assertTrue(os.path.isfile(os.path.join(target, "attachments", ".hidden")))
+        # A run with only protocol files moves nothing and leaves no empty $WORK_DIR behind.
+        run_id, run_dir = runs.create_run(self.state, "clean")
+        runs.write_manifest(run_dir, runs.new_manifest(run_id, "Clean", "clean", self.root, CTX, self.tmp,
+                                                      "claude", time.time()))
+        self.write(os.path.join(run_dir, "brief.md"), "# Clean\n")
+        result = runs.archive(run_dir, self.state)
+        self.assertEqual(result["moved"], [])
+        self.assertFalse(os.path.lexists(runs.work_dir(run_dir)))
 
     def test_german_file_names_are_kept_and_used(self):
         os.rename(os.path.join(self.run_dir, "brief.md"), os.path.join(self.run_dir, "steckbrief.md"))

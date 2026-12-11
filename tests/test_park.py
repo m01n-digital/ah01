@@ -1008,10 +1008,12 @@ class TmpWorkWarningTests(ParkCase):
         os.makedirs(os.path.join(self.legacy_base, run_id))
         self.write(os.path.join(runs.work_dir(bus), "wt-builder", "kept.txt"), "x\n")
         self.assertTrue(runs.work_dir(bus).startswith(os.path.join(self.state, "work") + os.sep))
-        code, out, _ = self.run_park("--dry-run", "--json")
-        self.assertEqual((code, json.loads(out)["tmp_work_warnings"]), (0, []))
-        _, out, _ = self.run_park("--dry-run")
-        self.assertNotIn("WARNING", out)
+        # The test state itself lies in a temporary folder: only the legacy base counts as temporary here.
+        with mock.patch.object(park, "_temp_roots", return_value=[os.path.realpath(self.legacy_base)]):
+            code, out, _ = self.run_park("--dry-run", "--json")
+            self.assertEqual((code, json.loads(out)["tmp_work_warnings"]), (0, []))
+            _, out, _ = self.run_park("--dry-run")
+            self.assertNotIn("WARNING", out)
 
     def test_explicit_work_root_in_a_temp_folder_with_data_is_warned_about(self):
         run_id, bus = self.make_run()
@@ -1027,6 +1029,66 @@ class TmpWorkWarningTests(ParkCase):
         with mock.patch.object(park, "_temp_roots", return_value=[os.path.realpath(os.path.join(self.tmp, "x"))]):
             _, out, _ = self.run_park("--dry-run", "--json")
             self.assertEqual(json.loads(out)["tmp_work_warnings"], [])   # a root outside the temp folders
+
+    def test_temporary_target_behind_a_symlinked_work_root_is_warned_about(self):
+        run_id, bus = self.make_run()
+        real_root = os.path.join(self.tmp, "temp-area", "work")
+        self.write(os.path.join(real_root, run_id, "build.log"), "x\n")
+        link = os.path.join(self.tmp, "stable", "work-link")
+        os.makedirs(os.path.dirname(link))
+        os.symlink(real_root, link)
+        os.environ["AH01_WORK_ROOT"] = link
+        temp = [os.path.realpath(os.path.join(self.tmp, "temp-area"))]
+        with mock.patch.object(park, "_temp_roots", return_value=temp):
+            code, out, _ = self.run_park("--dry-run", "--json")
+            self.assertEqual((code, json.loads(out)["tmp_work_warnings"]),
+                             (0, [{"path": link, "entries": 1, "kind": "work_root", "run_id": None}]))
+            # A broken link and an empty target give no warning and no exception.
+            os.unlink(link)
+            os.symlink(os.path.join(self.tmp, "temp-area", "gone"), link)
+            code, out, _ = self.run_park("--dry-run", "--json")
+            self.assertEqual((code, json.loads(out)["tmp_work_warnings"]), (0, []))
+        self.assertTrue(os.path.isfile(os.path.join(real_root, run_id, "build.log")), "the warning only reads")
+
+    def test_temporary_state_dir_with_data_in_the_default_work_root_is_warned_about(self):
+        run_id, bus = self.make_run()
+        del os.environ["AH01_WORK_ROOT"]
+        root = runs.default_work_root()
+        temp = [os.path.realpath(self.state)]
+        with mock.patch.object(park, "_temp_roots", return_value=temp):
+            code, out, _ = self.run_park("--dry-run", "--json")
+            self.assertEqual(json.loads(out)["tmp_work_warnings"], [])   # no work data yet
+            self.write(os.path.join(runs.work_dir(bus), "notes.txt"), "x\n")
+            # The legacy folder of the same run lies inside it as well: reported once, not twice.
+            with mock.patch.object(runs, "LEGACY_WORK_ROOT", root):
+                code, out, _ = self.run_park("--dry-run", "--json")
+            self.assertEqual((code, json.loads(out)["tmp_work_warnings"]),
+                             (0, [{"path": root, "entries": 1, "kind": "work_root", "run_id": None}]))
+        # The same for a temporary $XDG_STATE_HOME without $AH01_STATE_DIR.
+        xdg = os.path.join(self.tmp, "xdg")
+        env = {"HOME": self.home, "XDG_STATE_HOME": xdg}
+        empty = {"sessions": []}
+        with mock.patch.object(park, "_temp_roots", return_value=[os.path.realpath(xdg)]):
+            self.assertEqual(park.tmp_work_warnings(empty, env), [])
+            self.write(os.path.join(xdg, "ah01", "work", run_id, "a.txt"), "x\n")
+            self.assertEqual(park.tmp_work_warnings(empty, env),
+                             [{"path": os.path.join(xdg, "ah01", "work"), "entries": 1, "kind": "work_root",
+                               "run_id": None}])
+
+    def test_unreadable_temporary_work_root_gives_no_exception(self):
+        run_id, bus = self.make_run()
+        root = os.path.join(self.tmp, "work")
+        os.environ["AH01_WORK_ROOT"] = root
+        self.write(os.path.join(root, run_id, "x.txt"), "x\n")
+        if os.geteuid() == 0:
+            self.skipTest("root reads every folder")
+        os.chmod(root, 0)
+        try:
+            with mock.patch.object(park, "_temp_roots", return_value=[os.path.realpath(self.tmp)]):
+                code, out, _ = self.run_park("--dry-run", "--json")
+        finally:
+            os.chmod(root, 0o700)
+        self.assertEqual((code, json.loads(out)["tmp_work_warnings"]), (0, []))
 
     def test_warning_never_blocks_parking(self):
         run_id, _ = self.make_run()

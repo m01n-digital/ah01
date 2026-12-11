@@ -11,4 +11,6 @@ MESSAGES = {
         "{path} liegt nicht direkt unter {root}. Nur Läufe dort werden abgeschlossen.",
     "{path} has no readable manifest ({name}).": "{path} hat kein lesbares Manifest ({name}).",
     "$WORK_DIR {path} is not a real folder.": "$WORK_DIR {path} ist kein echter Ordner.",
+    "$WORK_DIR {path} leads through the symlink {link}.": "$WORK_DIR {path} führt über den Symlink {link}.",
+    "{path} is not inside $WORK_DIR {work}.": "{path} liegt nicht in $WORK_DIR {work}.",
 }

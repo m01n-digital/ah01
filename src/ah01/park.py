@@ -1094,25 +1094,35 @@ def _in_temp(path, roots):
 
 
 def _entries(path):
-    """Number of entries in the real folder `path`, 0 if it is missing, empty, a symlink or unreadable."""
+    """Number of entries in the folder that `path` really is (a symlink counts as its target, only read,
+    never written): 0 if it is missing, empty, a broken link, no folder or unreadable."""
     try:
-        if os.path.islink(path) or not os.path.isdir(path):
+        real = os.path.realpath(path)
+        if not os.path.isdir(real):
             return 0
-        return len(os.listdir(path))
-    except OSError:
+        return len(os.listdir(real))
+    except (OSError, ValueError):
         return 0
 
 
 def tmp_work_warnings(manifest, env):
     """Work data of the parked runs that a restart would delete: a non-empty /tmp/ah01-work/<run-id> of
-    ah01 0.2.17 or older, and an explicit $AH01_WORK_ROOT in a temporary folder that holds data. Only a
-    warning, it never stops --park. Returns [{"path", "entries", "kind", "run_id"}]."""
+    ah01 0.2.17 or older, and a work root ($AH01_WORK_ROOT, or <state>/work when $AH01_STATE_DIR or
+    $XDG_STATE_HOME lies in a temporary folder) whose real place is temporary and holds data. Symlinks are
+    judged by their target, read only. Only a warning, it never stops --park and never frees a path for
+    writing or deleting. Returns [{"path", "entries", "kind", "run_id"}]."""
     roots, out, seen = _temp_roots(), [], set()
-    explicit = env.get("AH01_WORK_ROOT")
-    if explicit:
+
+    def covered(real):
+        return real in seen or any(real.startswith(path.rstrip(os.sep) + os.sep) for path in seen)
+
+    try:
         root = os.path.dirname(runs.work_dir("default", env))
+    except (TypeError, ValueError):
+        root = None
+    if root and _in_temp(root, roots):
         count = _entries(root)
-        if count and _in_temp(root, roots):
+        if count:
             out.append({"path": root, "entries": count, "kind": "work_root", "run_id": None})
             seen.add(os.path.realpath(root))
     buses = {}
@@ -1122,7 +1132,7 @@ def tmp_work_warnings(manifest, env):
     for bus_dir, run_id in sorted(buses.items()):
         legacy = runs.legacy_work_dir(bus_dir)
         real = os.path.realpath(legacy)
-        if real in seen or any(real.startswith(path + os.sep) for path in seen):
+        if covered(real):
             continue
         count = _entries(legacy)
         if count:
