@@ -301,7 +301,8 @@ MESSAGES = {
 Without a command, {prog} starts the conductor in the current Rex block. Every fresh start creates a new
 run in the state directory (default ~/.local/state/ah01/runs/<run-id>/). That directory is the bus: it is
 exported as $BUS_DIR and holds brief.md, decisions.md, board.md, task-<name>.md, result-<name>.md and handover.md.
-$WORK_DIR (/tmp/ah01-work/<run-id>) is for builds, clones and other scratch material.
+$WORK_DIR (~/.local/state/ah01/work/<run-id>, next to runs/, survives a restart) is for builds, clones and
+other scratch material.
 --handover, --successor and --continue go on with the same run.
 
 Agent (default: default_conductor from config.toml, or the first installed of agy, claude, codex):
@@ -487,7 +488,8 @@ Examples:
 Ohne Befehl startet {prog} den Dirigenten im aktuellen Rex-Block. Jeder frische Start legt einen neuen Lauf
 in der Ablage an (Standard ~/.local/state/ah01/runs/<lauf-id>/). Dieser Ordner ist der Bus: Er wird als
 $BUS_DIR exportiert und enthält brief.md, decisions.md, board.md, task-<name>.md, result-<name>.md und handover.md.
-$WORK_DIR (/tmp/ah01-work/<lauf-id>) ist für Builds, Klone und anderes Arbeitsmaterial.
+$WORK_DIR (~/.local/state/ah01/work/<lauf-id>, neben runs/, übersteht einen Neustart) ist für Builds, Klone
+und anderes Arbeitsmaterial.
 --handover, --successor und --continue führen denselben Lauf weiter.
 
 Agent (Standard: default_conductor aus config.toml, sonst der erste installierte aus agy, claude, codex):

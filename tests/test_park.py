@@ -967,6 +967,78 @@ class ParkCommandTests(ParkCase):
         self.assertNotIn("still working", out)
 
 
+class TmpWorkWarningTests(ParkCase):
+    """--park warns (never blocks) while work data of a parked run still lies in a folder a restart empties.
+    /tmp/ah01-work is replaced by a test folder, so no test touches the real /tmp."""
+
+    def setUp(self):
+        super().setUp()
+        self.legacy_base = os.path.join(self.tmp, "legacy-tmp", "ah01-work")
+        patcher = mock.patch.object(runs, "LEGACY_WORK_ROOT", self.legacy_base)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def run_park(self, *argv):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stderr(err):
+            code = park.cmd_park("ah01", list(argv), self.situation(self.two_block_rex()), out)
+        return code, out.getvalue(), err.getvalue()
+
+    def test_non_empty_legacy_tmp_work_folder_is_warned_about(self):
+        run_id, bus = self.make_run()
+        legacy = os.path.join(self.legacy_base, run_id)
+        self.write(os.path.join(legacy, "wt-builder", "unsaved.txt"), "x\n")
+        code, out, err = self.run_park("--dry-run", "--json")
+        data = json.loads(out)
+        self.assertEqual((code, data["ok"]), (0, True))
+        self.assertEqual(data["tmp_work_warnings"],
+                         [{"path": legacy, "entries": 1, "kind": "legacy", "run_id": run_id}])
+        code, out, err = self.run_park("--dry-run")
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn("WARNING: work data in a temporary folder, a restart deletes it:", out)
+        self.assertIn(f"{legacy} (entries: 1)", out)
+        self.assertIn(runs.default_work_root(), out)
+        os.environ["AH01_LANG"] = "de"
+        _, out, _ = self.run_park("--dry-run")
+        self.assertIn("WARNUNG: Arbeitsdaten in einem temporären Ordner, ein Neustart löscht sie:", out)
+
+    def test_empty_legacy_folder_and_persistent_work_dir_give_no_warning(self):
+        run_id, bus = self.make_run()
+        del os.environ["AH01_WORK_ROOT"]
+        os.makedirs(os.path.join(self.legacy_base, run_id))
+        self.write(os.path.join(runs.work_dir(bus), "wt-builder", "kept.txt"), "x\n")
+        self.assertTrue(runs.work_dir(bus).startswith(os.path.join(self.state, "work") + os.sep))
+        code, out, _ = self.run_park("--dry-run", "--json")
+        self.assertEqual((code, json.loads(out)["tmp_work_warnings"]), (0, []))
+        _, out, _ = self.run_park("--dry-run")
+        self.assertNotIn("WARNING", out)
+
+    def test_explicit_work_root_in_a_temp_folder_with_data_is_warned_about(self):
+        run_id, bus = self.make_run()
+        root = os.path.join(self.tmp, "work")
+        os.environ["AH01_WORK_ROOT"] = root
+        with mock.patch.object(park, "_temp_roots", return_value=[os.path.realpath(self.tmp)]):
+            code, out, _ = self.run_park("--dry-run", "--json")
+            self.assertEqual(json.loads(out)["tmp_work_warnings"], [])   # still empty
+            self.write(os.path.join(runs.work_dir(bus), "build.log"), "x\n")
+            code, out, _ = self.run_park("--dry-run", "--json")
+            self.assertEqual((code, json.loads(out)["tmp_work_warnings"]),
+                             (0, [{"path": root, "entries": 1, "kind": "work_root", "run_id": None}]))
+        with mock.patch.object(park, "_temp_roots", return_value=[os.path.realpath(os.path.join(self.tmp, "x"))]):
+            _, out, _ = self.run_park("--dry-run", "--json")
+            self.assertEqual(json.loads(out)["tmp_work_warnings"], [])   # a root outside the temp folders
+
+    def test_warning_never_blocks_parking(self):
+        run_id, _ = self.make_run()
+        self.write(os.path.join(self.legacy_base, run_id, "file.txt"), "x\n")
+        fake = self.two_block_rex(extra={("server", "stop"): ""})
+        out = io.StringIO()
+        code = park.cmd_park("ah01", [], self.situation(fake), out)
+        self.assertEqual(code, 0)
+        self.assertIn("WARNING", out.getvalue())
+        self.assertTrue(fake.sent("server", "stop"))
+
+
 class GeometryTests(ParkCase):
     def test_split_tree_of_three_blocks(self):
         a, b, c = ({"block_id": name} for name in "abc")

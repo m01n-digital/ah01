@@ -39,6 +39,11 @@ MESSAGES = {
         "Hinweis: ps war nicht ausführbar. Modell, Effort und Gesprächs-IDs stammen nur aus Rex, den Läufen "
         "und den Hook-Ständen.",
     "Dry run: nothing written, Rex keeps running.": "Probelauf: nichts geschrieben, Rex läuft weiter.",
+    "WARNING: work data in a temporary folder, a restart deletes it:":
+        "WARNUNG: Arbeitsdaten in einem temporären Ordner, ein Neustart löscht sie:",
+    "{path} (entries: {count})": "{path} (Einträge: {count})",
+    "Commit or move it before the restart, for example to {target}.":
+        "Vor dem Neustart committen oder verschieben, zum Beispiel nach {target}.",
     "Manifest: {path} (copy: {copy})": "Manifest: {path} (Kopie: {copy})",
     "Manifest: {path}": "Manifest: {path}",
     "Attention:": "Achtung:",

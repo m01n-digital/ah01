@@ -20,6 +20,7 @@ import sqlite3
 import stat
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.parse
 import uuid
@@ -1077,6 +1078,71 @@ def write_manifest(state, manifest, target=None):
     return park_file(state), copy
 
 
+def _temp_roots():
+    """Folders the system may empty on a restart: /tmp, /private/tmp and the temp folder of Python."""
+    roots = {"/tmp", "/private/tmp"}
+    try:
+        roots.add(tempfile.gettempdir())
+    except (OSError, RuntimeError):
+        pass
+    return sorted({os.path.realpath(root) for root in roots})
+
+
+def _in_temp(path, roots):
+    real = os.path.realpath(path)
+    return any(real == root or real.startswith(root.rstrip(os.sep) + os.sep) for root in roots)
+
+
+def _entries(path):
+    """Number of entries in the real folder `path`, 0 if it is missing, empty, a symlink or unreadable."""
+    try:
+        if os.path.islink(path) or not os.path.isdir(path):
+            return 0
+        return len(os.listdir(path))
+    except OSError:
+        return 0
+
+
+def tmp_work_warnings(manifest, env):
+    """Work data of the parked runs that a restart would delete: a non-empty /tmp/ah01-work/<run-id> of
+    ah01 0.2.17 or older, and an explicit $AH01_WORK_ROOT in a temporary folder that holds data. Only a
+    warning, it never stops --park. Returns [{"path", "entries", "kind", "run_id"}]."""
+    roots, out, seen = _temp_roots(), [], set()
+    explicit = env.get("AH01_WORK_ROOT")
+    if explicit:
+        root = os.path.dirname(runs.work_dir("default", env))
+        count = _entries(root)
+        if count and _in_temp(root, roots):
+            out.append({"path": root, "entries": count, "kind": "work_root", "run_id": None})
+            seen.add(os.path.realpath(root))
+    buses = {}
+    for block in (b for s in manifest["sessions"] for w in s["windows"] for b in w["blocks"]):
+        if block.get("bus_dir"):
+            buses.setdefault(block["bus_dir"], block.get("run_id") or os.path.basename(block["bus_dir"]))
+    for bus_dir, run_id in sorted(buses.items()):
+        legacy = runs.legacy_work_dir(bus_dir)
+        real = os.path.realpath(legacy)
+        if real in seen or any(real.startswith(path + os.sep) for path in seen):
+            continue
+        count = _entries(legacy)
+        if count:
+            out.append({"path": legacy, "entries": count, "kind": "legacy", "run_id": run_id})
+            seen.add(real)
+    return out
+
+
+def tmp_work_lines(warnings, env):
+    """Report lines for tmp_work_warnings (empty if there are none)."""
+    if not warnings:
+        return []
+    lines = [t("WARNING: work data in a temporary folder, a restart deletes it:")]
+    for item in warnings:
+        lines.append("  " + t("{path} (entries: {count})", path=item["path"], count=item["entries"]))
+    lines.append("  " + t("Commit or move it before the restart, for example to {target}.",
+                          target=runs.default_work_root(env)))
+    return lines
+
+
 def location(session, window, block):
     return (f"{session.get('label') or session['session_id']} / {window.get('label') or window['window_id']} / "
             f"{block['label'] or block['block_id']}")
@@ -1195,6 +1261,8 @@ def cmd_park(prog, argv, situation=None, out=None):
             raise HostError(t("The park manifest cannot be written ({error}). Rex was not stopped.", error=exc))
     stops = stopping and not blocked
     lines, pending = park_report(manifest, working, unclear, path, copy, dry, stopping, prog)
+    tmp_work = tmp_work_warnings(manifest, situation.env)
+    lines += tmp_work_lines(tmp_work, situation.env)
     if stops:
         lines.append(t("The Rex server is being stopped now. After the restart: {prog} --resume-all", prog=prog))
     elif not dry and not blocked:
@@ -1207,6 +1275,7 @@ def cmd_park(prog, argv, situation=None, out=None):
                                       for s, w, b in working],
                           "unclear": [dict(location=location(s, w, b), block_id=b["block_id"])
                                       for s, w, b in unclear],
+                          "tmp_work_warnings": tmp_work,
                           "manifest": manifest}, ensure_ascii=False, indent=2), file=out)
     else:
         # With --force, working agents are only a note in the report, otherwise the reason for exit 1 on stderr.

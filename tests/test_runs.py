@@ -42,7 +42,43 @@ class PlacesTest(IsolatedCase):
         os.environ["AH01_WORK_ROOT"] = "~"
         self.assertEqual(runs.work_dir(bus), os.path.join(self.home, "20260101-0900-demo-abcd"))
         del os.environ["AH01_WORK_ROOT"]
-        self.assertEqual(runs.work_dir(bus), os.path.join(runs.WORK_ROOT, "20260101-0900-demo-abcd"))
+        self.assertEqual(runs.work_dir(bus), os.path.join(self.state, "work", "20260101-0900-demo-abcd"))
+
+    def test_default_work_root_lies_next_to_runs_and_never_in_tmp(self):
+        bus = os.path.join(runs.runs_dir(self.state), "20260101-0900-demo-abcd")
+        del os.environ["AH01_WORK_ROOT"]
+        self.assertEqual(runs.default_work_root(), os.path.join(self.state, "work"))
+        del os.environ["AH01_STATE_DIR"]
+        self.assertEqual(runs.default_work_root(), os.path.join(self.tmp, "state", "ah01", "work"))
+        self.assertEqual(runs.work_dir(bus), os.path.join(self.tmp, "state", "ah01", "work", "20260101-0900-demo-abcd"))
+        del os.environ["XDG_STATE_HOME"]
+        self.assertEqual(runs.default_work_root(),
+                         os.path.join(self.home, ".local", "state", "ah01", "work"))
+        self.assertEqual(runs.work_dir(bus),
+                         os.path.join(self.home, ".local", "state", "ah01", "work", "20260101-0900-demo-abcd"))
+        env = {"HOME": self.home, "AH01_STATE_DIR": os.path.join(self.tmp, "s"),
+               "AH01_WORK_ROOT": os.path.join(self.tmp, "explicit")}
+        self.assertEqual(runs.default_work_root(env), os.path.join(self.tmp, "s", "work"))
+        self.assertEqual(runs.work_dir(bus, env), os.path.join(self.tmp, "explicit", "20260101-0900-demo-abcd"))
+        self.assertFalse(runs.work_dir(bus).startswith(runs.LEGACY_WORK_ROOT + os.sep))
+        self.assertFalse(hasattr(runs, "WORK_ROOT"), "nothing may point at /tmp as the default any more")
+        self.assertEqual(runs.legacy_work_dir(bus), os.path.join("/tmp/ah01-work", "20260101-0900-demo-abcd"))
+
+    def test_ensure_work_dir_creates_a_private_folder_and_refuses_symlinks(self):
+        work = os.path.join(self.tmp, "fresh-state", "work", "20260101-0900-demo-abcd")
+        self.assertEqual(runs.ensure_work_dir(work), work)
+        self.assertEqual(stat.S_IMODE(os.stat(work).st_mode), 0o700)
+        self.assertEqual(runs.ensure_work_dir(work), work)   # an existing folder is fine
+        target = os.path.join(self.tmp, "elsewhere")
+        os.makedirs(target)
+        link = os.path.join(self.tmp, "fresh-state", "work", "20260101-0900-link-abcd")
+        os.symlink(target, link)
+        with self.assertRaises(OSError):
+            runs.ensure_work_dir(link)
+        plain = os.path.join(self.tmp, "fresh-state", "work", "a-file")
+        self.write(plain, "x")
+        with self.assertRaises(OSError):
+            runs.ensure_work_dir(plain)
 
     def test_dry_run_flag(self):
         self.assertFalse(runs.dry_run())

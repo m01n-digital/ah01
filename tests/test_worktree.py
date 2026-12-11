@@ -1522,3 +1522,98 @@ class FinalReviewCore(CoreWorktreeBase):
         self.spawn_raising(core.HostError, "--worktree")
         self.assertFalse(os.path.exists(os.path.join(self.work, "wt-builder")))
         self.assertEqual((self.branches(), wt.load(self.bus)), ({"main"}, {}))
+
+
+# ---------------------------------------------------------------------------
+# v0.2.18: $WORK_DIR survives a restart; worktrees of 0.2.17 in /tmp/ah01-work stay manageable
+# ---------------------------------------------------------------------------
+
+class PersistentWorkDir(GitCase):
+    """Without $AH01_WORK_ROOT new worktrees go to <state>/work/<run-id>. /tmp/ah01-work is replaced by a
+    test folder (runs.LEGACY_WORK_ROOT), so no test touches the real /tmp."""
+
+    def setUp(self):
+        super().setUp()
+        self.legacy_base = os.path.join(self.tmp, "legacy-tmp", "ah01-work")
+        patcher = mock.patch.object(runs, "LEGACY_WORK_ROOT", self.legacy_base)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def legacy_worktree(self, name="old"):
+        """A worktree as ah01 0.2.17 left it: created in /tmp/ah01-work/<run-id>/wt-<name>."""
+        os.environ["AH01_WORK_ROOT"] = self.legacy_base
+        rec = wt.create(self.bus, name, self.repo)
+        del os.environ["AH01_WORK_ROOT"]
+        return rec
+
+    def test_new_worktree_lands_in_the_state_folder_with_mode_0700_never_in_tmp(self):
+        del os.environ["AH01_WORK_ROOT"]
+        rec = wt.create(self.bus, "builder", self.repo)
+        work = os.path.realpath(os.path.join(self.state, "work", os.path.basename(self.bus)))
+        self.assertEqual(rec["path"], os.path.join(work, "wt-builder"))
+        self.assertTrue(os.path.isdir(rec["path"]))
+        self.assertEqual(os.stat(work).st_mode & 0o777, 0o700)
+        self.assertFalse(os.path.exists(self.legacy_base))
+        self.assertEqual(wt.remove(self.bus, "builder", active=set())["status"], "removed")
+
+    def test_legacy_tmp_worktree_is_listed_and_removed_with_the_same_checks(self):
+        rec = self.legacy_worktree()
+        self.assertTrue(rec["path"].startswith(os.path.realpath(self.legacy_base) + os.sep))
+        self.assertEqual(wt.legacy_root(self.bus), os.path.dirname(rec["path"]))
+        self.write(os.path.join(rec["path"], "unsaved.txt"), "x\n")
+        state = {item["name"]: item for item in wt.status(self.bus, set())}["old"]
+        self.assertEqual((state["inside_work_dir"], state["dirty"], state["safe_to_remove"]), (True, True, False))
+        self.assertEqual(wt.remove(self.bus, "old", active=set())["status"], "refused")
+        self.assertTrue(os.path.isfile(os.path.join(rec["path"], "unsaved.txt")))
+        os.unlink(os.path.join(rec["path"], "unsaved.txt"))
+        state = {item["name"]: item for item in wt.status(self.bus, set())}["old"]
+        self.assertEqual((state["inside_work_dir"], state["safe_to_remove"]), (True, True))
+        self.assertEqual(wt.remove(self.bus, "old", active={"old"})["status"], "refused")
+        res = wt.remove(self.bus, "old", active=set())
+        self.assertEqual(res["status"], "removed", res)
+        self.assertFalse(os.path.exists(rec["path"]))
+        self.assertEqual((self.branches(), wt.load(self.bus)), ({"main"}, {}))
+        self.assertFalse(os.path.exists(os.path.join(self.state, "work")), "nothing is created for a removal")
+
+    def test_legacy_worktree_whose_folder_a_restart_deleted_is_pruned(self):
+        rec = self.legacy_worktree()
+        shutil.rmtree(os.path.dirname(os.path.dirname(rec["path"])))   # the restart empties /tmp
+        out = wt.prune(self.bus, active=set())
+        self.assertEqual([item["name"] for item in out["removed"]], ["old"], out)
+        self.assertNotIn(rec["path"], self.git_worktrees())
+        self.assertEqual(self.branches(), {"main"})
+
+    def test_legacy_root_through_a_symlink_or_with_explicit_work_root_is_never_managed(self):
+        rec = self.legacy_worktree()
+        run_folder = os.path.dirname(rec["path"])
+        os.rename(run_folder, run_folder + "-moved")
+        os.symlink(run_folder + "-moved", run_folder)
+        self.assertIsNone(wt.legacy_root(self.bus))
+        state = {item["name"]: item for item in wt.status(self.bus, set())}["old"]
+        self.assertFalse(state["safe_to_remove"])
+        res = wt.remove(self.bus, "old", force=True, active=set())
+        self.assertEqual(res["status"], "refused", res)
+        self.assertTrue(os.path.isdir(os.path.join(run_folder + "-moved", "wt-old")))
+        os.unlink(run_folder)
+        os.rename(run_folder + "-moved", run_folder)
+        self.assertEqual(wt.legacy_root(self.bus), run_folder)
+        os.environ["AH01_WORK_ROOT"] = os.path.join(self.tmp, "work")
+        self.assertIsNone(wt.legacy_root(self.bus))
+        self.assertEqual(wt.remove(self.bus, "old", active=set())["status"], "refused")
+        self.assertTrue(os.path.isdir(rec["path"]))
+
+    def test_legacy_root_of_another_user_is_refused(self):
+        rec = self.legacy_worktree()
+        real_lstat = os.lstat
+
+        def foreign(path, *args, **kwargs):
+            info = real_lstat(path, *args, **kwargs)
+            if path == os.path.dirname(rec["path"]):
+                return os.stat_result((info.st_mode, info.st_ino, info.st_dev, info.st_nlink, info.st_uid + 1,
+                                       info.st_gid, info.st_size, int(info.st_atime), int(info.st_mtime),
+                                       int(info.st_ctime)))
+            return info
+        with mock.patch.object(wt.os, "lstat", foreign):
+            self.assertIsNone(wt.legacy_root(self.bus))
+            self.assertEqual(wt.remove(self.bus, "old", active=set())["status"], "refused")
+        self.assertTrue(os.path.isdir(rec["path"]))

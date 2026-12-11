@@ -73,6 +73,7 @@ MESSAGES = {
     "the worktree's branch cannot be read": "der Branch des Worktrees ist nicht lesbar",
     "the repository has no HEAD": "das Repository hat keinen HEAD",
     "$WORK_DIR {path} is not a folder.": "$WORK_DIR {path} ist kein Ordner.",
+    "$WORK_DIR {path} cannot be created ({error}).": "$WORK_DIR {path} kann nicht angelegt werden ({error}).",
     "$WORK_DIR {path} belongs to another user.": "$WORK_DIR {path} gehört einem anderen Benutzer.",
     "Invalid branch name {branch!r}.": "Ungültiger Branch-Name {branch!r}.",
     "The branch {branch!r} already exists. It is never overwritten: choose another name with --branch, or merge "

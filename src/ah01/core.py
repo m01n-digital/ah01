@@ -2540,8 +2540,8 @@ def implicit_worker_cwd(cwd, bus_dir, env=None):
             while not os.path.lexists(parent) and os.path.dirname(parent) != parent:
                 parent = os.path.dirname(parent)
             return work if os.path.isdir(parent) and os.access(parent, os.W_OK | os.X_OK) else cwd
-        os.makedirs(work, mode=0o700, exist_ok=True)
-        if os.path.isdir(work) and os.access(work, os.R_OK | os.X_OK):
+        runs.ensure_work_dir(work)
+        if os.access(work, os.R_OK | os.X_OK):
             return work
     except (OSError, ValueError):
         pass
@@ -3354,7 +3354,7 @@ def close_worktrees(adapter, ctx, bus_dir, reg, gone, remove, force):
             out.append(wt.remove(bus_dir, name, force=force, active=active))
             continue
         state = wt.status_of(noted[name], active=None if active is None else name in active,
-                             work=runs.work_dir(bus_dir))
+                             work=wt.checked_roots(bus_dir))
         out.append({"name": name, "status": "kept", "path": state["path"], "branch": state["branch"],
                     "dirty": state["dirty"], "unmerged": state["unmerged"], "commits_ahead": state["commits_ahead"],
                     "note": t("worktree kept; remove it with `ah01 --worktree remove {name}`", name=name)})
@@ -4219,7 +4219,7 @@ def start(adapter, prog, opts):
     os.makedirs(bus_dir, exist_ok=True)
     runs.record_activity(bus_dir)   # a start, a handover or a worker of the run: real work begins
     try:
-        os.makedirs(env["WORK_DIR"], mode=0o700, exist_ok=True)
+        runs.ensure_work_dir(env["WORK_DIR"])
     except OSError:
         pass
     active = runtime(bus_dir, "active-handover.txt")
@@ -4402,7 +4402,8 @@ def usage_text(prog):
 Without a command, {prog} starts the conductor in the current Rex block. Every fresh start creates a new
 run in the state directory (default ~/.local/state/ah01/runs/<run-id>/). That directory is the bus: it is
 exported as $BUS_DIR and holds brief.md, decisions.md, board.md, task-<name>.md, result-<name>.md and handover.md.
-$WORK_DIR (/tmp/ah01-work/<run-id>) is for builds, clones and other scratch material.
+$WORK_DIR (~/.local/state/ah01/work/<run-id>, next to runs/, survives a restart) is for builds, clones and
+other scratch material.
 --handover, --successor and --continue go on with the same run.
 
 Agent (default: default_conductor from config.toml, or the first installed of agy, claude, codex):

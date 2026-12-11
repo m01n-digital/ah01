@@ -10,4 +10,5 @@ MESSAGES = {
     "{path} is not directly under {root}. Only runs there are archived.":
         "{path} liegt nicht direkt unter {root}. Nur Läufe dort werden abgeschlossen.",
     "{path} has no readable manifest ({name}).": "{path} hat kein lesbares Manifest ({name}).",
+    "$WORK_DIR {path} is not a real folder.": "$WORK_DIR {path} ist kein echter Ordner.",
 }

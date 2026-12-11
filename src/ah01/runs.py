@@ -28,7 +28,8 @@ from . import __version__, config, protocol
 from .i18n import t
 
 SCHEMA_VERSION = 1
-WORK_ROOT = "/tmp/ah01-work"
+WORK = "work"                       # <state>/work/<run-id>: $WORK_DIR, next to runs/, survives a restart
+LEGACY_WORK_ROOT = "/tmp/ah01-work"  # $WORK_DIR up to 0.2.17: emptied by every restart, never used for new data
 MANIFEST = ".session.json"
 RUNTIME = ".runtime"
 CTX_DIR = ".ctx"  # context state per session, inside the runtime directory
@@ -99,19 +100,47 @@ def projects_dir(state):
     return os.path.join(state, PROJECTS)
 
 
+def default_work_root(env=None):
+    """<state>/work: the work root without $AH01_WORK_ROOT. It lies next to runs/ and, unlike /tmp,
+    survives a restart of the machine (--park, --resume-all)."""
+    return os.path.join(state_dir(env), WORK)
+
+
 def work_dir(bus_dir, env=None):
     """$WORK_DIR of a run: <work root>/<run-id>, for builds, clones and other heavy scratch material.
+    The work root is $AH01_WORK_ROOT, otherwise <state>/work (default_work_root).
 
     Always absolute. A relative $AH01_WORK_ROOT (or one starting with ~) counts from the home
     directory, never from the current folder: the conductor that spawns a worker and the worker that
     already runs inside its work folder have to arrive at the same path."""
     env = os.environ if env is None else env
-    root = env.get("AH01_WORK_ROOT") or WORK_ROOT
+    root = env.get("AH01_WORK_ROOT") or default_work_root(env)
     home = env.get("HOME") or os.path.expanduser("~")
     if root == "~" or root.startswith("~/"):
         root = home + root[1:]
     root = os.path.normpath(os.path.join(home, root))   # an absolute root stays as it is
     return os.path.join(root, os.path.basename(os.path.normpath(bus_dir)) or "default")
+
+
+def legacy_work_dir(bus_dir):
+    """Where $WORK_DIR of this run lay up to 0.2.17: /tmp/ah01-work/<run-id>. Only read, never created."""
+    return os.path.join(LEGACY_WORK_ROOT, os.path.basename(os.path.normpath(bus_dir)) or "default")
+
+
+def ensure_work_dir(path):
+    """Creates $WORK_DIR `path` (and missing parents) and checks it: a real folder, no symlink, of this
+    user. A folder created here gets mode 0700. Returns the path; raises OSError otherwise."""
+    if not os.path.lexists(path):
+        os.makedirs(path, mode=0o700, exist_ok=True)
+        info = os.lstat(path)
+        if stat.S_ISDIR(info.st_mode) and (not hasattr(os, "getuid") or info.st_uid == os.getuid()):
+            os.chmod(path, 0o700)
+    info = os.lstat(path)
+    if not stat.S_ISDIR(info.st_mode):
+        raise OSError(errno.ENOTDIR, t("$WORK_DIR {path} is not a real folder.", path=path))
+    if hasattr(os, "getuid") and info.st_uid != os.getuid():
+        raise OSError(errno.EPERM, t("$WORK_DIR {path} belongs to another user.", path=path))
+    return path
 
 
 def runtime_path(bus_dir, name):

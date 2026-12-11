@@ -19,6 +19,9 @@ takes the folder away from a spawn that is still starting a worker in it. If tha
 nothing is created or removed. A worktree whose worker start was unclear, or whose creation failed half
 way, is marked in the note and only goes with --force. Git's own administration is only touched for the
 one worktree in question, never through a repository wide `git worktree prune`.
+Worktrees are only ever created in the run's $WORK_DIR (<state>/work/<run-id>, or $AH01_WORK_ROOT).
+Without $AH01_WORK_ROOT, worktrees that ah01 0.2.17 or older created in /tmp/ah01-work/<run-id> can still be
+listed and removed, with the same checks.
 AH01_DRY_RUN=1 creates, deletes and writes nothing.
 """
 import contextlib
@@ -173,14 +176,50 @@ def work_root(bus_dir, env=None, create=False):
     Created with 0700 if asked. Returns the canonical path."""
     work = canonical(runs.work_dir(bus_dir, env))
     if create and not os.path.lexists(work):
-        os.makedirs(work, mode=0o700, exist_ok=True)
-        work = canonical(work)
+        try:
+            runs.ensure_work_dir(work)
+        except OSError as exc:
+            raise WorktreeError(t("$WORK_DIR {path} cannot be created ({error}).", path=work, error=exc))
+        work = canonical(work)   # checks the folders just created as well
     if os.path.lexists(work):
         if not os.path.isdir(work):
             raise WorktreeError(t("$WORK_DIR {path} is not a folder.", path=work))
         if hasattr(os, "getuid") and os.stat(work).st_uid != os.getuid():
             raise WorktreeError(t("$WORK_DIR {path} belongs to another user.", path=work))
     return work
+
+
+def legacy_root(bus_dir, env=None):
+    """/tmp/ah01-work/<run-id>, canonical, where ah01 0.2.17 and older created the worktrees of a run. Only
+    for checking and removing those, never for creating. None with an explicit $AH01_WORK_ROOT, when the
+    path leads through a symlink (besides the system alias /tmp), or when the existing folder or
+    /tmp/ah01-work belongs to another user or is no folder."""
+    env = os.environ if env is None else env
+    if env.get("AH01_WORK_ROOT"):
+        return None
+    try:
+        work = canonical(runs.legacy_work_dir(bus_dir))
+    except (WorktreeError, TypeError, ValueError):
+        return None
+    for folder in (os.path.dirname(work), work):
+        try:
+            info = os.lstat(folder)
+        except FileNotFoundError:
+            continue
+        except OSError:
+            return None
+        if not stat.S_ISDIR(info.st_mode) or (hasattr(os, "getuid") and info.st_uid != os.getuid()):
+            return None
+    return work
+
+
+def checked_roots(bus_dir, env=None):
+    """The folders in which list and status recognise worktrees of the run: $WORK_DIR and legacy_root.
+    None if $WORK_DIR cannot be computed."""
+    try:
+        return tuple(folder for folder in (runs.work_dir(bus_dir, env), legacy_root(bus_dir, env)) if folder)
+    except (TypeError, ValueError):
+        return None
 
 
 def managed_path(path, work):
@@ -199,8 +238,10 @@ def managed_path(path, work):
 
 
 def inside_work(path, work):
-    """True if `path` is a folder wt-* directly in $WORK_DIR, with no symlink on the way."""
-    return managed_path(path, work) is not None
+    """True if `path` is a folder wt-* directly in $WORK_DIR, with no symlink on the way. `work` may also be
+    a tuple of such folders ($WORK_DIR and legacy_root)."""
+    folders = work if isinstance(work, (list, tuple)) else (work,)
+    return any(managed_path(path, folder) is not None for folder in folders if folder)
 
 
 def check_repo(repo):
@@ -748,10 +789,7 @@ def _held_back(rec):
 def status(bus_dir, active=None, env=None):
     """State of all worktrees of the run, sorted by name. `active` is a set or dict of names in use, or
     None (unknown). An unreadable worktrees.json is a WorktreeError, never an empty list."""
-    try:
-        work = runs.work_dir(bus_dir, env)
-    except (TypeError, ValueError):
-        work = None
+    work = checked_roots(bus_dir, env)
     return [status_of(rec, None if active is None else name in active, work)
             for name, rec in sorted(load(bus_dir, strict=True).items())]
 
@@ -787,6 +825,10 @@ def remove(bus_dir, name, force=False, active=None, env=None):
         return refused(str(exc))
     # Hard checks, --force never lifts them.
     path = managed_path(rec.get("path") or "", work)
+    legacy = legacy_root(bus_dir, env) if path is None else None
+    old = managed_path(rec.get("path") or "", legacy) if legacy else None
+    if old is not None:
+        path, work = old, legacy   # a worktree that ah01 0.2.17 or older created in /tmp/ah01-work
     if path is None:
         return refused(t("{path} is not a folder directly in $WORK_DIR {work} (or it leads through a symlink)",
                          path=rec.get("path"), work=work))
