@@ -294,6 +294,33 @@ class Questions(CoreCase):
         self.assertIsNotNone(core.find_question(["```", "> Update available! (quoted)"] + dialog)[0])
         self.assertEqual(core.find_question(["```", "Update available!", "Skip until next version"]), (None, []))
 
+    def test_codex_update_dialog_rejects_english_explanations(self):
+        """Prose behind head or option words is no dialog; real head and option shapes stay one."""
+        explanation = ["Update available! is the heading Codex displays.", "",
+                       "1. Update now starts the package-manager command.",
+                       "2. Skip dismisses the prompt for this session.",
+                       "3. Skip until next version hides the prompt until a newer release."]
+        self.assertEqual(core.find_question(explanation), (None, []))
+        self.assertEqual(core.find_question(["```"] + explanation), (None, []))
+        options = ["› 1. Update now (runs `brew upgrade --cask codex`)", "  2. Skip", "  3. Skip until next version"]
+        real_head = "✨ Update available! 0.172.0 -> 0.177.1"
+        # Explaining head + real options, real head + explaining options: no match.
+        self.assertEqual(core.find_question([explanation[0], ""] + options), (None, []))
+        self.assertEqual(core.find_question([real_head, "", explanation[2], explanation[4]]), (None, []))
+        self.assertEqual(core.find_question([real_head, "", "  1. Update now (see the docs) first", "  3. Skip until next version (x)"]),
+                         (None, []))
+        # Real shapes: head alone or with versions (-> or →), option with and without "(runs ...)", frames.
+        for head in ("Update available!", "✨ Update available! 0.172.0 -> 0.177.1", "Update available! 0.172.0 → 0.177.1",
+                     "│ ✨ Update available! v0.172.0 -> v0.177.1 │"):
+            for dialog in (options, ["  1. Update now", "  3. Skip until next version"],
+                           ["│ › 1. Update now │", "│   3. Skip until next version │"]):
+                digest, labels = core.find_question([head, ""] + dialog)
+                self.assertIsNotNone(digest, (head, dialog))
+                self.assertIn("Update available!", labels)
+                self.assertIn("Update now" if "Update now" in dialog[0] else "Skip until next version", labels)
+                if "›" in dialog[0]:  # below an open fence the dialog needs its selection marker
+                    self.assertIsNotNone(core.find_question(["```", "> quoted", head, ""] + dialog)[0], (head, dialog))
+
     def test_quoted_word_is_no_question(self):
         self.assertEqual(core.find_question(["Put `QUESTION: ...` at the top of the report."]), (None, []))
         self.assertEqual(core.find_question(['The rule says "Do you want to proceed" is a prompt.']), (None, []))
