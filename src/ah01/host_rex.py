@@ -251,13 +251,16 @@ def composer_input(tail):
         marker = re.search(r"alt\+m to send immediately|\b(?:queued|pending message|eingereiht|warteschlange)\b",
                            line, re.I)
         bullet = re.match(r"^\s*▸\s+", line)
-        # A completed agy thinking summary uses the same bullet as a queued message.
-        if bullet and not marker and re.match(r"Thought for(?:\s+\d+(?:\.\d+)?(?:ms|[smh]))+\s*(?:$|[,(])",
-                                               line[bullet.end():].strip(), re.I):
-            continue
+        # agy and Codex reuse the queue bullet for completed work summaries.
+        if bullet and not marker:
+            summary = line[bullet.end():].strip()
+            duration = r"(?:\s+\d+(?:\.\d+)?(?:ms|[smh]))+"
+            if (re.match(r"Thought for" + duration + r"\s*(?:$|[,(])", summary, re.I)
+                    or re.fullmatch(r"Worked for" + duration + r"(?:\s+•\s+.+|[,(].*)?", summary)):
+                continue
         if marker or bullet:
-            start = n if bullet else max(0, n - 1)
-            queue.extend(region[start:])
+            qstart = n if bullet else max(0, n - 1)
+            queue.extend(region[qstart:])
             break
     for line in tail[start + 1:]:
         if line.strip().startswith("Press up to edit queued messages"):

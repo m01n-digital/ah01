@@ -1124,6 +1124,39 @@ class ScreenTest(unittest.TestCase):
                          ["first line\n  second line"])
         self.assertIsNone(host_rex.composer_input(["› 1. Yes", "  2. No"]))
 
+    def test_codex_completed_snapshot(self):
+        # Codex 0.177 Solo handover, from the work summary through the composer (run path omitted).
+        screen = """▸ Worked for 25s • 19:12
+
+✔ You approved codex to run cat brief.md ...
+  {board,decisions}.md; git s... this time
+
+✔ You approved codex to run python3 - <<'PY' ... this time
+
+• Die Solo-Übergabe hält Projektstand, Testergebnis und die offene Aufgabe fest.
+  ah01 --successor hat den Solo-Nachfolger erfolgreich gestartet.
+
+────────────────────────────────────────────────────────────────────────────────
+› Ask Codex to do anything
+────────────────────────────────────────────────────────────────────────────────""".splitlines()
+        self.assertEqual(host_rex.composer_input(screen), [])
+        message = "▸ bitte noch README prüfen"
+        screen.insert(-3, message)
+        self.assertEqual(host_rex.composer_input(screen), ["\n".join(screen[-4:-2])])
+
+    def test_codex_work_summary_requires_duration_and_respects_queue_markers(self):
+        for summary in ("▸ Worked for 1m 12s", "▸ Worked for 1h 2m 3s • 19:12"):
+            self.assertEqual(host_rex.composer_input([summary, "› "]), [])
+        for message in ("▸ Worked for me", "▸ Worked for 25s yesterday", "▸ Worked for 25s • queued",
+                        "▸ Worked for 25s (alt+m to send immediately)", "▸ Ran tests", "▸ Explored options"):
+            self.assertEqual(host_rex.composer_input([message, "› "]), [message])
+
+    def test_queue_footer_after_composer(self):
+        hint = "Press up to edit queued messages"
+        message = "▸ next prompt"
+        screen = ["output"] * 13 + [hint + " (old)"] + ["output"] * 12 + [message, "> ", hint]
+        self.assertEqual(host_rex.composer_input(screen), [message + "\n" + hint])
+
     def test_completed_output_above_an_empty_composer(self):
         for summary in ("▸ Thought for 11s, 152 tokens", "▸ Thought for 2m 3s (152 tokens)", "▸ Thought for 1.5s"):
             with self.subTest(summary=summary):
