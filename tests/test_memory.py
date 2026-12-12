@@ -109,6 +109,135 @@ class LayoutTest(MemoryCase):
         self.assertFalse(self.root.exists())
 
 
+class ObsidianTest(MemoryCase):
+    def setUp(self):
+        super().setUp()
+        self.init()
+        self.add("Signal")
+        self.add("Walk", body=BODY+" [[Signal]]")
+
+    def check_skipped(self, path):
+        before = self.files()
+        for args in (("search", "weather"), ("read", "Signal"), ("index",), ("recent",), ("links", "Signal")):
+            with self.subTest(args=args):
+                result = self.invoke(*args)
+                self.assertIn(path, "\n".join(result["warnings"]))
+                self.assertNotIn("unpublished", json.dumps(result))
+                if "results" in result:
+                    self.assertCountEqual([row["name"] for row in result["results"]], ["Walk", "Signal"])
+                else:
+                    self.assertEqual(result["backlinks"][0]["name"], "Walk")
+                if args[0] == "read":
+                    self.assertEqual(result["text"], page("Signal"))
+                cli = self.real(*args, lang="de")
+                self.assertEqual(cli.returncode, 0, cli.stderr)
+                self.assertIn(b"Warnung", cli.stderr)
+                self.assertIn(path.encode(), cli.stderr)
+                self.assertNotIn(b"unpublished", cli.stdout + cli.stderr)
+        for command, code in (("status", 0), ("lint", 1)):
+            with self.subTest(command=command):
+                result = self.invoke(command, code=code)
+                self.assertEqual(result["pages"]["idea"], 2)
+                self.assertIn(path, "\n".join(result["errors"]))
+                cli = self.real(command)
+                self.assertEqual(cli.returncode, code)
+                self.assertIn(path.encode(), cli.stdout)
+        for args in (("save", "Route", "--new", "--stdin"), ("move", "Walk", "Route"), ("reindex",)):
+            with self.subTest(args=args):
+                error = self.invoke(*args, text=page("Route"), code=1)
+                self.assertIn(path, error["message"])
+                self.assertNotIn("unpublished", error["message"])
+        self.assertEqual(before, self.files())
+
+    def test_root_note(self):
+        (self.root / "Unbenannt.md").write_text("unpublished")
+        self.check_skipped("Unbenannt.md")
+        self.assertIn("Unbenannt.md", self.invoke("read", "Unbenannt", code=1)["message"])
+
+    def test_root_folder(self):
+        (self.root / "Bilder").mkdir()
+        (self.root / "Bilder/unpublished.md").write_text(page("Private"))
+        self.check_skipped("Bilder/")
+
+    def test_missing_front_matter(self):
+        (self.root / "Ideas/Untitled.md").write_bytes(b"unpublished\r\n")
+        self.check_skipped("Ideas/Untitled.md")
+        for name in ("Untitled", "Ideas/Untitled.md"):
+            error = self.invoke("read", name, code=1)["message"]
+            self.assertIn("Ideas/Untitled.md", error)
+            self.assertIn("YAML", error)
+            raw = self.real("read", name, "--raw")
+            self.assertEqual(raw.returncode, 0, raw.stderr)
+            self.assertEqual(raw.stdout, b"unpublished\r\n")
+            self.assertNotIn(b"unpublished", raw.stderr)
+
+    def test_marker_required_even_with_wiki_folders(self):
+        (self.root / "Bilder").mkdir()
+        (self.root / store.SCHEMA).unlink()
+        for marker in (None, "<!-- ah01:wiki v=1 lang=xx -->"):
+            if marker:
+                (self.root / store.SCHEMA).write_text(marker)
+            before = self.files()
+            for args in (("init",), ("status",), ("index",), ("search", "Signal"), ("reindex",)):
+                self.invoke(*args, code=1)
+            self.assertEqual(before, self.files())
+
+    def test_multiple_errors_and_redaction(self):
+        token = "ghp_" + "abcd" * 7
+        for path, content in (("_Start.md", b"unpublished"), ("Ideas/Empty.md", b""),
+                              ("Ideas/Bad.md", b"---\ntype: [unpublished\n---\n"),
+                              ("Ideas/Binary.md", b"\xff"), ("Ideas/Secret.md", token.encode()),
+                              (token+".md", b""), ("Ideas/"+token+".md", b"")):
+            (self.root / path).write_bytes(content)
+        for args, field, code in ((("index",), "warnings", 0), (("status",), "errors", 0),
+                                  (("lint",), "errors", 1), (("reindex",), "message", 1)):
+            data = self.invoke(*args, code=code)
+            self.assertNotIn(token, json.dumps(data))
+            self.assertNotIn("unpublished", json.dumps(data))
+            for path in ("_Start.md", "Ideas/Empty.md", "Ideas/Bad.md", "Ideas/Binary.md", "Ideas/Secret.md"):
+                self.assertIn(path, str(data[field]))
+        raw = self.real("read", "Secret", "--raw")
+        self.assertEqual(raw.returncode, 1)
+        self.assertNotIn(token.encode(), raw.stdout + raw.stderr)
+
+    def test_raw_cannot_bypass_decoded_secret_check(self):
+        value = "abc1" * 8
+        (self.root / "Ideas/Hidden.md").write_text(page("Hidden", extra='aliases: ["\\u0067hp_'+value+'"]\n'))
+        raw = self.real("read", "Hidden", "--raw")
+        self.assertEqual(raw.returncode, 1)
+        self.assertIn(b"Ideas/Hidden.md", raw.stderr)
+        self.assertNotIn(value.encode(), raw.stdout + raw.stderr)
+
+    def test_incomplete_graph_never_resolves_an_ambiguous_link(self):
+        (self.root / "Ideas/Signal.md").write_text("unpublished")
+        walk = self.invoke("read", "Walk")
+        self.assertEqual(walk["outgoing"], [])
+        self.assertIn("Ideas/Signal.md", str(walk["warnings"]))
+        (self.root / "Ideas/Signal.md").write_text(page("Signal"))
+        (self.root / "Projects/Other.md").write_text(page("Signal", kind="project"))
+        self.invoke("read", "Signal", code=1)
+        self.assertEqual(self.invoke("read", "Ideas/Signal.md")["text"], page("Signal"))
+        self.assertEqual(self.invoke("links", "Walk")["outgoing"], [])
+
+    def test_bad_pages_still_count_towards_limits(self):
+        path = self.root / "Ideas/Binary.md"
+        path.write_bytes(b"\xff" * 4096)
+        for field, limit in (("MAX_NOTES", 2), ("MAX_TOTAL", 4096)):
+            with mock.patch.object(store, field, limit):
+                self.assertIn("128 MiB", self.invoke("index", code=1)["message"])
+        path.write_bytes(b"x" * (MAX_NOTE_BYTES + 1))
+        self.assertIn("Ideas/Binary.md", str(self.invoke("index")["warnings"]))
+        self.assertIn("Ideas/Binary.md", self.invoke("reindex", code=1)["message"])
+
+    def test_unsafe_root_entries_still_stop_reads(self):
+        path = self.root / "Other.md"
+        path.symlink_to(self.root / "Ideas/Signal.md")
+        self.invoke("index", code=1)
+        path.unlink()
+        os.mkfifo(path)
+        self.invoke("status", code=1)
+
+
 class PageTest(MemoryCase):
     def test_thresholds(self):
         for kind, folder in FOLDERS["en"].items():
@@ -442,7 +571,9 @@ class GraphTest(MemoryCase):
         self.assertTrue(schema.read_text().endswith("Custom section\n"))
         self.assertFalse(self.invoke("reindex")["index"])
         path.write_text(path.read_text()+"manual notes")
-        self.invoke("reindex", code=3)
+        error = self.invoke("reindex", code=3)["message"]
+        self.assertIn("_Index.md", error)
+        self.assertIn("ah01 --memory reindex", error)
         self.assertTrue(path.read_text().endswith("manual notes"))
 
 
@@ -509,7 +640,8 @@ class SafetyTest(MemoryCase):
         (self.root / "Ideas/Test.md").write_text(page(body=BODY+value))
         for cmd in (("lint",), ("read", "Test", "--raw"), ("search", "weather"), ("index",)):
             result = self.real(*cmd)
-            self.assertEqual(result.returncode, 1)
+            self.assertEqual(result.returncode, 0 if cmd == ("index",) else 1)
+            self.assertIn(b"Ideas/Test.md", result.stdout+result.stderr)
             self.assertNotIn(value.encode(), result.stdout+result.stderr)
 
     def test_file_symlinks_and_fifos(self):

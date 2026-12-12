@@ -7,7 +7,18 @@ import re
 from collections import Counter, defaultdict, deque
 
 from .i18n import t
-from .memory_model import FOLDERS, VaultError, digest, find_secret, key, parse_page
+from .memory_model import FOLDERS, SecretError, VaultError, digest, find_secret, key, parse_page
+
+
+def safe_path(path):
+    stem = path.rstrip("/")
+    if stem.casefold().endswith(".md"):
+        stem = stem[:-3]
+    return path if path.isprintable() and not find_secret(path, stem) else "…"
+
+
+def invalid_page(path, error):
+    return t("Invalid page {path}: {error}", path=safe_path(path), error=error)
 
 
 def tokens(text):
@@ -44,23 +55,29 @@ def _edge(page, link):
 
 
 class Snapshot:
-    def __init__(self, files, lang):
+    def __init__(self, files, lang, skipped=None):
         self.lang = lang
         self.pages = {}
         self.names = {}
         self.outgoing = defaultdict(list)
         self.incoming = defaultdict(list)
-        self.errors = []
+        self.skipped = dict(skipped or {})
+        self._recoverable = {}
+        self.ambiguous = set()
+        self.errors = list(self.skipped.values())
         for path in sorted(files, key=key):
             try:
                 page = parse_page(path, files[path], lang)
             except VaultError as exc:
-                safe_path = "…" if find_secret(path) else path
-                self.errors.append(t("Invalid page {path}: {error}", path=safe_path, error=exc))
+                self.skipped[path] = invalid_page(path, exc)
+                self.errors.append(self.skipped[path])
+                if not isinstance(exc, SecretError) and "\x00" not in files[path]:
+                    self._recoverable[path] = files[path]
                 continue
             self.pages[path] = page
             for name in {*map(key, page.names), key(path[:-3])}:
                 if name in self.names:
+                    self.ambiguous.add(name)
                     self.errors.append(t("Ambiguous name, title or alias on {path}.", path=path))
                 self.names[name] = page
 
@@ -74,25 +91,43 @@ class Snapshot:
                 self.outgoing[page.path].append(_edge(target, link))
                 self.incoming[target.path].append(_edge(page, link))
 
+    def require_complete(self):
+        if self.skipped:
+            raise VaultError("\n".join(self.skipped.values()))
+
     def validate(self):
         if self.errors:
-            raise VaultError("\n".join(self.errors[:10]))
+            raise VaultError("\n".join(self.errors))
         return self
 
     def resolve(self, page, link):
         if not link.target:
             return page
         target = key(link.target).removesuffix(".md")
-        dest = self.names.get(target)
+        dest = None if target in self.ambiguous else self.names.get(target)
         if dest and (target in (key(dest.name), key(dest.path[:-3])) or link.relation == "superseded_by"):
             return dest
         return None
 
-    def lookup(self, name):
-        page = self.names.get(key(name).removesuffix(".md"))
-        if not page:
+    def lookup(self, name, *, raw=False):
+        target = key(name).removesuffix(".md")
+        if target in self.ambiguous:
+            raise VaultError(t("Ambiguous page name. Use the relative path."))
+        page = self.names.get(target)
+        if page:
+            return page.text if raw else page
+
+        # Only match names discovered during the scan. Never open a user-supplied path.
+        matches = [p for p in self.skipped if p.casefold().endswith(".md")
+                   and target in (key(p[:-3]), key(p[:-3].split("/")[-1]))]
+        if not matches:
             raise VaultError(t("Page not found."))
-        return page
+        if len(matches) > 1:
+            raise VaultError(t("Ambiguous page name. Use the relative path."))
+        path = matches[0]
+        if raw and path in self._recoverable:
+            return self._recoverable[path]
+        raise VaultError(self.skipped[path])
 
     def links(self, page):
         return dict(card(page), outgoing=self.outgoing[page.path], backlinks=self.incoming[page.path])

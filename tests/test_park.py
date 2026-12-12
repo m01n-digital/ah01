@@ -699,6 +699,8 @@ class ManifestPrivacyTests(ParkCase):
         conductor = self.two_block_rex(extra=busy)
         conductor.ps = ps
         found.append(park.inventory(self.situation(conductor)))
+        self.assertNotIn("memory_disabled", found[-1]["sessions"][0]["windows"][0]["blocks"][0])
+        runs.update_manifest(bus, memory_disabled=True)
         core.registry_update(bus, lambda reg: reg.update({"block:1": {"name": "scout", "agent": "claude"}}))
         worker = self.two_block_rex(extra={
             ("block", "call", "block:2", "process"): Completed("", 1, "boom"),
@@ -711,6 +713,7 @@ class ManifestPrivacyTests(ParkCase):
             "com.example.browser"
         worker.ps = ps.replace('"worker": ""', '"worker": "scout"')
         found.append(park.inventory(self.situation(worker)))
+        self.assertIs(found[-1]["sessions"][0]["windows"][0]["blocks"][0]["memory_disabled"], True)
         with_board = self.two_block_rex(extra={
             ("session", "inspect", "session:1"): {
                 "label": "work", "active_window_id": "window:1",

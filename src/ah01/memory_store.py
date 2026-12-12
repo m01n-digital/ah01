@@ -14,7 +14,7 @@ import time
 
 from . import config, i18n, runs
 from .i18n import t
-from .memory_graph import Snapshot, similar
+from .memory_graph import Snapshot, invalid_page, safe_path, similar
 from .memory_model import (FOLDERS, MAX_NOTE_BYTES, WIKI, Conflict, VaultError, check_name,
                            check_secret, digest, edit, header, key, preserve)
 
@@ -205,15 +205,24 @@ def _root(path, init=False):
     return os.open(path, DIR_FLAGS)
 
 
-def _layout(root, lang):
-    for name in os.listdir(root):
+def _layout(root, lang, *, strict=False):
+    skipped = {}
+    for name in sorted(os.listdir(root)):
         if name in (SCHEMA, INDEX) or name in FOLDERS[lang].values() or name.startswith("."):
             continue
         mode = _existing(root, name).st_mode
         if name == "Attachments" and stat.S_ISDIR(mode):
             continue
-        if name.casefold().endswith(".md") or not stat.S_ISREG(mode):
-            raise VaultError(t("Unexpected wiki folder or Markdown file. Check the layout with schema."))
+        if stat.S_ISDIR(mode):
+            name += "/"
+        elif not stat.S_ISREG(mode):
+            raise VaultError(t("Unsafe vault entry. Check for symlinks or special files."))
+        elif not name.casefold().endswith(".md"):
+            continue
+        skipped[name] = t("Unexpected entry in the wiki root: {path}", path=safe_path(name))
+    if strict and skipped:
+        raise VaultError("\n".join(skipped.values()))
+    return skipped
 
 
 def init_vault(path, git=False, *, root_fd=None):
@@ -221,7 +230,7 @@ def init_vault(path, git=False, *, root_fd=None):
         root = _root(path, init=True) if root_fd is None else os.dup(root_fd)
         stack.callback(os.close, root)
         if set(os.listdir(root)) - {LOCK}:
-            _layout(root, _language(_read(root, SCHEMA)))
+            _layout(root, _language(_read(root, SCHEMA)), strict=True)
         stack.enter_context(locked(root, write=True, create=True))
         existing = set(os.listdir(root)) - {LOCK}
         lang = _language(_read(root, SCHEMA)) if existing else i18n.language()
@@ -266,43 +275,56 @@ def opened(path, write=False, *, root_fd=None):
     with contextlib.ExitStack() as stack:
         root = _root(path) if root_fd is None else os.dup(root_fd)
         stack.callback(os.close, root)
-        schema = _read(root, SCHEMA)
-        _layout(root, _language(schema))
+        lang = _language(_read(root, SCHEMA))
+        if write and _stat(root, LOCK) is None:
+            _layout(root, lang, strict=True)
         stack.enter_context(locked(root, write, create=write))
         schema = _read(root, SCHEMA)
         lang = _language(schema)
         folders = {"": root}
         files = {}
         total = 0
-        _layout(root, lang)
+        skipped = _layout(root, lang)
+        count = 0
         for folder in FOLDERS[lang].values():
             fd = os.open(folder, DIR_FLAGS, dir_fd=root)
             folders[folder] = fd
             stack.callback(os.close, fd)
-            for name in os.listdir(fd):
+            for name in sorted(os.listdir(fd)):
+                entry = _existing(fd, name)
+                if not stat.S_ISREG(entry.st_mode):
+                    raise VaultError(t("Unsafe vault entry. Check for symlinks or special files."))
                 if not name.casefold().endswith(".md"):
-                    if not stat.S_ISREG(_existing(fd, name).st_mode):
-                        raise VaultError(t("Unsafe vault entry. Check for symlinks or special files."))
                     continue
-                text = _read(fd, name)
-                if text is None:
-                    raise Conflict(t("The vault changed. Read the page again."))
-                total += len(text.encode())
-                if len(files) >= MAX_NOTES or total > MAX_TOTAL:
+                path = folder + "/" + name
+                count += 1
+                if count > MAX_NOTES:
                     raise VaultError(t("Wiki exceeds 20000 pages or 128 MiB."))
-                files[folder + "/" + name] = text
-        yield Vault(folders, schema, lang, files, _read(root, INDEX), write)
+                if entry.st_size > MAX_NOTE_BYTES:
+                    skipped[path] = invalid_page(path, t("Expected a regular UTF-8 file of at most 2 MiB."))
+                    continue
+                data = runs.read_regular(name, MAX_NOTE_BYTES, dir_fd=fd)
+                if data is None:
+                    raise Conflict(t("The vault changed. Read the page again."))
+                total += len(data)
+                if total > MAX_TOTAL:
+                    raise VaultError(t("Wiki exceeds 20000 pages or 128 MiB."))
+                try:
+                    files[path] = decode(data)
+                except VaultError as exc:
+                    skipped[path] = invalid_page(path, exc)
+        yield Vault(folders, schema, lang, files, _read(root, INDEX), write, skipped)
 
 
 class Vault:
-    def __init__(self, folders, schema, lang, files, index, writable):
+    def __init__(self, folders, schema, lang, files, index, writable, skipped):
         self.folders = folders
         self.schema = schema
         self.lang = lang
         self.files = files
         self.index = index
         self.writable = writable
-        self.graph = Snapshot(files, lang)
+        self.graph = Snapshot(files, lang, skipped)
         self.state = _index_state(index, self.graph.render())
 
     def location(self, path):
@@ -310,8 +332,10 @@ class Vault:
         return self.folders[folder], name
 
     def commit(self, files, dry_run=False, moved=None, check_duplicate=None):
+        self.graph.require_complete()
         if self.state == "modified":
-            raise Conflict(t("The index was edited by hand. Preserve your changes before rebuilding it."))
+            raise Conflict(t("The index was edited by hand. Back up your changes, remove _Index.md "
+                             "and run ah01 --memory reindex."))
         if len(files) > MAX_NOTES or sum(len(s.encode()) for s in files.values()) > MAX_TOTAL:
             raise VaultError(t("Wiki exceeds 20000 pages or 128 MiB."))
         compiled = Snapshot(files, self.lang).validate()
@@ -344,6 +368,7 @@ class Vault:
         return result
 
     def save(self, name, text, base=None, force_new=False, dry_run=False):
+        self.graph.require_complete()
         check_secret(name, text)
         front = header(text)
         kind = front.values["type"]

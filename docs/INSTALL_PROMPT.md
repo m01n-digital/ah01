@@ -94,8 +94,8 @@ Steps:
       and schema. Explain that `ah01 --no-memory` disables the wiki for a run.
    c) For a v0.2 vault, run only `ah01 --memory migrate --plan --vault <path>` first. Review
       the plan with me and agree on separate stage and backup paths before using
-      `migrate --stage <target> --backup <backup>`. Show me the migration prompt and lint
-      results. Switch only after I approve the compiled wiki.
+      `migrate --stage <target> --backup <backup> --vault <path>`. Show me the migration prompt
+      and lint results. Switch only after I approve the compiled wiki.
 
 Do not start a conductor and do not run `ah01 --park`. Ask me before anything that is not on this list.
 ```

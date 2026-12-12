@@ -15,6 +15,7 @@ from .memory_model import (MAX_NOTE_BYTES, STATUSES, TYPES, VaultError, check_se
 from .memory_store import decode, init_vault, opened, vault_path
 
 __all__ = ["main", "find_secret", "vault_path", "init_vault", "opened", "VaultError"]
+READ_COMMANDS = ("index", "search", "recent", "links", "read")
 
 
 def help_text():
@@ -135,12 +136,13 @@ def _query(command, opts, vault):
             warnings.append(t("Index out of date or modified. Check it before running reindex."))
         counts = {kind: sum(p.meta["type"] == kind for p in graph.pages.values()) for kind in TYPES}
         return dict(language=vault.lang, pages=counts, index=vault.state, errors=graph.errors,
-                    warnings=warnings, ok=not graph.errors and not (command == "lint" and opts.strict and warnings))
+                    warnings=warnings, ok=command == "status" or not (graph.errors or opts.strict and warnings))
     if command == "move":
         return vault.move(opts.name, opts.new, opts.type, opts.dry_run)
-    graph.validate()
     if command == "reindex":
         return vault.commit(vault.files)
+    if command == "read" and opts.raw:
+        return dict(text=graph.lookup(opts.name, raw=True))
     if command in ("read", "links"):
         page = graph.lookup(opts.name)
         data = graph.links(page)
@@ -187,8 +189,9 @@ def dispatch(command, opts):
         if command == "save":
             return vault.save(opts.name, text, opts.base, opts.force_new, opts.dry_run)
         data = _query(command, opts, vault)
-        if command in ("index", "search", "recent", "links", "read"):
+        if command in READ_COMMANDS:
             data["index"] = vault.state
+            data["warnings"] = vault.graph.errors
         return data
 
 
@@ -207,8 +210,10 @@ def _print(command, data):
                   "missing": t("missing"), "modified": t("manually edited")}
         print(t("Language {lang} · Index {state}", lang=data["language"], state=states[data["index"]]))
         print(" · ".join(f"{name} {n}" for name, n in data["pages"].items()))
-        for message in data["errors"] + data["warnings"]:
-            print(message)
+        for message in data["errors"]:
+            print(t("Error: {message}", message=message))
+        for message in data["warnings"]:
+            print(t("Warning: {text}", text=message))
     if "text" in data:
         print(data["text"], end="" if data["text"].endswith("\n") else "\n")
     if command in ("search", "recent"):
@@ -255,10 +260,14 @@ def main(argv=None):
         data.setdefault("ok", not (command == "search" and not data["total"]))
         if opts.json:
             print(json.dumps(dict(data, format=1), ensure_ascii=False))
-        elif getattr(opts, "raw", False):
-            sys.stdout.buffer.write(data["text"].encode())
         else:
-            _print(command, data)
+            if command in READ_COMMANDS:
+                for message in data.get("warnings", []):
+                    print(t("Warning: {text}", text=message), file=sys.stderr)
+            if getattr(opts, "raw", False):
+                sys.stdout.buffer.write(data["text"].encode())
+            else:
+                _print(command, data)
         return 0 if data["ok"] else 1
     except (VaultError, OSError, ValueError, subprocess.SubprocessError) as exc:
         error = exc if isinstance(exc, VaultError) else VaultError(t("Cannot access the vault or input file. Check the path and permissions."))

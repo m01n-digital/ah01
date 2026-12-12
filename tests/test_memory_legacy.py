@@ -71,6 +71,10 @@ class Migration(MemoryCase):
         self.assertEqual(len(plan["entries"]), 1)
         self.assertEqual(len(plan["sync_entries"]), 3)
         self.assertGreater(plan["noise_percent"], 0)
+        self.assertIn(f"{plan['noise_percent']}%", plan["text"])
+        de = self.real("migrate", "--plan", lang="de")
+        self.assertEqual(de.returncode, 0, de.stderr)
+        self.assertIn(str(plan["noise_percent"]).replace(".", ",") + " %", de.stdout.decode())
         self.assertIn("Wissen", self.invoke("migrate", "--prompt", *self.args)["text"])
         self.assertEqual(self.files(), before)
         self.assertFalse(self.stage.exists())
@@ -122,6 +126,20 @@ class Migration(MemoryCase):
 
     def test_stage_en(self):
         self.check_conversion("en")
+
+    def test_generated_summary_keeps_sentence_boundaries(self):
+        self.populate("de")
+        first = "Wir meiden die Hauptstraße."
+        second = "Wir vergleichen zwei Wege anhand der Skizze.png!"
+        for name, gap in (("Route", " "), ("Wege", "\n\n")):
+            (self.root / f"Konzepte/{name}.md").write_text(
+                f"# {name}\n\n{first}{gap}{second} Eine dritte Aussage bleibt im Text.")
+        self.invoke("migrate", *self.args)
+        self.vault = str(self.stage)
+        for name in ("Route", "Wege"):
+            result = self.invoke("read", name)
+            self.assertEqual(result["summary"], first + " " + second)
+            self.assertIn("Eine dritte Aussage", result["text"])
 
     def test_existing_summary_and_annotated_status(self):
         self.populate()

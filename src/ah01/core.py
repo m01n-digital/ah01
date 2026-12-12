@@ -4531,7 +4531,7 @@ Memory (optional, memory_vault in config.toml):
   --memory COMMAND           Shared Markdown wiki for projects, knowledge, concepts and ideas. Use index,
                              search and read before save or move. Check with lint. For a v0.2 vault,
                              start with {prog} --memory migrate --plan. Works without Rex.
-  --no-memory                Start this run without wiki access, including workers and successors.
+  --no-memory                Disable wiki access for the entire run, including workers and handovers.
                              Help: {prog} --memory --help
 
 Context handover:

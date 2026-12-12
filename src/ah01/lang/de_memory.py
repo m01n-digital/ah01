@@ -2,6 +2,7 @@
 MESSAGES = {
     'Preserve existing custom YAML fields and comments when saving.': 'Erhalte eigene YAML-Felder und Kommentare beim Speichern.',
     'Invalid page {path}: {error}': 'Ungültige Seite {path}: {error}',
+    'Ambiguous page name. Use the relative path.': 'Mehrdeutiger Seitenname. Gib den relativen Pfad an.',
     """# Memory
 
 ## Pages
@@ -110,12 +111,13 @@ Zum Umbenennen und für Typwechsel move verwenden. Nach Handarbeit lint und rein
     'Section missing or ambiguous.': 'Abschnitt fehlt oder ist mehrdeutig.',
     'Similar page: {name}. Read it first or use --force-new.': 'Ähnliche Seite: {name}. Lies sie zuerst oder nutze --force-new.',
     'Start the page with one H1 title.': 'Beginne die Seite mit genau einem H1-Titel.',
-    'The index was edited by hand. Preserve your changes before rebuilding it.': 'Der Index wurde von Hand bearbeitet. Sichere die Änderungen vor dem Neuaufbau.',
+    'The index was edited by hand. Back up your changes, remove _Index.md and run ah01 --memory reindex.':
+        'Der Index wurde von Hand bearbeitet. Sichere deine Änderungen, entferne _Index.md und führe ah01 --memory reindex aus.',
     'The project filter requires a project page.': 'Der Projektfilter erfordert eine Projektseite.',
     'The vault changed. Read the page again.': 'Der Vault hat sich geändert. Lies die Seite erneut.',
     'This command was retired. Use search, read and save. See ah01 --memory schema.': 'Dieser Befehl wurde abgelöst. Nutze search, read und save. Siehe ah01 --memory schema.',
     'This name already exists.': 'Dieser Name ist bereits vergeben.',
-    'Unexpected wiki folder or Markdown file. Check the layout with schema.': 'Unerwarteter Wiki-Ordner oder unerwartete Markdown-Datei. Prüfe den Aufbau mit schema.',
+    'Unexpected entry in the wiki root: {path}': 'Unerwarteter Eintrag im Wiki-Hauptordner: {path}',
     'Unknown wiki format. Use an empty folder or migrate the old vault.': 'Unbekanntes Wiki-Format. Nutze einen leeren Ordner oder migriere den alten Vault.',
     'Unsafe vault entry. Check for symlinks or special files.': 'Unsicherer Vault-Eintrag. Prüfe auf Symlinks oder Spezialdateien.',
     'Unsupported YAML on line {n}.': 'Nicht unterstütztes YAML in Zeile {n}.',
@@ -200,6 +202,8 @@ um und prüfe mit ah01 --memory status. Behalte das Backup.""",
     'Manual project notes': 'Eigene Projektnotizen',
     'Manual topic notes': 'Eigene Themennotizen',
     'Original v0.2 notes on {title}, preserved for further work.': 'Ursprüngliche Notizen zu {title} aus v0.2 zur weiteren Bearbeitung.',
+    'Original v0.2 notes preserved for further work.': 'Ursprüngliche Notizen aus v0.2 zur weiteren Bearbeitung.',
+    'The original notes from v0.2 include “{text}”': 'In den ursprünglichen Notizen aus v0.2 steht „{text}“',
     'Other notes': 'Weitere Notizen',
     'Read-only v0.2 vault ({lang}), {n} notes. Run ah01 --memory migrate --plan.': 'Schreibgeschützter v0.2-Vault ({lang}), {n} Notizen. Starte ah01 --memory migrate --plan.',
     'SHA-256 verification failed or the source changed. Staging stopped.': 'SHA-256-Prüfung fehlgeschlagen oder Quelle verändert. Migration abgebrochen.',
@@ -211,5 +215,5 @@ um und prüfe mit ah01 --memory status. Behalte das Backup.""",
     'Unsafe path {path}. Check ownership, symlinks and special files.': 'Unsicherer Pfad {path}. Prüfe Eigentümer, Symlinks und Spezialdateien.',
     'Use new or empty folders for the stage and backup.': 'Nutze neue oder leere Ordner für Ziel und Backup.',
     'Verified {n} files. Staged {pages} pages in {stage}. Review migration-prompt.md in {backup}.': '{n} Dateien geprüft und {pages} Seiten in {stage} vorbereitet. Prüfe migration-prompt.md in {backup}.',
-    'v0.2 vault ({lang}). Estimated noise: {percent}% of Markdown bytes.': 'v0.2-Vault ({lang}). Geschätztes Rauschen umfasst {percent}% der Markdown-Bytes.',
+    'v0.2 vault ({lang}). Estimated noise: {percent}% of Markdown bytes.': 'v0.2-Vault ({lang}). Geschätztes Rauschen umfasst {percent} % der Markdown-Bytes.',
 }

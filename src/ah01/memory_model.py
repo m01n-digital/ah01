@@ -29,6 +29,10 @@ class Conflict(VaultError):
     exit_code = 3
 
 
+class SecretError(VaultError):
+    """Never expose the rejected input, even for an explicit raw read."""
+
+
 def key(text):
     return " ".join(unicodedata.normalize("NFC", text).casefold().split())
 
@@ -101,7 +105,7 @@ def find_secret(*texts):
 
 def check_secret(*texts):
     if find_secret(*texts):
-        raise VaultError(t("Possible secret detected. Remove it before using the wiki."))
+        raise SecretError(t("Possible secret detected. Remove it before using the wiki."))
 
 
 def check_name(name, kind):

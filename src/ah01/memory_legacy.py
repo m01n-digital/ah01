@@ -49,7 +49,7 @@ def detect(path):
         return False
     root = store._root(path)
     try:
-        if store._stat(root, START) is None:
+        if store._stat(root, store.SCHEMA) is not None or store._stat(root, START) is None:
             return False
         return _language(root)
     finally:
@@ -342,14 +342,31 @@ def _summary(title, body):
     # The wiki accepts one or two plain sentences, even when the source starts with a code example.
     def plain(text):
         text = re.sub(r"(?i)\b(lorem ipsum|todo|tbd|placeholder|platzhalter)\b", "", text)
-        return " ".join(re.sub(r"[\[\]*#`<>.!?]", " ", text).split())
+        text = WIKI.sub(lambda m: m[3] or m[1].split("/")[-1], text)
+        return " ".join(re.sub(r"[\[\]*#`<>]", " ", text).split())
 
-    intro = next((plain(line) for line, _ in visible_lines(body)
-                  if not line.startswith("#") and plain(line)), "")
+    intro = ""
+    for line, _ in visible_lines(body):
+        if line.startswith("#") or not (part := plain(line)):
+            continue
+        intro = (intro + " " + part).strip()
+        if len(intro) >= 40:
+            break
+    sentences = re.split(r"(?<=[.!?])\s+(?=[A-ZÄÖÜ])", intro, maxsplit=2)
+    intro = " ".join(sentences[:2])
+    if len(intro) > 240:
+        intro = intro[:240].rsplit(" ", 1)[0][:239].rstrip()
     label = plain(title)[:80]
-    if len(intro) >= 40 and len(set(key(intro[:239]))) >= 4 and key(intro[:239]) != key(label):
-        return intro[:239].rstrip() + "."
-    return t("Original v0.2 notes on {title}, preserved for further work.", title=(label + " " + intro).strip()[:150])
+    if intro and not intro.endswith((".", "!", "?")):
+        intro = intro[:239].rstrip() + "."
+    if len(intro) >= 40 and len(set(key(intro))) >= 4 and key(intro).strip(".!? ") != key(label).strip(".!? "):
+        return intro
+    if len(intro) < 40 and re.search(r"\w", intro):
+        return t("The original notes from v0.2 include “{text}”", text=intro)
+    label = re.sub(r"[.!?]+(?=\s|$)", "", label).strip()
+    if not label:
+        return t("Original v0.2 notes preserved for further work.")
+    return t("Original v0.2 notes on {title}, preserved for further work.", title=label)
 
 
 def _frontmatter(source, kind, summary, newline, keep_summary):
@@ -515,8 +532,11 @@ and verify with ah01 --memory status. Keep the backup.""", stage=target, manifes
 
 
 def _report(plan):
+    percent = str(plan["noise_percent"])
+    if i18n.language() == "de":
+        percent = percent.replace(".", ",")
     lines = [t("v0.2 vault ({lang}). Estimated noise: {percent}% of Markdown bytes.",
-               lang=plan["language"], percent=plan["noise_percent"])]
+               lang=plan["language"], percent=percent)]
     for field, title in (("concepts", t("Concepts")), ("projects", t("Manual project notes")),
                          ("topics", t("Manual topic notes")), ("empty_hubs", t("Automatic hubs")),
                          ("attachments", t("Attachments")), ("other_notes", t("Other notes")),

@@ -177,8 +177,8 @@ Steps:
       and schema. Explain that `ah01 --no-memory` disables the wiki for a run.
    c) For a v0.2 vault, run only `ah01 --memory migrate --plan --vault <path>` first. Review
       the plan with me and agree on separate stage and backup paths before using
-      `migrate --stage <target> --backup <backup>`. Show me the migration prompt and lint
-      results. Switch only after I approve the compiled wiki.
+      `migrate --stage <target> --backup <backup> --vault <path>`. Show me the migration prompt
+      and lint results. Switch only after I approve the compiled wiki.
 
 Do not start a conductor and do not run `ah01 --park`. Ask me before anything that is not on this list.
 ```
@@ -652,7 +652,7 @@ ah01 has no telemetry and sends nothing anywhere, with one opt-out exception:
   - **Top level:** `schema_version`, `host`, `parked_ts`, `parked_at`, `server_instance` (Rex's id of that server run), `own_block`, `launcher` (path of the `ah01` command), `process_table` (whether the process table could be read), `sessions`.
   - **Per session:** `session_id`, `label`, `active_window_id`, `cwd`, `windows`.
   - **Per window:** `window_id`, `label`, `index`, `focused_block_id`, `cwd`, `blocks`.
-  - **Per block:** `block_id`, `label`, `flavor` (Rex's block type), `rect` (position in the layout), `kind` (conductor, worker, solo agent, board, gallery, shell or other) and `cwd`. For a block with an agent also `agent`, `model`, `effort`, `conversation_id`, `conversation_source`, `start` (start time of the agent process), `started_directly` and `status`. For a block of a run also `run_id`, `bus_dir`, `worker_name` and `worker_tab`. For a board block the `board_path`, the path of the Markdown file it shows. For a gallery, `gallery_path` identifies its manifest. Where it applies, a `note`, and after a failed Rex query the `status` error with a `query_error` that holds Rex's message.
+  - **Per block:** `block_id`, `label`, `flavor` (Rex's block type), `rect` (position in the layout), `kind` (conductor, worker, solo agent, board, gallery, shell or other) and `cwd`. For a block with an agent also `agent`, `model`, `effort`, `conversation_id`, `conversation_source`, `start` (start time of the agent process), `started_directly` and `status`. For a block of a run also `run_id`, `bus_dir`, `worker_name` and `worker_tab`, plus `memory_disabled` when wiki access is disabled for the run. For a board block the `board_path`, the path of the Markdown file it shows. For a gallery, `gallery_path` identifies its manifest. Where it applies, a `note`, and after a failed Rex query the `status` error with a `query_error` that holds Rex's message.
 
   By default, an empty Rex server uses the saved layout. With sessions present, newer run or hook activity makes ah01 use live recovery, leaving closed sessions closed. A registered agent with no usable conversation ID starts fresh. The JSON report includes `source` (`park` or `live`) and explains when the saved manifest was stale. Both modes use `recent-sends.json` to suppress repeated starts in the same block for 30 seconds per Rex server instance.
 
