@@ -78,7 +78,8 @@ class SizeTest(IsolatedCase):
                 with_memory = turn_card(lang, config.Config(path="", memory_vault=VAULT))
                 self.assertLessEqual(len(with_memory), TURN_CARD_WITH_MEMORY_MAX)
                 self.assertEqual(len(with_memory.splitlines()), 2)
-                self.assertIn(VAULT, with_memory.splitlines()[1])
+                self.assertNotIn(VAULT, with_memory)
+                self.assertIn("index/search", with_memory.splitlines()[1])
                 self.assertNotIn(VAULT, card)
 
     def test_turn_card_is_much_shorter_than_the_start_card(self):
@@ -143,7 +144,7 @@ class QuotaWarningTest(IsolatedCase):
                 with_memory = cards.conductor_card(BUS, os.path.join(BUS, "board.md"), quota, False,
                                                    cfg=config.Config(path="", memory_vault=self.VAULT_98), lang=lang)
                 self.assertEqual(len(self.VAULT_98), 98)
-                self.assertIn(self.VAULT_98, with_memory.splitlines()[1])
+                self.assertIn("ah01 --memory", with_memory.splitlines()[1])
                 self.assertEqual(len(with_memory.splitlines()), 2)
                 self.assertLessEqual(len(with_memory), TURN_CARD_WITH_MEMORY_MAX)
 
@@ -196,17 +197,15 @@ class QuotaWarningTest(IsolatedCase):
 FOUR_AGENTS = ("agy", "claude", "codex", "pi")
 THREE_AGENTS = ("agy", "claude", "codex")
 # The slimmed cards before Pi (skill diet, 174c75d): card_digest of its cards.py for every case of
-# ThreeAgentCardsUnchangedTest, made once with `git show 174c75d:src/ah01/cards.py` (see there).
+# CardsWithoutMemoryTest, made once with `git show 174c75d:src/ah01/cards.py` (see there).
 CARD_SHA256_WITHOUT_PI = {
     ("en", "default"): "afa1e4b095ef22f65ce5b145741eaa707d00c54045b841ffa99a8255c84b591f",
     ("en", "three"): "afa1e4b095ef22f65ce5b145741eaa707d00c54045b841ffa99a8255c84b591f",
     ("en", "two"): "723441264fe24e447f56b3339e3e07ebe468f79be3e6f8953e6a8e63341afb17",
-    ("en", "memory"): "ee371b47238787dd96a04aab44e7cc61ccb05334fd67d943925eedb30be931b5",
     ("en", "pi table only"): "afa1e4b095ef22f65ce5b145741eaa707d00c54045b841ffa99a8255c84b591f",
     ("de", "default"): "b40c178a93cf54c30beb9f5443b95732f57bb3322110ecd7dacf2e0ecd89b57a",
     ("de", "three"): "b40c178a93cf54c30beb9f5443b95732f57bb3322110ecd7dacf2e0ecd89b57a",
     ("de", "two"): "92fb0900ed28cb2ec105185394a2b57e5471b8a3bec9d5f5f455ea39f707894d",
-    ("de", "memory"): "c86672bc91ab185c6ba6ceb0f57d5ef1d5a3d03433a07a69e90e790a0a9a2999",
     ("de", "pi table only"): "b40c178a93cf54c30beb9f5443b95732f57bb3322110ecd7dacf2e0ecd89b57a",
 }
 
@@ -316,7 +315,6 @@ def three_agent_configs():
     return {"default": config.Config(path=""),
             "three": config.Config(path="", enabled_agents=THREE_AGENTS),
             "two": config.Config(path="", enabled_agents=("claude", "codex")),
-            "memory": config.Config(path="", memory_vault=QuotaWarningTest.VAULT_98),
             "pi table only": config.Config(path="", pi_configured=True, pi_default_model="ollama/x",
                                            quota_limits=dict(config.DEFAULT_QUOTA_LIMITS, pi=None))}
 
@@ -331,12 +329,8 @@ def card_digest(module, tmp, lang, cfg, quota):
     return hashlib.sha256("\n\0\n".join(normalized(part, lang) for part in parts).encode("utf-8")).hexdigest()
 
 
-class ThreeAgentCardsUnchangedTest(IsolatedCase):
-    """Without Pi enabled the cards are those of the slimmed cards before Pi (skill diet, 174c75d), byte
-    for byte. The reference is checked in as SHA-256 digests (card_digest), so the test also runs in a
-    source export without .git. They were made once from the cards.py of 174c75d with exactly these cases
-    and the current config module (see CARD_SHA256_WITHOUT_PI). Retire it with the next deliberate change
-    of the cards."""
+class CardsWithoutMemoryTest(IsolatedCase):
+    """The pre-Pi snapshots still apply to runs without a wiki. Wiki cards have semantic tests below."""
 
     def test_conductor_cards_and_quota_line_are_byte_identical(self):
         for lang in ("en", "de"):
@@ -457,31 +451,30 @@ class StartCardTest(IsolatedCase):
     def test_memory_line_keeps_ideas_out_of_board_one_liners(self):
         cfg = config.Config(path="", memory_vault=VAULT)
         for lang, needs in (
-                ("en", ("Never squeeze a worked out idea or parked concept into a board one-liner",
-                        "`ah01 --memory concept --title ... --project ... --stdin`", "in full", "Concepts/",
-                        "link to it from the board", "`ah01 --memory log --title ... --project ... --kind ...`")),
-                ("de", ("Ausgearbeitete Ideen und geparkte Konzepte nie auf einen Board-Einzeiler eindampfen",
-                        "`ah01 --memory concept --title ... --project ... --stdin`", "vollständig", "Konzepte/",
-                        "vom Board dorthin verlinken", "`ah01 --memory log --title ... --project ... --kind ...`"))):
+                ("en", ("board one-liners", "in full", "legal", "abstract problems", "No secrets")),
+                ("de", ("Board-Einzeiler", "vollständig", "Rechtlichem", "abstrakten Problemen", "Keine Geheimnisse"))):
             with self.subTest(lang=lang):
                 line = start_card(lang, cfg).splitlines()[-1]
                 self.assertEqual(line, cards.memory_line(VAULT, "ah01", lang))
-                for phrase in needs:
+                for phrase in (*needs, "index", "search", "read", "save", "move", "board.md", "decisions.md"):
                     self.assertIn(phrase, line)
                 self.assertEqual(len(line.splitlines()), 1)
                 self.assertNotRegex(line, "[–—]")
                 for launcher in ("/venv/bin/ah01",):
-                    self.assertIn(f"`{launcher} --memory concept ", cards.memory_line(VAULT, launcher, lang))
+                    self.assertIn(f"`{launcher} --memory`", cards.memory_line(VAULT, launcher, lang))
 
-    def test_concept_rule_stays_out_of_the_turn_card_and_the_cards_without_a_vault(self):
+    def test_wiki_requires_an_enabled_vault(self):
         for lang in ("en", "de"):
-            with self.subTest(lang=lang):
-                self.assertNotIn("--memory concept", start_card(lang))
-                self.assertNotIn("--memory concept", turn_card(lang))
-                with_memory = turn_card(lang, config.Config(path="", memory_vault=VAULT))
-                self.assertNotIn("--memory concept", with_memory)
-                self.assertEqual(len(with_memory.splitlines()), 2)
-                self.assertLessEqual(len(with_memory), TURN_CARD_WITH_MEMORY_MAX)
+            for render in (start_card, turn_card):
+                plain = render(lang)
+                self.assertNotIn("--memory", plain)
+                cfg = config.Config(path="", memory_vault=VAULT)
+                self.assertIn("ah01 --memory", render(lang, cfg))
+                os.environ["AH01_NO_MEMORY"] = "1"
+                try:
+                    self.assertEqual(render(lang, cfg), plain)
+                finally:
+                    del os.environ["AH01_NO_MEMORY"]
 
     def test_no_typographic_dashes_in_german_cards(self):
         for card in (start_card("de"), turn_card("de"),

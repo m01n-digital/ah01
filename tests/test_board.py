@@ -2893,8 +2893,7 @@ class RuntimeRefreshTest(BoardCase):
         runs.record_activity(self.bus, LIVE_NOW - 600)
         runs.record_activity(self.bus, LIVE_NOW - 360)
         os.environ["AH01_WORK_ROOT"] = os.path.join(self.tmp, "work")
-        with mock.patch("ah01.memory.safety_net", return_value=None):
-            runs.archive(self.bus, self.state, now=LIVE_NOW - 60)
+        runs.archive(self.bus, self.state, now=LIVE_NOW - 60)
         self.assertFalse(os.path.isdir(os.path.join(self.bus, runs.RUNTIME)))
         self.assertIsNone(progress.bus_dir_for_board(self.path))                 # the workers need .runtime/
         ui, box = board.new_ui(self.path), {}

@@ -772,6 +772,8 @@ def block_entry(situation, session_id, window_id, block, rect, table, index, own
             reg = runs.read_registry(run["bus_dir"]).get(block_id) or {}
             reg = reg if isinstance(reg, dict) else {}
         entry.update(run_id=run["run_id"], bus_dir=run["bus_dir"])
+        if manifest.get("memory_disabled"):
+            entry["memory_disabled"] = True
         if worker_name:
             entry.update(kind="worker", worker_name=worker_name,
                          worker_tab=bool(reg.get("worker_tab")) or window_id == manifest.get("worker_window_id"))
@@ -1545,6 +1547,8 @@ def start_command(situation, block, launcher):
     argv = [launcher] + (["--worker", block["worker_name"], "--kind", block["agent"]] if kind == "worker"
                          else ["--agent", block["agent"]])
     argv += (["--model", block["model"]] if block.get("model") else []) + (["--effort", effort] if effort else [])
+    if block.get("memory_disabled") or core.memory_disabled(block["bus_dir"], situation.env):
+        argv.append("--no-memory")
     argv += ["--bus", block["bus_dir"]]
     if conversation:
         argv += ["--resume-session", conversation]

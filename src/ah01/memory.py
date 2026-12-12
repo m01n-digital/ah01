@@ -7,19 +7,14 @@ import re
 import subprocess
 import sys
 
-from . import config, runs
+from . import config, memory_legacy, runs
 from .i18n import t
 from .memory_graph import card
 from .memory_model import (MAX_NOTE_BYTES, STATUSES, TYPES, VaultError, check_secret,
                            find_secret, key, valid_date)
 from .memory_store import decode, init_vault, opened, vault_path
 
-__all__ = ["main", "safety_net", "find_secret", "vault_path", "init_vault", "opened", "VaultError"]
-
-
-def safety_net(bus_dir, reason, env=None):
-    """Compatibility until the handover and archive callers are removed."""
-    return None
+__all__ = ["main", "find_secret", "vault_path", "init_vault", "opened", "VaultError"]
 
 
 def help_text():
@@ -30,9 +25,10 @@ def help_text():
   search TEXT... [--type T] [--status S] [--project NAME] [--since DATE]
                  [--depth 0..2] [--all] [--limit N]
   read NAME [--section H | --outline | --raw] | links NAME
-  recent [--days N] [--type T] [--limit N]
+  recent [--days N] [--type T] [--project NAME] [--limit N]
   save NAME (--stdin | --file PATH) (--new | --base SHA256) [--force-new] [--dry-run]
   move OLD NEW [--type T] [--dry-run]
+  migrate --plan | --stage TARGET --backup BACKUP | --prompt [--stage TARGET --backup BACKUP]
 
 Types: project, knowledge, concept, idea. See schema for the page format.
 Search before writing. Use read --raw for the original Markdown and read for the revision.
@@ -66,7 +62,12 @@ def parse(command, args):
         add("--dry-run", action="store_true")
     if command in ("read", "links", "save", "move"):
         add("name")
-    if command == "init":
+    if command == "migrate":
+        add("--plan", action="store_true")
+        add("--prompt", action="store_true")
+        add("--stage")
+        add("--backup")
+    elif command == "init":
         add("path", nargs="?")
         add("--git", action="store_true")
         add("--set-config", action="store_true")
@@ -74,6 +75,7 @@ def parse(command, args):
         add("--compact", action="store_true")
     elif command == "recent":
         add("--days", type=int)
+        add("--project")
     elif command == "search":
         add("text", nargs="+")
         add("--project")
@@ -99,6 +101,10 @@ def parse(command, args):
     elif command not in ("status", "schema", "links", "reindex"):
         p.error(None)
     opts = p.parse_intermixed_args(args)
+    if command == "migrate" and (opts.stage == "" or opts.backup == "" or bool(opts.stage) != bool(opts.backup)
+                                 or opts.plan and (opts.stage or opts.prompt)
+                                 or not (opts.plan or opts.stage or opts.prompt)):
+        p.error(None)
     if ((getattr(opts, "limit", None) is not None and opts.limit < 1)
             or command == "search" and opts.since is not None and not valid_date(opts.since)
             or command == "recent" and opts.days is not None and not 0 <= opts.days <= 365000
@@ -151,7 +157,7 @@ def _query(command, opts, vault):
         since = None
         if opts.days is not None:
             since = (datetime.date.today() - datetime.timedelta(days=opts.days)).isoformat()
-        pages = graph.select(kind=opts.type, since=since, show_all=True)
+        pages = graph.select(kind=opts.type, since=since, project=opts.project, show_all=True)
         pages.sort(key=lambda p: p.meta["updated"], reverse=True)
     else:
         pages = graph.select(kind=opts.type, status=opts.status, show_all=opts.all)
@@ -166,6 +172,10 @@ def _query(command, opts, vault):
 
 def dispatch(command, opts):
     path = vault_path(getattr(opts, "path", None) or opts.vault)
+    if command == "migrate":
+        return memory_legacy.migrate(path, opts)
+    if memory_legacy.detect(path):
+        return memory_legacy.query(path, command, opts)
     if command == "init":
         data = init_vault(path, opts.git)
         if opts.set_config:
@@ -185,6 +195,9 @@ def dispatch(command, opts):
 def _print(command, data):
     if data.get("index") in ("modified", "stale", "missing") and command not in ("status", "lint"):
         print(t("Index out of date or modified. Check it before running reindex."), file=sys.stderr)
+    if data.get("legacy") or command == "migrate":
+        print(data["text"])
+        return
     if command == "init":
         print(t("Vault ready: {path}", path=data["vault"]))
         if "config" in data:
@@ -227,20 +240,15 @@ def _print(command, data):
 def main(argv=None):
     args = list(argv or [])
     command = args.pop(0) if args else "help"
+    if os.environ.get("AH01_NO_MEMORY") == "1":
+        from .cli import disabled_memory
+        return disabled_memory(args)
     try:
         if command in ("log", "sync", "concept"):
             raise Usage(t("This command was retired. Use search, read and save. See ah01 --memory schema."))
         if command in ("help", "--help", "-h") or "--help" in args or "-h" in args:
             print(help_text(), end="")
             return 0
-        if os.environ.get("AH01_NO_MEMORY") == "1":
-            raise VaultError(t("Memory is disabled for this run."))
-        if command == "migrate":
-            try:
-                from . import memory_legacy
-            except ImportError:
-                raise Usage(t("Migration is not available in this build. The vault was left untouched.")) from None
-            return memory_legacy.main(args)
         check_secret(command, *args)
         opts = parse(command, args)
         data = dispatch(command, opts)

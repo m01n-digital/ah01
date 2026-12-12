@@ -47,6 +47,7 @@ MESSAGES = {
     "  live board:              {value}": "  Live-Board:              {value}",
     "  board editor:            {value}": "  Board-Editor:            {value}",
     "  memory vault:            {value}": "  Gedächtnis-Vault:        {value}",
+    "disabled for this run (--no-memory)": "für diesen Lauf deaktiviert (--no-memory)",
     "off (ah01 --init --memory-vault PATH)": "aus (ah01 --init --memory-vault PFAD)",
     "{path} (missing, create it with ah01 --memory init)": "{path} (fehlt, anlegen mit ah01 --memory init)",
     "--memory-vault expects a folder path.": "--memory-vault erwartet einen Ordnerpfad.",

@@ -1127,6 +1127,16 @@ class GeometryTests(ParkCase):
 
 
 class StartCommandTests(ParkCase):
+    def test_resume_all_honors_saved_and_live_memory_flag(self):
+        situation = self.situation(Rex())
+        bus = os.path.join(self.state, "runs", "r1")
+        os.makedirs(bus)
+        block = dict(kind="conductor", agent="claude", bus_dir=bus)
+        self.assertIn("--no-memory", park.start_command(situation, dict(block, memory_disabled=True), "ah01"))
+        runs.write_manifest(bus, {"memory_disabled": True})
+        worker = dict(block, kind="worker", worker_name="coder")
+        self.assertIn("--no-memory", park.start_command(situation, worker, "ah01"))
+
     def test_conductor_worker_and_solo(self):
         situation = self.situation(Rex())
         bus = os.path.join(self.state, "runs", "r1")

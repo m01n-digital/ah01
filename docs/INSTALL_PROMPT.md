@@ -89,8 +89,13 @@ Steps:
    a) Ask me for the target folder (suggest `~/Documents/ah01-Vault`) and whether to initialise a
       local Git repository in it (`--git`). Never touch any existing Obsidian vault of mine unless
       I explicitly name that path.
-   b) Run `ah01 --memory init <path> --set-config` (with `--git` if I agreed), then verify with
-      `ah01 --memory status` and `ah01 --config` and show me the vault path and start page.
+   b) For a new or empty folder, run `ah01 --memory init <path> --set-config` (add `--git` if
+      agreed). Verify with `ah01 --memory status` and `ah01 --config`. Show me the wiki index
+      and schema. Explain that `ah01 --no-memory` disables the wiki for a run.
+   c) For a v0.2 vault, run only `ah01 --memory migrate --plan --vault <path>` first. Review
+      the plan with me and agree on separate stage and backup paths before using
+      `migrate --stage <target> --backup <backup>`. Show me the migration prompt and lint
+      results. Switch only after I approve the compiled wiki.
 
 Do not start a conductor and do not run `ah01 --park`. Ask me before anything that is not on this list.
 ```
@@ -204,9 +209,9 @@ ah01 --memory init ~/Documents/ah01-Vault --git --set-config
 ah01 --memory status
 ```
 
-`ah01 --memory init` creates the folder layout (`_Start.md`, `Daily/` or German `Tagebuch/`, `Projects/` or `Projekte/`, `Topics/` or `Themen/`, `Concepts/` or `Konzepte/`, and a minimal `.obsidian/app.json`) without ever replacing existing files. `--git` adds a `.gitignore` and runs `git init`; `--set-config` writes `memory_vault` into your config file (`~/.config/ah01/config.toml` by default, or `$XDG_CONFIG_HOME/ah01/config.toml` / `$AH01_CONFIG`; you can also set or clear that path directly with `ah01 --init --memory-vault PATH` or `none`, or override it per shell via `$AH01_MEMORY_VAULT`).
+The wiki starts with `_Index.md`, `_Schema.md` and folders for projects, knowledge, concepts and ideas. Use `--git` for local version control and `--set-config` to save the folder. The setting `AH01_MEMORY_VAULT` overrides the configured path. Start with `ah01 --no-memory` to disable the wiki for a run.
 
-See [Shared memory](../README.md#shared-memory-optional) for logging milestones, saving full concepts, 1-hop `[[wikilink]]` search, backlinks, and the automatic handover/archive safety-net sync.
+For a v0.2 folder, start with `ah01 --memory migrate --plan`. See [Shared memory](../README.md#shared-memory-optional) for backup, staging, the compilation prompt and the final switch.
 
 ## Removing it again
 

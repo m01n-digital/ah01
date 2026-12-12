@@ -936,6 +936,17 @@ class SpawnTest(HostCase):
         self.assertEqual((res["block_id"], res["adopted"], res["prompt_sent"]), ("block:half", True, False))
         self.assertEqual(self.fake.sent("split"), [])
 
+    def test_no_memory_reaches_workers_and_successors(self):
+        info = session(window(WINDOW, [{"block_id": OWN, "label": "ah01 · demo"}], leaf(OWN, 0, 0, 1, 1)))
+        host = self.host({("session", "inspect"): info})
+        self.rex_env["AH01_NO_MEMORY"] = "1"
+        argv = host.spawn(self.ctx(), "builder", "claude", prompt="Build", dry=True)["host_argv"]
+        self.assertLess(argv.index("--no-memory"), argv.index("Build"))
+        del self.rex_env["AH01_NO_MEMORY"]
+        runs.write_manifest(self.bus, {"memory_disabled": True})
+        argv = host.successor(self.ctx(), "claude", "handover.md", LAUNCHER, dry=True)["host_argv"]
+        self.assertIn("--no-memory", argv)
+
     def test_successor_dry_run(self):
         host = self.host()
         res = host.successor(self.ctx(), "claude", os.path.join(self.bus, "handover.md"), LAUNCHER,

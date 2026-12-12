@@ -192,6 +192,10 @@ def set_role(env, worker):
         env.pop("AH01_WORKER", None)
 
 
+def memory_disabled(bus_dir, env):
+    return env.get("AH01_NO_MEMORY") == "1" or bool((runs.read_manifest(bus_dir) or {}).get("memory_disabled"))
+
+
 def bus_argument(ctx):
     """`--bus <path>` for workers and successors, always explicit.
 
@@ -3509,11 +3513,6 @@ def cmd_successor(adapter, prog, argv):
                             effort=effort, cwd=os.getcwd(), dry=dry_run())
     out = dict(res, old_block_id=ctx.get("block_id"), agent=kind, handover_file=handover)
     if not dry_run():
-        # Safety net of the shared memory (memory_vault): best effort, never stops the handover.
-        from . import memory
-        synced = memory.safety_net(ctx["bus_dir"], "handover")
-        if synced is not None:
-            out["memory"] = synced
         runs.record_activity(ctx["bus_dir"])
     print(json.dumps({"result": out}, ensure_ascii=False, indent=2))
     return 0
@@ -3748,6 +3747,8 @@ def parse_start(argv, prog):
             opts["handover"], opts["handover_arg"], i = True, a.split("=", 1)[1], i + 1
         elif a in ("--continue", "--weiter"):
             opts["continue"], i = True, i + 1
+        elif a == "--no-memory":
+            opts["memory_disabled"], i = True, i + 1
         elif a == "--fresh":
             opts["fresh"], i = True, i + 1
         elif is_option(a, "--resume-session"):
@@ -4095,6 +4096,10 @@ def start(adapter, prog, opts):
     window = ctx["window_id"] or "default"
     bus_dir, new = find_run(ctx, opts, env, state)
 
+    disabled = opts.get("memory_disabled") or memory_disabled(bus_dir, env)
+    if disabled:
+        env["AH01_NO_MEMORY"] = "1"
+
     if kind == "pi" and not dry:
         # Before anything else is written for it (park state, registry, activity): the run is not archived,
         # its folders are safe and the context entry is bound, or Pi does not start (see pi_bind).
@@ -4142,19 +4147,25 @@ def start(adapter, prog, opts):
             if template:
                 runs.write_template(bus_dir, template)
             previous_run = (template or {}).get("previous_run") or (old or {}).get("bus_dir")
-            runs.write_manifest(bus_dir, runs.new_manifest(
+            initial = runs.new_manifest(
                 run_id, name, project_slug, root, ctx, os.getcwd(), kind, time.time(), previous_run=previous_run,
-                model=opts["model"], effort=opts["effort"]))
+                model=opts["model"], effort=opts["effort"])
+            if disabled:
+                initial["memory_disabled"] = True
+            runs.write_manifest(bus_dir, initial)
             runs.write_binding(state, window, run_id, bus_dir, ctx.get("session_id"))
     if opts.get("name") and not new:
         print(t("{prog}: --name only names a new run, the existing run keeps its name.", prog=prog),
               file=sys.stderr)
-    if not dry and not worker and runs.read_manifest(bus_dir) is not None:
+    current = None if dry else runs.read_manifest(bus_dir)
+    if current is not None and disabled and not current.get("memory_disabled"):
+        runs.update_manifest(bus_dir, memory_disabled=True)
+    if current is not None and not worker:
         fields = {"agent": kind, "model": opts["model"], "effort": opts["effort"],
                   "conductor_pid": os.getpid(), "conductor_block_id": ctx.get("block_id") or "",
                   "session_id": ctx.get("session_id") or "", "window_id": ctx.get("window_id") or "",
                   "host": "rex", "ah01_version": __version__}   # which ah01 runs this conductor, for forensics
-        if (runs.read_manifest(bus_dir) or {}).get("status") == "archived":
+        if current.get("status") == "archived":
             # --continue or --handover on an archived run: active again, out of the index.
             fields.update(status="active", archived_at=None, archived_ts=None)
             runs.index_remove(state, os.path.basename(bus_dir))
@@ -4235,7 +4246,7 @@ def start(adapter, prog, opts):
             "bus_dir": env.get("BUS_DIR"),
             "role_env": {key: env.get(key) for key in
                          ("AH01_ENV", "AH01_CONDUCTOR", "AH01_WORKER", "AH01_AGENT", "AH01_EXECUTABLE",
-                          "AH01_HANDOVER_FILE", "AH01_LANG")},
+                          "AH01_HANDOVER_FILE", "AH01_LANG", "AH01_NO_MEMORY")},
             "board_file": env.get("AH01_BOARD_FILE"), "work_dir": env.get("WORK_DIR"), "run_id": run_id,
             "claude_auto_memory_off": auto_memory,
             "new_run": new, "continue": bool(opts.get("continue")), "template": bool(template),
@@ -4415,7 +4426,7 @@ VERBS = {
 
 
 def usage_text(prog):
-    return t("""Usage: {prog} [AGENT] [--model M] [--effort E] [--handover [PATH] | --continue] [--fresh]
+    return t("""Usage: {prog} [AGENT] [--model M] [--effort E] [--handover [PATH] | --continue] [--fresh] [--no-memory]
             [--resume-session ID] [--name TEXT] [PROMPT...]
        {prog} --spawn <NAME> [--kind agy|claude|codex|pi] [--model M] [--effort E]
             [--direction right|below|left|above] [--block BLOCK_ID] [--cwd DIR] [--prompt TEXT]
@@ -4435,7 +4446,7 @@ def usage_text(prog):
        {prog} --resume-all [--file PATH] [--session LABEL|ID] [--dry-run] [--json]
        {prog} --board [FILE] | --board --open-pane|--toggle-pane|--path [FILE]
        {prog} --board list [FILE] | add [-s SECTION] TEXT | check QUERY | uncheck QUERY | edit | --help
-       {prog} --memory init|log|concept|recent|search|links|status|sync ... | --memory --help
+       {prog} --memory init|index|search|read|links|recent|save|move|schema|lint|reindex|status|migrate ... | --memory --help
        {prog} --update-agents [--agent agy|claude|codex|pi|all] [--check] [--dry-run] [--force] [--json]
        {prog} --doctor | --init | --config | --install-skill | --uninstall-skill | --install-hooks
        {prog} --uninstall-hooks | --version | --help
@@ -4517,11 +4528,10 @@ Board:
                              lookup: {prog} --board --help
 
 Memory (optional, memory_vault in config.toml):
-  --memory COMMAND           A shared memory for all agents: an Obsidian compatible Markdown vault with
-                             [[wikilinks]]. log writes an entry, recent and search look things up (search
-                             also follows links one hop), links shows links and backlinks of a note,
-                             concept saves a worked out idea in full under Concepts/, sync copies
-                             decisions and done items of a run. Works without Rex.
+  --memory COMMAND           Shared Markdown wiki for projects, knowledge, concepts and ideas. Use index,
+                             search and read before save or move. Check with lint. For a v0.2 vault,
+                             start with {prog} --memory migrate --plan. Works without Rex.
+  --no-memory                Start this run without wiki access, including workers and successors.
                              Help: {prog} --memory --help
 
 Context handover:

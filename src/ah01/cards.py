@@ -313,30 +313,28 @@ def conductor_turn_card(bus_dir, board_file, quota, launcher="ah01", cfg=None, l
         anchor = (f"Dirigent, Deutsch. {REPLY_RULE['de']} Durchziehen, nie zerfragen; Unverständnis: Stopp; "
                   "nie raten, Lücken nennen; verhältnismäßig prüfen, kein Prüf-Zirkus; "
                   f"Bilder `{launcher} --show`, nie ungefragt `open`; lang: `Fazit:` unten.")
-        memory = f" Gedächtnis: {vault}." if vault else ""
+        memory = f" Vault ({launcher} --memory): vor Neuem index/search, Wissen und Ideen pflegen." if vault else ""
     else:
         anchor = (f"Conductor, English. {REPLY_RULE['en']} Finish tasks, don't over-ask; confusion = stop; "
                   "never guess, name gaps; review proportionately, no review circus; "
                   f"images `{launcher} --show`, never `open` unasked; long: `Bottom line:` last.")
-        memory = f" Memory: {vault}." if vault else ""
+        memory = f" Vault ({launcher} --memory): index/search first, compile knowledge and ideas." if vault else ""
     return header + "\n" + anchor + memory
 
 
 def memory_line(vault, launcher="ah01", lang=None):
     """One line about the shared memory, only in the card of a conductor with memory_vault configured."""
     if _lang(lang) == "de":
-        return (f"Gedächtnis: {vault}. Vor neuer Arbeit kurz `{launcher} --memory recent` bzw. `search <Begriff>` "
-                f"nachschlagen; echte Meilensteine, Entscheidungen und Stolperfallen sofort knapp per "
-                f"`{launcher} --memory log --title ... --project ... --kind ...` mit [[Wikilinks]] eintragen "
-                "(kein Rauschen, keine Geheimnisse). Ausgearbeitete Ideen und geparkte Konzepte nie auf einen "
-                f"Board-Einzeiler eindampfen, sondern vollständig per `{launcher} --memory concept --title ... "
-                "--project ... --stdin` unter Konzepte/ speichern und vom Board dorthin verlinken.")
-    return (f"Memory: {vault}. Before new work, look things up with `{launcher} --memory recent` or "
-            f"`search <term>`; log real milestones, decisions and pitfalls right away, briefly, with "
-            f"`{launcher} --memory log --title ... --project ... --kind ...` and [[wikilinks]] "
-            "(no noise, never secrets). Never squeeze a worked out idea or parked concept into a board one-liner: "
-            f"save it in full with `{launcher} --memory concept --title ... --project ... --stdin` under "
-            "Concepts/ and link to it from the board.")
+        return (f"Wiki: {vault}. Vor neuer Arbeit mit `{launcher} --memory` index, search und read nutzen. "
+                "Erkenntnisse zu Code, abstrakten Problemen, Konzepten, Ideen, Persönlichem und Rechtlichem "
+                "als ganze Seiten mit [[Wikilinks]] ausarbeiten (save --new oder --base, Umbenennen mit move). "
+                "Laufstand in board.md und decisions.md. Ideen vollständig im Wiki, nie als Board-Einzeiler. "
+                "Keine Geheimnisse.")
+    return (f"Wiki: {vault}. Before new work use index, search and read with `{launcher} --memory`. "
+            "Compile insights on code, abstract problems, concepts, ideas, personal and legal matters "
+            "into full pages with [[wikilinks]] (save --new or --base, rename with move). "
+            "Keep run status in board.md and decisions.md. Save ideas in full, never as board one-liners. "
+            "No secrets.")
 
 
 def handover_addendum(handover_file, bus_dir, board_file, launcher="ah01", lang=None):

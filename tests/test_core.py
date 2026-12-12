@@ -3347,6 +3347,18 @@ class Start(CoreCase):
             self.assertFalse(os.path.exists(os.path.join(second, "brief.md")))
             self.assertEqual(runs.topic_of(second), "")
 
+    def test_no_memory_is_sticky_for_this_run(self):
+        del os.environ["AH01_DRY_RUN"]
+        self.fake_bin("claude")
+        self.configure('[board]\nauto_open = false\n[quota]\nfetch_claude_usage = false\n')
+        with mock.patch("os.execv", side_effect=SystemExit(0)):
+            self.assertEqual(self.start("--claude", "--no-memory")[0], 0)
+            bus = os.environ["BUS_DIR"]
+            self.assertTrue(runs.read_manifest(bus)["memory_disabled"])
+            self.assertEqual(os.environ.pop("AH01_NO_MEMORY"), "1")
+            self.assertEqual(self.start("--claude", "--handover")[0], 0)
+            self.assertEqual(os.environ["AH01_NO_MEMORY"], "1")
+
     def test_conductor_start_sets_and_clears_manifest_and_process_settings(self):
         del os.environ["AH01_DRY_RUN"]
         self.fake_bin("claude")

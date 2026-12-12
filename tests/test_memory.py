@@ -91,13 +91,11 @@ class LayoutTest(MemoryCase):
         self.invoke("save", "Quiet routes", "--new", "--stdin", text=page(), code=1)
         self.assertEqual(before, self.files())
 
-    def test_retired_commands_and_no_safety_net(self):
-        for command in ("log", "concept", "sync", "migrate"):
+    def test_retired_commands(self):
+        for command in ("log", "concept", "sync"):
             result = self.real(command, "--title", "test")
             self.assertEqual(result.returncode, 2)
-            if command != "migrate":
-                self.assertIn(b"save", result.stderr)
-        self.assertIsNone(memory.safety_net(self.tmp, "archive"))
+            self.assertIn(b"save", result.stderr)
         self.assertFalse(self.root.exists())
 
     def test_invalid_args_and_no_memory(self):

@@ -23,7 +23,7 @@ https://github.com/user-attachments/assets/9c23f131-6003-4120-9892-afa129679e79
 | **Built-in live checklist board** | Opens at the top right, follows active work (`⟳`), shows live worker progress (activity, elapsed time, context `%`, real step bars) and the run's uptime and active time in its header, highlights questions (`[?]`), and ticks off by key or mouse. |
 | **Stack tasks & walk away** | Drop new ideas into the conductor chat mid-run; independent tasks run in parallel and dependent ones queue on the board. |
 | **Inline Kitty Graphics gallery** | Browse UI screenshots, layouts, and generated images right in Rex (`ah01 --show`) with arrow keys, voting, and notes. |
-| **Shared memory vault (`ah01 --memory`)** | Optional Obsidian-compatible Markdown folder with `[[wikilinks]]` and 1-hop graph search across Claude, Codex, and Antigravity; works standalone without Rex, no vector DB. |
+| **Shared memory vault (`ah01 --memory`)** | Optional Obsidian-compatible Markdown folder with `[[wikilinks]]` and ranked search with up to two link hops across Claude, Codex, and Antigravity; works standalone without Rex, no vector DB. |
 | **Mobile-first PWA** | Chat with running conductors, review galleries, and launch runs from your phone (`ah01 --web`, loopback + Tailscale Serve). |
 | **Cross-model review on real targets** | Another model family checks real code, builds, UI, or copy before sign-off, never paper plans or mock-ups. |
 | **Handover, `--resume-all` & existing plans** | Clean context handover at 80 %, restart recovery (`--park`/`--resume-all`), and zero API keys: runs on your existing agent subscriptions. |
@@ -53,7 +53,7 @@ ah01 does not promise that you can stop looking. It brings the discipline of a r
 - **Structured briefings over a plain file bus.** A run is a directory of plain Markdown files (`brief.md`, `decisions.md`, `board.md`, `task-*.md`, `result-*.md`, `handover.md`). The brief describes the project in 8 to 15 lines and changes only when the project facts change. Binding user decisions, preferences, corrections and exclusions go straight into `decisions.md` as `- [YYYY-MM-DD HH:MM] ...`. Entries carry across handovers verbatim until the user explicitly changes them. Every task states the goal, the real build, check, or preview path, file boundaries, and what must not be touched. `--name` (or, for a start at home or in a folder of several projects, the name of your Rex tab) names the run, and `~/.local/state/ah01/projects/` keeps readable links to the stable folders in `runs/` up to date on its own.
 - **A live board instead of a hidden plan.** The run's checklist is a plain Markdown file that opens automatically in the top-right pane, follows the active item (`⟳`), shows a live read-only progress line under each running worker and how long the run has been up and active, highlights open questions for you (`[?]`), and lets you tick items off with keys or the mouse. See [The live board](#the-live-board).
 - **Stack tasks mid-run and walk away.** Because workers run in their own panes and `ah01 --watch` waits in the background, your conductor chat stays open at all times (at your desk or on your phone via `ah01 --web`). Whenever another idea comes up mid-run, just drop it in: independent work starts in parallel as soon as a slot is free, dependent items stack cleanly on the live board (`board.md`), and the conductor keeps working through the queue on its own even after you walk away, including across 80 % handovers.
-- **Optional shared memory across tabs, agents, and solo sessions.** Runs end, tabs close, and you switch between Claude Code, Codex, and Antigravity. With `ah01 --memory`, all agents and you share one plain Obsidian-compatible Markdown vault linked with `[[wikilinks]]`: project and topic hubs, full concept notes for ideas that are too big for a diary line (`Concepts/`), 1-hop graph search, atomic writes under a shared lock, secret refusal, and a best-effort safety-net sync at handover and archive. There is no vector database and no background service, and the same CLI works in standalone sessions outside Rex too. See [Shared memory](#shared-memory-optional).
+- **Optional shared memory across tabs, agents, and solo sessions.** Use a linked Markdown wiki to keep projects, knowledge, concepts and ideas available across runs. See [Shared memory](#shared-memory-optional).
 - **A calm mobile web app instead of phone terminal scrolling.** `ah01 --web` serves a mobile-first PWA for Android, iOS, and desktop browsers: every running conductor shows up as a clean messenger thread instead of raw terminal noise, picks up your active Rex theme on macOS, keeps the conversation continuous across handovers, includes a swipeable fullscreen gallery for voting and notes, and launches new conductors in one tap. See [Mobile web interface](#mobile-web-interface).
 - **Independent cross-model review on the real target (and early sign-off for big UI changes).** Reviewers never review paper plans, only real deliverables, while new navigation, layouts, or multi-page series still get user sign-off on a brief concept or one real reference page via `ah01 --show` before mass-building. Reviewers also check the whole picture and the basic facts against the real product, not just against the builder's task. What one model builds, another model family inspects on the actual target: `codex` for code, technical checks, and security, and a design- and copy-strong reviewer (typically `agy` via `[roles]` `design_and_copy`) for visual craft, UX, navigation, images, and editorial quality. Mock-ups do not count as a delivery.
 - **Context handover instead of lossy compaction.** Hooks track context usage across all three clients. At a configurable threshold (default 80 %), the conductor writes `handover.md` and boots a fresh successor in the same run before compaction erases details you already verified.
@@ -172,8 +172,13 @@ Steps:
    a) Ask me for the target folder (suggest `~/Documents/ah01-Vault`) and whether to initialise a
       local Git repository in it (`--git`). Never touch any existing Obsidian vault of mine unless
       I explicitly name that path.
-   b) Run `ah01 --memory init <path> --set-config` (with `--git` if I agreed), then verify with
-      `ah01 --memory status` and `ah01 --config` and show me the vault path and start page.
+   b) For a new or empty folder, run `ah01 --memory init <path> --set-config` (add `--git` if
+      agreed). Verify with `ah01 --memory status` and `ah01 --config`. Show me the wiki index
+      and schema. Explain that `ah01 --no-memory` disables the wiki for a run.
+   c) For a v0.2 vault, run only `ah01 --memory migrate --plan --vault <path>` first. Review
+      the plan with me and agree on separate stage and backup paths before using
+      `migrate --stage <target> --backup <backup>`. Show me the migration prompt and lint
+      results. Switch only after I approve the compiled wiki.
 
 Do not start a conductor and do not run `ah01 --park`. Ask me before anything that is not on this list.
 ```
@@ -299,44 +304,63 @@ ah01 --board --help
 
 ## Shared memory (optional)
 
-Runs end, tabs close, agents change. `ah01 --memory` gives every agent (`agy`, `claude`, `codex`) and you one shared memory across tabs and sessions: a plain [Obsidian](https://obsidian.md) compatible folder of Markdown notes, linked with `[[wikilinks]]`. No vector database, no service, no Rex needed: open the folder in Obsidian, read it with any editor, or put it under git.
-
-It is off until you create a vault and point the config at it:
+A shared [Obsidian](https://obsidian.md)-compatible Markdown wiki keeps what you learn across runs. It works outside Rex with no background service or vector database. Keep current tasks in `board.md` and run decisions in `decisions.md`. Handover and archive never copy them to the wiki.
 
 ```bash
-ah01 --memory init ~/Documents/ah01-Vault --git --set-config   # folders, _Start.md, .obsidian/app.json, git init
+ah01 --memory init ~/Documents/ah01-Vault --git --set-config
+ah01 --memory schema
+ah01 --memory index --compact
+ah01 --memory search "quiet routes" --depth 2
 ```
 
-The layout stays flat:
+Choose a new or empty folder. `--git` initializes a local repository and `--set-config` saves the vault path. Read `_Schema.md` for the page format. The generated `_Index.md` lists pages and link counts. Use the same four sections for software, abstract questions, personal notes or legal research.
 
-```text
-_Start.md                 start page: recent entries, projects, topics and concepts (only between the ah01 markers)
-Daily/2026-12-03.md       one file per day with the entries        (German vault: Tagebuch/)
-Projects/ah01.md          project hub: back links and related hubs (German vault: Projekte/)
-Topics/Obsidian.md        topic hub, the same                      (German vault: Themen/)
-Concepts/Offline mode.md  a worked out idea in full, never cut     (German vault: Konzepte/)
-```
+| English / German folder | Type | What belongs here |
+|---|---|---|
+| Projects / Projekte | `project` | Current work, cases, decisions and their context |
+| Knowledge / Wissen | `knowledge` | Reusable facts, methods and solutions |
+| Concepts / Konzepte | `concept` | Developed designs, comparisons and trade-offs |
+| Ideas / Ideen | `idea` | Early thoughts worth revisiting, including the reasoning behind them |
 
-Log real milestones, decisions and pitfalls as they happen, short and with links:
+Search ranks text matches and optionally follows one or two hops of `[[wikilinks]]`. Read before updating. For example, after preparing a Markdown page according to the schema, use the following commands.
 
 ```bash
-ah01 --memory log --title "Checkout fixed" --project Shop --topics Payments,Stripe \
-     --kind milestone --summary "Webhook retries were the cause, see [[Stripe]]."
-ah01 --memory concept --title "Offline mode" --project Shop --topics Sync --status parked --stdin < idea.md
-                                         # a worked out idea in full (--body TEXT or --file PATH work too)
-ah01 --memory recent --days 7            # the newest entries
-ah01 --memory search webhook             # full text and #tag search, plus notes one [[link]] away, with the reason
-ah01 --memory links Shop                 # outgoing links and backlinks of a note
-ah01 --memory status                     # path, days, projects, topics, concepts, links, last change
-ah01 --memory sync                       # decisions and done board items of this run, exactly once
-ah01 --memory --help                     # every command also has its own --help
+ah01 --memory save "Quiet routes" --new --file routes.md
+ah01 --memory read "Quiet routes"                 # includes the revision hash
+ah01 --memory read "Quiet routes" --raw > edit.md
+# Edit the copy, then use the hash printed by read in place of SHA256.
+ah01 --memory save "Quiet routes" --base SHA256 --file edit.md
+ah01 --memory move "Quiet routes" "Quiet walks"   # updates links too
+ah01 --memory links "Quiet walks"
+ah01 --memory recent --days 7
+ah01 --memory lint
+ah01 --memory reindex
 ```
 
-A diary entry is for a milestone, a decision or a pitfall in a few lines. An idea, concept or parked design that you worked out belongs in a note of its own: `ah01 --memory concept` saves it in full (up to 100,000 characters, never cut; a longer text is refused) as `Concepts/<name>.md` with front matter (`status`, `project`, `created`, `updated`, `topics`) and its links at the end. The diary gets a short entry with a link and a one-line excerpt, and the project and topic hubs and the start page list the concept. An existing concept is never replaced silently: `--append` adds a dated `## Update` section and `--overwrite` writes the note anew. If a step fails, every file the call touched is restored byte for byte.
+Use `--dry-run` with save or move to inspect the diff. A changed revision stops the save. Read the new version and merge your changes. After direct edits, run lint and reindex. Keep secrets out of notes and attachments. The CLI checks Markdown for common secret patterns and cannot detect every sensitive detail.
 
-Each entry links both ways: the project and every topic get a small hub note (created if missing) with a one-line back link (newest at the top) and their related hubs. Your own text in hubs and on the start page is never rewritten; ah01 only adds lines to its lists and replaces the block between `<!-- ah01:auto:start -->` and `<!-- ah01:auto:end -->`. A note that already answers to a name (also `Notes.MD` on macOS) is taken over and only added to, never replaced. Your line endings (CRLF or LF) stay as they are, and new files follow your umask. Links ah01 writes to hubs name their folder (`[[Projects/Archive|Archive]]`), so they keep pointing at the same note when a topic and a project of one name exist side by side; `links` and `search` resolve such links to exactly that note. An entry may name the same word as project and topic, and then both hubs get it. Parallel tabs share one lock (`.ah01-memory.lock`) and every file is replaced atomically. Nothing is read or written outside the vault, symlinks inside it are never followed, FIFOs and other special files are skipped without blocking, and an entry that looks like a secret (private keys, GitHub, OpenAI/Anthropic, Slack or Google keys, bearer tokens, a quoted or plain `password=`/`token=` value; code such as `token = next(it)` passes) is refused without echoing it.
+Start with `ah01 --no-memory` to disable wiki commands and card hints for the run, including workers, successors and resumed blocks. This sets `AH01_NO_MEMORY=1`, which also blocks an explicit `--vault`. It does not restrict direct filesystem access. To disable the default across runs use `ah01 --init --memory-vault none` and unset any `AH01_MEMORY_VAULT` override.
 
-With a vault configured, the conductor card asks the conductor to look things up before new work, to log what matters, and to save worked out ideas and parked concepts under `Concepts/` instead of squeezing them into one-line board items, and `ah01 --successor` and `ah01 --archive` sync new decisions and done items of the run as a safety net. That sync is best effort: it never stops a handover or an archive, and a vault that another tab is writing to at that moment is skipped at once instead of waited for. Each sync stays compact: items are shortened to one line (up to 180 characters), at most the 8 newest decisions and 8 newest done items are listed, and any older unsynced items are summarised in a count line and marked as synced so they never spill into later syncs.
+### Migrating a v0.2 vault to v0.3
+
+Keep the old vault configured or pass `--vault PATH` to each migration command. The old layout remains readable with status, recent, search and links. Start with the read-only plan. Stop editing the source before staging. Choose two separate, new or empty folders outside the source.
+
+```bash
+STAGE="$HOME/Documents/ah01-Wiki"
+BACKUP="$HOME/Documents/ah01-Backup"
+ah01 --memory migrate --plan
+ah01 --memory migrate --stage "$STAGE" --backup "$BACKUP"
+ah01 --memory migrate --prompt --stage "$STAGE" --backup "$BACKUP"
+```
+
+The backup contains a SHA-256-verified copy under `vault/`, including Git and Obsidian files. Symlinks and special files stop migration. Keep this folder private. Staging imports concepts, handwritten project and topic sections, and attachments. Check `migration-manifest.json` in the backup for hashes, substantive diary entries, project variants, imported pages and unresolved links. Automatic sync entries and empty hubs stay out of the wiki. Give your agent the printed prompt or the backup's `migration-prompt.md` to compile the remaining material. Review the result before switching.
+
+```bash
+ah01 --memory lint --vault "$STAGE"
+ah01 --init --memory-vault "$STAGE"
+unset AH01_MEMORY_VAULT
+ah01 --memory status
+```
 
 ## Mobile web interface
 
@@ -552,7 +576,8 @@ Turn on the shared memory with `ah01 --init --memory-vault PATH` (alias `--vault
 | `ah01 --board [FILE]` | The live board in this terminal. See [The live board](#the-live-board). |
 | `ah01 --board --open-pane [FILE]` / `--toggle-pane` | Open the board block of this window or point it at a file, show or hide it. |
 | `ah01 --board list` / `add [-s SECTION] TEXT` / `check QUERY` / `uncheck QUERY` / `edit` / `--path` | Read and change the board from the command line. |
-| `ah01 --memory init\|log\|concept\|recent\|search\|links\|status\|sync ...` | The optional shared memory, an Obsidian compatible Markdown vault. Works without Rex. See [Shared memory](#shared-memory-optional). |
+| `ah01 --memory init\|index\|search\|read\|links\|recent\|save\|move\|schema\|lint\|reindex\|status\|migrate ...` | Manage the optional [shared wiki](#shared-memory-optional) without Rex. |
+| `ah01 --no-memory` | Start a run with the shared wiki disabled. |
 | `ah01 --web [--host HOST] [--port PORT] [--state-dir PATH]...` | Serve the local mobile-first web chat and gallery PWA (default `127.0.0.1:8787`, port `0` picks a free port). See [Mobile web interface](#mobile-web-interface). |
 | `ah01 --quota` | Weekly and 5-hour usage with the configured limits per agent, and a recommendation. |
 | `ah01 --models` | Models and effort levels of the agents (Pi only once it is enabled or configured). |
@@ -634,7 +659,7 @@ ah01 has no telemetry and sends nothing anywhere, with one opt-out exception:
   Labels and folder paths are your own names, so treat the manifest as private. No prompt, no terminal content, and no process arguments are ever stored in it. `ah01 --resume-all` writes `resume-state.json` beside it: at the top level `parked_ts`, `restore_instance` (Rex's server ID) and `restore_started_ts`, and under `blocks` per parked block ID a `status`, a `ts` and the `target_block` (the replacement block ID).
 
 - A running board records which file it displays in `~/.local/state/ah01/boards/rex-<block id>.json` (process ID, file path, block ID, timestamp; mode `0600` in a `0700` directory), and removes that file on exit. `ah01 --board --open-pane` reads it to check whether the board already shows the right file, and asks a running board to switch files via `rex-<block id>.target` beside it. A standalone checklist outside a run reads and writes only its Markdown file (plus the board state above). For a run's board it also reads the run's `.session.json` and local runtime state (`rex-status-snapshot.json`, `workers.json`, `.ctx/`, `.runtime/activity.json`) and follows the regular local transcript files of the agents read-only, from where it stopped last time, to show live worker progress and the run's time; it never calls `rex` for this. While a registered worker of the run is working, or when you change the board, it also writes `.runtime/activity.json` under the lock `.runtime/activity.lock` (both mode `0600`). Every change of a board (`add`, `check`, `uncheck`, ticking and undo in the view) holds an advisory lock for the moment of its read and write, so parallel changes never lose each other's ticks. The lock is an empty file `~/.local/state/ah01/boards/lock-<sha256 of the board's real path>.lock` (mode `0600`): nothing is ever put next to a board in your project folder.
-- `ah01 --memory` reads and writes only inside the vault you configured (`memory_vault`), never through a symlink. Besides your notes it keeps `.ah01-memory.lock` (an empty lock file) and `.ah01-sync.json` (per run id the hashes of the decisions and board items already synced, so a sync never writes them twice). Each sync entry ends with a hidden comment `<!-- ah01:sync run=... items=... -->` holding the same hashes, so a lost state file or an interrupted sync never leads to duplicates. If a sync stopped after the day file (a hub or the start page could not be written), the next sync finishes those links first. A damaged state file stops the sync with an error instead of starting over. Each synced decision and done item is shortened to a single line of at most 180 characters (marked with ` […]` when shortened, while the secret check and deduplication hash still use the full original text); at most the 8 newest of each kind are listed per sync, with any older unsynced items only counted and remembered as synced. The sync reads `brief.md`, `decisions.md`, `board.md` and the manifest of the run.
+- `ah01 --memory` reads Markdown pages in the selected vault and uses `.ah01-memory.lock` to coordinate writes. Save accepts standard input or a named file. Migration reads the entire old vault and writes to the selected backup and staging folders. It leaves the original and configuration unchanged.
 - Agent CLI updates (with `ah01 --update-agents` or `auto_update = true`): ah01 runs `<agent> --version`, reads the update caches of the agents (`$CODEX_HOME/version.json` or `~/.codex/version.json`, `~/.gemini/antigravity-cli/last_check.timestamp` and `updater/update_status.json`, `.last-update-result.json` in Claude Code's config folder) and its own `state.json` as regular files of at most 64 KiB (256 KiB for `state.json`) in folders of your user, never through a symlink anywhere on the path, and lists the process table (`ps`) to find running agent sessions: before an update only Codex sessions matter, while `ah01 --update-agents --check` also counts running `agy` and `claude` sessions; command lines are only looked at in memory. If `ps` fails, ah01 treats Codex as running. The update commands themselves contact the servers of their makers. ah01 keeps `~/.local/state/ah01/updates/` (mode `0700`): `state.json` (mode `0600`; per agent the time of the last check and attempt, its outcome, the versions before and after, and the end of a retry cooldown), one empty lock file per agent (`agy.lock`, `claude.lock`, `codex.lock`, `pi.lock` once used) and `state.lock`, an empty lock file held while `state.json` is written. A start without its own update only checks whether an agent's lock file is held and never creates the folder or a lock file.
 - Pi's `models.json` is read only by `ah01 --models` (once Pi is enabled or configured) and by `ah01 --doctor` and a Pi spawn (once Pi is enabled), in `$PI_CODING_AGENT_DIR` or otherwise `~/.pi/agent`, as a regular file of at most 1 MiB (never through a symlink), keeping only provider, model id, name, context window, output limit, reasoning and input kinds. Keys, headers and addresses of a provider are never read into a result, and `auth.json` is never opened.
 - `~/.local/state/ah01/projects/` holds the readable links to the runs (`<Name> (<date>) -> ../runs/<run-id>`). ah01 only creates, replaces and removes its own links there and never follows a symlink while doing so. It reads each run's `brief.md`, `board.md` and manifest to find a name. `.projects.lock` (an empty lock file) and `.projects.synced` (a marker that the first full sync went through) sit beside it in the state directory.

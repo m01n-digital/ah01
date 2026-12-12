@@ -249,6 +249,8 @@ def _board_text(cfg):
 
 def _memory_text(cfg):
     from . import config
+    if os.environ.get("AH01_NO_MEMORY") == "1":
+        return t("disabled for this run (--no-memory)")
     vault = config.memory_vault_path(cfg)
     if not vault:
         return t("off (ah01 --init --memory-vault PATH)")
@@ -402,6 +404,17 @@ def cmd_hooks(argv, uninstall=False):
 # Dispatch
 # ---------------------------------------------------------------------------
 
+def disabled_memory(args):
+    """Refuse even help and explicit paths without importing config or opening a vault."""
+    with i18n.using_language(i18n.normalize(os.environ.get("AH01_LANG")) or "en"):
+        message = t("Memory is disabled for this run.")
+    if "--json" in args:
+        print(json.dumps(dict(format=1, ok=False, error="disabled", message=message), ensure_ascii=False))
+    else:
+        print(message, file=sys.stderr)
+    return 1
+
+
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
     first = argv[0] if argv else ""
@@ -437,6 +450,8 @@ def main(argv=None):
             from . import board
             return board.main(argv[1:])
         if first == "--memory":
+            if os.environ.get("AH01_NO_MEMORY") == "1":
+                return disabled_memory(argv[1:])
             from . import memory
             return memory.main(argv[1:])
         if first == "--update-agents":

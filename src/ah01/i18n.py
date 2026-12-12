@@ -9,6 +9,7 @@ English. Placeholders use str.format syntax and are filled after the lookup.
 Language: AH01_LANG (set by --lang), otherwise `language` in config.toml, otherwise English.
 JSON keys and protocol markers are never translated, only text meant for people.
 """
+import contextlib
 import importlib
 import os
 import pkgutil
@@ -35,6 +36,17 @@ def set_language(lang):
     """Fixes the language for this process (used by --lang). None removes the override."""
     global _override
     _override = normalize(lang) if lang else None
+
+
+@contextlib.contextmanager
+def using_language(lang):
+    """Render a document in its own language without changing the caller's preference."""
+    previous = _override
+    set_language(lang)
+    try:
+        yield
+    finally:
+        set_language(previous)
 
 
 def language(env=None):

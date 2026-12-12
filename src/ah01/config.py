@@ -780,6 +780,8 @@ def memory_vault_path(cfg=None, env=None):
     """The folder of the shared memory (`ah01 --memory`), absolute and with ~ expanded, or "" when it is
     off. $AH01_MEMORY_VAULT overrides memory_vault of config.toml ("none" or "off" turns it off)."""
     env = os.environ if env is None else env
+    if env.get("AH01_NO_MEMORY") == "1":
+        return ""
     raw = env.get("AH01_MEMORY_VAULT")
     if raw is None or not raw.strip():
         raw = (load(env) if cfg is None else cfg).memory_vault

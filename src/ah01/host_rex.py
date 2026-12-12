@@ -802,6 +802,8 @@ class RexHost:
             worker_cmd += ["--model", model]
         if effort:
             worker_cmd += ["--effort", effort]
+        if core.memory_disabled(ctx.get("bus_dir"), self.env):
+            worker_cmd.append("--no-memory")
         worker_cmd += core.bus_argument(ctx)
         if prompt:
             worker_cmd += ["--", prompt]
@@ -1113,6 +1115,8 @@ class RexHost:
             command += ["--model", model]
         if effort:
             command += ["--effort", effort]
+        if core.memory_disabled(ctx.get("bus_dir"), self.env):
+            command.append("--no-memory")
         command += core.bus_argument(ctx) + ["--handover", handover_file]
         args = ["split", "-s", ctx["session_id"], "-b", ctx["block_id"], "--split=below", "--focus=true",
                 "-c", cwd or os.getcwd()]

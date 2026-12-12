@@ -476,8 +476,7 @@ class ActivityTest(IsolatedCase):
         self.assertEqual(runs.read_run_timing(self.bus, self.START + 600),
                          {"total_s": 600.0, "active_s": 240.0})
         os.environ["AH01_WORK_ROOT"] = os.path.join(self.tmp, "work")
-        with mock.patch("ah01.memory.safety_net", return_value=None):
-            result = runs.archive(self.bus, self.state, now=self.START + 600)
+        result = runs.archive(self.bus, self.state, now=self.START + 600)
         self.assertEqual(result["status"], "archived")
         self.assertFalse(os.path.exists(os.path.join(self.bus, runs.RUNTIME)))   # moved to the work directory
         manifest = runs.read_manifest(self.bus)
@@ -494,8 +493,7 @@ class ActivityTest(IsolatedCase):
         self.assertEqual(self.stored()["active_seconds"], 240.0)
         self.assertTrue(runs.record_activity(self.bus, self.START + 1060))
         self.assertEqual(runs.read_run_timing(self.bus, self.START + 1100), {"total_s": 1100.0, "active_s": 300.0})
-        with mock.patch("ah01.memory.safety_net", return_value=None):           # archived a second time
-            runs.archive(self.bus, self.state, now=self.START + 1200)
+        runs.archive(self.bus, self.state, now=self.START + 1200)
         self.assertEqual(runs.read_manifest(self.bus)["active_seconds"], 300.0)
         self.assertEqual(runs.read_run_timing(self.bus, self.START + 5000), {"total_s": 1200.0, "active_s": 300.0})
 

@@ -274,7 +274,7 @@ MESSAGES = {
         "Der Lauf wird nicht abgeschlossen: {reason}. Erst wenn kein Prozess und kein Block des Laufs mehr lebt "
         "(oder mit --force).",
     "Error: {message}": "Fehler: {message}",
-    """Usage: {prog} [AGENT] [--model M] [--effort E] [--handover [PATH] | --continue] [--fresh]
+    """Usage: {prog} [AGENT] [--model M] [--effort E] [--handover [PATH] | --continue] [--fresh] [--no-memory]
             [--resume-session ID] [--name TEXT] [PROMPT...]
        {prog} --spawn <NAME> [--kind agy|claude|codex|pi] [--model M] [--effort E]
             [--direction right|below|left|above] [--block BLOCK_ID] [--cwd DIR] [--prompt TEXT]
@@ -294,7 +294,7 @@ MESSAGES = {
        {prog} --resume-all [--file PATH] [--session LABEL|ID] [--dry-run] [--json]
        {prog} --board [FILE] | --board --open-pane|--toggle-pane|--path [FILE]
        {prog} --board list [FILE] | add [-s SECTION] TEXT | check QUERY | uncheck QUERY | edit | --help
-       {prog} --memory init|log|concept|recent|search|links|status|sync ... | --memory --help
+       {prog} --memory init|index|search|read|links|recent|save|move|schema|lint|reindex|status|migrate ... | --memory --help
        {prog} --update-agents [--agent agy|claude|codex|pi|all] [--check] [--dry-run] [--force] [--json]
        {prog} --doctor | --init | --config | --install-skill | --uninstall-skill | --install-hooks
        {prog} --uninstall-hooks | --version | --help
@@ -376,11 +376,10 @@ Board:
                              lookup: {prog} --board --help
 
 Memory (optional, memory_vault in config.toml):
-  --memory COMMAND           A shared memory for all agents: an Obsidian compatible Markdown vault with
-                             [[wikilinks]]. log writes an entry, recent and search look things up (search
-                             also follows links one hop), links shows links and backlinks of a note,
-                             concept saves a worked out idea in full under Concepts/, sync copies
-                             decisions and done items of a run. Works without Rex.
+  --memory COMMAND           Shared Markdown wiki for projects, knowledge, concepts and ideas. Use index,
+                             search and read before save or move. Check with lint. For a v0.2 vault,
+                             start with {prog} --memory migrate --plan. Works without Rex.
+  --no-memory                Start this run without wiki access, including workers and successors.
                              Help: {prog} --memory --help
 
 Context handover:
@@ -467,7 +466,7 @@ Examples:
   {prog} --park
   {prog} --resume-all
 """:
-        """Aufruf: {prog} [AGENT] [--model M] [--effort E] [--handover [PFAD] | --continue] [--fresh]
+        """Aufruf: {prog} [AGENT] [--model M] [--effort E] [--handover [PFAD] | --continue] [--fresh] [--no-memory]
             [--resume-session ID] [--name TEXT] [PROMPT...]
        {prog} --spawn <NAME> [--kind agy|claude|codex|pi] [--model M] [--effort E]
             [--direction right|below|left|above] [--block BLOCK_ID] [--cwd ORDNER] [--prompt TEXT]
@@ -487,7 +486,7 @@ Examples:
        {prog} --resume-all [--file PFAD] [--session LABEL|ID] [--dry-run] [--json]
        {prog} --board [DATEI] | --board --open-pane|--toggle-pane|--path [DATEI]
        {prog} --board list [DATEI] | add [-s ABSCHNITT] TEXT | check SUCHTEXT | uncheck SUCHTEXT | edit | --help
-       {prog} --memory init|log|concept|recent|search|links|status|sync ... | --memory --help
+       {prog} --memory init|index|search|read|links|recent|save|move|schema|lint|reindex|status|migrate ... | --memory --help
        {prog} --update-agents [--agent agy|claude|codex|pi|all] [--check] [--dry-run] [--force] [--json]
        {prog} --doctor | --init | --config | --install-skill | --uninstall-skill | --install-hooks
        {prog} --uninstall-hooks | --version | --help
@@ -572,11 +571,10 @@ Board:
                              Dateisuche: {prog} --board --help
 
 Gedächtnis (optional, memory_vault in der config.toml):
-  --memory BEFEHL            Ein gemeinsames Gedächtnis aller Agenten: ein Obsidian-kompatibler Markdown-Vault
-                             mit [[Wikilinks]]. log schreibt einen Eintrag, recent und search schlagen nach
-                             (search folgt Links auch einen Schritt weit), links zeigt Links und Rückverweise
-                             einer Notiz, concept speichert eine ausgearbeitete Idee vollständig unter Konzepte/,
-                             sync übernimmt Entscheidungen und Erledigtes eines Laufs. Läuft ohne Rex.
+  --memory BEFEHL            Gemeinsames Markdown-Wiki für Projekte, Wissen, Konzepte und Ideen.
+                             Vor save oder move mit index, search und read nachschlagen. Mit lint prüfen.
+                             Bei v0.2 zuerst {prog} --memory migrate --plan ausführen. Läuft ohne Rex.
+  --no-memory                Diesen Lauf samt Workern und Nachfolgern ohne Wiki-Zugriff starten.
                              Hilfe: {prog} --memory --help
 
 Kontext-Handover:

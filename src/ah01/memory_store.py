@@ -205,12 +205,23 @@ def _root(path, init=False):
     return os.open(path, DIR_FLAGS)
 
 
-def init_vault(path, git=False):
+def _layout(root, lang):
+    for name in os.listdir(root):
+        if name in (SCHEMA, INDEX) or name in FOLDERS[lang].values() or name.startswith("."):
+            continue
+        mode = _existing(root, name).st_mode
+        if name == "Attachments" and stat.S_ISDIR(mode):
+            continue
+        if name.casefold().endswith(".md") or not stat.S_ISREG(mode):
+            raise VaultError(t("Unexpected wiki folder or Markdown file. Check the layout with schema."))
+
+
+def init_vault(path, git=False, *, root_fd=None):
     with contextlib.ExitStack() as stack:
-        root = _root(path, init=True)
+        root = _root(path, init=True) if root_fd is None else os.dup(root_fd)
         stack.callback(os.close, root)
         if set(os.listdir(root)) - {LOCK}:
-            _language(_read(root, SCHEMA))
+            _layout(root, _language(_read(root, SCHEMA)))
         stack.enter_context(locked(root, write=True, create=True))
         existing = set(os.listdir(root)) - {LOCK}
         lang = _language(_read(root, SCHEMA)) if existing else i18n.language()
@@ -251,23 +262,19 @@ def _index_state(index, expected):
 
 
 @contextlib.contextmanager
-def opened(path, write=False):
+def opened(path, write=False, *, root_fd=None):
     with contextlib.ExitStack() as stack:
-        root = _root(path)
+        root = _root(path) if root_fd is None else os.dup(root_fd)
         stack.callback(os.close, root)
         schema = _read(root, SCHEMA)
-        _language(schema)
+        _layout(root, _language(schema))
         stack.enter_context(locked(root, write, create=write))
         schema = _read(root, SCHEMA)
         lang = _language(schema)
         folders = {"": root}
         files = {}
         total = 0
-        for name in os.listdir(root):
-            if name in (SCHEMA, INDEX) or name in FOLDERS[lang].values() or name.startswith("."):
-                continue
-            if name.casefold().endswith(".md") or not stat.S_ISREG(_existing(root, name).st_mode):
-                raise VaultError(t("Unexpected wiki folder or Markdown file. Check the layout with schema."))
+        _layout(root, lang)
         for folder in FOLDERS[lang].values():
             fd = os.open(folder, DIR_FLAGS, dir_fd=root)
             folders[folder] = fd
