@@ -179,17 +179,37 @@ def registry_update(bus_dir, mutate):
     return True
 
 
-def set_role(env, worker):
-    """Role marker for hook and handbook.
-
-    Conductor: AH01_CONDUCTOR=1. Worker: AH01_WORKER=<name>. The other marker is removed, so a worker
-    never inherits the role of the conductor (and the other way round)."""
+def set_role(env, worker, mode="team"):
+    """Export exactly one marker. Only the team marker activates the conductor handbook."""
+    for key in ("AH01_CONDUCTOR", "AH01_WORKER", "AH01_SOLO"):
+        env.pop(key, None)
     if worker:
         env["AH01_WORKER"] = worker
-        env.pop("AH01_CONDUCTOR", None)
     else:
-        env["AH01_CONDUCTOR"] = "1"
-        env.pop("AH01_WORKER", None)
+        env["AH01_SOLO" if mode == "solo" else "AH01_CONDUCTOR"] = "1"
+
+
+def checked_manifest(bus):
+    """Only legacy, unmanaged buses may run without a manifest."""
+    manifest = runs.read_manifest(bus)
+    if manifest is None:
+        if not bus or not (runs.state_of(os.path.realpath(bus)) or os.path.lexists(os.path.join(bus, runs.MANIFEST))):
+            return None
+    elif manifest.get("mode", "team") in ("solo", "team"):
+        return manifest
+    raise UsageError(t("Error: unreadable run manifest or unknown mode in {bus}.", bus=bus))
+
+
+def require_team(bus, env=None):
+    env = os.environ if env is None else env
+    if env.get("AH01_SOLO") == "1" or (checked_manifest(bus) or {}).get("mode") == "solo":
+        raise UsageError(t("Error: worker commands are unavailable in AH01 Solo."))
+
+
+def worker_context(adapter):
+    ctx = adapter.context(fresh=True)
+    require_team(ctx.get("bus_dir"), getattr(adapter, "env", None))
+    return ctx
 
 
 def memory_disabled(bus_dir, env):
@@ -583,7 +603,7 @@ def _sqlite_readonly(path, timeout=0.5):
                            uri=True, timeout=timeout)
 
 
-def _codex_thread_value(session_id, query):
+def _codex_thread_value(session_id, query=None):
     db = os.path.join(codex_home(), "state_5.sqlite")
     if not session_id or not os.path.isfile(db):
         return None
@@ -591,9 +611,23 @@ def _codex_thread_value(session_id, query):
     try:
         con = _sqlite_readonly(db)
         con.execute("PRAGMA query_only=ON")
+        if query is None:
+            columns = {row[1] for row in con.execute("PRAGMA table_info(threads)")}
+            fields = [key for key in ("source", "thread_source", "attached_thread_parent_id") if key in columns]
+            if not fields:
+                return None
+            row = con.execute("SELECT " + ", ".join(fields) + " FROM threads WHERE id = ?",
+                              (str(session_id),)).fetchone()
+            sources = dict(zip(fields, row or ()))
+            if sources.get("attached_thread_parent_id"):
+                return "subagent"
+            for value in (sources.get("thread_source"), sources.get("source")):
+                if protocol.subagent_source(value):
+                    return "subagent"
+            return sources.get("source") or sources.get("thread_source")
         row = con.execute(query, (str(session_id),)).fetchone()
     except sqlite3.Error:
-        return None
+        return "unavailable" if query is None else None
     finally:
         if con is not None:
             con.close()
@@ -605,7 +639,7 @@ def codex_rollout_path(session_id):
 
 
 def codex_thread_source(session_id):
-    return _codex_thread_value(session_id, "SELECT source FROM threads WHERE id = ?")
+    return _codex_thread_value(session_id)
 
 
 def codex_entry(role, name, block_id, session_id, rollout_path):
@@ -2210,7 +2244,7 @@ def cmd_watch(adapter, prog, argv):
     cfg = config.load()
 
     try:
-        ctx = adapter.context()
+        ctx = worker_context(adapter)
     except HostError as exc:
         fail(str(exc))
     problem = adapter.watch_precondition(ctx, targets)
@@ -2516,7 +2550,7 @@ def with_worktree(bus_dir, workers):
 
 
 def cmd_list(adapter):
-    ctx = adapter.context()
+    ctx = worker_context(adapter)
     try:
         workers = adapter.list_workers(ctx)
     except HostError as exc:
@@ -2537,6 +2571,7 @@ def cmd_list(adapter):
     # Read after the query: it may have corrected window and run of the context after the tab moved
     # (see RexHost.relocate), and the list names the place the workers were really read from.
     bus_dir = ctx.get("bus_dir")
+    require_team(bus_dir)
     out = {"window_id": ctx.get("window_id"), "bus_dir": bus_dir, "host": adapter.NAME}
     with_context(bus_dir, workers)
     with_worktree(bus_dir, workers)
@@ -2591,6 +2626,7 @@ def implicit_worker_cwd(cwd, bus_dir, env=None):
 
 
 def cmd_spawn(adapter, prog, argv):
+    ctx = worker_context(adapter)
     name, kind, direction, anchor, cwd, prompt, model, effort = "", None, "", "", os.getcwd(), "", None, None
     explicit_cwd, use_worktree, base, branch = False, False, None, None
     i = 0
@@ -2650,7 +2686,6 @@ def cmd_spawn(adapter, prog, argv):
     effective = effective_effort(kind, effort, model)
     # Asked fresh: the run has to be known before the first look at the window (lock, registry), so a
     # place that is out of date after a tab move cannot be corrected on the way.
-    ctx = adapter.context(fresh=True)
     if not ctx.get("window_id"):
         raise HostError(adapter.no_context())
     bus_dir = ctx["bus_dir"]
@@ -2986,8 +3021,9 @@ def wait_for_acceptance(adapter, ctx, block, text, before, timeout, sleep=time.s
 def cmd_prompt(adapter, prog, argv):
     """Sends a follow-up prompt. With --wait only a proven, fresh transition counts as success."""
     target, text, wait, timeout = parse_prompt(argv, prog, adapter.TARGET_ID)
-    ctx = adapter.context()
+    ctx = worker_context(adapter)
     block = resolve_target(adapter, target, adapter.list_workers(ctx))
+    require_team(ctx.get("bus_dir"))
     if not block:
         raise no_worker(adapter, target)
     before = None
@@ -3027,8 +3063,9 @@ def cmd_send_key(adapter, prog, argv):
         raise UsageError(t("Usage: {prog} --send-key <name|{target_id}> <key...>", prog=prog,
                            target_id=adapter.TARGET_ID), 2)
     target, keys = argv[0], argv[1:]
-    ctx = adapter.context()
+    ctx = worker_context(adapter)
     block = resolve_target(adapter, target, adapter.list_workers(ctx))
+    require_team(ctx.get("bus_dir"))
     if not block:
         raise no_worker(adapter, target)
     adapter.send_keys(ctx, block, keys)
@@ -3050,8 +3087,9 @@ def cmd_read(adapter, prog, argv):
                 raise UsageError(t("--lines expects a number, not {value!r}.", value=raw), 2)
         else:
             i += 1
-    ctx = adapter.context()
+    ctx = worker_context(adapter)
     block = resolve_target(adapter, target, adapter.list_workers(ctx))
+    require_team(ctx.get("bus_dir"))
     if not block:
         raise no_worker(adapter, target)
     print("\n".join(adapter.read(ctx, block, lines_n)))
@@ -3064,7 +3102,7 @@ CODEX_FINAL_PHASES = ("final_answer", "final")
 
 
 # Automatic prompts the launcher sends itself; they never count as the user's last question.
-AUTO_PROMPTS = {prompt.lstrip("▶ ") for prompt in (*protocol.START_PROMPTS.values(),
+AUTO_PROMPTS = {prompt.lstrip("▶ ") for prompt in (*protocol.START_PROMPTS.values(), *protocol.SOLO_START_PROMPTS.values(),
                                                    *protocol.HANDOVER_PROMPTS.values(), "▶ Take over handover")}
 QUESTION_LIMIT, ANSWER_LIMIT = 500, 1500   # characters kept in last_exchange and late_messages
 
@@ -3140,7 +3178,7 @@ def transcript_scan(path, agent, since):
                 reply = payload.get("content")
                 final = (kind == "response_item" and payload.get("type") == "message"
                          and payload.get("role") == "assistant" and payload.get("phase") in CODEX_FINAL_PHASES)
-            elif agent == "claude" and isinstance(message, dict):
+            elif agent == "claude" and isinstance(message, dict) and not obj.get("isSidechain"):
                 content = reply = message.get("content")
                 user = (kind == "user" and message.get("role") == "user"
                         and not obj.get("isMeta") and not obj.get("isCompactSummary")
@@ -3156,7 +3194,7 @@ def transcript_scan(path, agent, since):
                     ts /= 1000  # milliseconds
                 if ts is None:
                     errors.append(t("User input without a timestamp in line {number}", number=number))
-                question = _question(agent, content)
+                question = protocol.strip_solo_card(_question(agent, content))
                 automatic = not question or question.lstrip("▶ ") in AUTO_PROMPTS
                 answered_now = []
                 if automatic:
@@ -3259,10 +3297,11 @@ def cmd_close(adapter, prog, argv):
     if not argv:
         raise UsageError(t("Usage: {prog} --close <name|{target_id}...> [--remove-worktree] [--force]", prog=prog,
                            target_id=adapter.TARGET_ID), 2)
-    ctx = adapter.context()
+    ctx = worker_context(adapter)
     workers = adapter.list_workers(ctx)
     live = adapter.live_ids(ctx)
     bus_dir = ctx["bus_dir"]  # after the query: it may have corrected window and run after a tab move
+    require_team(bus_dir)
     reg = registry_load(bus_dir)
     previous = load_state(runtime(bus_dir, "previous-conductor.json")) if bus_dir else {}
     closed, already, failed = [], [], []
@@ -3407,12 +3446,13 @@ def cmd_worktree(adapter, prog, argv):
     """`--worktree list|remove|prune`: the worktrees of this run, see worktree.main. remove and prune run
     under the run lock and look at the live workers only there."""
     from . import worktree as wt
-    ctx = adapter.context()
+    ctx = worker_context(adapter)
     try:
         first = [adapter.live_ids(ctx), None]
     except HostError as exc:
         first = [None, str(exc)]
     bus_dir = ctx.get("bus_dir")  # read after the query: it may have corrected the run after a tab move
+    require_team(bus_dir)
     if not bus_dir:
         raise HostError(t("There is no run for this window (no BUS_DIR, no binding in bindings/). Start "
                           "`{prog}` as conductor first or pass the bus through the environment.", prog=prog))
@@ -3469,7 +3509,10 @@ def cmd_successor(adapter, prog, argv):
         raise HostError(adapter.no_context())
     if not ctx.get("bus_dir"):
         raise HostError(t("There is no run for this window that a successor could take over."))
-    manifest = runs.read_manifest(ctx["bus_dir"]) or {}
+    manifest = checked_manifest(ctx["bus_dir"]) or {}
+    # Only team successors can use the current split protocol.
+    if manifest.get("mode") == "solo" or os.environ.get("AH01_SOLO") == "1":
+        raise UsageError(t("Error: automatic succession is not yet available in AH01 Solo."))
     env_agent = (os.environ.get("AH01_AGENT") or "").strip().lower()
     manifest_agent = str(manifest.get("agent") or "").strip().lower()
     current_kind = env_agent if env_agent in agents.CONDUCTOR_AGENTS else None
@@ -3713,9 +3756,25 @@ def launcher_path():
     return shutil.which("ah01") or "ah01"
 
 
+def check_solo_options(argv):
+    flags = argv[:argv.index("--")] if "--" in argv else argv
+    if "--solo" not in flags:
+        return False
+    if any(a == "--solo" and flags[i - 1] in (
+            "--model", "--effort", "--agent", "--kind", "--bus", "--name", "--resume-session")
+            for i, a in enumerate(flags) if i):
+        raise UsageError(t("Error: --solo cannot be used as an option value."))
+    if any(a in VERBS or a in ("--worker", "--team", "--board") or a.startswith("--worker=") for a in flags):
+        raise UsageError(t("Error: --solo is a start option and cannot be combined with worker or other commands."))
+    return True
+
+
 def parse_start(argv, prog):
     """Options of a start. Returns ('start', opts), ('help', None), ('quota', None) or ('watch', rest)."""
-    opts = {"kind": None, "handover": False, "handover_arg": "", "worker": "", "prompt": [], "model": None,
+    solo = check_solo_options(argv)
+    first_word = None
+    selected = set()
+    opts = {"solo": solo, "kind": None, "handover": False, "handover_arg": "", "worker": "", "prompt": [], "model": None,
             "effort": None, "bus": None, "continue": False, "resume": None, "fresh": False, "name": None}
     i = 0
     while i < len(argv):
@@ -3726,8 +3785,14 @@ def parse_start(argv, prog):
             return "quota", None
         if a == "--watch":
             return "watch", argv[i + 1:]
-        if a == "--worker" or a.startswith("--worker="):
-            if a == "--worker" and (i + 1 >= len(argv) or not argv[i + 1]):
+        if a == "--solo":
+            i += 1
+        elif a == "--dry-run":
+            opts["dry_run"], i = True, i + 1
+        elif a == "--worker" or a.startswith("--worker="):
+            if os.environ.get("AH01_SOLO") == "1":
+                require_team(None)
+            if a == "--worker=" or (a == "--worker" and (i + 1 >= len(argv) or not argv[i + 1])):
                 raise UsageError(t("Error: --worker expects a worker name."), 1)
             opts["worker"], i = (a.split("=", 1)[1], i + 1) if "=" in a else (argv[i + 1], i + 2)
         elif a in ("--agy", "--claude", "--codex", "--pi"):
@@ -3776,17 +3841,32 @@ def parse_start(argv, prog):
             break
         elif a.startswith("--"):
             raise UsageError(t("Error: unknown option '{option}'. Use '{prog} --help' for help.", option=a,
-                               prog=prog), 1)
+                               prog=prog), 2 if solo else 1)
         else:
+            if not opts["prompt"]:
+                first_word = a.lower()
             opts["prompt"].append(a)
             i += 1
+        if opts["kind"]:
+            selected.add(opts["kind"])
+    opts["explicit_kind"] = bool(selected)
+    if solo and len(selected) > 1:
+        raise UsageError(t("Error: choose only one client for AH01 Solo."))
+    if not selected and not opts["worker"] and first_word in agents.VALID_AGENTS:
+        start = prog + (" --solo" if solo else "")
+        if first_word == "pi":
+            raise UsageError(t("Error: Pi is a worker only. For literal text use {start} -- pi ...", start=start))
+        raise UsageError(t("Error: use {start} --{name} to select the client. For literal text use {start} -- {name} ...",
+                           start=start, name=first_word))
     opts["effort"] = normalize_effort(opts["effort"])
     if opts["name"] and opts["worker"]:
         raise UsageError(t("Error: --name names a run, so it belongs to a conductor start, not to --worker."), 1)
+    if len(selected) > 1:
+        opts["conflicting_clients"] = True
     if opts["kind"] is None:
         opts["kind"] = default_kind()
     if not opts["worker"]:
-        require_conductor_agent(opts["kind"], 1)   # `ah01 --pi`: Pi never conducts
+        require_conductor_agent(opts["kind"], 2 if solo else 1)   # `ah01 --pi`: Pi never conducts
     return "start", opts
 
 
@@ -3912,6 +3992,10 @@ def conductor_conversation(bus_dir, kind, manifest=None):
         conversation = valid_conversation_id(entry.get("session_id"))
         if not conversation or entry.get("agent") != kind:
             continue
+        if manifest.get("mode") == "solo" and key != preferred:
+            continue
+        if entry.get("role") == "solo" and manifest.get("mode") != "solo":
+            continue
         try:
             written = os.stat(os.path.join(folder, key + ".json")).st_mtime
         except OSError:
@@ -3929,7 +4013,7 @@ def _invalidate_parked(adapter, state, ctx, reason):
         pass
 
 
-def conversation_for_start(adapter, prog, opts, ctx, kind, worker, bus_dir, state, dry):
+def conversation_for_start(adapter, prog, opts, ctx, kind, worker, bus_dir, state, dry, previous=None):
     """(conversation id, source) for a start without --resume-session and without --fresh, otherwise
     (None, None).
 
@@ -3942,7 +4026,7 @@ def conversation_for_start(adapter, prog, opts, ctx, kind, worker, bus_dir, stat
             _invalidate_parked(adapter, state, ctx, "explicit_resume" if opts.get("resume") else "fresh")
         return (opts.get("resume"), "option") if opts.get("resume") else (None, None)
     if opts.get("continue") and not worker and not opts.get("handover"):
-        manifest = runs.read_manifest(bus_dir) or {}
+        manifest = previous or runs.read_manifest(bus_dir) or {}
         conversation = conductor_conversation(bus_dir, kind, manifest)
         if conversation:
             old_pid, old_block = manifest.get("conductor_pid"), manifest.get("conductor_block_id")
@@ -4067,34 +4151,111 @@ def run_name(adapter, ctx, opts, name, project_slug, root):
     return name, project_slug
 
 
+def choose_solo_client(cfg, default):
+    choices = [agent for agent in agents.CONDUCTOR_AGENTS
+               if cfg.is_enabled(agent) and agents.find_agent_binary(agent)]
+    if not choices:
+        raise UsageError(t("Error: no enabled Solo client is installed. Check ah01 --doctor."))
+    if len(choices) == 1:
+        return choices[0]
+    default = default if default in choices else choices[0]
+    menu = " · ".join(f"{n} {agent}" for n, agent in enumerate(choices, 1))
+    try:
+        answer = input(t("AH01 Solo · {menu} [Enter: {default}] ", menu=menu, default=default)).strip().lower()
+    except (EOFError, KeyboardInterrupt):
+        raise UsageError(t("Solo start cancelled.")) from None
+    if not answer:
+        return default
+    for n, agent in enumerate(choices, 1):
+        if answer in (str(n), agent):
+            return agent
+    raise UsageError(t("Error: select a listed client by number or name."))
+
+
+def check_solo_owner(manifest):
+    if runs.pid_alive(manifest.get("conductor_pid")):
+        raise UsageError(t("Error: this AH01 Solo run already has a live owner."))
+
+
+def claim_solo(bus, ctx, kind, opts):
+    """Serialize competing starts before consuming park state or changing any bindings."""
+    with runs.locked_run(bus) as locked:
+        current = checked_manifest(bus) if locked else None
+        if not current or current.get("mode") != "solo":
+            raise UsageError(t("Error: --solo requires a new run or an existing Solo run."))
+        check_solo_owner(current)
+        current.update(conductor_pid=os.getpid(), conductor_block_id=ctx.get("block_id") or "",
+                       agent=kind, model=opts["model"], effort=opts["effort"])
+        runs.write_manifest(bus, current)
+
+
 def start(adapter, prog, opts):
     """Fixes the run, sets up environment and bus and starts the agent on the TTY."""
     env = os.environ
-    if opts.get("bus"):
-        env["BUS_DIR"] = opts["bus"]  # passed explicitly by --spawn or --successor
     ctx = adapter.start_context()
     kind, worker = opts["kind"], opts["worker"]
+    state = runs.state_dir(env)
+    window = ctx["window_id"] or "default"
+    if worker:
+        require_team(ctx.get("bus_dir"))
+    if kind == "pi" and worker and opts.get("resume"):
+        raise UsageError(t("Error: a Pi worker resumes no conversation (--resume-session): spawn it fresh."), 1)
+    bus_dir, new = find_run(ctx, opts, env, state)
+    if new and opts.get("solo") and not (opts["handover"] or opts.get("resume") or opts.get("fresh")):
+        # A Rex restart may replay the original bare command, without --bus.
+        from . import park
+        parked_bus = park.parked_solo_bus(adapter, state, ctx)
+        if parked_bus:
+            bus_dir, new = parked_bus, False
+    previous = checked_manifest(bus_dir) or {}
+    solo = bool(opts.get("solo")) if new else previous.get("mode") == "solo"
+    mode = "solo" if solo else "team"
+    if worker:
+        require_team(bus_dir)
+    if opts["handover_arg"]:
+        folder = os.path.dirname(os.path.abspath(os.path.expanduser(opts["handover_arg"])))
+        source = checked_manifest(folder)
+        if source is not None and (solo or source.get("mode") == "solo") and (
+                not bus_dir or os.path.realpath(folder) != os.path.realpath(bus_dir)):
+            raise UsageError(t("Error: the handover belongs to a different run."))
+    if ((opts.get("solo") and (not solo or (new and opts["handover"])))
+            or (env.get("AH01_SOLO") == "1" and not solo)):
+        raise UsageError(t("Error: --solo requires a new run or an existing Solo run."))
+    if opts.get("resume") and opts["handover"]:
+        raise UsageError(t("Error: --resume-session resumes a conversation, --handover begins a new one. "
+                           "Pass only one of them."), 1)
+    dry = dry_run() or opts.get("dry_run", False)
+    cfg = config.load()
+    if solo:
+        if opts.get("conflicting_clients"):
+            raise UsageError(t("Error: choose only one client for AH01 Solo."))
+        if not new:
+            check_solo_owner(previous)
+            if not opts.get("explicit_kind") and previous.get("agent"):
+                kind = validate_agent(previous["agent"])
+            if kind == previous.get("agent"):
+                opts = dict(opts, model=opts["model"] or previous.get("model"),
+                            effort=opts["effort"] or normalize_effort(previous.get("effort")))
+        elif (not opts.get("explicit_kind") and not opts["prompt"] and not dry and not opts.get("resume")
+              and sys.stdin.isatty() and sys.stdout.isatty()):
+            kind = choose_solo_client(cfg, kind)
     if not worker:
-        require_conductor_agent(kind, 1)
+        require_conductor_agent(kind, 2 if solo else 1)
     require_enabled(kind, 1)
-    dry = dry_run()
     if not dry:
         require_installed(kind)
-    cfg = config.load()
     pi_window = None
     if kind == "pi":
         # A Pi worker is spawned fresh and never resumes a conversation (no --resume-session, no park).
-        if opts.get("resume"):
-            raise UsageError(t("Error: a Pi worker resumes no conversation (--resume-session): spawn it fresh."), 1)
         if pi_prompt_problem(" ".join(opts["prompt"])):
             raise UsageError(pi_prompt_problem(" ".join(opts["prompt"])), 1)
         provider, model_id, pi_window = pi_model(opts["model"], cfg)
         opts = dict(opts, model=f"{provider}/{model_id}",
                     effort=opts["effort"] or normalize_effort(cfg.pi_default_effort or None), fresh=True)
     lang = i18n.language()
-    state = runs.state_dir(env)
-    window = ctx["window_id"] or "default"
-    bus_dir, new = find_run(ctx, opts, env, state)
+    ctx["mode"] = mode
+    if solo and not new and not dry:
+        claim_solo(bus_dir, ctx, kind, opts)
 
     disabled = opts.get("memory_disabled") or memory_disabled(bus_dir, env)
     if disabled:
@@ -4124,16 +4285,13 @@ def start(adapter, prog, opts):
 
     # Resume a conversation: explicitly (--resume-session), through --continue or for a parked block.
     # Read before the manifest is updated, it still names the previous conductor block.
-    if opts.get("resume") and opts["handover"]:
-        raise UsageError(t("Error: --resume-session resumes a conversation, --handover begins a new one. "
-                           "Pass only one of them."), 1)
     resume_id, resume_source = opts.get("resume"), "option" if opts.get("resume") else None
     if (resume_id or opts.get("fresh") or new) and not dry:
         _invalidate_parked(adapter, state, ctx,
                            "explicit_resume" if resume_id else ("fresh" if opts.get("fresh") else "new_run"))
     elif not resume_id and not new and not opts.get("fresh"):
         resume_id, resume_source = conversation_for_start(adapter, prog, opts, ctx, kind, worker, bus_dir, state,
-                                                          dry)
+                                                          dry, previous)
         if resume_source == "park":
             # Rex restarted the block with its old command after the server restart: the parked
             # conversation goes on, start prompt and handover are not triggered a second time.
@@ -4149,7 +4307,7 @@ def start(adapter, prog, opts):
             previous_run = (template or {}).get("previous_run") or (old or {}).get("bus_dir")
             initial = runs.new_manifest(
                 run_id, name, project_slug, root, ctx, os.getcwd(), kind, time.time(), previous_run=previous_run,
-                model=opts["model"], effort=opts["effort"])
+                model=opts["model"], effort=opts["effort"], mode=mode)
             if disabled:
                 initial["memory_disabled"] = True
             runs.write_manifest(bus_dir, initial)
@@ -4204,7 +4362,7 @@ def start(adapter, prog, opts):
     else:
         env.pop("AH01_HANDOVER_FILE", None)
         # A pure resume sends nothing: no start prompt, no additional turn.
-        ready = "" if resume_id else protocol.START_PROMPTS[lang]
+        ready = "" if resume_id else (protocol.SOLO_START_PROMPTS if solo else protocol.START_PROMPTS)[lang]
         initial_prompt = " ".join(opts["prompt"]) if opts["prompt"] else ready
 
     # Who tells the agent its role (card_delivery): the hook where it works. Without a working hook the
@@ -4215,14 +4373,18 @@ def start(adapter, prog, opts):
     card_delivery, system_prompt = "none", ""
     # Pi gets its card out of sight even without a first prompt: it has no hook that could bring it later,
     # and a task typed in afterwards arrives as it was written.
-    if (initial_prompt or kind == "pi") and not resume_id:
+    if (initial_prompt or kind == "pi") and (not resume_id or solo):
         if hook_active(kind):
             card_delivery = "hook"
         else:
-            card = cards.initial_card("worker" if worker else "conductor", worker, bus_dir,
-                                      launcher=os.path.basename(launcher) or "ah01", handover_file=handover_file,
-                                      get_ready=protocol.is_start_prompt(initial_prompt) and not handover_file,
-                                      cfg=cfg, lang=lang)
+            command = os.path.basename(launcher) or "ah01"
+            if solo and resume_id:
+                card = cards.solo_turn_card(bus_dir, board, launcher=command, cfg=cfg, lang=lang)
+            else:
+                role = "worker" if worker else ("solo" if solo else "conductor")
+                card = cards.initial_card(role, worker, bus_dir, launcher=command, handover_file=handover_file,
+                                          get_ready=protocol.is_start_prompt(initial_prompt) and not handover_file,
+                                          cfg=cfg, lang=lang)
             if kind in ("claude", "pi"):   # both take the card out of sight: --append-system-prompt
                 card_delivery, system_prompt = "system_prompt", card
             else:
@@ -4240,12 +4402,12 @@ def start(adapter, prog, opts):
             "resume_session": resume_id, "resume_source": resume_source,
             "agent": kind, "handover": opts["handover"], "handover_file": handover_file,
             "initial_prompt": initial_prompt, "card_inlined": card_inlined, "card_delivery": card_delivery,
-            "worker_mode": bool(worker),
+            "worker_mode": bool(worker), "mode": mode,
             "worker_name": worker, "host": adapter.NAME, "rex_session": env.get("REX_SESSION"),
             "rex_window_id": env.get("REX_WINDOW_ID"), "rex_block": env.get("REX_BLOCK"),
             "bus_dir": env.get("BUS_DIR"),
             "role_env": {key: env.get(key) for key in
-                         ("AH01_ENV", "AH01_CONDUCTOR", "AH01_WORKER", "AH01_AGENT", "AH01_EXECUTABLE",
+                         ("AH01_ENV", "AH01_CONDUCTOR", "AH01_SOLO", "AH01_WORKER", "AH01_AGENT", "AH01_EXECUTABLE",
                           "AH01_HANDOVER_FILE", "AH01_LANG", "AH01_NO_MEMORY")},
             "board_file": env.get("AH01_BOARD_FILE"), "work_dir": env.get("WORK_DIR"), "run_id": run_id,
             "claude_auto_memory_off": auto_memory,
@@ -4308,7 +4470,7 @@ def start(adapter, prog, opts):
 
     # [updates] auto_update: update the agent CLI now, before it replaces this process. Never stops the start.
     updater.maybe_auto_update(kind, cfg=cfg, env=env)
-    payload = json.dumps({"kind": kind, "prompt": initial_prompt, "worker": worker, "model": opts["model"],
+    payload = json.dumps({"kind": kind, "mode": mode, "prompt": initial_prompt, "worker": worker, "model": opts["model"],
                           "effort": opts["effort"], "prog": prog, "resume": resume_id,
                           "system_prompt": system_prompt, "session_file": session_file, "name": session_name})
     script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "__main__.py")
@@ -4328,6 +4490,15 @@ def pty_main(payload, adapter=None):
     if adapter is None:
         from . import host_rex
         adapter = host_rex.RexHost()
+    bus = os.environ.get("BUS_DIR")
+    if data.get("worker"):
+        require_team(bus)
+    manifest = checked_manifest(bus) or {}
+    if "solo" in (manifest.get("mode"), data.get("mode")) or os.environ.get("AH01_SOLO") == "1":
+        if (manifest.get("mode") != "solo" or data.get("mode") != "solo" or manifest.get("agent") != kind
+                or os.environ.get("AH01_SOLO") != "1" or manifest.get("conductor_pid") != os.getpid()
+                or manifest.get("conductor_block_id") != os.environ.get("REX_BLOCK")):
+            raise UsageError(t("Error: --solo requires a new run or an existing Solo run."))
     status = adapter.status_sync(bool(data.get("worker")))
     try:
         child_argv = build_agent_argv(kind, data.get("prompt") or "", data.get("model"), data.get("effort"),
@@ -4426,7 +4597,7 @@ VERBS = {
 
 
 def usage_text(prog):
-    return t("""Usage: {prog} [AGENT] [--model M] [--effort E] [--handover [PATH] | --continue] [--fresh] [--no-memory]
+    return t("""Usage: {prog} [--solo] [--agy|--claude|--codex|--agent NAME] [--model M] [--effort E] [--handover [PATH] | --continue] [--fresh] [--no-memory]
             [--resume-session ID] [--name TEXT] [PROMPT...]
        {prog} --spawn <NAME> [--kind agy|claude|codex|pi] [--model M] [--effort E]
             [--direction right|below|left|above] [--block BLOCK_ID] [--cwd DIR] [--prompt TEXT]
@@ -4457,6 +4628,11 @@ exported as $BUS_DIR and holds brief.md, decisions.md, board.md, task-<name>.md,
 $WORK_DIR (~/.local/state/ah01/work/<run-id>, next to runs/, survives a restart) is for builds, clones and
 other scratch material.
 --handover, --successor and --continue go on with the same run.
+
+Solo: one client does the work. Codex is fully supported in Solo. Use -- before literal client names.
+  {prog} --solo
+  {prog} --solo --codex "Fix bug"
+  {prog} --solo --agy --model MODEL --effort high
 
 Agent (default: default_conductor from config.toml, or the first installed of agy, claude, codex):
   --agy | --claude | --codex   Antigravity, Claude Code or Codex
@@ -4635,6 +4811,8 @@ def main(argv=None, prog="ah01", adapter=None):
 def _main(argv, prog, adapter=None):
     if argv[:1] == ["--pty-run"] and len(argv) == 2:
         return pty_main(argv[1], adapter)
+    if argv and (argv[0] in VERBS or argv[0] == "--board"):
+        check_solo_options(argv)
     if argv[:1] == ["--board"]:
         from . import board
         return board.main(argv[1:])
@@ -4654,6 +4832,11 @@ def _main(argv, prog, adapter=None):
         return cmd_quota()
     if verb == "models":
         return cmd_models(resolve_bus_dir())
+    if verb == "resume-all" and os.environ.get("AH01_SOLO") == "1" and rest not in (["--help"], ["-h"]):
+        raise UsageError(t("Error: --resume-all cannot run from an AH01 Solo agent."))
+    if verb in ("list", "spawn", "prompt", "send-key", "read", "close") and rest in (["--help"], ["-h"]):
+        print(usage_text(prog), end="")
+        return 0
     if verb in ("park", "resume-all"):
         from . import park
         return park.main(verb, prog, rest)

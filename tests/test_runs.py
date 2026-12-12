@@ -180,6 +180,12 @@ class RunTest(IsolatedCase):
         self.assertFalse(os.path.exists(run_dir))
         self.assertFalse(os.path.exists(self.state))
 
+    def test_solo_shares_the_main_slot(self):
+        self.assertEqual(runs.ctx_key("solo", "", "block:7"), "_conductor-block_7")
+        args = ("id", "name", "slug", None, {}, self.tmp, "codex", 1)
+        self.assertEqual(runs.new_manifest(*args)["mode"], "team")
+        self.assertEqual(runs.new_manifest(*args, mode="solo")["mode"], "solo")
+
     def test_new_manifest_stores_optional_conductor_settings(self):
         args = ("demo-id", "demo", "demo", None, CTX, self.tmp, "claude", 1.0)
         for options, expected in (({}, (None, None)), ({"model": "fable", "effort": "high"}, ("fable", "high"))):

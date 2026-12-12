@@ -120,7 +120,7 @@ def session_hint(info, limit, german=False, now=None):
     return ", ".join(parts)
 
 
-def quota_line(bus_dir, launcher="ah01", cfg=None, lang=None):
+def quota_line(bus_dir, launcher="ah01", cfg=None, lang=None, agent=None):
     """One line with the weekly usage and the configured limit of every enabled agent, from the quota
     snapshot of the run (.runtime/quota.json). A short note follows where the 5 hour window is high or
     at its limit, or where the client reported a limit (session_hint), for example `claude 37% (limit
@@ -134,7 +134,7 @@ def quota_line(bus_dir, launcher="ah01", cfg=None, lang=None):
         data = None
     parts = []
     for kind in agents.VALID_AGENTS:
-        if not cfg.is_enabled(kind):
+        if (agent and agent != kind) or not cfg.is_enabled(kind):
             continue
         limit = cfg.quota_limit(kind)
         info = data.get(kind) if isinstance(data, dict) and isinstance(data.get(kind), dict) else {}
@@ -570,6 +570,99 @@ def task_worker_card(name, bus_dir, task_file, lang=None):
     return card
 
 
+def solo_ready(lang=None):
+    if _lang(lang) == "de":
+        return "Nur Quota und bereit melden. Ohne Auftrag nichts prüfen."
+    return "Report quota and readiness only. Wait for a task before inspecting anything."
+
+
+def _solo_header(bus_dir, board_file, quota, launcher, cfg, lang):
+    agent = os.environ.get("AH01_AGENT") or (runs.read_manifest(bus_dir) or {}).get("agent")
+    agent = agent or config.default_conductor()
+    if quota is None:
+        quota = quota_line(bus_dir, launcher, cfg, lang, agent=agent)
+    else:
+        quota = next((q for q in quota.split(" · ") if q.startswith(agent + " ")), agent)
+    active, pending = protocol.board_counts(board_file)
+    board = in_bus(board_file, bus_dir)
+    gallery = _gallery_status(protocol.gallery_review_summary(protocol.bus_file(bus_dir, protocol.GALLERY_FILE)), lang)
+    count = f"{active} ⟳, {pending} {'offen' if lang == 'de' else 'open'}"
+    return f"[AH01 Solo | Bus: {bus_dir} | Board: {board} ({count}) | Quota: {quota}{gallery}]"
+
+
+def solo_turn_card(bus_dir, board_file, quota=None, launcher="ah01", cfg=None, lang=None):
+    lang = _lang(lang)
+    header = _solo_header(bus_dir, board_file, quota, launcher, cfg, lang)
+    if lang == "de":
+        anchor = "Solo, Deutsch. Selbst arbeiten, nur interne native Helfer. Board pflegen. Am Ziel prüfen, Eigenprüfung und Lücken nennen."
+        wiki = f" Wiki: {launcher} --memory index/search, Wissen pflegen."
+    else:
+        anchor = "Solo, English. Work directly, native helpers only. Maintain the board. Check the target, label self-checks and gaps."
+        wiki = f" Wiki: {launcher} --memory index/search, maintain knowledge."
+    return header + "\n" + anchor + (wiki if config.memory_vault_path(cfg) else "")
+
+
+def solo_card(bus_dir, board_file, quota=None, first=True, get_ready=False, launcher="ah01", cfg=None, lang=None):
+    if not first:
+        return solo_turn_card(bus_dir, board_file, quota, launcher, cfg, lang)
+    lang = _lang(lang)
+    header = _solo_header(bus_dir, board_file, quota, launcher, cfg, lang)
+    files = f"{brief_name(bus_dir)}, decisions.md, {in_bus(board_file, bus_dir)}"
+    guides = f"{design_guide_file(lang)}, {ops_guide_file(lang)}, {review_profiles_file(lang)}"
+    if lang == "de":
+        body = (
+            "Antworte knapp auf Deutsch. Programmiere, baue und teste selbst. Nutze erlaubte native Subagenten "
+            "deines Clients intern, sonst arbeite allein. Keine zweite Regie, externen Agenten, Rex-Worker oder "
+            "Selbstaufträge (task-*, result-*). SKILL.md gilt nur für Team-Dirigenten, nicht laden. "
+            "Eigene Sub-CLIs immer mit AH01_ISOLATED=1. Team nur auf ausdrücklichen Nutzerwunsch.\n"
+            f"Lies und pflege {files}. Schütze bestehende Arbeit und Geheimnisse. Frage bei Unklarheit oder "
+            "fehlendem Material. Globale Änderungen und destruktive Schritte nur nach Freigabe. Stoppe nie den "
+            "Host-Rex-Server. Prüfe am echten Ziel. Benenne Eigenprüfung und Lücken ehrlich, behaupte kein "
+            "Cross-Model-Review. Explizite Prüfpflichten bleiben bis zur Erfüllung offen.\n"
+            f"Lies bei Bedarf zu Gestaltung, Betrieb und Prüfung jeweils {guides}. Wo Rollen getrennt sind, "
+            f"erledigst du Bau, {launcher} --show und Zielprüfung selbst. Keine ungefragten externen Viewer. "
+            "Bei Länge oder Krise steht Fazit: unten.")
+    else:
+        body = (
+            "Reply briefly in English. Code, build and test yourself. Use permitted native subagents of your "
+            "client internally, otherwise work alone. No second lead, external agents, Rex workers or tasks and "
+            "reports to yourself (task-*, result-*). SKILL.md is for team conductors only, do not load it. "
+            "Always use AH01_ISOLATED=1 for sub-CLIs. Switch to team only on explicit user request.\n"
+            f"Read and maintain {files}. Protect existing work and secrets. Ask about ambiguity or missing material. "
+            "Get approval for global changes and destructive steps. Never stop the host Rex server. Verify on the "
+            "real target. Label self-checks and gaps honestly, never claim a cross-model review. Keep explicit "
+            "review requirements open until fulfilled.\n"
+            f"For design, operations and reviews consult the respective guide as needed: {guides}. Where roles "
+            f"are separate, handle building, {launcher} --show and target checks yourself. No unrequested external "
+            "viewers. For long answers or crises put Bottom line: last.")
+    vault = config.memory_vault_path(cfg)
+    return "\n".join(filter(None, (header, body, memory_line(vault, launcher, lang) if vault else "",
+                                   solo_ready(lang) if get_ready else "")))
+
+
+def solo_handover_addendum(handover_file, bus_dir, board_file, launcher="ah01", lang=None):
+    files = f"{in_bus(handover_file, bus_dir)}, {brief_name(bus_dir)}, decisions.md, {in_bus(board_file, bus_dir)}"
+    if _lang(lang) == "de":
+        return (f"Lies {files}. Prüfe späte Nachrichten und offene Eingaben mit {launcher} --handover-check --json. "
+                "Beantworte offene Fragen sichtbar. Bleibe Solo, schließe kein Pane.")
+    return (f"Read {files}. Check late messages and pending input with {launcher} --handover-check --json. "
+            "Answer open questions visibly. Stay solo and keep the pane open.")
+
+
+def solo_compaction_notice(lang=None):
+    if _lang(lang) == "de":
+        return "Kontext komprimiert. Lies Steckbrief, Entscheidungen, Board und nötige Belege erneut."
+    return "Context compacted. Re-read the brief, decisions, board and relevant evidence."
+
+
+def solo_handover_notice(pct, lang=None):
+    if _lang(lang) == "de":
+        return (f"Solo · Kontext {pct}%. Beantworte offene Fragen, aktualisiere Board und Entscheidungen. "
+                "Sichere Stand, Belege, letzte Frage samt Antwort und nächsten Schritt in handover.md.")
+    return (f"Solo · Context {pct}%. Answer open questions, update board and decisions. "
+            "Save progress, evidence, last question and answer and next step in handover.md.")
+
+
 def initial_card(role, name, bus_dir, launcher="ah01", handover_file="", cfg=None, lang=None, get_ready=False):
     """The card the launcher delivers itself when no working hook is registered for the client (as
     Claude Code's appended system prompt, for agy and codex in front of the first prompt). role is
@@ -579,6 +672,11 @@ def initial_card(role, name, bus_dir, launcher="ah01", handover_file="", cfg=Non
         task_file = active_task_file(bus_dir, name) or os.path.join(bus_dir, f"task-{name}.md")
         return task_worker_card(name, bus_dir, task_file, lang)
     board = protocol.bus_file(bus_dir, protocol.BOARD_FILE)
+    if role == "solo":
+        card = solo_card(bus_dir, board, get_ready=get_ready and not handover_file, launcher=launcher, cfg=cfg, lang=lang)
+        if handover_file:
+            card += "\n" + solo_handover_addendum(handover_file, bus_dir, board, launcher, lang)
+        return card
     card = conductor_card(bus_dir, board, quota_line(bus_dir, launcher, cfg, lang), True,
                           get_ready=get_ready and not handover_file, launcher=launcher, cfg=cfg, lang=lang)
     if handover_file:

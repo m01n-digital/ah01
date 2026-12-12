@@ -1,6 +1,8 @@
 """German texts of board.py (the live board, `ah01 --board`)."""
 
 MESSAGES = {
+    "Board · Solo":
+        "Board · Solo",
     # The view
     "Cannot read {path}: {error}": "{path} ist nicht lesbar: {error}",
     "Open": "Offen",

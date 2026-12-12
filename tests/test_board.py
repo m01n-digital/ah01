@@ -1211,6 +1211,23 @@ class LiveRefreshTest(BoardCase):
         return dict({"block_id": "block:" + name, "name": name, "agent": "claude", "agent_status": status,
                      "blocked_kind": "", "updated_at": "", "context_percent": 40.0}, **extra)
 
+    def test_solo_board_follows_manifest_without_reopening(self):
+        path = self.run_folder([self.worker()])
+        bus = os.path.dirname(path)
+        runs.write_manifest(bus, {"mode": "solo", "created_ts": LIVE_NOW - 300})
+        ui, box = board.new_ui(path), {}
+        with mock.patch.object(progress, "WorkerTracker", side_effect=AssertionError):
+            self.assertTrue(board.refresh_live(ui, box, LIVE_NOW))
+            self.assertIsNone(ui["live"])
+            self.assertIsNotNone(ui["timing"])
+            output = io.StringIO()
+            board.repaint(ui, size=(90, 20), out=output)
+            self.assertIn("Solo", output.getvalue())
+        runs.update_manifest(bus, mode="team")
+        self.assertTrue(board.refresh_live(ui, box, LIVE_NOW))
+        self.assertFalse(ui["solo"])
+        self.assertEqual(ui["live"]["workers"][0]["name"], "builder")
+
     def test_a_board_outside_a_run_does_nothing(self):
         ui, box = board.new_ui(self.board("## A\n- [ ] ⟳ one\n", "TODO.md")), {}
         ui["dirty"] = False

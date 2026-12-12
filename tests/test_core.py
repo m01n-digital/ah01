@@ -130,7 +130,7 @@ class FakeAdapter:
     def start_environment(self, ctx, launcher, worker):
         os.environ.update(REX_SESSION=ctx["session_id"], REX_WINDOW_ID=ctx["window_id"],
                           REX_BLOCK=ctx["block_id"], AH01_ENV="1")
-        core.set_role(os.environ, worker)
+        core.set_role(os.environ, worker, ctx.get("mode", "team"))
 
     def start_mark(self, ctx, worker, folder):
         pass
@@ -219,9 +219,12 @@ class BusAndRegistry(CoreCase):
         self.assertFalse(core.run_open(None))
 
     def test_roles_and_labels(self):
-        env = {"AH01_CONDUCTOR": "1"}
+        env = {"AH01_CONDUCTOR": "1", "AH01_WORKER": "old"}
+        core.set_role(env, "", "solo")
+        self.assertEqual(env, {"AH01_SOLO": "1"})
         core.set_role(env, "builder")
         self.assertEqual(env, {"AH01_WORKER": "builder"})
+        env["AH01_SOLO"] = "1"
         core.set_role(env, "")
         self.assertEqual(env, {"AH01_CONDUCTOR": "1"})
         for label in ("board", "Board", "Gallery", "ah01", "ah01 · release", "conductor", "Dirigent"):
@@ -2801,7 +2804,7 @@ class SuccessorSettings(CoreCase):
 
     def test_configured_default_when_no_source_identifies_the_conductor(self):
         os.environ.update(AH01_MODEL="orphan", AH01_EFFORT="high")
-        os.unlink(os.path.join(self.bus, runs.MANIFEST))
+        runs.write_manifest(self.bus, {})
         self.assertEqual(self.successor(), ("agy", None, None))
 
     def test_switch_uses_only_explicit_settings(self):
@@ -3180,6 +3183,131 @@ class Spawn(CoreCase):
         self.assertEqual(adapter.fresh, [True])
 
 
+class Solo(CoreCase):
+    def invoke(self, *args, adapter=None, **env):
+        with mock.patch.dict(os.environ, self.clean_env(AH01_DRY_RUN="1", **env), clear=True):
+            return self.run_json(core.main, list(args), "ah01", adapter or FakeAdapter())
+
+    def test_solo_preflight_and_prompt_boundary(self):
+        for bad in (["--worker", ""], ["--worker="], ["--pi"], ["--kind=Pi"], ["--agent", "pi"],
+                    ["--agy", "--codex"], ["--agent", "claude", "--kind=agy"], ["--list"], ["--start"],
+                    ["--spawn"], ["--watch"], ["--quota"], ["--worktree", "list"], ["--board"]):
+            for args in (["--solo", *bad], [*bad, "--solo"]):
+                with self.subTest(args=args):
+                    self.assertEqual(self.invoke(*args)[0], 2)
+        for word in ("AGY", "claude", "Codex", "pi"):
+            for prefix in ([], ["--solo"]):
+                code, _, error = self.invoke(*prefix, word, "text")
+                self.assertEqual(code, 2)
+                self.assertIn("-- " + word.lower(), error)
+            for args in (["--", word], ["--agy", word], [word + " text"], ["explain", word]):
+                self.assertEqual(core.parse_start(["--solo", *args], "ah01")[1]["prompt"][-1], args[-1])
+        self.assertFalse(os.path.exists(self.state))
+
+    def test_solo_delivery_and_options(self):
+        for client, delivery in (("agy", "inlined"), ("codex", "inlined"), ("claude", "system_prompt")):
+            for active in (True, False):
+                with mock.patch.object(core, "hook_active", return_value=active):
+                    code, out, err = self.invoke("--solo", "--kind", client, "--name", "Demo", "--effort", "high",
+                                                 "--model", "custom", "--no-memory", "--", "agy")
+                self.assertEqual((code, err), (0, ""))
+                self.assertEqual((out["mode"], out["model"], out["effort"]), ("solo", "custom", "high"))
+                self.assertEqual(out["card_delivery"], "hook" if active else delivery)
+                self.assertEqual(out["role_env"]["AH01_SOLO"], "1")
+                self.assertFalse(out["role_env"]["AH01_CONDUCTOR"] or out["role_env"]["AH01_WORKER"])
+                self.assertEqual(out["role_env"]["AH01_NO_MEMORY"], "1")
+                self.assertEqual("[AH01 Solo |" in str(out["agent_argv"]), not active)
+
+    def test_ownership_check_under_lock_and_pty_guard(self):
+        _, bus = self.make_run(mode="solo")
+        opts = {"model": None, "effort": None}
+        core.claim_solo(bus, {"block_id": "first"}, "codex", opts)
+        with self.assertRaises(core.UsageError):
+            core.claim_solo(bus, {"block_id": "second"}, "codex", opts)
+        self.assertEqual(runs.read_manifest(bus)["conductor_block_id"], "first")
+        for payload in ({"kind": "codex", "mode": "solo"}, {"kind": "claude", "worker": "worker"}):
+            self.assertEqual(self.invoke("--pty-run", json.dumps(payload), BUS_DIR=bus, REX_BLOCK="other")[0], 2)
+
+    def test_client_selection(self):
+        cfg = config.Config(path="")
+        with mock.patch.object(core.agents, "find_agent_binary", return_value=None):
+            with self.assertRaises(core.UsageError):
+                core.choose_solo_client(cfg, "agy")
+        with mock.patch.object(core.agents, "find_agent_binary", side_effect=lambda a: a == "codex"):
+            self.assertEqual(core.choose_solo_client(cfg, "agy"), "codex")
+        with mock.patch.object(core.agents, "find_agent_binary", return_value=True):
+            for answer, expected in (("", "claude"), ("3", "codex"), ("AGY", "agy")):
+                with mock.patch("builtins.input", return_value=answer) as ask:
+                    self.assertEqual(core.choose_solo_client(cfg, "claude"), expected)
+                    self.assertIn("1 agy · 2 claude · 3 codex", ask.call_args.args[0])
+            with mock.patch("builtins.input", side_effect=EOFError), self.assertRaises(core.UsageError):
+                core.choose_solo_client(cfg, "agy")
+
+    def test_interactive_real_start_until_exec_and_no_second_owner(self):
+        self.fake_bin("claude")
+        self.fake_bin("codex")
+        self.configure("[board]\nauto_open = false\n[quota]\nfetch_claude_usage = false\n")
+        with mock.patch("sys.stdin.isatty", return_value=True), mock.patch("sys.stdout.isatty", return_value=True), \
+                mock.patch("builtins.input", return_value="codex") as ask, \
+                mock.patch("os.execv", side_effect=SystemExit(0)) as launch:
+            self.assertEqual(self.invoke("--solo")[0], 0)
+            ask.assert_not_called()
+            with self.assertRaises(SystemExit) as launched:
+                core.main(["--solo"], adapter=FakeAdapter())
+            self.assertEqual(launched.exception.code, 0)
+            ask.assert_called_once()
+            payload = json.loads(launch.call_args.args[1][-1])
+            self.assertEqual((payload["mode"], payload["kind"]), ("solo", "codex"))
+        bus = os.environ["BUS_DIR"]
+        self.assertEqual(runs.read_manifest(bus)["mode"], "solo")
+        for extra in ([], ["--fresh"], ["--resume-session", "abc"], ["--handover"]):
+            self.assertEqual(self.invoke("--bus", bus, *extra)[0], 2)
+        self.assertFalse(any(f.startswith(("task-", "result-")) for f in os.listdir(bus)))
+
+    def test_persistence_across_main_starts_and_corrupt_state(self):
+        rid, bus = self.make_run(mode="solo", agent="codex", model="m", effort="high")
+        runs.write_binding(self.state, "window:1", rid, bus)
+        key = runs.ctx_key("solo", "", "block:conductor")
+        runs.write_ctx(bus, key, runs.ctx_entry("codex", "solo", "", "block:conductor", "abc"))
+        for args in (["--continue"], ["--handover"], ["--bus", bus], ["--solo", "--continue", "--fresh"]):
+            code, out, _ = self.invoke(*args)
+            self.assertEqual((code, out["mode"], out["agent"], out["model"], out["effort"]),
+                             (0, "solo", "codex", "m", "high"))
+            if args == ["--continue"]:
+                self.assertEqual((out["resume_session"], out["initial_prompt"]), ("abc", ""))
+            if args == ["--handover"]:
+                self.assertIn("--handover-check", out["initial_prompt"])
+                self.assertNotIn("--list", out["initial_prompt"])
+        other = self.invoke("--continue", "--claude")[1]
+        self.assertEqual((other["model"], other["effort"]), (None, None))
+        runs.write_manifest(bus, {})
+        self.assertEqual(self.invoke("--continue")[1]["mode"], "team")
+        self.assertEqual(self.invoke("--continue", "--solo")[0], 2)
+        for text in ('{"mode":"future"}', '{', '[]'):
+            self.write(os.path.join(bus, runs.MANIFEST), text)
+            self.assertEqual(self.invoke("--continue")[0], 2)
+            self.assertEqual(self.invoke("--list", adapter=FakeAdapter(bus))[0], 2)
+
+    def test_no_worker_side_effects_for_target_or_inherited_solo(self):
+        _, bus = self.make_run(mode="solo")
+        for env, target in (({}, bus), ({"AH01_SOLO": "1"}, self.tmp)):
+            adapter = FakeAdapter(target)
+            with mock.patch.object(core, "spawn_lock", side_effect=AssertionError), \
+                    mock.patch.object(adapter, "list_workers", side_effect=AssertionError):
+                for args in (["--spawn", "dev", "--worktree"], ["--start", "dev", "--kind", "pi"],
+                             ["--worker", "dev", "--bus", target], ["--list"], ["--workers"], ["--watch"],
+                             ["--read", "dev"], ["--prompt", "dev", "go"], ["--send-key", "dev", "esc"],
+                             ["--send-keys", "dev", "esc"], ["--close", "dev", "--force"], ["--worktree", "list"],
+                             ["--successor"]):
+                    code, _, err = self.invoke(*args, adapter=adapter, **env)
+                    self.assertEqual(code, 2, args)
+                    self.assertIn("Solo", err, args)
+            self.assertTrue(all(adapter.fresh))
+            self.assertFalse(adapter.spawned or adapter.successors or adapter.observed)
+        self.assertEqual(self.invoke("--resume-all", AH01_SOLO="1")[0], 2)
+        self.assertFalse(os.path.exists(os.path.join(bus, ".runtime")))
+
+
 class Start(CoreCase):
     def setUp(self):
         super().setUp()
@@ -3192,6 +3320,10 @@ class Start(CoreCase):
     def start(self, *argv):
         kind, opts = core.parse_start(list(argv), "ah01")
         self.assertEqual(kind, "start")
+        # Each CLI invocation starts with its caller's bus, never a previous dry-run plan.
+        if os.environ.get("AH01_DRY_RUN") == "1" and not os.environ.get("BUS_DIR"):
+            with mock.patch.dict(os.environ):
+                return self.run_json(core.start, self.adapter, "ah01", opts)
         return self.run_json(core.start, self.adapter, "ah01", opts)
 
     def test_fresh_conductor_plans_a_run_and_writes_nothing(self):
@@ -3477,7 +3609,7 @@ class Start(CoreCase):
         del os.environ["AH01_DRY_RUN"]
         self.fake_bin("claude")
         self.configure('[quota]\nfetch_claude_usage = false\n')
-        _, bus = runs.create_run(self.state, "demo")
+        _, bus = self.make_run()
         self.write(os.path.join(bus, "task-scout.md"), "# Look around\n")
         seen = []
 

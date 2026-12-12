@@ -4,6 +4,18 @@ import json
 from tests.helpers import IsolatedCase
 
 
+class SoloCliTest(IsolatedCase):
+    def test_solo_dispatch_and_literal_text(self):
+        for command in ("--version", "--doctor", "--config", "--board", "--memory", "--web", "--show", "--init"):
+            for args in (["--solo", command], [command, "--solo"]):
+                self.assertEqual(self.cli(*args).returncode, 2, args)
+        result = self.cli("--solo", "--codex", "--dry-run", "--", "--list", "--solo",
+                          env={"REX_SESSION": "s", "REX_BLOCK": "b", "REX_WINDOW_ID": "w"})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(json.loads(result.stdout)["initial_prompt"].endswith("--list --solo"))
+        self.assertEqual(self.cli("--list", "--help", env={"AH01_SOLO": "1"}).returncode, 0)
+
+
 class WorkerLimitCliTest(IsolatedCase):
     def test_init_config_and_help(self):
         result = self.cli("--init", "--max-workers-in-window", "4")

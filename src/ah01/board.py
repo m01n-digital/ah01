@@ -849,7 +849,7 @@ def runtime_forms(timing):
 
 
 def paint(path, selected_id=None, show_done=False, flash_msg=None, scroll_offset=0, selected_key=None,
-          reveal=False, follow=None, size=None, out=None, live=None, timing=None):
+          reveal=False, follow=None, size=None, out=None, live=None, timing=None, solo=False):
     """Draws the header and the visible part from scroll_offset on. Returns the drawn state.
 
     selected_key  (line, text) of the selection: finds it again after a new parse
@@ -900,8 +900,9 @@ def paint(path, selected_id=None, show_done=False, flash_msg=None, scroll_offset
         summaries.append(t("{count} open", count=layout["open_count"]))
     else:
         summaries = summaries[:1]
+    title = t("Board · Solo") if solo else PANE_LABEL
     for summary in summaries:
-        head = f" {BOLD}{PANE_LABEL}{RESET}{DIM} · {summary}{RESET}"
+        head = f" {BOLD}{title}{RESET}{DIM} · {summary}{RESET}"
         base = width(ANSI.sub("", head + tail))
         if base <= room:
             break
@@ -1222,8 +1223,11 @@ def refresh_live(ui, box, now=None, size=None):
     box holds the tracker between calls, {} at the start. size is the screen (columns, rows), by default
     the terminal. Returns True if the display changed."""
     now = time.time() if now is None else now
-    bus_dir = progress.bus_dir_for_board(ui["path"])
-    if bus_dir != box.get("dir"):
+    run_dir = run_dir_for_board(ui["path"])
+    solo = (runs.read_manifest(run_dir) or {}).get("mode") == "solo"
+    bus_dir = None if solo else progress.bus_dir_for_board(ui["path"])
+    if bus_dir != box.get("dir") or solo != box.get("solo", False):
+        box["solo"] = solo
         box.update(dir=bus_dir, tracker=progress.WorkerTracker() if bus_dir else None)
     views = []
     if box.get("tracker") is not None:
@@ -1245,14 +1249,14 @@ def refresh_live(ui, box, now=None, size=None):
         except Exception:
             pass
     timing = None
-    run_dir = run_dir_for_board(ui["path"])   # the times need only .session.json, not .runtime/
     if run_dir:
         try:
             timing = runs.read_run_timing(run_dir, now)
         except Exception:
             timing = None
     timing_sig = runtime_sig(timing)
-    changed = sig != ui["live_sig"] or timing_sig != ui.get("timing_sig")
+    changed = sig != ui["live_sig"] or timing_sig != ui.get("timing_sig") or solo != ui.get("solo", False)
+    ui["solo"] = solo
     ui.update(live={"workers": views, "now": now} if views else None, live_sig=sig, timing=timing,
               timing_sig=timing_sig)
     if changed:
@@ -1265,7 +1269,7 @@ def repaint(ui, size=None, out=None):
     state = paint(ui["path"], selected_id=ui["selected_id"], show_done=ui["show_done"],
                   flash_msg=ui["flash_msg"], scroll_offset=ui["scroll_offset"], selected_key=ui["selected_key"],
                   reveal=ui["reveal"], follow=ui["follow"], size=size, out=out, live=ui["live"],
-                  timing=ui.get("timing"))
+                  timing=ui.get("timing"), solo=ui.get("solo", False))
     ui.update(selected_id=state["selected_id"], selected_key=state["selected_key"],
               scroll_offset=state["scroll_offset"], follow=state["follow"], reveal=False, dirty=False)
     return state

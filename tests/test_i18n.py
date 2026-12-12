@@ -38,6 +38,19 @@ def placeholders(text):
 
 
 class CatalogTest(IsolatedCase):
+    def test_solo_help_and_typo_correction(self):
+        from ah01 import core, i18n
+        for lang in ("en", "de"):
+            i18n.set_language(lang)
+            help_text = core.usage_text("ah01")
+            self.assertNotIn("[AGENT]", help_text)
+            self.assertIn("[--solo] [--agy|--claude|--codex|--agent NAME]", help_text)
+            self.assertIn("ah01 --solo --codex", help_text)
+            with self.assertRaises(core.UsageError) as error:
+                core.parse_start(["--solo", "Agy"], "ah01")
+            self.assertIn("ah01 --solo --agy", str(error.exception))
+            self.assertIn("ah01 --solo -- agy", str(error.exception))
+
     def test_every_message_is_a_literal(self):
         _, bad = source_messages()
         self.assertEqual(bad, [], "t() needs a string literal as its first argument")

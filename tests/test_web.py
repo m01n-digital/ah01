@@ -22,6 +22,18 @@ from ah01 import __version__, gallery, protocol, runs, web
 NODE = shutil.which("node")
 
 
+class SoloWebTest(IsolatedCase):
+    def test_readiness_is_not_a_user_question(self):
+        for prompt in protocol.SOLO_START_PROMPTS.values():
+            self.assertIn(prompt, web.START_COMMANDS)
+            self.assertTrue(protocol.is_start_prompt(prompt))
+            for prefix in ("", "[AH01 Solo | Bus: example]\nRules\n\n"):
+                row = dict(type="USER_INPUT", content=prefix + prompt)
+                self.assertIsNone(web.visible_message(row, "agy")[0])
+                row["content"] = prefix + "Check the change"
+                self.assertEqual(web.visible_message(row, "agy")[0]["text"], "Check the change")
+
+
 class WebTest(IsolatedCase):
     def setUp(self):
         super().setUp()

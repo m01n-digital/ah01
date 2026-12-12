@@ -111,6 +111,19 @@ class CodexBackgroundTests(HookCase):
                     self.assert_ignored(self.prompt(session="child", transcript_path=self.rollout,
                                                     **{key: value}))
 
+    def test_attached_threads_secondary_sources_and_exec(self):
+        home = Path(os.environ["CODEX_HOME"])
+        home.mkdir(exist_ok=True)
+        db = sqlite3.connect(home / "state_5.sqlite")
+        self.addCleanup(db.close)
+        db.execute("CREATE TABLE threads (id TEXT, source TEXT, thread_source TEXT, attached_thread_parent_id TEXT)")
+        for n, fields in enumerate((("cli", "subagent", None), ("cli", "user", "parent"), ("exec", "user", None))):
+            db.execute("INSERT INTO threads VALUES (?,?,?,?)", (str(n), *fields))
+            db.commit()
+            self.assert_ignored(self.prompt(session=str(n), transcript_path=self.rollout))
+        self.assert_ignored(self.prompt(session="child", source="exec", transcript_path=self.rollout))
+        self.assert_ignored(self.prompt(session="child", attached_thread_parent_id="p"))
+
     def test_database_source_and_locked_database(self):
         home = Path(os.environ["CODEX_HOME"])
         home.mkdir(exist_ok=True)
@@ -122,7 +135,7 @@ class CodexBackgroundTests(HookCase):
         payload = self.prompt(session="child", transcript_path=self.rollout)
         self.assert_ignored(payload)
         db.execute("BEGIN EXCLUSIVE")
-        self.assertIn("[WORKER builder", context(hook.run_client(payload, "codex")))
+        self.assert_ignored(payload)
 
     def test_empty_transcript_preserves_live_binding_until_next_rollout(self):
         before = self.read_json(self.pane_file())
@@ -135,6 +148,30 @@ class CodexBackgroundTests(HookCase):
 
 
 class ClientRoleTests(HookCase):
+    def test_solo_turns_mode_switch_and_claude_isolation(self):
+        os.environ.update(AH01_SOLO="1", BUS_DIR=self.bus, AH01_AGENT="claude")
+        self.assertEqual(hook.resolve_role()["role"], "solo")
+        first = context(hook.run_client(self.prompt(event="SessionStart")))
+        self.assertIn("[AH01 Solo |", first)
+        self.assertIn("AH01_ISOLATED=1", first)
+        ready = context(hook.run_client(self.prompt(protocol.SOLO_START_PROMPTS["en"])))
+        self.assertEqual(ready, cards.solo_ready())
+        self.assertEqual(len(context(hook.run_client(self.prompt())).splitlines()), 2)
+        self.ctx("solo", "", 81)
+        text = context(hook.run_client(self.prompt()))
+        self.assertIn("handover.md", text)
+        self.assertNotIn("result-", text)
+        self.assertNotIn("--watch", text)
+        before = self.read_json(self.pane_file())
+        for marker in ({"agent_id": "id"}, {"agent_type": "helper"}, {"isSidechain": True},
+                       {"transcript_path": "/x/subagents/a.jsonl"}):
+            self.assertEqual(hook.run_client(self.prompt(session="child", **marker)), {})
+            self.assertEqual(before, self.read_json(self.pane_file()))
+        del os.environ["AH01_SOLO"]
+        self.conductor()
+        self.assertIn("You are the conductor", context(hook.run_client(self.prompt())))
+
+
     def test_no_role_returns_nothing_but_binds_the_block(self):
         self.assertEqual(hook.run_client(self.prompt(), "claude"), {})
         binding = self.read_json(self.pane_file())
@@ -786,6 +823,22 @@ class AgyTests(HookCase):
                      "initialNumSteps": 10 + invocation, "lastUserInput": text}, **extra)
 
     USER = {"type": "USER_INPUT", "content": "go"}
+
+    def test_solo_early_native_child_and_isolated_rotation(self):
+        os.environ.update(AH01_SOLO="1", BUS_DIR=self.bus, AH01_AGENT="agy")
+        self.assertIn("[AH01 Solo", message(hook.run_agy(self.call())))
+        before = self.read_json(self.pane_file())
+        self.assertEqual(hook.run_agy({"conversationId": "early"}), {})
+        self.assertEqual(self.read_json(self.pane_file()), before)
+        path = self.transcript(self.USER, {"type": "PLANNER_RESPONSE", "input_tokens": 470000})
+        with mock.patch.dict(os.environ, AH01_ISOLATED="1"):
+            text = message(hook.run_agy(self.call(conv="sub", transcriptPath=path)))
+            self.assertNotIn("result-", text)
+            self.assertNotIn("AH01 Solo", text)
+        self.assertEqual(before, self.read_json(self.pane_file()))
+        del os.environ["AH01_SOLO"]
+        self.conductor()
+        self.assertIn("You are the conductor", message(hook.run_agy(self.call(invocation=1))))
 
     def test_turn_deduplication_with_invocation_num(self):
         self.conductor()

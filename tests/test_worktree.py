@@ -589,6 +589,7 @@ class Cli(GitCase):
         self.assertIn("eigenen Git-Worktree", res.stdout)
 
     def test_list_through_the_command_line_with_bus_from_the_environment(self):
+        runs.write_manifest(self.bus, {"mode": "team"})
         wt.create(self.bus, "builder", self.repo)
         fake = self.fake_bin("rex", "#!/bin/sh\necho 'rex unavailable' >&2\nexit 1\n")
         self.assertTrue(os.path.exists(fake))
@@ -1052,6 +1053,7 @@ class ReviewHostRex(IsolatedCase):
         self.th = th
         self.bus = os.path.join(self.state, "runs", "20260101-1200-demo-abcd")
         os.makedirs(self.bus)
+        runs.write_manifest(self.bus, {"mode": "team"})
 
     def host(self, split_answer):
         from tests.helpers import FakeRex

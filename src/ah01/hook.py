@@ -281,7 +281,9 @@ def context_notices(info, entry, state, cfg):
     msgs = []
     if level >= threshold and not state.get("handover_notified"):
         state["handover_notified"] = True
-        if info["role"] == "conductor":
+        if info["role"] == "solo":
+            msgs.append(cards.solo_handover_notice(pct))
+        elif info["role"] == "conductor":
             msgs.append(cards.conductor_handover_notice(k, pct, info["bus_dir"], launcher_fields(info)[1]))
         else:
             result_file = os.path.join(info["bus_dir"], f"result-{info['agent_name']}.md")
@@ -396,7 +398,7 @@ def detect_native_subagent(payload, tx, state, pane_binding):
         return True
     if root_id and root_id == own_id:
         return False  # proven main session (own root, no parent id in the database): beats the pane binding
-    incomplete_start = tx.get("given") and not tx.get("present") and not str(payload.get("lastUserInput") or "").strip()
+    incomplete_start = not tx.get("present") and not str(payload.get("lastUserInput") or "").strip()
     if incomplete_start and pane_binding.get("agent") == "agy":
         main_conv = str(pane_binding.get("session_id") or "")
         try:
@@ -421,7 +423,9 @@ def resolve_role():
     nothing the card could point to."""
     block_id, window_id = block_env(), window_env()
     agent_name = env("AH01_WORKER")
-    if env("AH01_CONDUCTOR") == "1":
+    if env("AH01_SOLO") == "1":
+        role = "solo"
+    elif env("AH01_CONDUCTOR") == "1":
         role = "conductor"
     elif agent_name:
         role = "worker"
@@ -455,6 +459,9 @@ def launcher_fields(info):
 
 def conductor_card(info, first, get_ready):
     launcher = launcher_fields(info)[0]
+    if info.get("role") == "solo":
+        return cards.solo_card(info["bus_dir"], info["board_file"], first=first, get_ready=get_ready,
+                               launcher=launcher)
     return cards.conductor_card(info["bus_dir"], info["board_file"], cards.quota_line(info["bus_dir"], launcher),
                                 first, get_ready, launcher=launcher)
 
@@ -513,6 +520,17 @@ def consume_handover(info, handover_file, sig, state):
             os.remove(active_txt)
     except Exception:
         pass
+
+
+def delivery_sig(info):
+    mode = "solo" if info["role"] == "solo" else "team"
+    policy = "" if mode == "solo" else skill_sig()
+    return "|".join((mode, info["bus_dir"], env("AH01_LANG"), policy))
+
+
+def handover_card(info, path):
+    addendum = cards.solo_handover_addendum if info["role"] == "solo" else cards.handover_addendum
+    return addendum(path, info["bus_dir"], info["board_file"], launcher_fields(info)[0])
 
 
 def skill_sig():
@@ -608,7 +626,9 @@ def run_agy(payload):
     info = None
     if not isolated:
         cached = state.get("role_cache")
-        if first_in_turn or new_checkpoint or not isinstance(cached, dict):
+        if (first_in_turn or new_checkpoint or not isinstance(cached, dict)
+                or (cached.get("role") == "solo") != (env("AH01_SOLO") == "1")
+                or (env("BUS_DIR") and env("BUS_DIR") != cached.get("bus_dir"))):
             info = resolve_role()
             state["role_cache"] = info
         else:
@@ -626,19 +646,24 @@ def run_agy(payload):
 
     # 3. Compaction notice for main sessions only.
     if new_compaction and not isolated:
-        msgs.append(cards.compaction_notice(tx["checkpoints"]))
+        if role == "solo":
+            msgs.append(cards.solo_compaction_notice())
+        else:
+            msgs.append(cards.compaction_notice(tx["checkpoints"]))
 
     # 4. Handover instruction (conductor) or rotation notice (worker), independent of the warning levels.
     threshold = rotation_tokens if (role == "worker" or isolated_session) else handover_tokens
     if new_compaction and last_tokens < threshold:
         state["handover_notified"] = False
-    if isolated_session and last_tokens >= rotation_tokens and not state.get("handover_notified"):
+    if isolated_session and env("AH01_WORKER") and last_tokens >= rotation_tokens and not state.get("handover_notified"):
         state["handover_notified"] = True
-        name = env("AH01_WORKER") or "<name>"
+        name = env("AH01_WORKER")
         msgs.append(cards.worker_rotation_notice(k_tokens, pct, os.path.join(env("BUS_DIR"), f"result-{name}.md")))
     if role and last_tokens >= threshold and not state.get("handover_notified"):
         state["handover_notified"] = True
-        if role == "conductor":
+        if role == "solo":
+            msgs.append(cards.solo_handover_notice(pct))
+        elif role == "conductor":
             msgs.append(cards.conductor_handover_notice(k_tokens, pct, info["bus_dir"], launcher_fields(info)[1]))
         else:
             result_file = os.path.join(info["bus_dir"], f"result-{info['agent_name']}.md")
@@ -657,10 +682,10 @@ def run_agy(payload):
     emitted = False
     if role:
         card = ""
-        if role == "conductor":
+        if role in ("conductor", "solo"):
             fresh_session = not state.get("skill_announced")
             handover_file, h_sig = handover_signal(info, user_input, state, fresh_session)
-            current_skill = skill_sig()
+            current_skill = delivery_sig(info)
             policy_changed = bool(state.get("skill_sig")) and state.get("skill_sig") != current_skill
             if card_due or new_checkpoint or handover_file or policy_changed:
                 # The full start card at session start, after a compaction, with a handover and after a
@@ -671,8 +696,7 @@ def run_agy(payload):
                 startup = fresh_session and protocol.is_start_prompt(user_input) and not handover_file
                 card = conductor_card(info, first, startup)
                 if handover_file:
-                    card += "\n" + cards.handover_addendum(handover_file, info["bus_dir"], info["board_file"],
-                                                           launcher_fields(info)[0])
+                    card += "\n" + handover_card(info, handover_file)
                     consume_handover(info, handover_file, h_sig, state)
                 state["skill_sig"] = current_skill
         else:
@@ -730,26 +754,23 @@ def codex_memory_session(payload):
     return os.path.commonpath((os.path.realpath(cwd), memories)) == memories
 
 
-def subagent_source(source):
-    if isinstance(source, str):
-        source = source.strip()
-        if source in ("subagent", "memory_consolidation"):
-            return True
-        if not source.startswith("{"):
-            return False
-        try:
-            source = json.loads(source)
-        except ValueError:
-            return False
-    return isinstance(source, dict) and "subagent" in source
-
-
 def codex_background_session(payload, session_id):
-    if codex_memory_session(payload) or any(subagent_source(payload.get(key))
-                                            for key in ("source", "thread_source")):
+    sources = (payload.get("source"), payload.get("thread_source"))
+    if (codex_memory_session(payload) or payload.get("attached_thread_parent_id")
+            or any(protocol.subagent_source(value) for value in sources)):
         return True
     core = core_module() if session_id else None
-    return core is not None and subagent_source(core.codex_thread_source(session_id))
+    source = core.codex_thread_source(session_id) if core else None
+    if protocol.subagent_source(source):
+        return True
+    if block_env() and ("exec" in sources or source in ("exec", "unavailable")):
+        previous = load_state(os.path.join(state_folder(), f"pane-{safe_name(block_env())}.json"))
+        try:
+            recent = time.time() - float(previous.get("seen") or 0) < PANE_ACTIVE_WINDOW_SEC
+        except (ValueError, TypeError):
+            recent = False
+        return bool(recent and previous.get("session_id") and previous["session_id"] != session_id)
+    return False
 
 
 def recognize_client(client, payload):
@@ -785,6 +806,8 @@ def pane_binding(client, session_id, payload):
 def run_client(payload, client="claude"):
     session_id = str(payload.get("session_id") or payload.get("sessionId")
                      or (env("CODEX_THREAD_ID") if client == "codex" else "") or "")
+    if client == "claude" and protocol.claude_subagent(payload):
+        return {}
     if client == "codex" and codex_background_session(payload, session_id):
         return {}
     cfg = config.load()
@@ -816,9 +839,9 @@ def run_client(payload, client="claude"):
     card = ""
     if isolated:
         pass  # only the short context notices, no role card in an isolated session
-    elif role == "conductor":
+    elif role in ("conductor", "solo"):
         handover_file, h_sig = handover_signal(info, user_input, state, fresh_session)
-        current_skill = skill_sig()
+        current_skill = delivery_sig(info)
         policy_changed = bool(state.get("skill_sig")) and state.get("skill_sig") != current_skill
         # Existing sessions from older versions have already received their first card.
         state.setdefault("user_prompt_seen", bool(state.get("session_started")))
@@ -828,12 +851,13 @@ def run_client(payload, client="claude"):
         if fresh_session or handover_file or policy_changed:
             card = conductor_card(info, True, startup)
             if handover_file:
-                card += "\n" + cards.handover_addendum(handover_file, info["bus_dir"], info["board_file"],
-                                                       launcher_fields(info)[0])
+                card += "\n" + handover_card(info, handover_file)
                 consume_handover(info, handover_file, h_sig, state)
             state["skill_sig"] = current_skill
         elif startup:
-            card = cards.start_prompt_line()
+            card = cards.solo_ready() if role == "solo" else cards.start_prompt_line()
+        elif role == "solo" and event == "UserPromptSubmit":
+            card = conductor_card(info, False, False)
         if startup:
             state["get_ready_sent"] = True
         if event == "UserPromptSubmit":

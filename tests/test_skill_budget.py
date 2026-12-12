@@ -90,6 +90,11 @@ def profile(name, key):
 
 
 class BudgetTest(unittest.TestCase):
+    def test_solo_has_no_separate_handbook(self):
+        self.assertFalse(any(name.upper().startswith("SOLO") for name in os.listdir(SKILLS_DIR)))
+        for prompt in protocol.SOLO_START_PROMPTS.values():
+            self.assertIn(prompt.lstrip("▶ "), core.AUTO_PROMPTS)
+
     def test_every_skill_file_stays_within_its_byte_budget(self):
         for base, budget in BUDGETS.items():
             for lang in ("en", "de"):

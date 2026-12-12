@@ -289,7 +289,7 @@ def ctx_key(role, name, block_id):
 
     if role == "worker" and name:
         return safe(name)
-    if role == "conductor" and block_id:
+    if role in ("conductor", "solo") and block_id:
         return "_conductor-" + safe(block_id)
     return None
 
@@ -748,9 +748,10 @@ def update_manifest(run_dir, **fields):
         return manifest
 
 
-def new_manifest(run_id, name, project_slug, root, ctx, cwd, agent, now, previous_run=None, model=None, effort=None):
+def new_manifest(run_id, name, project_slug, root, ctx, cwd, agent, now, previous_run=None, model=None,
+                 effort=None, mode="team"):
     return {
-        "schema_version": SCHEMA_VERSION, "run_id": run_id, "project": name, "project_slug": project_slug,
+        "schema_version": SCHEMA_VERSION, "mode": mode, "run_id": run_id, "project": name, "project_slug": project_slug,
         "project_root": root, "status": "active", "created_at": iso(now), "created_ts": now,
         "archived_at": None, "host": "rex", "session_id": ctx.get("session_id") or "",
         "window_id": ctx.get("window_id") or "", "conductor_block_id": ctx.get("block_id") or "",

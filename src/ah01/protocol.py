@@ -48,6 +48,7 @@ PROFILE_LINE = re.compile(
 
 # The prompt the launcher sends to a fresh conductor and to a successor. The hook recognises both
 # languages, whatever language is configured when the session started.
+SOLO_START_PROMPTS = {"en": "▶ Solo: get ready", "de": "▶ Solo bereitmachen"}
 START_PROMPTS = {"en": "▶ Conductor: get ready", "de": "▶ Dirigent bereitmachen"}
 HANDOVER_PROMPTS = {"en": "▶ Take over the handover", "de": "▶ Handover übernehmen"}
 
@@ -74,8 +75,34 @@ def parse_status(first_line):
     return None
 
 
+def strip_solo_card(text):
+    """The inline fallback separates its card from the actual prompt with a blank line."""
+    if text.startswith("[AH01 Solo |") and "\n\n" in text:
+        return text.partition("\n\n")[2].strip()
+    return text
+
+
+def subagent_source(source):
+    if isinstance(source, str):
+        source = source.strip()
+        if source in ("subagent", "memory_consolidation"):
+            return True
+        if not source.startswith("{"):
+            return False
+        try:
+            source = json.loads(source)
+        except ValueError:
+            return False
+    return isinstance(source, dict) and "subagent" in source
+
+
+def claude_subagent(payload):
+    return bool("/subagents/" in str(payload.get("transcript_path") or "") or payload.get("isSidechain")
+                or payload.get("agent_id") or payload.get("agent_type"))
+
+
 def is_start_prompt(text):
-    return any(prompt.lstrip("▶ ") in (text or "") for prompt in START_PROMPTS.values())
+    return any(prompt.lstrip("▶ ") in (text or "") for prompt in (*START_PROMPTS.values(), *SOLO_START_PROMPTS.values()))
 
 
 def is_handover_prompt(text):

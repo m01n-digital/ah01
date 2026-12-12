@@ -442,6 +442,7 @@ class WorkerVerbTest(FlowCase):
         # successor used to be planned for the old session and with the handover of the old run.
         today = self.make_run()                                           # bound to WINDOW
         old_id, old = runs.create_run(self.state, "before")
+        runs.write_manifest(old, {"run_id": old_id})
         runs.write_binding(self.state, "window:before", old_id, old, "session:before")
         for bus in (today, old):
             self.write(os.path.join(bus, "handover.md"), "# handover\n")
@@ -475,6 +476,7 @@ class WorkerVerbTest(FlowCase):
         # `--list` answered with exit 0 and named the old window and the old run.
         today = self.make_run()                                           # bound to WINDOW
         old_id, old = runs.create_run(self.state, "before")
+        runs.write_manifest(old, {"run_id": old_id})
         runs.write_binding(self.state, "window:before", old_id, old, "session:before")
         self.write(runs.runtime_path(today, "workers.json"), json.dumps(
             {WORKER: {"name": "builder", "agent": "codex", "block_id": WORKER, "window_id": WINDOW}}))

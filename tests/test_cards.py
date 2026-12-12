@@ -59,6 +59,37 @@ def measured(card, lang):
     return len(card) - len(cards.skill_file(lang)) + SKILL_PATH_BUDGET
 
 
+class SoloCardsTest(IsolatedCase):
+    def test_solo_budgets_and_scope(self):
+        os.environ["AH01_AGENT"] = "codex"
+        for lang in ("de", "en"):
+            for vault in ("", VAULT):
+                cfg = config.Config(path="", memory_vault=vault)
+                args = (LONG_BUS, os.path.join(LONG_BUS, "board.md"), QUOTA)
+                card = cards.solo_card(*args, cfg=cfg, lang=lang, get_ready=True)
+                turn = cards.solo_turn_card(*args, cfg=cfg, lang=lang)
+                self.assertEqual(len(turn.splitlines()), 2)
+                self.assertLessEqual(len(turn), 660 if vault else 550)
+                if not vault:
+                    self.assertLessEqual(len(card), 1900)
+                for text in (card, turn):
+                    self.assertTrue(text.startswith("[AH01 Solo |"))
+                    self.assertIn("codex 40%", text)
+                    for token in ("agy 12%", "claude 37%", "/6", "--spawn", "--watch", cards.skill_file(lang)):
+                        self.assertNotIn(token, text)
+                    self.assertEqual("--memory" in text, bool(vault))
+                for token in ("AH01_ISOLATED=1", "--show", "decisions.md", "brief.md", cards.design_guide_file(lang),
+                              cards.ops_guide_file(lang), cards.review_profiles_file(lang)):
+                    self.assertIn(token, card)
+
+    def test_active_board_and_client_from_environment(self):
+        os.environ["AH01_AGENT"] = "claude"
+        self.write(os.path.join(self.tmp, "board.md"), "- [ ] ⟳ building\n- [ ] pending\n- [x] done\n")
+        card = cards.initial_card("solo", "", self.tmp, lang="de")
+        self.assertIn("board.md (1 ⟳, 1 offen) | Quota: claude", card)
+        self.assertNotIn("codex", card)
+
+
 class SizeTest(IsolatedCase):
     def test_start_card_stays_within_its_budget(self):
         for lang in ("en", "de"):

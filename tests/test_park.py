@@ -416,6 +416,28 @@ class ConversationTests(ParkCase):
 
 
 class InventoryTests(ParkCase):
+    def test_managed_solo_is_never_a_free_agent(self):
+        _, bus = self.make_run()
+        runs.update_manifest(bus, mode="solo", memory_disabled=True, conductor_pid=None)
+        situation = self.situation(self.two_block_rex())
+        manifest = park.inventory(situation)
+        entry = manifest["sessions"][0]["windows"][0]["blocks"][0]
+        live = park.live_run_roles(situation, park.run_index(self.state))["block:1"][0]
+        for block in (entry, live):
+            self.assertEqual((block["kind"], block["mode"]), ("conductor", "solo"))
+            self.assertEqual(park.park_role(block), "ah01 Solo")
+            self.assertIsNone(park.run_problem(block, self.state))
+            cmd = park.start_command(situation, block, "ah01")
+            self.assertIn("ah01 --solo --agent claude", cmd)
+            self.assertIn(f"--no-memory --bus {bus} --resume-session conv-123", cmd)
+            empty = dict(block, conversation_id="")
+            self.assertTrue(park.start_command(situation, empty, "ah01").endswith("--fresh"))
+        self.assertTrue(park.run_problem(dict(entry, kind="worker"), self.state))
+        runs.update_manifest(bus, conductor_pid=os.getpid())
+        self.assertTrue(park.run_problem(entry, self.state))
+        runs.update_manifest(bus, mode="team", conductor_pid=None)
+        self.assertTrue(park.run_problem(entry, self.state))
+
     def test_inventory_classifies_conductor_and_shell(self):
         run_id, bus = self.make_run()
         fake = self.two_block_rex()
@@ -1840,11 +1862,27 @@ class ParkedConversationTests(ParkCase):
         manifest["parked_ts"] = NOW - parked_ago
         self.write(park.park_file(self.state), json.dumps(manifest))
         fake = Rex({
+            ("whoami",): self.CTX,
             ("api", "call", "server.status"): {"instance_id": instance_now},
             ("session", "inspect", "session:1"): {"label": "work", "windows": [
                 window("window:1", [("block:1", "", [0, 0, 1, 1])])]},
         })
         return host_rex.RexHost(env=os.environ, run=fake, sleep=lambda s: None, now=lambda: NOW), manifest
+
+    def test_direct_solo_restart_requires_the_same_run_and_a_new_server(self):
+        adapter, manifest = self.setup_park()
+        entry = manifest["sessions"][0]["windows"][0]["blocks"][0]
+        entry["mode"] = "solo"
+        self.write(park.park_file(self.state), json.dumps(manifest))
+        with self.assertRaises(core.UsageError):
+            park.parked_solo_bus(adapter, self.state, self.CTX)
+        runs.update_manifest(self.bus, mode="solo", conductor_pid=None)
+        self.assertEqual(park.parked_solo_bus(adapter, self.state, self.CTX), self.bus)
+        os.environ.update(REX_SESSION="session:1", REX_WINDOW_ID="window:1", REX_BLOCK="block:1")
+        with mock.patch("sys.stdout", new_callable=io.StringIO) as stdout:
+            self.assertEqual(core.main(["--solo", "--dry-run"], adapter=adapter), 0)
+        plan = json.loads(stdout.getvalue())
+        self.assertEqual((plan["new_run"], plan["resume_session"], plan["mode"]), (False, "conv-1", "solo"))
 
     def test_new_instance_inside_the_window_returns_the_id_once(self):
         adapter, _ = self.setup_park()

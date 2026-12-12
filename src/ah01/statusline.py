@@ -25,7 +25,7 @@ import subprocess
 import sys
 import threading
 
-from . import runs
+from . import protocol, runs
 
 
 def _number(value):
@@ -55,6 +55,8 @@ def measurement(data):
 
 def role(env):
     """(role, name) of the session from the launcher's environment: conductor before worker."""
+    if env.get("AH01_SOLO") == "1":
+        return "solo", ""
     if (env.get("AH01_CONDUCTOR") or "").strip() == "1":
         return "conductor", ""
     name = (env.get("AH01_WORKER") or "").strip()
@@ -67,7 +69,7 @@ def store(data, env):
         return None
     session_role, name = role(env)
     bus_dir = (env.get("BUS_DIR") or "").strip()
-    if not session_role or not bus_dir or not isinstance(data, dict):
+    if not session_role or not bus_dir or not isinstance(data, dict) or protocol.claude_subagent(data):
         return None
     block_id = (env.get("REX_BLOCK") or "").strip()
     key = runs.ctx_key(session_role, name, block_id)
@@ -117,7 +119,7 @@ def own_line(data, env):
         parts.append(str(model["display_name"]))
     session_role, name = role(env)
     if session_role:
-        parts.append(f"ah01 {name or session_role}")
+        parts.append("ah01 Solo" if session_role == "solo" else f"ah01 {name or session_role}")
     used, limit, percent = measurement(data) if isinstance(data, dict) else (None, None, None)
     if percent is None and used is not None and limit:
         percent = used / limit * 100

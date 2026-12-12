@@ -33,7 +33,7 @@ DEFAULT_THEME = dict(source="default", id="default-dark", name="Default Dark", a
                      accent="#0a84ff", ansi=["#242429", "#ff6961", "#30d158", "#ffd60a", "#0a84ff",
                                              "#bf5af2", "#64d2ff", "#d1d1d6", "#636366", "#ff918a",
                                              "#77e994", "#ffe66e", "#70b7ff", "#d897ff", "#9ae6ff", "#f2f2f7"])
-START_COMMANDS = {*protocol.START_PROMPTS.values(), *protocol.HANDOVER_PROMPTS.values(), "▶ Take over handover"}
+START_COMMANDS = {*protocol.START_PROMPTS.values(), *protocol.SOLO_START_PROMPTS.values(), *protocol.HANDOVER_PROMPTS.values(), "▶ Take over handover"}
 ASSETS = Path(__file__).with_name("web_assets")
 LOOPBACK = ("127.0.0.1", "::1", "localhost")
 MIME = {".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8",
@@ -246,7 +246,7 @@ def visible_message(row, agent):
     if role not in ("assistant", "user"):
         return None, model
     if role == "user":
-        body = INTERNAL.sub("", body).strip()
+        body = protocol.strip_solo_card(INTERNAL.sub("", body).strip())
         if body in START_COMMANDS:
             return None, model
         if body.startswith(("# AGENTS.md instructions", "<INSTRUCTIONS>", "<turn_aborted>",
@@ -420,7 +420,7 @@ def candidate(bus, binding, session, window, live_ids):
         for filename in (key, key.replace("_conductor-", "_dirigent-", 1)):
             path = ctx_dir / (filename + ".json")
             record = read_object(path)
-            if (record and record.get("role", "") in ("", "conductor", "dirigent")
+            if (record and record.get("role", "") in ("", "conductor", "dirigent", "solo")
                     and (record.get("block_id") or record.get("pane_id") or bid) == bid):
                 entry, entry_path = record, path
                 break
@@ -442,7 +442,7 @@ def conductor_sessions(target, active_agent):
         if path == target.entry_path or not path.name.startswith(("_conductor-", "_dirigent-")):
             continue
         entry = read_object(path)
-        if not entry or entry.get("role", "") not in ("", "conductor", "dirigent"):
+        if not entry or entry.get("role", "") not in ("", "conductor", "dirigent", "solo"):
             continue
         suffix = path.stem.partition("-")[2]
         filename_id = "block:" + suffix[6:] if suffix.startswith("block_") else ""
@@ -728,10 +728,10 @@ def notify_review(host, roots, target, path, summary):
                     if (state.get("idle") is True and state.get("working_visible") is False
                             and state.get("pending_input") == [] and "error" in state and not state["error"]):
                         host.prompt(current.ctx, current.block_id, gallery.review_trigger(path, summary))
-                        return "sent", t("✓ Review sent to conductor ({up} ▲, {down} ▼)", **summary)
+                        return "sent", t("✓ Review sent to the active client ({up} ▲, {down} ▼)", **summary)
     except Exception:
         pass  # The review was committed before delivery.
-    return "saved", t("✓ Review saved ({up} ▲, {down} ▼) · conductor can read it next", **summary)
+    return "saved", t("✓ Review saved ({up} ▲, {down} ▼) · ready for the next step", **summary)
 
 
 def review_gallery(host, roots, target, body):

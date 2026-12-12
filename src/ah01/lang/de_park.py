@@ -1,6 +1,12 @@
 """German texts of park.py (--park and --resume-all)."""
 
 MESSAGES = {
+    "Main clients in ah01 Solo: {count}. Solo agents outside ah01 are free clients.":
+        "Davon Hauptclients in ah01 Solo: {count}. Solo-Agenten außerhalb von ah01 sind freie Clients.",
+    "Run mode conflicts with restore data.":
+        "Laufmodus und Wiederherstellungsdaten widersprechen sich.",
+    "Cannot restore AH01 Solo without its run.":
+        "AH01 Solo kann ohne zugehörigen Lauf nicht wiederhergestellt werden.",
     # Inventory
     "The storage {state} is locked for this process ({error}).":
         "Die Ablage {state} ist für diesen Prozess gesperrt ({error}).",
@@ -23,7 +29,7 @@ MESSAGES = {
     # Report of --park
     "conductor": "Dirigent",
     "worker {name}": "Worker {name}",
-    "solo": "Solo",
+    "free client": "freier Client",
     "{prog} --park: {sessions} sessions, {windows} windows, {blocks} blocks ({conductors} conductors, "
     "{workers} workers, {solo} solo agents, {boards} boards, {shells} shells/other)":
         "{prog} --park: {sessions} Sessions, {windows} Fenster, {blocks} Blöcke ({conductors} Dirigenten, "
@@ -95,7 +101,7 @@ MESSAGES = {
     "folder restored": "Ordner nachgezogen",
     "Conductor": "Dirigent",
     "Worker": "Worker",
-    "Solo agent": "Solo-Agent",
+    "Free client": "Freier Client",
     "Board": "Board",
     "Gallery": "Galerie",
     "Gallery panes: {count}": "Galerie-Panes: {count}",

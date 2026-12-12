@@ -421,7 +421,7 @@ def review_trigger(path, summary):
 
 def notify_conductor_review(path, summary, env=None, host=None):
     env = os.environ if env is None else env
-    saved = ("saved", t("✓ Review saved ({up} ▲, {down} ▼) · conductor can read it next", **summary))
+    saved = ("saved", t("✓ Review saved ({up} ▲, {down} ▼) · ready for the next step", **summary))
     if not (env.get("REX_BLOCK") or env.get("REX_SESSION")):
         return saved
     try:
@@ -441,7 +441,7 @@ def notify_conductor_review(path, summary, env=None, host=None):
         host.prompt(ctx, conductor, review_trigger(path, summary))
     except Exception:  # Notification is best effort; the completed review is already durable.
         return saved
-    return "sent", t("✓ Review sent to conductor ({up} ▲, {down} ▼)", **summary)
+    return "sent", t("✓ Review sent to the active client ({up} ▲, {down} ▼)", **summary)
 
 
 def close_own_gallery_pane(block, env=None, host=None):

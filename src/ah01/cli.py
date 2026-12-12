@@ -419,6 +419,9 @@ def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
     first = argv[0] if argv else ""
     # Called by the agent CLIs on every prompt or redraw: no option parsing, no extra imports.
+    if first in ("--hook", "--statusline", "--pty-run") and "--solo" in argv[1:]:
+        print(t("Error: --solo is a start option and cannot be combined with worker or other commands."), file=sys.stderr)
+        return 2
     if first == "--hook":
         from . import hook
         return hook.main(argv[1:])
@@ -434,6 +437,12 @@ def main(argv=None):
             i18n.set_language(lang)
             os.environ["AH01_LANG"] = lang  # workers and hooks started from here speak the same language
         first = argv[0] if argv else ""
+        options = argv[:argv.index("--")] if "--" in argv else argv
+        if "--solo" in options and first in (
+                "--version", "-V", "--doctor", "--show", "--gallery", "--web", "--board", "--memory",
+                "--update-agents", "--init", "--config", "--install-skill", "--uninstall-skill",
+                "--install-hooks", "--uninstall-hooks"):
+            raise CliError(t("Error: --solo is a start option and cannot be combined with worker or other commands."))
         if first in ("--version", "-V"):
             print(f"ah01 {__version__}")
             return 0

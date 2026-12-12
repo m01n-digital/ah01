@@ -668,6 +668,17 @@ class ProtectionTest(HostCase):
 
 
 class SpawnTest(HostCase):
+    def setUp(self):
+        super().setUp()
+        runs.write_manifest(self.bus, {"mode": "team"})
+
+    def test_solo_rejected_before_inspect_or_split(self):
+        host = self.host()
+        runs.write_manifest(self.bus, {"mode": "solo"})
+        with self.assertRaises(core.UsageError):
+            host.spawn(self.ctx(), "builder", "claude")
+        self.assertEqual(self.fake.calls, [])
+
     def test_first_worker_goes_to_the_right_of_the_conductor(self):
         info = session(window(WINDOW, [{"block_id": OWN, "label": "ah01 · demo"}], leaf(OWN, 0, 0, 1, 1)))
         host = self.host({("session", "inspect"): info})
@@ -1310,6 +1321,17 @@ class ScreenTest(unittest.TestCase):
 
 
 class StatusTest(HostCase):
+    def test_solo_label_and_context_without_worker_poll(self):
+        runs.write_manifest(self.bus, {"mode": "solo", "conductor_block_id": OWN})
+        self.write(os.path.join(self.bus, "board.md"), "# Release\n")
+        runs.write_ctx(self.bus, runs.ctx_key("solo", "", OWN),
+                       runs.ctx_entry("claude", "solo", "", OWN, "s1", used=250, limit=1000))
+        status = RexStatus(self.host(self.answers(), popen=self.no_stream))
+        status.sync_once()
+        self.assertEqual(status.last_label, "ah01 · Solo · Release · 25%")
+        self.assertTrue(core.is_conductor_label(status.last_label))
+        self.assertFalse(any("block:w1" in call for call in self.fake.calls))
+
     def test_topic_from_board_heading(self):
         self.write(os.path.join(self.bus, "board.md"), "# Board\n\n## ah01 · Release 2.0\n- [ ] ship it\n")
         self.assertEqual(RexStatus.topic(self.bus), "Release 2.0")

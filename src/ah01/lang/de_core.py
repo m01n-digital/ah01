@@ -1,6 +1,38 @@
 """German texts of core.py. Keys are the English source strings, see ah01.i18n."""
 
 MESSAGES = {
+    "Error: the handover belongs to a different run.":
+        "Fehler: Die Übergabe gehört zu einem anderen Lauf.",
+    "Error: --solo cannot be used as an option value.":
+        "Fehler: --solo darf keinen Optionswert ersetzen.",
+    "Error: no enabled Solo client is installed. Check ah01 --doctor.":
+        "Fehler: Kein aktivierter Solo-Client ist installiert. Prüfe ah01 --doctor.",
+    "AH01 Solo · {menu} [Enter: {default}] ":
+        "AH01 Solo · {menu} [Enter: {default}] ",
+    "Solo start cancelled.":
+        "Solo-Start abgebrochen.",
+    "Error: select a listed client by number or name.":
+        "Fehler: Wähle einen angezeigten Client per Nummer oder Name.",
+    "Error: this AH01 Solo run already has a live owner.":
+        "Fehler: Dieser AH01 Solo-Lauf hat bereits einen aktiven Hauptprozess.",
+    "Error: --solo requires a new run or an existing Solo run.":
+        "Fehler: --solo erfordert einen neuen Lauf oder einen bestehenden Solo-Lauf.",
+    "Error: --solo is a start option and cannot be combined with worker or other commands.":
+        "Fehler: --solo ist eine Startoption und lässt sich nicht mit Worker- oder anderen Befehlen kombinieren.",
+    "Error: choose only one client for AH01 Solo.":
+        "Fehler: Wähle nur einen Client für AH01 Solo.",
+    "Error: Pi is a worker only. For literal text use {start} -- pi ...":
+        "Fehler: Pi ist ein reiner Worker. Für wörtlichen Text nutze {start} -- pi ...",
+    "Error: use {start} --{name} to select the client. For literal text use {start} -- {name} ...":
+        "Fehler: Wähle den Client mit {start} --{name}. Für wörtlichen Text nutze {start} -- {name} ...",
+    "Error: --resume-all cannot run from an AH01 Solo agent.":
+        "Fehler: Ein AH01 Solo-Agent darf --resume-all nicht ausführen.",
+    "Error: worker commands are unavailable in AH01 Solo.":
+        "Fehler: In AH01 Solo sind Worker-Befehle gesperrt.",
+    "Error: automatic succession is not yet available in AH01 Solo.":
+        "Fehler: Die automatische Nachfolge ist in AH01 Solo noch nicht verfügbar.",
+    "Error: unreadable run manifest or unknown mode in {bus}.":
+        "Fehler: Unlesbares Laufmanifest oder unbekannter Modus in {bus}.",
     "Gallery review completed by the user. Read `{prog} --gallery list --json` (or $BUS_DIR/gallery.json), record preferences in decisions.md and apply them to the next step. Keep watching running workers with `{prog} --watch`.":
         "Der Nutzer hat die Galerie-Bewertung abgeschlossen. Lies `{prog} --gallery list --json` (oder $BUS_DIR/gallery.json), halte die Präferenzen in decisions.md fest und berücksichtige sie beim nächsten Schritt. Beobachte laufende Worker weiter mit `{prog} --watch`.",
     "Gallery review complete: {up} ▲, {down} ▼, {neutral} neutral, {notes} note(s)":
@@ -274,7 +306,7 @@ MESSAGES = {
         "Der Lauf wird nicht abgeschlossen: {reason}. Erst wenn kein Prozess und kein Block des Laufs mehr lebt "
         "(oder mit --force).",
     "Error: {message}": "Fehler: {message}",
-    """Usage: {prog} [AGENT] [--model M] [--effort E] [--handover [PATH] | --continue] [--fresh] [--no-memory]
+    """Usage: {prog} [--solo] [--agy|--claude|--codex|--agent NAME] [--model M] [--effort E] [--handover [PATH] | --continue] [--fresh] [--no-memory]
             [--resume-session ID] [--name TEXT] [PROMPT...]
        {prog} --spawn <NAME> [--kind agy|claude|codex|pi] [--model M] [--effort E]
             [--direction right|below|left|above] [--block BLOCK_ID] [--cwd DIR] [--prompt TEXT]
@@ -305,6 +337,11 @@ exported as $BUS_DIR and holds brief.md, decisions.md, board.md, task-<name>.md,
 $WORK_DIR (~/.local/state/ah01/work/<run-id>, next to runs/, survives a restart) is for builds, clones and
 other scratch material.
 --handover, --successor and --continue go on with the same run.
+
+Solo: one client does the work. Codex is fully supported in Solo. Use -- before literal client names.
+  {prog} --solo
+  {prog} --solo --codex "Fix bug"
+  {prog} --solo --agy --model MODEL --effort high
 
 Agent (default: default_conductor from config.toml, or the first installed of agy, claude, codex):
   --agy | --claude | --codex   Antigravity, Claude Code or Codex
@@ -466,7 +503,7 @@ Examples:
   {prog} --park
   {prog} --resume-all
 """:
-        """Aufruf: {prog} [AGENT] [--model M] [--effort E] [--handover [PFAD] | --continue] [--fresh] [--no-memory]
+        """Aufruf: {prog} [--solo] [--agy|--claude|--codex|--agent NAME] [--model M] [--effort E] [--handover [PFAD] | --continue] [--fresh] [--no-memory]
             [--resume-session ID] [--name TEXT] [PROMPT...]
        {prog} --spawn <NAME> [--kind agy|claude|codex|pi] [--model M] [--effort E]
             [--direction right|below|left|above] [--block BLOCK_ID] [--cwd ORDNER] [--prompt TEXT]
@@ -497,6 +534,11 @@ $BUS_DIR exportiert und enthält brief.md, decisions.md, board.md, task-<name>.m
 $WORK_DIR (~/.local/state/ah01/work/<lauf-id>, neben runs/, übersteht einen Neustart) ist für Builds, Klone
 und anderes Arbeitsmaterial.
 --handover, --successor und --continue führen denselben Lauf weiter.
+
+Solo: Ein Client arbeitet selbst. Codex eignet sich uneingeschränkt für Solo. Vor wörtlichen Clientnamen steht --.
+  {prog} --solo
+  {prog} --solo --codex "Fehler beheben"
+  {prog} --solo --agy --model MODELL --effort high
 
 Agent (Standard: default_conductor aus config.toml, sonst der erste installierte aus agy, claude, codex):
   --agy | --claude | --codex   Antigravity, Claude Code oder Codex

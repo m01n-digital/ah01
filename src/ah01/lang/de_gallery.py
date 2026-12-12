@@ -8,14 +8,14 @@ MESSAGES = {
         "Ungültige Bildbewertung.",
     "Note: {note}":
         "Notiz: {note}",
-    "✓ Review saved ({up} ▲, {down} ▼) · conductor can read it next":
-        "✓ Bewertung gespeichert ({up} ▲, {down} ▼) · Dirigent übernimmt beim nächsten Schritt",
+    "✓ Review saved ({up} ▲, {down} ▼) · ready for the next step":
+        "✓ Bewertung gespeichert ({up} ▲, {down} ▼) · bereit für den nächsten Schritt",
     ", {notes} note(s)":
         ", Notizen: {notes}",
     "▶ Gallery review complete ({up} ▲, {down} ▼, {neutral} neutral{notes}): inspect {file}":
         "▶ Galerie-Bewertung abgeschlossen ({up} ▲, {down} ▼, {neutral} neutral{notes}): {file} prüfen",
-    "✓ Review sent to conductor ({up} ▲, {down} ▼)":
-        "✓ Bewertung an den Dirigenten gesendet ({up} ▲, {down} ▼)",
+    "✓ Review sent to the active client ({up} ▲, {down} ▼)":
+        "✓ Bewertung an den aktiven Client gesendet ({up} ▲, {down} ▼)",
     "Note saved.":
         "Notiz gespeichert.",
     "Gallery updated; unsaved note discarded.":

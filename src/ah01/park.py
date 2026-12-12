@@ -779,8 +779,10 @@ def block_entry(situation, session_id, window_id, block, rect, table, index, own
                          worker_tab=bool(reg.get("worker_tab")) or window_id == manifest.get("worker_window_id"))
             ctx_key = runs.ctx_key("worker", worker_name, block_id)
         else:
-            entry["kind"] = "conductor"
+            entry.update(kind="conductor", mode=payload.get("mode", manifest.get("mode", "team")))
             ctx_key = runs.ctx_key("conductor", "", block_id)
+    elif payload.get("mode") == "solo":
+        entry.update(kind="conductor", mode="solo", bus_dir="", note=t("Cannot restore AH01 Solo without its run."))
     elif launcher:
         entry["note"] = t("ah01 block without a run it can be assigned to: it will be resumed as a solo session.")
     if entry["kind"] == "solo_agent" and agent in WORKER_ONLY_AGENTS:
@@ -886,6 +888,8 @@ def live_run_roles(situation, index):
         agent = next((a for a in agents if a in core.VALID_AGENTS), None)
         role = dict(kind=kind, run_id=run["run_id"], bus_dir=run["bus_dir"], agent=agent,
                     model=record.get("model"), effort=record.get("effort"), worker_name=name)
+        if not worker:
+            role["mode"] = manifest.get("mode", "team")
         role["conversation_id"] = next((cid for evidence in (ctx, pane)
                                         if agent and evidence.get("agent") == agent
                                         and (cid := core.valid_conversation_id(evidence.get("session_id")))), "")
@@ -1030,6 +1034,8 @@ def add_guessed(situation, sessions):
     taken = {b["conversation_id"] for _, _, b in everyone if b["conversation_id"]}
     pending = [b for _, _, b in everyone if not b["conversation_id"]]
     for block in pending:
+        if block.get("mode") == "solo":
+            continue  # never import a different conversation into an unbound Solo run
         if sum(1 for b in pending if (b["agent"], b["cwd"]) == (block["agent"], block["cwd"])) > 1:
             continue
         conversation, source = conversation_guess(situation, block["agent"], block["cwd"], block.get("start"), taken)
@@ -1176,10 +1182,10 @@ def count(manifest):
 
 def park_role(block):
     if block["kind"] == "conductor":
-        return t("conductor")
+        return "ah01 Solo" if block.get("mode") == "solo" else t("conductor")
     if block["kind"] == "worker":
         return t("worker {name}", name=block.get("worker_name"))
-    return t("solo")
+    return t("free client")
 
 
 def park_report(manifest, working, unclear, path, copy, dry, stopping, prog="ah01"):
@@ -1190,6 +1196,9 @@ def park_report(manifest, working, unclear, path, copy, dry, stopping, prog="ah0
                prog=prog, sessions=c["sessions"], windows=c["windows"], blocks=c["blocks"],
                conductors=c["conductor"], workers=c["worker"], solo=c["solo_agent"], boards=c["board"],
                shells=c["shell"] + c["other"])]
+    managed = sum(b.get("mode") == "solo" for _, _, b in agent_blocks(manifest["sessions"]))
+    if managed:
+        lines.append(t("Main clients in ah01 Solo: {count}. Solo agents outside ah01 are free clients.", count=managed))
     if c.get("gallery"):
         lines.append(t("Gallery panes: {count}", count=c["gallery"]))
     for session, window, block in agent_blocks(manifest["sessions"]):
@@ -1414,6 +1423,20 @@ def _valid_parked_context(adapter, state, ctx):
     return manifest, parked_session, parked_window, entry, now_ts, instance_now
 
 
+def parked_solo_bus(adapter, state, ctx):
+    """Only reconnect to a parked Solo run after a verified change of server instance."""
+    hit = _valid_parked_context(adapter, state, ctx)
+    if not hit:
+        return None
+    entry = hit[3]
+    if entry.get("kind") != "conductor" or entry.get("mode") != "solo":
+        return None
+    problem = run_problem(entry, state)
+    if problem:
+        raise UsageError(problem)
+    return entry["bus_dir"]
+
+
 def parked_conversation(adapter, state, ctx, kind, worker, bus_dir, consume=True):
     """Conversation id for an ah01 start in a parked block during the direct restore, otherwise None."""
     if not bus_dir:
@@ -1422,6 +1445,8 @@ def parked_conversation(adapter, state, ctx, kind, worker, bus_dir, consume=True
     if not hit:
         return None
     manifest, _, _, entry, now_ts, instance_now = hit
+    if "mode" in entry and entry["mode"] != (runs.read_manifest(bus_dir) or {}).get("mode", "team"):
+        return None
     if entry.get("kind") != ("worker" if worker else "conductor"):
         return None
     if (entry.get("agent") != kind or (entry.get("worker_name") or "") != (worker or "")
@@ -1544,15 +1569,17 @@ def start_command(situation, block, launcher):
             return None
         return prefix + shlex.join(core.build_agent_argv(block["agent"], "", block.get("model"), effort,
                                                          resume_id=conversation))
-    argv = [launcher] + (["--worker", block["worker_name"], "--kind", block["agent"]] if kind == "worker"
-                         else ["--agent", block["agent"]])
+    solo = kind == "conductor" and block.get("mode") == "solo"
+    argv = [launcher, "--solo"] if solo else [launcher]
+    argv += (["--worker", block["worker_name"], "--kind", block["agent"]] if kind == "worker"
+             else ["--agent", block["agent"]])
     argv += (["--model", block["model"]] if block.get("model") else []) + (["--effort", effort] if effort else [])
     if block.get("memory_disabled") or core.memory_disabled(block["bus_dir"], situation.env):
         argv.append("--no-memory")
     argv += ["--bus", block["bus_dir"]]
     if conversation:
         argv += ["--resume-session", conversation]
-    elif block.get("live"):
+    elif solo or block.get("live"):
         argv.append("--fresh")  # keep an older park manifest from supplying a different conversation
     return prefix + shlex.join(argv)
 
@@ -1594,9 +1621,16 @@ def run_problem(block, state):
         return None
     bus_dir = block.get("bus_dir") or ""
     is_run = _is_run(bus_dir, state)
-    manifest = runs.read_manifest(bus_dir) if is_run else None
+    manifest = runs.read_manifest(bus_dir)
     if not bus_dir or (is_run and manifest is None) or (not is_run and not os.path.isdir(bus_dir)):
         return t("The run {run} is missing or has no readable manifest.", run=bus_dir or "?")
+    mode = (manifest or {}).get("mode", "team")
+    if mode not in ("solo", "team") or block.get("mode", mode) != mode or (mode == "solo" and block["kind"] == "worker"):
+        return t("Run mode conflicts with restore data.")
+    if mode == "solo":
+        if runs.pid_alive(manifest.get("conductor_pid")):
+            return t("Error: this AH01 Solo run already has a live owner.")
+        block["mode"] = mode
     return None
 
 
@@ -1886,6 +1920,9 @@ class Resume:
             block.update(kind="solo_agent", agent=pane["agent"], conversation_id=conversation)
             taken.add(conversation)
         if block["kind"] in AGENT_KINDS:
+            problem = run_problem(block, self.situation.state)
+            if problem:
+                return self.report(session, window, block, "refused", problem)
             if not block.get("agent"):
                 return self.report(session, window, block, "refused", t("No known agent for this run block."))
             try:
@@ -2263,7 +2300,8 @@ class Resume:
             pass
 
     def report(self, session, window, block, status, text="", target=None):
-        self.entries.append({"location": location(session, window, block), "kind": block["kind"], "status": status,
+        self.entries.append({"location": location(session, window, block), "kind": block["kind"],
+                             "mode": block.get("mode"), "status": status,
                              "agent": block.get("agent"), "block_id": target or block["block_id"],
                              "parked_as": block["block_id"], "conversation_id": block.get("conversation_id") or "",
                              "text": text})
@@ -2277,7 +2315,7 @@ def status_text(status):
 
 
 def role_text(kind):
-    texts = {"conductor": t("Conductor"), "worker": t("Worker"), "solo_agent": t("Solo agent"),
+    texts = {"conductor": t("Conductor"), "worker": t("Worker"), "solo_agent": t("Free client"),
              "gallery": t("Gallery"), "board": t("Board"), "shell": t("Shell"), "other": t("Block")}
     return texts.get(kind, kind)
 
@@ -2289,7 +2327,8 @@ def resume_report(resume, prog="ah01"):
         if e["status"] == "untouched":
             continue
         extra = f": {e['text']}" if e["text"] and e["status"] in ("refused", "busy", "error", "already_running") else ""
-        who = f"{role_text(e['kind'])} {e['agent']}" if e.get("agent") else role_text(e["kind"])
+        label = "ah01 Solo" if e.get("mode") == "solo" else role_text(e["kind"])
+        who = f"{label} {e['agent']}" if e.get("agent") else label
         lines.append(f"  {e['location']}: {who} {status_text(e['status'])}{extra}")
 
     def n(*status, kinds=tuple(ORDER)):
@@ -2304,6 +2343,9 @@ def resume_report(resume, prog="ah01"):
              boards=n("resumed", kinds=("board",)),
              running=sum(v for (_, st), v in counts.items() if st == "already_running"),
              skipped=sum(v for (_, st), v in counts.items() if st in ("refused", "busy", "error")))
+    managed = sum(e.get("mode") == "solo" and e["status"] in ("resumed", "started_fresh") for e in resume.entries)
+    if managed:
+        lines.insert(0, t("Main clients in ah01 Solo: {count}. Solo agents outside ah01 are free clients.", count=managed))
     if n("resumed", kinds=("gallery",)):
         lines.append(t("Gallery panes restored: {count}", count=n("resumed", kinds=("gallery",))))
     source = t("Source: live Rex blocks") if resume.source == "live" else t("Source: park manifest")

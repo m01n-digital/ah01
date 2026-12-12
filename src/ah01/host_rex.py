@@ -764,10 +764,12 @@ class RexHost:
     def spawn(self, ctx, name, kind, direction="", anchor="", cwd=None, prompt="", model=None, effort=None,
               launcher=None, dry=False):
         """Opens a visible worker block without taking focus and starts the launcher there as `--worker`."""
+        core.require_team(ctx.get("bus_dir"), self.env)
         if core.is_reserved(name):
             raise core.HostError(t("The name {name!r} is reserved by ah01 and is not available "
                                    "for workers.", name=name))
         info = self.session(ctx)
+        core.require_team(ctx.get("bus_dir"), self.env)
         win = self.window(ctx, info)
         blocks = self.blocks_of(win)
         own = ctx.get("block_id")
@@ -1143,7 +1145,7 @@ class RexHost:
         env["REX_SESSION"], env["REX_WINDOW_ID"], env["REX_BLOCK"] = ctx["session_id"], ctx["window_id"], ctx["block_id"]
         env["AH01_ENV"] = "1"
         env["AH01_EXECUTABLE"] = launcher
-        core.set_role(env, worker)
+        core.set_role(env, worker, ctx.get("mode", "team"))
 
     def start_mark(self, ctx, worker, folder):
         if worker:
@@ -1160,6 +1162,8 @@ class RexHost:
                     b.get("block_id") == old and core.is_conductor_label(b.get("label"), env=self.env)
                     for b in self.blocks_of(window)):
                 self.label(ctx, old, core.retired_conductor_label(topic, language(self.env)))
+        if ctx.get("mode") == "solo" or self.env.get("AH01_SOLO") == "1":
+            topic = "Solo · " + topic
         self.label(ctx, ctx["block_id"], core.conductor_label(topic, env=self.env))
 
     def status_sync(self, worker_mode):
@@ -1499,6 +1503,8 @@ class RexStatus:
     def __init__(self, host):
         self.host = host
         self.ctx = host.context()
+        self.solo = (host.env.get("AH01_SOLO") == "1"
+                     or (runs.read_manifest(self.ctx.get("bus_dir")) or {}).get("mode") == "solo")
         self.collector = RexCollector(host, self.ctx)
         self.stop = self.collector.stop
         self.last_label = None
@@ -1539,7 +1545,8 @@ class RexStatus:
         if self._superseded():
             self._retire()
             return
-        self.collector.tick()
+        if not self.solo:
+            self.collector.tick()
         # Handover may have happened during the Rex queries. Serialize the final label and tab
         # updates with the manifest change, so an in-flight poll finishes before the successor starts.
         bus = self.ctx.get("bus_dir")
@@ -1555,7 +1562,7 @@ class RexStatus:
     def _sync_labels(self):
         marks = {"working": "●", "blocked": "!", "idle": "·", "done": "✓"}
         labels = []
-        for worker in self.collector.workers() or []:
+        for worker in (() if self.solo else self.collector.workers() or []):
             text = f"{marks.get(worker.get('agent_status', 'unknown'), '?')}{worker.get('name') or '?'}"
             if worker.get("context_status") == "ok" and isinstance(worker.get("context_percent"), (int, float)):
                 text += f" {int(round(worker['context_percent']))}%"
@@ -1563,10 +1570,16 @@ class RexStatus:
         suffix = " · " + ", ".join(labels) if labels else ""
         topic = self._rename("conductor", self.ctx.get("window_id"), self.topic(self.ctx.get("bus_dir")))
         self.last_topic = topic
+        if self.solo:
+            topic = "Solo · " + topic
+            entry = core.context_state(self.ctx.get("bus_dir"), "solo", "", self.ctx["block_id"]) or {}
+            if entry.get("status") == "ok" and isinstance(entry.get("percent_used"), (int, float)):
+                suffix = f" · {round(entry['percent_used'])}%"
         new_label = core.conductor_label(topic, suffix, env=self.host.env)
         if new_label != self.last_label and self.host.label(self.ctx, self.ctx["block_id"], new_label):
             self.last_label = new_label
-        self._rename("worker", self.collector.worker_window(), f"{topic[:120]} workers")
+        if not self.solo:
+            self._rename("worker", self.collector.worker_window(), f"{topic[:120]} workers")
 
     def _sync_project_link(self):
         """Keeps the readable link in <state>/projects/ in step with the run. The signal is the change time
@@ -1598,7 +1611,7 @@ class RexStatus:
 
     def _rename(self, role, window_id, desired):
         desired = desired[:128]
-        current = self.collector.window_label(window_id)
+        current = "" if self.solo else self.collector.window_label(window_id)
         if current is None:
             return desired
         bus_dir = self.ctx.get("bus_dir")
