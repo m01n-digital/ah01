@@ -614,7 +614,8 @@ def solo_card(bus_dir, board_file, quota=None, first=True, get_ready=False, laun
             "Antworte knapp auf Deutsch. Programmiere, baue und teste selbst. Nutze erlaubte native Subagenten "
             "deines Clients intern, sonst arbeite allein. Keine zweite Regie, externen Agenten, Rex-Worker oder "
             "Selbstaufträge (task-*, result-*). SKILL.md gilt nur für Team-Dirigenten, nicht laden. "
-            "Eigene Sub-CLIs immer mit AH01_ISOLATED=1. Team nur auf ausdrücklichen Nutzerwunsch.\n"
+            "Eigene Sub-CLIs immer mit AH01_ISOLATED=1. Nur auf ausdrücklichen Nutzerwunsch ins Team wechseln. "
+            f"Erst in decisions.md festhalten, handover.md schreiben, dann `{launcher} --successor --team`.\n"
             f"Lies und pflege {files}. Schütze bestehende Arbeit und Geheimnisse. Frage bei Unklarheit oder "
             "fehlendem Material. Globale Änderungen und destruktive Schritte nur nach Freigabe. Stoppe nie den "
             "Host-Rex-Server. Prüfe am echten Ziel. Benenne Eigenprüfung und Lücken ehrlich, behaupte kein "
@@ -627,7 +628,8 @@ def solo_card(bus_dir, board_file, quota=None, first=True, get_ready=False, laun
             "Reply briefly in English. Code, build and test yourself. Use permitted native subagents of your "
             "client internally, otherwise work alone. No second lead, external agents, Rex workers or tasks and "
             "reports to yourself (task-*, result-*). SKILL.md is for team conductors only, do not load it. "
-            "Always use AH01_ISOLATED=1 for sub-CLIs. Switch to team only on explicit user request.\n"
+            "Always use AH01_ISOLATED=1 for sub-CLIs. Switch to a team only on explicit user request. "
+            f"Record it in decisions.md, write handover.md, then run `{launcher} --successor --team`.\n"
             f"Read and maintain {files}. Protect existing work and secrets. Ask about ambiguity or missing material. "
             "Get approval for global changes and destructive steps. Never stop the host Rex server. Verify on the "
             "real target. Label self-checks and gaps honestly, never claim a cross-model review. Keep explicit "
@@ -643,24 +645,38 @@ def solo_card(bus_dir, board_file, quota=None, first=True, get_ready=False, laun
 def solo_handover_addendum(handover_file, bus_dir, board_file, launcher="ah01", lang=None):
     files = f"{in_bus(handover_file, bus_dir)}, {brief_name(bus_dir)}, decisions.md, {in_bus(board_file, bus_dir)}"
     if _lang(lang) == "de":
-        return (f"Lies {files}. Prüfe späte Nachrichten und offene Eingaben mit {launcher} --handover-check --json. "
-                "Beantworte offene Fragen sichtbar. Bleibe Solo, schließe kein Pane.")
-    return (f"Read {files}. Check late messages and pending input with {launcher} --handover-check --json. "
-            "Answer open questions visibly. Stay solo and keep the pane open.")
+        return (f"[HANDOVER AKTIV] Lies {files}. Prüfe `{launcher} --handover-check --json`. "
+                "Übernimm late_messages (auch answered: true) und pending_input. Wiederhole die Antwort auf die "
+                "letzte Nutzerfrage aus last_exchange oder der Übergabe samt nächstem Schritt sichtbar in deiner "
+                "ersten Nachricht. Prüfe Grundfakten am echten Ziel und Dateikonflikte selbst. Bleib Solo. "
+                "Keine Worker starten oder auflisten, keine Aufgaben verteilen. Prüfe erneut, bis der alte Turn endet. "
+                f"Schließe dann nur bei ready_to_close: true sofort mit `{launcher} --close <old_block_id>`.")
+    return (f"[HANDOVER ACTIVE] Read {files}. Check `{launcher} --handover-check --json`. "
+            "Take over late_messages (including answered: true) and pending_input. In your first visible reply "
+            "repeat the answer to the user's last question from last_exchange or the handover and the next step. "
+            "Verify facts at the real target and check file conflicts yourself. Stay solo. Never start or list "
+            "workers or fan out tasks. Recheck until the old turn ends. Only at ready_to_close: true immediately run "
+            f"`{launcher} --close <old_block_id>`.")
 
 
-def solo_compaction_notice(lang=None):
+def solo_compaction_notice(lang=None, launcher="ah01"):
     if _lang(lang) == "de":
-        return "Kontext komprimiert. Lies Steckbrief, Entscheidungen, Board und nötige Belege erneut."
-    return "Context compacted. Re-read the brief, decisions, board and relevant evidence."
+        return ("Kontext komprimiert. Lies Steckbrief, Entscheidungen, Board und nötige Belege erneut. "
+                f"Für die Solo-Übergabe aktualisiere handover.md und starte `{launcher} --successor`.")
+    return ("Context compacted. Re-read the brief, decisions, board and relevant evidence. "
+            f"For a solo handover update handover.md and run `{launcher} --successor`.")
 
 
-def solo_handover_notice(pct, lang=None):
+def solo_handover_notice(pct, lang=None, launcher_path="ah01"):
     if _lang(lang) == "de":
-        return (f"Solo · Kontext {pct}%. Beantworte offene Fragen, aktualisiere Board und Entscheidungen. "
-                "Sichere Stand, Belege, letzte Frage samt Antwort und nächsten Schritt in handover.md.")
-    return (f"Solo · Context {pct}%. Answer open questions, update board and decisions. "
-            "Save progress, evidence, last question and answer and next step in handover.md.")
+        return (f"Solo · Kontext {pct}%. Beantworte offene Fragen. Aktualisiere decisions.md und board.md. "
+                "Schreibe im Bus eine knappe handover.md mit Fokus, Stand, offenen Punkten, letzter Frage samt "
+                f"Antwort und $REX_BLOCK. Starte jetzt `{launcher_path} --successor` (bleibt Solo). "
+                "Beende den Turn ohne Timer. Der Nachfolger schließt deinen Block.")
+    return (f"Solo · Context {pct}%. Answer open questions. Update decisions.md and board.md. "
+            "Write a short handover.md in the bus with focus, progress, open items, last question and answer "
+            f"and $REX_BLOCK. Run `{launcher_path} --successor` now (stays solo). "
+            "End your turn without a timer. The successor closes your block.")
 
 
 def initial_card(role, name, bus_dir, launcher="ah01", handover_file="", cfg=None, lang=None, get_ready=False):

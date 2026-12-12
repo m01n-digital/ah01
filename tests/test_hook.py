@@ -652,6 +652,22 @@ class HandoverTests(HookCase):
 
 
 class ThresholdTests(HookCase):
+    def test_solo_claude_and_codex_handover_at_80_once(self):
+        os.environ.update(AH01_SOLO="1", BUS_DIR=self.bus)
+        expected = cards.solo_handover_notice(80, launcher_path=os.environ["AH01_EXECUTABLE"])
+        for agent in ("claude", "codex"):
+            os.environ["AH01_AGENT"] = agent
+            for percent, due in ((79, False), (80, True), (81, False)):
+                payload = self.prompt(session=agent)
+                if agent == "claude":
+                    self.ctx("solo", "", percent, session=agent)
+                else:
+                    info = {"last_token_usage": {"total_tokens": percent * 2000}, "model_context_window": 200000}
+                    event = {"type": "event_msg", "payload": {"type": "token_count", "info": info}}
+                    payload["transcript_path"] = self.write(os.path.join(self.tmp, "rollout"), json.dumps(event) + "\n")
+                text = context(hook.run_client(payload, agent))
+                self.assertEqual(expected in text, due, (agent, percent, text))
+
     def test_conductor_handover_notice_once(self):
         self.conductor()
         self.ctx("conductor", "", 75)
@@ -810,6 +826,14 @@ class ActivityTests(HookCase):
 
 
 class AgyTests(HookCase):
+    def test_solo_agy_handover_at_80_once(self):
+        os.environ.update(AH01_SOLO="1", BUS_DIR=self.bus, AH01_AGENT="agy")
+        expected = cards.solo_handover_notice(80, launcher_path=os.environ["AH01_EXECUTABLE"])
+        for i, tokens in enumerate((400000, 409600, 410000)):
+            path = self.transcript(self.USER, {"type": "PLANNER_RESPONSE", "input_tokens": tokens})
+            text = message(hook.run_agy(self.call(invocation=i, transcriptPath=path)))
+            self.assertEqual(expected in text, i == 1, text)
+
     def transcript(self, *steps):
         path = os.path.join(self.tmp, "transcript.jsonl")
         with open(path, "w", encoding="utf-8") as handle:

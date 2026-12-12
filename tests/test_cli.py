@@ -5,6 +5,11 @@ from tests.helpers import IsolatedCase
 
 
 class SoloCliTest(IsolatedCase):
+    def test_team_is_exclusive_to_successor(self):
+        for args in ([], ["--continue"], ["--worker", "build"], ["--solo"], ["--version"]):
+            self.assertEqual(self.cli(*args, "--team").returncode, 2)
+        self.assertEqual(self.cli("--successor", "--solo").returncode, 2)
+
     def test_solo_dispatch_and_literal_text(self):
         for command in ("--version", "--doctor", "--config", "--board", "--memory", "--web", "--show", "--init"):
             for args in (["--solo", command], [command, "--solo"]):

@@ -60,6 +60,28 @@ def measured(card, lang):
 
 
 class SoloCardsTest(IsolatedCase):
+    def test_solo_handover_in_both_languages(self):
+        board = os.path.join(LONG_BUS, "board.md")
+        path = os.path.join(LONG_BUS, "handover.md")
+        for lang in ("de", "en"):
+            card = cards.initial_card("solo", "", LONG_BUS, "ah01-test", path, lang=lang)
+            extra = cards.solo_handover_addendum(path, LONG_BUS, board, "ah01-test", lang)
+            self.assertIn("ah01-test --successor --team", card)
+            self.assertTrue(card.endswith(extra))
+            self.assertLessEqual(len(extra), 650)
+            for word in ("brief.md", "decisions.md", "board.md", "handover.md", "late_messages", "answered: true",
+                         "last_exchange", "pending_input", "ready_to_close: true", "ah01-test --handover-check --json",
+                         "ah01-test --close <old_block_id>"):
+                self.assertIn(word, extra)
+            self.assertNotIn("--list", card)
+            notice = cards.solo_handover_notice(80, lang, "/bin/ah01-test")
+            for word in ("80%", "decisions.md", "board.md", "handover.md", "$REX_BLOCK", "/bin/ah01-test --successor"):
+                self.assertIn(word, notice)
+            compact = cards.solo_compaction_notice(lang)
+            self.assertIn("handover.md", compact)
+            self.assertIn("--successor", compact)
+            self.assertNotIn("worker", (notice + compact).lower())
+
     def test_solo_budgets_and_scope(self):
         os.environ["AH01_AGENT"] = "codex"
         for lang in ("de", "en"):

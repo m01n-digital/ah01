@@ -419,6 +419,9 @@ def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
     first = argv[0] if argv else ""
     # Called by the agent CLIs on every prompt or redraw: no option parsing, no extra imports.
+    if first in ("--hook", "--statusline", "--pty-run") and "--team" in argv[1:]:
+        print(t("Error: --team is only available with --successor in AH01 Solo."), file=sys.stderr)
+        return 2
     if first in ("--hook", "--statusline", "--pty-run") and "--solo" in argv[1:]:
         print(t("Error: --solo is a start option and cannot be combined with worker or other commands."), file=sys.stderr)
         return 2
@@ -438,6 +441,8 @@ def main(argv=None):
             os.environ["AH01_LANG"] = lang  # workers and hooks started from here speak the same language
         first = argv[0] if argv else ""
         options = argv[:argv.index("--")] if "--" in argv else argv
+        if "--team" in options and first not in ("--successor", "--nachfolger"):
+            raise CliError(t("Error: --team is only available with --successor in AH01 Solo."))
         if "--solo" in options and first in (
                 "--version", "-V", "--doctor", "--show", "--gallery", "--web", "--board", "--memory",
                 "--update-agents", "--init", "--config", "--install-skill", "--uninstall-skill",

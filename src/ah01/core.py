@@ -3287,7 +3287,7 @@ def cmd_handover_check(adapter, prog, argv):
 
 
 def cmd_close(adapter, prog, argv):
-    """Closes only workers of this run and reports only real success.
+    """Closes workers of this run or the recorded predecessor and reports only real success.
 
     The worktree of a closed worktree worker stays unless --remove-worktree is given; its state is
     reported under "worktrees" either way, so it is not forgotten."""
@@ -3297,13 +3297,20 @@ def cmd_close(adapter, prog, argv):
     if not argv:
         raise UsageError(t("Usage: {prog} --close <name|{target_id}...> [--remove-worktree] [--force]", prog=prog,
                            target_id=adapter.TARGET_ID), 2)
-    ctx = worker_context(adapter)
-    workers = adapter.list_workers(ctx)
-    live = adapter.live_ids(ctx)
-    bus_dir = ctx["bus_dir"]  # after the query: it may have corrected window and run after a tab move
-    require_team(bus_dir)
-    reg = registry_load(bus_dir)
+    ctx = adapter.context(fresh=True)
+    manifest = checked_manifest(ctx.get("bus_dir")) or {}
+    solo = manifest.get("mode") == "solo"
+    if not solo:
+        require_team(ctx.get("bus_dir"), getattr(adapter, "env", None))
+        workers = adapter.list_workers(ctx)
+        live = adapter.live_ids(ctx)
+        require_team(ctx["bus_dir"])  # the query can correct the run after a tab move
+    bus_dir = ctx["bus_dir"]
     previous = load_state(runtime(bus_dir, "previous-conductor.json")) if bus_dir else {}
+    if solo and (remove_tree or argv != [previous.get("conductor_block_id")]
+                 or ctx.get("block_id") != manifest.get("conductor_block_id") or argv[0] == ctx.get("block_id")):
+        raise UsageError(t("Error: AH01 Solo can only close its previous block."))
+    reg = {} if solo else registry_load(bus_dir)
     closed, already, failed = [], [], []
     for target in argv:
         if previous.get("conductor_block_id") and target == previous.get("conductor_block_id"):
@@ -3320,7 +3327,7 @@ def cmd_close(adapter, prog, argv):
                 failed.append({"target": target, "error": reason})
                 continue
             check = handover_check(adapter, ctx, previous)
-            if not force and not check["ready_to_close"]:
+            if (solo or previous.get("source_mode") == "solo" or not force) and not check["ready_to_close"]:
                 failed.append({"target": target, "error": t("handover still open; run --handover-check"),
                                "handover_check": check})
                 continue
@@ -3368,6 +3375,8 @@ def cmd_close(adapter, prog, argv):
             closed.append(block)
         except HostError as exc:
             failed.append({"target": target, "block_id": block, "error": str(exc)})
+    if solo:
+        return close_result(bus_dir, closed, already, failed)
     gone = set(closed) | set(already)
     if gone & set(reg):
         registry_update(bus_dir, lambda r: [r.pop(b, None) for b in gone])
@@ -3382,6 +3391,10 @@ def cmd_close(adapter, prog, argv):
     for item in trees:
         if item.get("status") in ("refused", "failed"):
             failed.append({"target": item["name"], "error": t("worktree kept: {reason}", reason=item["reason"])})
+    return close_result(bus_dir, closed, already, failed, trees)
+
+
+def close_result(bus_dir, closed, already, failed, trees=None):
     for item in failed:
         print(t("Error: --close {target}: {error}", target=item["target"], error=item["error"]), file=sys.stderr)
     out = {"ok": not failed, "closed": closed, "already_closed": already, "failed": failed}
@@ -3479,12 +3492,93 @@ def _successor_kind(kind):
     return kind
 
 
+def team_conductor():
+    cfg = config.load()
+    preferred = config.default_conductor(cfg)
+    for kind in dict.fromkeys((preferred, *agents.RECOMMENDED_CONDUCTORS)):
+        if kind in agents.RECOMMENDED_CONDUCTORS and cfg.is_enabled(kind) and agents.find_agent_binary(kind):
+            return kind
+    return "codex"
+
+
+def check_team_request(bus, entry):
+    decisions = os.path.join(bus, protocol.DECISIONS_FILE)
+    try:
+        recorded = False
+        if stat.S_ISREG(os.lstat(decisions).st_mode):
+            with open(decisions, encoding="utf-8") as handle:
+                recorded = any(line.strip() for line in handle)
+    except (OSError, UnicodeError):
+        recorded = False
+    if not recorded:
+        raise UsageError(t("Error: record the user's request to switch to a team in decisions.md first."))
+    path = entry.get("rollout_path") or entry.get("transcript_path")
+    if path:
+        try:
+            _, _, exchange = transcript_scan(path, entry.get("agent"), time.time())
+        except (OSError, UnicodeError):
+            return  # some clients have no readable transcript
+        if exchange is None:
+            raise UsageError(t("Error: switching to a team requires a user message after the start prompt."))
+
+
+def split_solo_successor(adapter, ctx, manifest, options):
+    """Keep the run lock across Rex's split. A fast child waits for its exact block id before claiming."""
+    bus, block = ctx["bus_dir"], ctx.get("block_id")
+    path = runtime(bus, "previous-conductor.json")
+    with runs.locked_run(bus) as locked:
+        current = checked_manifest(bus) if locked else None
+        if (not current or current.get("mode") != "solo" or not block
+                or current.get("conductor_block_id") != block
+                or current.get("conductor_pid") != manifest.get("conductor_pid")
+                or not runs.pid_alive(current.get("conductor_pid"))):
+            raise UsageError(t("Error: only the active AH01 Solo block may start its successor."))
+        entry = runs.read_ctx(bus, runs.ctx_key("solo", "", block)) or {}
+        if ctx["mode"] == "team":
+            check_team_request(bus, entry)
+        if options["dry"]:
+            return adapter.successor(ctx, **options)
+        require_installed(options["kind"])
+        previous = predecessor(ctx, options["handover_file"], entry)
+        previous.update(source_mode="solo", target_mode=ctx["mode"], target_agent=options["kind"],
+                        conductor_pid=current["conductor_pid"])
+        saved = load_state(path)
+        write_atomic(path, json.dumps(previous, ensure_ascii=False))
+        try:
+            result = adapter.successor(ctx, **options)
+            target = result.get("block_id") if isinstance(result, dict) else None
+            if not isinstance(target, str) or not target or target == block:
+                raise HostError(t("rex split for the successor returned no block id."))
+            previous["target_block_id"] = target
+            write_atomic(path, json.dumps(previous, ensure_ascii=False))
+            return result
+        except BaseException:
+            if saved:
+                write_atomic(path, json.dumps(saved, ensure_ascii=False))
+            else:
+                os.unlink(path)
+            raise
+
+
+def predecessor(ctx, handover, entry):
+    try:
+        st = os.stat(handover)
+    except OSError as exc:
+        raise HostError(t("Handover file not readable: {error}", error=exc))
+    return {"conductor_block_id": ctx.get("block_id"), "session_id": ctx.get("session_id"),
+            "handover_file": os.path.abspath(handover), "handover_mtime": st.st_mtime,
+            "handover_mtime_ns": st.st_mtime_ns, "context": entry}
+
+
 def cmd_successor(adapter, prog, argv):
     """Opens the successor block with focus and starts the launcher there with --handover."""
     kind, handover, model, effort, i = None, "", None, None, 0
+    team = False
     while i < len(argv):
         a = argv[i]
-        if is_option(a, "--kind", "--agent"):
+        if a == "--team":
+            team, i = True, i + 1
+        elif is_option(a, "--kind", "--agent"):
             value, i = option_value(argv, i, a.split("=", 1)[0])
             kind = value.lower()
         elif a in ("--agy", "--claude", "--codex", "--pi"):
@@ -3505,19 +3599,23 @@ def cmd_successor(adapter, prog, argv):
     # REX_SESSION and REX_WINDOW_ID are out of date, and the split of the successor and the run of
     # the window (its binding) have to be the ones of the place the conductor is in today.
     ctx = adapter.context(fresh=True)
+    if team and not ctx.get("bus_dir"):
+        raise UsageError(t("Error: --team is only available with --successor in AH01 Solo."))
     if not ctx.get("window_id"):
         raise HostError(adapter.no_context())
     if not ctx.get("bus_dir"):
         raise HostError(t("There is no run for this window that a successor could take over."))
     manifest = checked_manifest(ctx["bus_dir"]) or {}
-    # Only team successors can use the current split protocol.
-    if manifest.get("mode") == "solo" or os.environ.get("AH01_SOLO") == "1":
-        raise UsageError(t("Error: automatic succession is not yet available in AH01 Solo."))
+    solo = manifest.get("mode") == "solo"
+    if not solo and (team or os.environ.get("AH01_SOLO") == "1"):
+        raise UsageError(t("Error: --team is only available with --successor in AH01 Solo."))
     env_agent = (os.environ.get("AH01_AGENT") or "").strip().lower()
     manifest_agent = str(manifest.get("agent") or "").strip().lower()
     current_kind = env_agent if env_agent in agents.CONDUCTOR_AGENTS else None
-    if current_kind is None and manifest_agent in agents.CONDUCTOR_AGENTS:
+    if (solo or current_kind is None) and manifest_agent in agents.CONDUCTOR_AGENTS:
         current_kind = manifest_agent
+    if team and kind is None and current_kind == "codex":
+        kind = _successor_kind(team_conductor())
     if kind is None:
         kind = _successor_kind(current_kind or config.default_conductor())
 
@@ -3537,23 +3635,20 @@ def cmd_successor(adapter, prog, argv):
                     effort = value
 
     handover = handover or os.path.join(ctx["bus_dir"], protocol.HANDOVER_FILE)
-    if not dry_run():
-        require_installed(kind)
-        block = manifest.get("conductor_block_id") or ctx.get("block_id")
-        if block != ctx.get("block_id"):
-            raise HostError(t("Only the current conductor may start a successor."))
-        try:
-            st = os.stat(handover)
-        except OSError as exc:
-            raise HostError(t("Handover file not readable: {error}", error=exc))
-        previous = {"conductor_block_id": block, "session_id": ctx.get("session_id"),
-                    "handover_file": os.path.abspath(handover), "handover_mtime": st.st_mtime,
-                    "handover_mtime_ns": st.st_mtime_ns,
-                    "context": runs.read_ctx(ctx["bus_dir"], runs.ctx_key("conductor", "", block))}
-        # Written before the start: the new client may check its predecessor at once.
-        write_atomic(runtime(ctx["bus_dir"], "previous-conductor.json"), json.dumps(previous, ensure_ascii=False))
-    res = adapter.successor(ctx, kind=kind, handover_file=handover, launcher=launcher_path(), model=model,
-                            effort=effort, cwd=os.getcwd(), dry=dry_run())
+    options = dict(kind=kind, handover_file=handover, launcher=launcher_path(), model=model,
+                   effort=effort, cwd=os.getcwd(), dry=dry_run())
+    if solo:
+        res = split_solo_successor(adapter, dict(ctx, mode="team" if team else "solo"), manifest, options)
+    else:
+        if not dry_run():
+            require_installed(kind)
+            block = manifest.get("conductor_block_id") or ctx.get("block_id")
+            if block != ctx.get("block_id"):
+                raise HostError(t("Only the current conductor may start a successor."))
+            entry = runs.read_ctx(ctx["bus_dir"], runs.ctx_key("conductor", "", block))
+            previous = predecessor(ctx, handover, entry)
+            write_atomic(runtime(ctx["bus_dir"], "previous-conductor.json"), json.dumps(previous, ensure_ascii=False))
+        res = adapter.successor(ctx, **options)
     out = dict(res, old_block_id=ctx.get("block_id"), agent=kind, handover_file=handover)
     if not dry_run():
         runs.record_activity(ctx["bus_dir"])
@@ -3758,6 +3853,8 @@ def launcher_path():
 
 def check_solo_options(argv):
     flags = argv[:argv.index("--")] if "--" in argv else argv
+    if "--team" in flags and VERBS.get(flags[0]) != "successor":
+        raise UsageError(t("Error: --team is only available with --successor in AH01 Solo."))
     if "--solo" not in flags:
         return False
     if any(a == "--solo" and flags[i - 1] in (
@@ -4172,21 +4269,38 @@ def choose_solo_client(cfg, default):
     raise UsageError(t("Error: select a listed client by number or name."))
 
 
-def check_solo_owner(manifest):
-    if runs.pid_alive(manifest.get("conductor_pid")):
-        raise UsageError(t("Error: this AH01 Solo run already has a live owner."))
+def check_start_client(kind, dry):
+    require_enabled(kind, 1)
+    if not dry:
+        require_installed(kind)
 
 
-def claim_solo(bus, ctx, kind, opts):
+def claim_solo(bus, ctx, kind, opts, dry=False):
     """Serialize competing starts before consuming park state or changing any bindings."""
     with runs.locked_run(bus) as locked:
         current = checked_manifest(bus) if locked else None
         if not current or current.get("mode") != "solo":
             raise UsageError(t("Error: --solo requires a new run or an existing Solo run."))
-        check_solo_owner(current)
-        current.update(conductor_pid=os.getpid(), conductor_block_id=ctx.get("block_id") or "",
-                       agent=kind, model=opts["model"], effort=opts["effort"])
-        runs.write_manifest(bus, current)
+        mode = "solo"
+        block = ctx.get("block_id")
+        previous = load_state(runtime(bus, "previous-conductor.json")) if opts.get("handover") else {}
+        # The owner change itself consumes the permission: the old block and PID must still own the run.
+        if (block and previous.get("target_block_id") == block
+                and previous.get("source_mode") == "solo" and previous.get("target_mode") in ("solo", "team")
+                and previous.get("conductor_block_id") == current.get("conductor_block_id") != block
+                and previous.get("conductor_pid") == current.get("conductor_pid")
+                and previous.get("session_id") == ctx.get("session_id") and previous.get("target_agent") == kind
+                and previous["target_mode"] == ("solo" if opts.get("solo") else "team")
+                and previous.get("handover_file") == os.path.abspath(opts.get("handover_arg") or "")):
+            mode = previous["target_mode"]
+        elif runs.pid_alive(current.get("conductor_pid")):
+            raise UsageError(t("Error: this AH01 Solo run already has a live owner."))
+        check_start_client(kind, dry)
+        if not dry:
+            current.update(conductor_pid=os.getpid(), conductor_block_id=block or "", mode=mode,
+                           agent=kind, model=opts["model"], effort=opts["effort"])
+            runs.write_manifest(bus, current)
+        return mode
 
 
 def start(adapter, prog, opts):
@@ -4230,7 +4344,6 @@ def start(adapter, prog, opts):
         if opts.get("conflicting_clients"):
             raise UsageError(t("Error: choose only one client for AH01 Solo."))
         if not new:
-            check_solo_owner(previous)
             if not opts.get("explicit_kind") and previous.get("agent"):
                 kind = validate_agent(previous["agent"])
             if kind == previous.get("agent"):
@@ -4241,9 +4354,11 @@ def start(adapter, prog, opts):
             kind = choose_solo_client(cfg, kind)
     if not worker:
         require_conductor_agent(kind, 2 if solo else 1)
-    require_enabled(kind, 1)
-    if not dry:
-        require_installed(kind)
+    if solo and not new:
+        mode = claim_solo(bus_dir, ctx, kind, opts, dry)
+        solo = mode == "solo"
+    else:
+        check_start_client(kind, dry)
     pi_window = None
     if kind == "pi":
         # A Pi worker is spawned fresh and never resumes a conversation (no --resume-session, no park).
@@ -4254,8 +4369,6 @@ def start(adapter, prog, opts):
                     effort=opts["effort"] or normalize_effort(cfg.pi_default_effort or None), fresh=True)
     lang = i18n.language()
     ctx["mode"] = mode
-    if solo and not new and not dry:
-        claim_solo(bus_dir, ctx, kind, opts)
 
     disabled = opts.get("memory_disabled") or memory_disabled(bus_dir, env)
     if disabled:
@@ -4609,7 +4722,7 @@ def usage_text(prog):
        {prog} --send-key <NAME|BLOCK_ID> <KEY...>
        {prog} --close <NAME|BLOCK_ID...> [--remove-worktree] [--force]
        {prog} --worktree list|remove <NAME...>|prune [--force] [--json] | --worktree --help
-       {prog} --successor [--agent agy|claude|codex] [--model M] [--effort E] [--handover PATH]
+       {prog} --successor [--team] [--agent agy|claude|codex] [--model M] [--effort E] [--handover PATH]
        {prog} --handover-check [--json]
        {prog} --quota | --models
        {prog} --archive [RUN_ID|DIR] [--force]
@@ -4715,12 +4828,16 @@ Context handover:
                              same run. By default it reads $BUS_DIR/handover.md and keeps the same conductor
                              client, model and effort. Use --agent, --model or --effort only for an explicit change.
                              Aliases: --nachfolger; for the file option --handoff.
+                             A Solo handover stays Solo.
+  --successor --team         Only from Solo, on explicit user request recorded in decisions.md.
+                             Codex Solo switches to the default available team conductor (agy or claude).
+                             Use --codex to keep Codex. It also stays if neither is enabled and installed.
   --handover [PATH]          Takes over as conductor from PATH (default $BUS_DIR/handover.md). Alias: --handoff.
                              The previous pane becomes "old · <topic>" (German: "alt · <topic>").
   --handover-check [--json]  Checks the predecessor: still working, unsent input, late user messages.
                              needs_takeover flags input to carry forward, even if already answered.
                              --close <old conductor block> stays locked until ready_to_close; --force skips
-                             that lock. Alias: --handoff-check.
+                             that lock only for a team predecessor. Alias: --handoff-check.
   --continue                 After a crash or a closed block: attaches to the last run of this window and
                              resumes the stored conversation of the conductor. --fresh starts an empty
                              conversation in the same run instead. Alias: --weiter.

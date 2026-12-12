@@ -282,7 +282,7 @@ def context_notices(info, entry, state, cfg):
     if level >= threshold and not state.get("handover_notified"):
         state["handover_notified"] = True
         if info["role"] == "solo":
-            msgs.append(cards.solo_handover_notice(pct))
+            msgs.append(cards.solo_handover_notice(pct, launcher_path=launcher_fields(info)[1]))
         elif info["role"] == "conductor":
             msgs.append(cards.conductor_handover_notice(k, pct, info["bus_dir"], launcher_fields(info)[1]))
         else:
@@ -647,7 +647,7 @@ def run_agy(payload):
     # 3. Compaction notice for main sessions only.
     if new_compaction and not isolated:
         if role == "solo":
-            msgs.append(cards.solo_compaction_notice())
+            msgs.append(cards.solo_compaction_notice(launcher=launcher_fields(info)[0]))
         else:
             msgs.append(cards.compaction_notice(tx["checkpoints"]))
 
@@ -662,7 +662,7 @@ def run_agy(payload):
     if role and last_tokens >= threshold and not state.get("handover_notified"):
         state["handover_notified"] = True
         if role == "solo":
-            msgs.append(cards.solo_handover_notice(pct))
+            msgs.append(cards.solo_handover_notice(pct, launcher_path=launcher_fields(info)[1]))
         elif role == "conductor":
             msgs.append(cards.conductor_handover_notice(k_tokens, pct, info["bus_dir"], launcher_fields(info)[1]))
         else:

@@ -976,6 +976,21 @@ class SpawnTest(HostCase):
         with self.assertRaises(core.HostError):
             host.successor(self.ctx(), "claude", "/h.md", LAUNCHER, cwd="/work")
 
+    def test_solo_split_passes_the_target_mode_and_memory_setting(self):
+        runs.write_manifest(self.bus, {"mode": "solo", "memory_disabled": True})
+        self.rex_env["AH01_SOLO"] = "1"
+        host = self.host()
+        for mode in ("solo", "team"):
+            res = host.successor(dict(self.ctx(), mode=mode), "codex", "handover.md", LAUNCHER,
+                                 model="custom", effort="high", dry=True)
+            argv = res["host_argv"]
+            self.assertIn("--focus=true", argv)
+            self.assertIn("--split=below", argv)
+            self.assertEqual(argv[argv.index("--") + 1:], [LAUNCHER, "--agent", "codex"]
+                             + (["--solo"] if mode == "solo" else [])
+                             + ["--model", "custom", "--effort", "high", "--no-memory",
+                                "--bus", self.bus, "--handover", "handover.md"])
+
 
 class PromptTest(HostCase):
     def test_prompt_is_one_paste_event_followed_by_enter(self):
@@ -1321,6 +1336,21 @@ class ScreenTest(unittest.TestCase):
 
 
 class StatusTest(HostCase):
+    def test_team_successor_drops_solo_label_and_resumes_worker_poll(self):
+        self.rex_env["AH01_SOLO"] = "1"
+        runs.write_manifest(self.bus, {"mode": "team", "conductor_block_id": OWN})
+        self.write(os.path.join(self.bus, "board.md"), "# Release\n")
+        self.registry({"block:w1": {"name": "builder", "agent": "claude"}})
+        host = self.host(self.answers(), popen=self.no_stream)
+        host.start_environment(dict(self.ctx(), mode="team"), LAUNCHER, "")
+        status = RexStatus(host)
+        self.addCleanup(status.close)
+        status.sync_once()
+        self.assertNotIn("Solo", status.last_label)
+        self.assertIn("builder", status.last_label)
+        self.assertNotIn("AH01_SOLO", self.rex_env)
+        self.assertEqual(self.rex_env["AH01_CONDUCTOR"], "1")
+
     def test_solo_label_and_context_without_worker_poll(self):
         runs.write_manifest(self.bus, {"mode": "solo", "conductor_block_id": OWN})
         self.write(os.path.join(self.bus, "board.md"), "# Release\n")

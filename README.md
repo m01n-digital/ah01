@@ -221,6 +221,14 @@ ah01 --name "Shop relaunch"  # name the run, so it is easy to find in projects/
 
 From here the conductor runs the workflow using the commands below. You can invoke any of them directly as well.
 
+## Solo mode
+
+Run `ah01 --solo` to work with one visible agent. Pick a client with `--agy`, `--claude` or `--codex`, for example `ah01 --solo --codex "Fix the failing test"`. The agent does the work and verifies it directly. It can use its client's native subagents internally without opening extra agent windows. Plain `ah01` still starts a team.
+
+Solo shares the live board, gallery, optional wiki and context monitoring. At 80% context by default, the agent writes a short handover and runs `ah01 --successor`. A fresh Solo agent takes over in a focused pane, checks for late messages and pending input, then closes the old pane once the previous turn has ended and the handover is clear.
+
+To switch to a team, ask the Solo agent explicitly. It records your request in `decisions.md` and runs `ah01 --successor --team` in the same project, keeping the decisions, open tasks and working files. From Codex Solo, ah01 prefers your configured team conductor if it is an enabled, installed agy or claude, then tries agy and claude in that order. It keeps Codex if neither is available or you specify `--codex`. A client change drops the previous model and effort settings.
+
 ## Requirements
 
 - Rex (the terminal workspace by Superlogical) with `rex` on `PATH`. ah01 runs inside a Rex terminal.
@@ -592,7 +600,8 @@ Turn on the shared memory with `ah01 --init --memory-vault PATH` (alias `--vault
 | `ah01 --web [--host HOST] [--port PORT] [--state-dir PATH]...` | Serve the local mobile-first web chat and gallery PWA (default `127.0.0.1:8787`, port `0` picks a free port). See [Mobile web interface](#mobile-web-interface). |
 | `ah01 --quota` | Weekly and 5-hour usage with the configured limits per agent, and a recommendation. |
 | `ah01 --models` | Models and effort levels of the agents (Pi only once it is enabled or configured). |
-| `ah01 --successor [--handover FILE]` | Start the successor conductor in the same run. Aliases: `--nachfolger`, and `--handoff` for `--handover`. |
+| `ah01 --successor [--handover FILE]` | Start a successor in the same run and mode. Aliases: `--nachfolger`, and `--handoff` for `--handover`. |
+| `ah01 --successor --team` | Switch from [Solo mode](#solo-mode) to a team on explicit request. |
 | `ah01 --handover-check [--json]` | Reports whether the old pane can close (`ready_to_close`) and whether input still needs to be taken over (`needs_takeover`). Alias: `--handoff-check`. |
 | `ah01 --continue` | Re-attach to the last run of this window after a crash and resume the conductor's conversation. |
 | `ah01 --archive [RUN] [--force]` | Archive a run: protocol files stay, everything else moves to the work directory. A run that still notes worktrees is only archived with `--force`. |

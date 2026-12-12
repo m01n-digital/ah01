@@ -46,6 +46,8 @@ class CatalogTest(IsolatedCase):
             self.assertNotIn("[AGENT]", help_text)
             self.assertIn("[--solo] [--agy|--claude|--codex|--agent NAME]", help_text)
             self.assertIn("ah01 --solo --codex", help_text)
+            self.assertIn("--successor --team", help_text)
+            self.assertIn("Standard-Team-Dirigenten" if lang == "de" else "default available team conductor", help_text)
             with self.assertRaises(core.UsageError) as error:
                 core.parse_start(["--solo", "Agy"], "ah01")
             self.assertIn("ah01 --solo --agy", str(error.exception))

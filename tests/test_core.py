@@ -3183,6 +3183,169 @@ class Spawn(CoreCase):
         self.assertEqual(adapter.fresh, [True])
 
 
+class SoloHandover(CoreCase):
+    def setUp(self):
+        super().setUp()
+        for kind in ("codex", "agy", "claude"):
+            self.fake_bin(kind)
+        self.configure('default_conductor = "claude"\n[board]\nauto_open = false\n'
+                       '[quota]\nfetch_claude_usage = false\n')
+        _, self.bus = self.make_run(mode="solo", conductor_pid=os.getpid(), agent="codex",
+                                    model="custom", effort="high", memory_disabled=True)
+        self.old = FakeAdapter(self.bus)
+        self.next = FakeAdapter(self.bus, block="block:next")
+        self.previous = core.runtime(self.bus, "previous-conductor.json")
+        self.handover = self.write(os.path.join(self.bus, "handover.md"), "Focus")
+        self.decisions = os.path.join(self.bus, "decisions.md")
+        self.transcript = os.path.join(self.tmp, "rollout.jsonl")
+        self.user("Switch to a team")
+        entry = runs.ctx_entry("codex", "solo", "", "block:conductor", "s1", rollout_path=self.transcript)
+        runs.write_ctx(self.bus, runs.ctx_key("solo", "", "block:conductor"), entry)
+        os.environ.update(AH01_SOLO="1", AH01_AGENT="codex", AH01_MODEL="custom", AH01_EFFORT="high")
+
+    def user(self, message, late=False, answered=False):
+        lines = [dict(type="event_msg", timestamp=time.time() + (20 if late else -20),
+                      payload=dict(type="user_message", message=message))]
+        if answered:
+            lines.append(dict(type="response_item", payload=dict(type="message", role="assistant",
+                                                                 phase="final_answer", content="Yes")))
+        self.write(self.transcript, "".join(json.dumps(line) + "\n" for line in lines))
+
+    def invoke(self, adapter, *args):
+        return self.run_json(core.main, list(args), "ah01", adapter)
+
+    def launch(self, *args):
+        with mock.patch("os.execv", side_effect=SystemExit(0)) as launch, \
+                mock.patch.object(core, "hook_active", return_value=False):
+            code, _, error = self.invoke(self.next, "--bus", self.bus, "--handover", self.handover, *args)
+            self.assertEqual(code, 0, error)
+            return json.loads(launch.call_args.args[1][-1])
+
+    def test_only_split_target_can_take_over_once(self):
+        self.assertEqual(self.invoke(self.old, "--successor")[0], 0)
+        sent = self.old.successors[0]
+        self.assertEqual((sent["kind"], sent["model"], sent["effort"]), ("codex", "custom", "high"))
+        previous = core.load_state(self.previous)
+        self.assertEqual((previous["target_mode"], previous["target_block_id"]), ("solo", "block:next"))
+        for adapter, args in ((self.next, []), (self.next, ["--handover", self.handover + ".other"]),
+                              (self.next, ["--claude", "--handover", self.handover]),
+                              (FakeAdapter(self.bus, block="block:other"), ["--handover", self.handover]),
+                              (FakeAdapter(self.bus, block="block:next", session="s2"), ["--handover", self.handover])):
+            self.assertEqual(self.invoke(adapter, "--solo", "--bus", self.bus, *args)[0], 2)
+            self.assertEqual(runs.read_manifest(self.bus)["conductor_block_id"], "block:conductor")
+        payload = self.launch("--solo", "--agent", "codex")
+        self.assertIn("[HANDOVER ACTIVE]", payload["prompt"])
+        self.assertNotIn("--list", payload["prompt"])
+        self.assertEqual(os.environ["AH01_SOLO"], "1")
+        self.assertNotIn("AH01_CONDUCTOR", os.environ)
+        state = runs.read_manifest(self.bus)
+        self.assertEqual((state["mode"], state["conductor_pid"], state["conductor_block_id"]),
+                         ("solo", os.getpid(), "block:next"))
+        self.assertEqual(self.invoke(self.next, "--solo", "--bus", self.bus, "--handover", self.handover)[0], 2)
+        self.assertEqual(self.invoke(self.old, "--successor")[0], 2)
+
+    def test_only_close_ready_predecessor_and_never_poll_workers(self):
+        self.assertEqual(self.invoke(self.old, "--successor")[0], 0)
+        self.launch("--solo")
+        self.next.on_list = lambda ctx: self.fail("Solo queried workers")
+        old = "block:conductor"
+        for args in (["builder"], ["block:other"], ["block:next"], [old, "builder"], [old, "--remove-worktree"]):
+            self.assertEqual(self.invoke(self.next, "--close", *args)[0], 2)
+        self.next.handover.update(status="working", pending_input=["draft"])
+        self.user("Late", late=True)
+        code, check, _ = self.invoke(self.next, "--handover-check", "--json")
+        self.assertEqual((code, check["working"], check["pending_input"]), (1, True, ["draft"]))
+        self.assertEqual(self.invoke(self.next, "--close", old, "--force")[0], 1)
+        self.next.handover.update(status="done", pending_input=[])
+        self.assertEqual(self.invoke(self.next, "--close", old)[0], 1)
+        self.assertEqual(self.next.closed, [])
+        self.user("Late", late=True, answered=True)
+        code, check, _ = self.invoke(self.next, "--handover-check", "--json")
+        self.assertEqual((code, check["ready_to_close"], check["needs_takeover"]), (0, True, True))
+        self.assertEqual(check["last_exchange"]["question"], "Late")
+        self.assertTrue(check["late_messages"][0]["answered"])
+        self.assertEqual(self.invoke(self.next, "--close", old)[0], 0)
+        self.assertEqual(self.next.closed, [old])
+
+    def test_team_handover_keeps_run_and_uses_team_card(self):
+        work = runs.work_dir(self.bus)
+        files = [self.write(os.path.join(self.bus, name), "Keep " + name)
+                 for name in ("decisions.md", "brief.md", "board.md", protocol.GALLERY_FILE)]
+        files.append(self.write(os.path.join(work, "example"), "Keep example"))
+        self.assertEqual(self.invoke(self.old, "--nachfolger", "--team")[0], 0)
+        sent = self.old.successors[-1]
+        self.assertEqual((sent["kind"], sent["model"], sent["effort"]), ("claude", None, None))
+        self.assertEqual(runs.read_manifest(self.bus)["mode"], "solo")
+        self.assertEqual(self.invoke(self.next, "--solo", "--bus", self.bus, "--handover", self.handover)[0], 2)
+        payload = self.launch("--agent", "claude")
+        self.assertIn("You are the conductor", payload["system_prompt"])
+        self.assertIn("[HANDOVER ACTIVE]", payload["system_prompt"])
+        self.assertIn("--list", payload["system_prompt"])
+        state = runs.read_manifest(self.bus)
+        self.assertEqual((state["mode"], state["agent"], state["model"], state["effort"],
+                          state["conductor_block_id"]), ("team", "claude", None, None, "block:next"))
+        self.assertEqual((os.environ["BUS_DIR"], os.environ["WORK_DIR"]), (self.bus, work))
+        self.assertEqual((os.environ["AH01_CONDUCTOR"], os.environ["AH01_NO_MEMORY"]), ("1", "1"))
+        for key in ("AH01_SOLO", "AH01_MODEL", "AH01_EFFORT"):
+            self.assertNotIn(key, os.environ)
+        for path in files:
+            self.assertEqual(runs.read_regular(path, 1024), ("Keep " + os.path.basename(path)).encode())
+        self.next.handover.update(status="working")
+        self.assertEqual(self.invoke(self.next, "--close", "block:conductor", "--force")[0], 1)
+        self.next.handover.update(status="idle")
+        self.assertEqual(self.invoke(self.next, "--close", "block:conductor")[0], 0)
+        for arg in ("--solo", "--team"):
+            self.assertEqual(self.invoke(self.next, "--successor", arg)[0], 2)
+
+    def test_team_guards_before_split(self):
+        for text in (None, "  \n"):
+            if text is not None:
+                self.write(self.decisions, text)
+            self.assertEqual(self.invoke(self.old, "--successor", "--team")[0], 2)
+        self.write(self.decisions, "Existing notes")
+        self.assertEqual(self.invoke(self.next, "--successor", "--team")[0], 2)
+        for prompt in (*protocol.SOLO_START_PROMPTS.values(), *protocol.HANDOVER_PROMPTS.values()):
+            self.user("[AH01 Solo | Bus: example]\nRules\n\n" + prompt)
+            self.assertEqual(self.invoke(self.old, "--successor", "--team")[0], 2)
+        self.assertFalse(self.old.successors or self.next.successors or os.path.exists(self.previous))
+        os.unlink(self.transcript)
+        self.assertEqual(self.invoke(self.old, "--successor", "--team")[0], 0)
+
+    def test_team_preference_fallback_and_explicit_client(self):
+        self.write(self.decisions, "Switch")
+        os.environ["AH01_DRY_RUN"] = "1"
+
+        def choice(*args):
+            self.assertEqual(self.invoke(self.old, "--successor", "--team", *args)[0], 0)
+            sent = self.old.successors[-1]
+            return sent["kind"], sent["model"], sent["effort"]
+
+        for flags in (["--codex"], ["--kind=codex"], ["--agent", "codex"]):
+            self.assertEqual(choice(*flags), ("codex", "custom", "high"))
+        self.assertEqual(choice("--agy"), ("agy", None, None))
+        self.assertEqual(choice("--model", "new", "--effort", "low"), ("claude", "new", "low"))
+        self.configure('default_conductor = "codex"\n')
+        self.assertEqual(choice(), ("agy", None, None))
+        self.configure('enabled_agents = ["codex", "claude"]\n')
+        self.assertEqual(choice(), ("claude", None, None))
+        with mock.patch.object(core.agents, "find_agent_binary", return_value=None):
+            self.assertEqual(choice(), ("codex", "custom", "high"))
+        self.assertFalse(os.path.exists(self.previous))
+
+    def test_aborted_split_keeps_owner_and_previous_handover(self):
+        before = runs.read_manifest(self.bus)
+        saved = {"conductor_block_id": "block:older"}
+        self.write(self.previous, json.dumps(saved))
+        for error in (core.HostError("split"), KeyboardInterrupt()):
+            def abort(ctx, **options):
+                self.assertEqual(core.load_state(self.previous)["target_mode"], "solo")
+                raise error
+            with mock.patch.object(self.old, "successor", side_effect=abort), self.assertRaises(type(error)):
+                core.cmd_successor(self.old, "ah01", [])
+            self.assertEqual(runs.read_manifest(self.bus), before)
+            self.assertEqual(core.load_state(self.previous), saved)
+
+
 class Solo(CoreCase):
     def invoke(self, *args, adapter=None, **env):
         with mock.patch.dict(os.environ, self.clean_env(AH01_DRY_RUN="1", **env), clear=True):
@@ -3220,6 +3383,7 @@ class Solo(CoreCase):
 
     def test_ownership_check_under_lock_and_pty_guard(self):
         _, bus = self.make_run(mode="solo")
+        self.fake_bin("codex")
         opts = {"model": None, "effort": None}
         core.claim_solo(bus, {"block_id": "first"}, "codex", opts)
         with self.assertRaises(core.UsageError):

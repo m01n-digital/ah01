@@ -1113,6 +1113,8 @@ class RexHost:
         """Opens the successor block below the conductor, with focus, and starts the launcher there with
         --handover in the same run."""
         command = [launcher, "--agent", kind]
+        if ctx.get("mode") == "solo":
+            command.append("--solo")
         if model:
             command += ["--model", model]
         if effort:

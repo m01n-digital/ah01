@@ -436,6 +436,23 @@ class WorkerVerbTest(FlowCase):
         german_alias = self.cli("--nachfolger", "--agent", "claude", env=self.rex_env(AH01_DRY_RUN="1"))
         self.assertEqual(german_alias.returncode, 0, german_alias.stderr)
 
+    def test_solo_successor_and_team_commands(self):
+        bus = self.make_run()
+        runs.update_manifest(bus, mode="solo", agent="codex", model="custom", effort="high", memory_disabled=True)
+        path = self.write(os.path.join(bus, "handover.md"), "Focus")
+        self.write(os.path.join(bus, "decisions.md"), "Switch to a team")
+        env = self.rex_env(AH01_DRY_RUN="1", AH01_SOLO="1", AH01_AGENT="codex")
+        for options, expected in (([], ["codex", "--solo", "--model", "custom", "--effort", "high"]),
+                                  (["--team"], ["claude"]),
+                                  (["--team", "--codex"], ["codex", "--model", "custom", "--effort", "high"])):
+            result = self.cli("--successor", *options, env=env)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            argv = json.loads(result.stdout)["result"]["host_argv"]
+            self.assertEqual(argv[argv.index("--agent") + 1:], expected + ["--no-memory", "--bus", bus,
+                                                                         "--handover", path])
+        self.assertEqual(runs.read_manifest(bus)["mode"], "solo")
+        self.assertFalse(os.path.exists(runs.runtime_path(bus, "previous-conductor.json")))
+
     def test_successor_after_a_tab_move_splits_in_the_session_and_run_of_today(self):
         # The case of the review: the tab moved, REX_SESSION and REX_WINDOW_ID are left over, the old
         # and the new window each have a binding of their own, and no BUS_DIR is inherited. The

@@ -29,8 +29,16 @@ MESSAGES = {
         "Fehler: Ein AH01 Solo-Agent darf --resume-all nicht ausführen.",
     "Error: worker commands are unavailable in AH01 Solo.":
         "Fehler: In AH01 Solo sind Worker-Befehle gesperrt.",
-    "Error: automatic succession is not yet available in AH01 Solo.":
-        "Fehler: Die automatische Nachfolge ist in AH01 Solo noch nicht verfügbar.",
+    "Error: AH01 Solo can only close its previous block.":
+        "Fehler: AH01 Solo darf nur seinen Vorgänger-Block schließen.",
+    "Error: --team is only available with --successor in AH01 Solo.":
+        "Fehler: --team ist nur mit --successor in AH01 Solo erlaubt.",
+    "Error: only the active AH01 Solo block may start its successor.":
+        "Fehler: Nur der aktive AH01 Solo-Block darf seinen Nachfolger starten.",
+    "Error: record the user's request to switch to a team in decisions.md first.":
+        "Fehler: Halte zuerst den Nutzerwunsch zum Teamwechsel in decisions.md fest.",
+    "Error: switching to a team requires a user message after the start prompt.":
+        "Fehler: Der Teamwechsel erfordert eine Nutzernachricht nach dem Startprompt.",
     "Error: unreadable run manifest or unknown mode in {bus}.":
         "Fehler: Unlesbares Laufmanifest oder unbekannter Modus in {bus}.",
     "Gallery review completed by the user. Read `{prog} --gallery list --json` (or $BUS_DIR/gallery.json), record preferences in decisions.md and apply them to the next step. Keep watching running workers with `{prog} --watch`.":
@@ -318,7 +326,7 @@ MESSAGES = {
        {prog} --send-key <NAME|BLOCK_ID> <KEY...>
        {prog} --close <NAME|BLOCK_ID...> [--remove-worktree] [--force]
        {prog} --worktree list|remove <NAME...>|prune [--force] [--json] | --worktree --help
-       {prog} --successor [--agent agy|claude|codex] [--model M] [--effort E] [--handover PATH]
+       {prog} --successor [--team] [--agent agy|claude|codex] [--model M] [--effort E] [--handover PATH]
        {prog} --handover-check [--json]
        {prog} --quota | --models
        {prog} --archive [RUN_ID|DIR] [--force]
@@ -424,12 +432,16 @@ Context handover:
                              same run. By default it reads $BUS_DIR/handover.md and keeps the same conductor
                              client, model and effort. Use --agent, --model or --effort only for an explicit change.
                              Aliases: --nachfolger; for the file option --handoff.
+                             A Solo handover stays Solo.
+  --successor --team         Only from Solo, on explicit user request recorded in decisions.md.
+                             Codex Solo switches to the default available team conductor (agy or claude).
+                             Use --codex to keep Codex. It also stays if neither is enabled and installed.
   --handover [PATH]          Takes over as conductor from PATH (default $BUS_DIR/handover.md). Alias: --handoff.
                              The previous pane becomes "old · <topic>" (German: "alt · <topic>").
   --handover-check [--json]  Checks the predecessor: still working, unsent input, late user messages.
                              needs_takeover flags input to carry forward, even if already answered.
                              --close <old conductor block> stays locked until ready_to_close; --force skips
-                             that lock. Alias: --handoff-check.
+                             that lock only for a team predecessor. Alias: --handoff-check.
   --continue                 After a crash or a closed block: attaches to the last run of this window and
                              resumes the stored conversation of the conductor. --fresh starts an empty
                              conversation in the same run instead. Alias: --weiter.
@@ -515,7 +527,7 @@ Examples:
        {prog} --send-key <NAME|BLOCK_ID> <TASTE...>
        {prog} --close <NAME|BLOCK_ID...> [--remove-worktree] [--force]
        {prog} --worktree list|remove <NAME...>|prune [--force] [--json] | --worktree --help
-       {prog} --successor [--agent agy|claude|codex] [--model M] [--effort E] [--handover PFAD]
+       {prog} --successor [--team] [--agent agy|claude|codex] [--model M] [--effort E] [--handover PFAD]
        {prog} --handover-check [--json]
        {prog} --quota | --models
        {prog} --archive [LAUF_ID|ORDNER] [--force]
@@ -625,12 +637,16 @@ Kontext-Handover:
                              Modell und Denkstufe. Nutze --agent, --model oder --effort nur für einen
                              ausdrücklichen Wechsel.
                              Aliase: --nachfolger; für die Datei-Option --handoff.
+                             Eine Solo-Übergabe bleibt Solo.
+  --successor --team         Nur aus Solo auf ausdrücklichen, in decisions.md vermerkten Nutzerwunsch.
+                             Codex Solo wechselt zum verfügbaren Standard-Team-Dirigenten (agy oder claude).
+                             Mit --codex oder ohne aktivierte und installierte Alternative bleibt Codex.
   --handover [PFAD]          Übernimmt als Dirigent aus PFAD (Standard $BUS_DIR/handover.md). Alias: --handoff.
                              Das bisherige Pane heißt danach "alt · <Thema>" (Englisch: "old · <Thema>").
   --handover-check [--json]  Prüft den Vorgänger: arbeitet noch, ungesendete Eingabe, späte Nutzernachrichten.
                              needs_takeover meldet zu übernehmende Eingaben, auch bereits beantwortete.
                              --close <alter Dirigenten-Block> bleibt bis ready_to_close gesperrt; --force
-                             umgeht diese Sperre. Alias: --handoff-check.
+                             umgeht diese Sperre nur bei einem Team-Vorgänger. Alias: --handoff-check.
   --continue                 Nach Absturz oder geschlossenem Block: hängt sich an den letzten Lauf dieses
                              Fensters und nimmt das gespeicherte Gespräch des Dirigenten wieder auf. --fresh
                              startet stattdessen ein leeres Gespräch im selben Lauf. Alias: --weiter.
