@@ -17,6 +17,25 @@ STATUSES = ("draft", "active", "parked", "done", "superseded", "archived")
 FIELDS = {"type", "summary", "status", "updated", "created", "aliases", "superseded_by"}
 MAX_NOTE_BYTES = 2 * 1024 * 1024
 DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
+PLACEHOLDER = re.compile(
+    r"\b(?:todo|tbd|fixme|lorem\s+ipsum|placeholder(?:\s+text)?|platzhaltertext|"
+    r"platzhalter\s+(?:einfügen|ersetzen|ergänzen)|(?:nur|ist)\s+ein\s+platzhalter|"
+    r"hier\s+(?:noch\s+)?(?:ergänzen|einfügen)|"
+    r"insert\s+(?:text|summary)\s+here|fill\s+in\s+later)\b", re.I)
+
+
+def summary_sentences(text):
+    """Split at most twice. Mask ordinals and abbreviations without changing offsets."""
+    masked = re.sub(r"(?<![\w.])\d{1,3}\.(?=\s)|\b(?:z\.\s*b|d\.\s*h|u\.\s*a|e\.g|i\.e)\.",
+                    lambda m: m[0].replace(".", " "), text, flags=re.I)
+    parts = []
+    start = 0
+    for gap in re.finditer(r"(?<=[.!?])\s+(?=[A-ZÄÖÜ])", masked):
+        parts.append(text[start:gap.start()])
+        start = gap.end()
+        if len(parts) == 2:
+            break
+    return parts + [text[start:]]
 
 
 class VaultError(Exception):
@@ -467,12 +486,18 @@ def parse_page(path, text, lang):
     page = Page(path, text, front, headings, links, prose, digest(data))
     summary = meta["summary"].strip()
     words = key(summary).strip(".!? ")
-    if (not 40 <= len(summary) <= 240 or not re.search(r"[^\W\d_]", summary)
+    if marker := PLACEHOLDER.search(summary):
+        raise VaultError(t("Remove the placeholder expression “{marker}” from the summary.",
+                           marker=" ".join(marker[0].split())))
+    if not 40 <= len(summary) <= 240:
+        raise VaultError(t("The summary has {n} characters. Use 40 to 240.", n=len(summary)))
+    if len(summary_sentences(summary)) > 2:
+        raise VaultError(t("The summary has more than two sentences. Use one or two."))
+    if (not re.search(r"[^\W\d_]", summary)
             or len(set(words)) < 4
-            or re.search(r"\[\[|\]\]|`|^#|\*\*|(?i:\b(?:lorem ipsum|todo|tbd|placeholder|platzhalter)\b)", summary)
-            or len(re.split(r"[.!?]+\s+(?=[A-ZÄÖÜ])", summary)) > 2
+            or re.search(r"\[\[|\]\]|`|^#|\*\*", summary)
             or any(words == key(name).strip(".!? ") for name in (page.title, page.name))):
-        raise VaultError(t("Write a distinct plain summary of 40 to 240 characters in one or two sentences."))
+        raise VaultError(t("Write a distinct plain summary that differs from the title."))
     minimum = 100 if kind == "idea" else 200
     if len(prose) < minimum or re.search(r"(?m)^(?:## \d\d:\d\d · |<!-- ah01:sync |[-*] \[\d{4}-\d\d-\d\d \d\d:\d\d\])", text):
         raise VaultError(t("Write at least {n} characters of independent prose without run logs.", n=minimum))

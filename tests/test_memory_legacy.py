@@ -173,12 +173,108 @@ class Migration(MemoryCase):
         self.assertIn("## Pilot", text)
         self.assertTrue((self.stage / "Projects/Pilot.md").exists())
 
-    def test_markdown_with_multiple_titles_is_preserved(self):
+    def test_concept_subheadings_leave_code_and_comments_intact(self):
         self.populate()
-        body = "# First\n\nA paragraph.\n# Second\n\nSecond thought."
+        body = ("# First\n\nA paragraph.\n# Second\n\nSecond thought.\n"
+                "~~~markdown\n# Sample\n~~~\n    # Indented\n<!--\n# Hidden\n-->\n  # Third\n")
         (self.root / "Concepts/Thinking.md").write_text(body)
+        broken = "# Broken\n# Extra\n[[Unclosed\n"
+        (self.root / "Concepts/Broken.md").write_text(broken)
         self.invoke("migrate", *self.args)
-        self.assertIn(body, (self.stage / "Concepts/Thinking.md").read_text())
+        text = (self.stage / "Concepts/Thinking.md").read_text()
+        self.assertIn(body.replace("# Second", "## Second").replace("# Third", "## Third"), text)
+        self.assertEqual(text.count("~~~markdown"), 1)
+        self.assertEqual((self.backup / "vault/Concepts/Thinking.md").read_text(), body)
+        self.assertIn("~~~markdown\n" + broken, (self.stage / "Concepts/Broken.md").read_text())
+
+    def test_sync_only_projects_across_days_plan_manifest_and_prompt(self):
+        self.populate("de")
+        for day, marker in (("02", "Übergabe-Sync"), ("03", "Archiv-Sync")):
+            (self.root / f"Tagebuch/2026-02-{day}.md").write_text(
+                f"## 07:10 · Übergabe · Nacht · {marker}\n- Projekt: [[Projekte/Nacht|Nacht]]\n"
+                "Nicht den gesamten Sync-Text übernehmen.\n"
+                "## 07:12 · Übergabe · Früh · Handover sync\n- Project: [[pilot]]\n")
+        (self.root / "Projekte/Nacht.md").write_text("# Nacht\n")
+        expected = {"Nacht": ["Projekte/Nacht.md", "Tagebuch/2026-02-02.md", "Tagebuch/2026-02-03.md"]}
+        plan = self.invoke("migrate", "--plan")
+        self.assertEqual(plan["sync_only_projects"], expected)
+        self.assertIn("Nacht", plan["project_variants"])
+        self.invoke("migrate", *self.args)
+        manifest = (self.backup / "migration-manifest.json").read_text()
+        self.assertEqual(json.loads(manifest)["sync_only_projects"], expected)
+        self.assertNotIn("gesamten Sync-Text", manifest)
+        prompt = (self.backup / "migration-prompt.md").read_text()
+        for item in ("Nacht", *expected["Nacht"]):
+            self.assertIn(item, plan["text"])
+            self.assertIn(item, prompt)
+        for item in ("created", "aliases", "vor dem Aussortieren", "migrate --diff --backup", "--vault"):
+            self.assertIn(item, prompt)
+
+    def test_compact_plan_and_details(self):
+        self.populate()
+        for i in range(12):
+            (self.root / f"Topics/Hub{i:02}.md").write_text(f"# Hub{i:02}\n")
+        plan = self.invoke("migrate", "--plan")
+        self.assertEqual(len(plan["empty_hubs"]), 13)
+        self.assertIn("Automatic hubs (13)", plan["text"])
+        self.assertIn("--details", plan["text"])
+        self.assertIn("--json", plan["text"])
+        self.assertNotIn("Hub11", plan["text"])
+        self.assertIn("Concepts/Library.md", plan["text"])
+        self.assertIn("Projects/Pilot.md", plan["text"])
+        self.assertIn("Topics/Hub11.md", self.invoke("migrate", "--plan", "--details")["text"])
+
+    def test_diff_read_only_even_when_start_page_deleted(self):
+        self.populate()
+        self.invoke("migrate", *self.args)
+        args = ("migrate", "--diff", "--backup", str(self.backup))
+        before = self.files()
+        self.assertEqual(self.invoke(*args)["changed"], [])
+        self.assertEqual(before, self.files())
+        (self.root / "_Start.md").unlink()
+        (self.root / ".git/config").write_bytes(b"\0\xff")
+        (self.root / "media/added.bin").write_bytes(b"\x01")
+        (self.root / "Daily/new.md").write_text("new")
+        before = self.files()
+        backup = {p: p.read_bytes() for p in self.backup.rglob("*") if p.is_file()}
+        diff = self.invoke(*args, code=3)
+        self.assertEqual(diff["deleted"], ["_Start.md"])
+        self.assertEqual(diff["added"], ["Daily/new.md", "media/added.bin"])
+        self.assertEqual(diff["changed"], [".git/config"])
+        output = self.real(*args, lang="de")
+        self.assertEqual(output.returncode, 3)
+        for word in ("Hinzugekommen", "Geändert", "Gelöscht", "Daily/new.md", ".git/config", "_Start.md"):
+            self.assertIn(word, output.stdout.decode())
+        self.assertEqual(before, self.files())
+        self.assertEqual(backup, {p: p.read_bytes() for p in self.backup.rglob("*") if p.is_file()})
+
+    def test_diff_rejects_bad_manifest_and_symlinks(self):
+        self.populate()
+        self.invoke("migrate", *self.args)
+        path = self.backup / "migration-manifest.json"
+        args = ("migrate", "--diff", "--backup", str(self.backup))
+        manifest = json.loads(path.read_text())
+        symlink = self.root / ".git/link"
+        symlink.symlink_to(self.home)
+        self.invoke(*args, code=1)
+        symlink.unlink()
+        for invalid in ("{", "[]", json.dumps(dict(manifest, source="other")),
+                        json.dumps(dict(manifest, sha256={"_Start.md": "bad"}))):
+            path.write_text(invalid)
+            self.assertIn("manifest", self.invoke(*args, code=1)["message"])
+        path.unlink()
+        path.symlink_to(self.root / "_Start.md")
+        self.invoke(*args, code=1)
+
+    def test_migration_argument_contract(self):
+        help_text = self.real("--help", lang="de").stdout.decode()
+        self.assertIn("migrate --diff --backup", help_text)
+        self.assertIn("--details", help_text)
+        for args in (("--details",), ("--diff",), ("--plan", "--backup", str(self.backup)),
+                     ("--diff", *self.args), ("--details", *self.args), ("--plan", "--prompt"),
+                     ("--diff", "--prompt", "--backup", str(self.backup))):
+            self.invoke("migrate", *args, code=2)
+        self.assertFalse(self.backup.exists())
 
     def test_verification_failure_stops_before_wiki_creation(self):
         self.populate()

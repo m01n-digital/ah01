@@ -10,6 +10,18 @@ from .i18n import t
 from .memory_model import FOLDERS, SecretError, VaultError, digest, find_secret, key, parse_page
 
 
+STOP_WORDS = frozenset("""
+    der die das den dem des ein eine einer einem einen eines ich du er sie es wir ihr
+    mich mir uns sich mein unser dieser diese dieses und oder aber auch für von zu zum
+    zur im in am an auf mit bei beim aus über ist sind war waren hat haben hatten
+    wird werden kann können darf dürfen soll sollen lassen jetzt wer wie was wo wann
+    warum welche welcher welches
+    a an the i me you he she it we they my our this that these those and or but also
+    for of to in on at with from about is are was were be have has had do does did
+    will would can could may should now who how what where when why which
+""".split())
+
+
 def safe_path(path):
     stem = path.rstrip("/")
     if stem.casefold().endswith(".md"):
@@ -81,15 +93,37 @@ class Snapshot:
                     self.errors.append(t("Ambiguous name, title or alias on {path}.", path=path))
                 self.names[name] = page
 
+        replacements = {}
         for page in self.pages.values():
             for link in page.links:
                 target = self.resolve(page, link)
-                if (not target or link.anchor and sum(key(h.title) == key(link.anchor) for h in target.headings) != 1
-                        or link.relation == "superseded_by" and target is page):
+                if not target or link.anchor and sum(key(h.title) == key(link.anchor) for h in target.headings) != 1:
                     self.errors.append(t("Broken link or heading in {path}.", path=page.path))
                     continue
+                if link.relation == "superseded_by":
+                    replacements[page.path] = target.path
                 self.outgoing[page.path].append(_edge(target, link))
                 self.incoming[target.path].append(_edge(page, link))
+        self.successors = self._successors(replacements)
+
+    def _successors(self, replacements):
+        """Each page has at most one replacement. Resolve shared tails just once."""
+        resolved = {}
+        for path in replacements:
+            trail = {}
+            while path in replacements and path not in resolved:
+                if path in trail:
+                    cycle = list(trail)[trail[path]:] + [path]
+                    self.errors.append(t("Cycle in superseded_by: {paths}", paths=" → ".join(cycle)))
+                    break
+                trail[path] = len(trail)
+                path = replacements[path]
+            target = resolved.get(path, self.pages[path])
+            if target and target.meta["status"] != "active":
+                target = None
+            for visited in trail:
+                resolved[visited] = target
+        return {path: page for path, page in resolved.items() if page}
 
     def require_complete(self):
         if self.skipped:
@@ -130,7 +164,10 @@ class Snapshot:
         raise VaultError(self.skipped[path])
 
     def links(self, page):
-        return dict(card(page), outgoing=self.outgoing[page.path], backlinks=self.incoming[page.path])
+        data = dict(card(page), outgoing=self.outgoing[page.path], backlinks=self.incoming[page.path])
+        if page.path in self.successors:
+            data["successor"] = card(self.successors[page.path])
+        return data
 
     def warnings(self):
         for page in self.pages.values():
@@ -158,7 +195,7 @@ class Snapshot:
 
     def search(self, query, depth=0, limit=10, **filters):
         candidates = self.select(search=True, **filters)
-        ranked = rank(candidates, query)
+        ranked = rank(candidates, query, self.successors)
         hits = ranked[:limit]
         queue = deque((hit["path"], 0) for hit in hits)
         seen = {path for path, _ in queue}
@@ -210,19 +247,27 @@ def _escape(text):
     return re.sub(r"([\\`*_<>\[\]])", r"\\\1", text)
 
 
+TITLE_WEIGHT, ALIAS_WEIGHT = 10, 7
+
+
 def fields(page):
-    return ((" ".join((page.name, page.title)), 10),
-            (" ".join(page.meta.get("aliases", [])), 7),
+    return ((" ".join((page.name, page.title)), TITLE_WEIGHT),
+            (" ".join(page.meta.get("aliases", [])), ALIAS_WEIGHT),
             (page.meta["summary"], 5),
             (" ".join([h.title for h in page.headings[1:]] + [e.context for e in page.links if e.relation]), 3),
             (page.prose, 1))
 
 
-def rank(pages, query):
+def rank(pages, query, successors):
     """BM25 per field. Document frequency counts a page only once per term."""
     terms = list(dict.fromkeys(tokens(query)))
     if not terms:
         raise VaultError(t("Enter at least one search term."))
+    # In questions about an agreement, the subject must match, not just "agreed".
+    content = [term for term in terms if term not in STOP_WORDS]
+    if terms[0] in ("was", "what") and len(content) > 1:
+        content = [term for term in content if term not in ("vereinbart", "agreed")]
+    terms = content or terms
     docs, df, lengths, populated = [], Counter(), Counter(), Counter()
     for page in pages:
         matches = defaultdict(list)
@@ -237,14 +282,31 @@ def rank(pages, query):
                 tf = counts[term]
                 if not tf and len(term) >= 3:
                     tf = .45 * sum(count for word, count in counts.items() if term in word)
+                if not tf and len(term) >= 6 and term.endswith("en"):
+                    # German dative plural, e.g. Sonntagen -> Sonntage.
+                    tf = .45 * counts[term[:-1]]
+                    if not tf and len(term) >= 7:
+                        # Weaker verb stem in compounds, e.g. drucken -> Druckerei.
+                        tf = .25 * sum(count for word, count in counts.items() if word.startswith(term[:-2]))
                 if tf:
                     matches[term].append((weight, tf, length, text))
         docs.append((page, matches))
         df.update(matches.keys())
-    ranked = []
+    minimum = math.ceil(len(terms) / 2)
+    if not any(len(matches) >= minimum for _, matches in docs):
+        minimum = 1
+    allowed = {page.path for page in pages}
+    ranked = {}
+
+    def offer(page, exact, count, score, snippet, **extra):
+        order = (-int(exact), -count, -score,
+                 -datetime.date.fromisoformat(page.meta["updated"]).toordinal(), key(page.name))
+        if page.path not in ranked or order < ranked[page.path][0]:
+            ranked[page.path] = order, dict(card(page), score=round(score, 6), snippet=snippet, **extra)
+
     for page, matches in docs:
         exact = key(query) in map(key, page.names)
-        if not exact and len(matches) < math.ceil(len(terms) / 2):
+        if not exact and len(matches) < minimum:
             continue
         score, best, snippet = 0, 0, ""
         for term, occurrences in matches.items():
@@ -254,14 +316,25 @@ def rank(pages, query):
                 avg = lengths[weight] / populated[weight]
                 value = weight * idf * tf * 2.2 / (tf + 1.2 * (.25 + .75 * length / avg))
                 top = max(top, value)
+                if weight == TITLE_WEIGHT:
+                    if page.title == page.name:
+                        continue
+                    text = page.title
                 if value > best:
                     best = value
-                    at = max(0, key(text).find(term) - 60)
+                    folded = key(text)
+                    offset = folded.find(term)
+                    at = max(0, (offset if offset >= 0 else folded.find(term[:-2])) - 60)
                     snippet = text[at:at+180]
             score += top
+        extra = {}
+        if successor := successors.get(page.path):
+            extra["successor"] = card(successor)
+            # Inherit the old name's relevance, even if the decision has a new title.
+            if successor.path in allowed and any(w in (TITLE_WEIGHT, ALIAS_WEIGHT)
+                                                 for hits in matches.values() for w, *_ in hits):
+                offer(successor, exact, len(matches), score, "", via=page.name)
         if page.meta["status"] == "superseded":
             score *= .25
-        order = (-int(exact), -len(matches), -score,
-                 -datetime.date.fromisoformat(page.meta["updated"]).toordinal(), key(page.name))
-        ranked.append((order, dict(card(page), score=round(score, 6), snippet=snippet)))
-    return [hit for _, hit in sorted(ranked, key=lambda pair: pair[0])]
+        offer(page, exact, len(matches), score, snippet, **extra)
+    return [hit for _, hit in sorted(ranked.values(), key=lambda pair: pair[0])]

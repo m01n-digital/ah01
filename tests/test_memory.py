@@ -71,6 +71,7 @@ class LayoutTest(MemoryCase):
             schema = self.invoke("schema")["text"]
             self.assertTrue(schema.startswith(f"<!-- ah01:wiki v=1 lang={lang} -->"))
             self.assertIn("Persönliches" if lang == "de" else "personal", schema)
+            self.assertIn("Datum, Quelle und Geltungsbereich" if lang == "de" else "date, source and scope", schema)
             for kind, folder in folders.items():
                 self.assertEqual(self.add(folder, kind=kind)["path"], f"{folder}/{folder}.md")
             self.assertEqual(self.invoke("status")["pages"], dict.fromkeys(folders, 1))
@@ -239,6 +240,20 @@ class ObsidianTest(MemoryCase):
 
 
 class PageTest(MemoryCase):
+    def test_summary_dates_ordinals_and_placeholders(self):
+        summary = ("Am 12. Dezember ersetzt v0.3.0 vertrauliche Angaben durch Platzhalter. "
+                   "Das gilt z. B. für den 2. Versuch vom 04.12.2026.")
+        parse_page("Ideas/Test.md", page(summary=summary), "en")
+        for marker in ("TBD", "todo", "FIXME", "lorem ipsum", "placeholder text",
+                       "Platzhalter einfügen", "hier ergänzen"):
+            with self.subTest(marker=marker), self.assertRaisesRegex(VaultError, "placeholder"):
+                parse_page("Ideas/Test.md", page(summary=summary + " " + marker), "en")
+        for text, reason in (("Short", "5 characters"), (summary + " Weitere Angabe.", "two sentences"),
+                             ("password=private-value", "secret")):
+            with self.assertRaisesRegex(VaultError, reason) as error:
+                parse_page("Ideas/Test.md", page(summary=text), "en")
+            self.assertNotIn(text, str(error.exception))
+
     def test_thresholds(self):
         for kind, folder in FOLDERS["en"].items():
             limit = 100 if kind == "idea" else 200
@@ -432,6 +447,47 @@ class GraphTest(MemoryCase):
         self.init()
         self.add("Signal", body=BODY+"\n## North\nDetails\n### Subsection\nText\n## South\nOther")
 
+    def test_only_successor_cycles_are_errors(self):
+        def write(name, target=None, link=None):
+            text = page(name, status="superseded" if target else "active",
+                        extra=f"superseded_by: {target}\n" if target else "",
+                        body=BODY + (f" [[{link}]]" if link else ""))
+            (self.root / "Ideas" / (name + ".md")).write_text(text)
+
+        write("Alpha", link="Bravo")
+        write("Bravo", link="Alpha")
+        self.assertEqual(self.invoke("lint")["errors"], [])
+        for name, target in (("Alpha", "Bravo"), ("Bravo", "Alpha"), ("Charlie", "Delta"),
+                             ("Delta", "Echo"), ("Echo", "Charlie"), ("Foxtrot", "Foxtrot"),
+                             ("Approach", "Alpha")):
+            write(name, target)
+        errors = self.invoke("lint", code=1)["errors"]
+        self.assertEqual(self.invoke("status")["errors"], errors)
+        self.assertEqual(len(errors), 3)
+        for name in ("Alpha", "Bravo", "Charlie", "Delta", "Echo", "Foxtrot"):
+            self.assertTrue(any("superseded_by" in e and name in e for e in errors))
+        self.assertNotIn("successor", self.invoke("read", "Approach"))
+        self.assertNotIn("successor", self.invoke("search", "Alpha")["results"][0])
+
+    def test_active_successor_chain_filters_and_raw(self):
+        self.add("New route", status="active", extra="aliases: [Final route]\n")
+        self.add("Revision", status="superseded", extra='superseded_by: "[[Final route]]"\n')
+        self.add("Original", status="superseded", extra="superseded_by: Revision\n")
+        info = self.invoke("read", "Original")
+        self.assertEqual(info["successor"]["name"], "New route")
+        self.assertEqual(info["successor"]["summary"], self.invoke("read", "New route")["summary"])
+        self.assertEqual(self.real("read", "Original", "--raw").stdout, info["text"].encode())
+        self.assertEqual(self.invoke("search", "Original", "--limit", "1")["results"][0]["name"], "New route")
+        old = self.invoke("search", "Original", "--status", "superseded")["results"]
+        self.assertEqual([r["name"] for r in old], ["Original"])
+        self.assertEqual(old[0]["successor"], info["successor"])
+        for command in ("read", "search"):
+            output = self.real(command, "Original", lang="de")
+            self.assertEqual(output.returncode, 0)
+            self.assertIn("Aktiver Nachfolger: New route · " + info["successor"]["summary"], output.stdout.decode())
+        self.add("Draft link", status="superseded", extra="superseded_by: Signal\n")
+        self.assertNotIn("successor", self.invoke("read", "Draft link"))
+
     def test_read_sections_outline_and_alias(self):
         self.assertEqual(self.invoke("read", "Signal", "--section", "North")["text"],
                          "## North\nDetails\n### Subsection\nText\n")
@@ -584,6 +640,45 @@ class SearchTest(MemoryCase):
 
     def names(self, *args):
         return [r["name"] for r in self.invoke("search", *args)["results"]]
+
+    def test_natural_questions_and_partial_matches(self):
+        self.add("Local search", body=BODY + " We agreed on a schedule.")
+        self.add("Schedule", body=BODY + " The agenda is ready.")
+        self.assertEqual(self.names("What is the schedule for local search?")[0], "Local search")
+        self.assertEqual(self.names("agenda unknown absent"), ["Schedule"])
+        self.assertCountEqual(self.names("the"), ["Schedule", "Local search"])
+        self.assertEqual(self.names("What have we agreed?"), ["Local search"])
+        self.invoke("search", "What have we agreed for Easter?", code=1)
+
+    def test_winter_walk_queries(self):
+        # Five small, independent notes. The indoor project has a different permit.
+        walk, gallery = "Lichterpfad", "Lichterpfad in der Galerie"
+        current, former, permit = "Uferweg im Winter", "Lichterpfad Abendbetrieb", "Freigabe der Faltkarte"
+        self.add(current, kind="knowledge", status="active", body=BODY + " Kürzere Zeiten sind vereinbart.")
+        self.add(former, kind="knowledge", status="superseded", extra=f'superseded_by: "[[{current}]]"\n',
+                 summary="Frühe Plakatskizzen zeigen noch die längeren Öffnungszeiten.")
+        self.add(permit, kind="knowledge", status="active",
+                 body=BODY + " Die Druckerei wartet für die Plakate auf den Lageplan.")
+        self.add(walk, kind="project", status="active",
+                 body=BODY + " Die Sonntage sind offen.\n## Verknüpfungen\n"
+                 f"- nutzt [[{current}]] - Zeiten für den Rundgang im Freien.\n"
+                 f"- nutzt [[{permit}]] - Die Druckvoraussetzung gilt für das Plakat.")
+        self.add(gallery, kind="project", status="active",
+                 body=BODY + " Die Plakate für den Abendbetrieb dürfen jetzt auch sonntags hängen.")
+        for query, first in (("Was hatten wir beim Lichterpfad für den Abendbetrieb vereinbart?", current),
+                             ("Lichterpfad Abendbetrieb", current), ("Lichterpfad", walk),
+                             ("Uferweg im Winter", current), ("Was ist mit den Sonntagen?", walk),
+                             ("Darf ich das Plakat jetzt drucken lassen?", walk), ("Lageplan Freigabe", permit)):
+            with self.subTest(query=query):
+                hits = self.names(query)
+                self.assertEqual(hits[0], first)
+                if "Abendbetrieb" in query:
+                    self.assertIn(former, hits)
+                    historical = self.invoke("search", query, "--status", "superseded")["results"][0]
+                    self.assertNotIn(former + " " + former, historical["snippet"])
+                if "Plakat" in query:
+                    self.assertEqual(hits[1], permit)
+        self.assertEqual(self.invoke("search", "Was hatten wir für Ostern vereinbart?", code=1)["results"], [])
 
     def test_field_weights_exact_alias_and_compounds(self):
         self.add("Body", body=BODY+" Captcha")

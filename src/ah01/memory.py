@@ -29,7 +29,9 @@ def help_text():
   recent [--days N] [--type T] [--project NAME] [--limit N]
   save NAME (--stdin | --file PATH) (--new | --base SHA256) [--force-new] [--dry-run]
   move OLD NEW [--type T] [--dry-run]
-  migrate --plan | --stage TARGET --backup BACKUP | --prompt [--stage TARGET --backup BACKUP]
+  migrate --plan [--details] | --stage TARGET --backup BACKUP | --prompt [--stage TARGET --backup BACKUP]
+  migrate --diff --backup BACKUP [--vault SOURCE] [--json]
+    Compare source files with the manifest. Exit 0 if unchanged, 3 for differences, 1 or 2 on error.
 
 Types: project, knowledge, concept, idea. See schema for the page format.
 Search before writing. Use read --raw for the original Markdown and read for the revision.
@@ -65,6 +67,8 @@ def parse(command, args):
         add("name")
     if command == "migrate":
         add("--plan", action="store_true")
+        add("--details", action="store_true")
+        add("--diff", action="store_true")
         add("--prompt", action="store_true")
         add("--stage")
         add("--backup")
@@ -102,10 +106,11 @@ def parse(command, args):
     elif command not in ("status", "schema", "links", "reindex"):
         p.error(None)
     opts = p.parse_intermixed_args(args)
-    if command == "migrate" and (opts.stage == "" or opts.backup == "" or bool(opts.stage) != bool(opts.backup)
-                                 or opts.plan and (opts.stage or opts.prompt)
-                                 or not (opts.plan or opts.stage or opts.prompt)):
-        p.error(None)
+    if command == "migrate":
+        if (opts.stage == "" or opts.backup == "" or opts.details and not opts.plan
+                or bool(opts.stage or opts.diff) != bool(opts.backup)
+                or sum((opts.plan, opts.diff, bool(opts.stage or opts.prompt))) != 1):
+            p.error(None)
     if ((getattr(opts, "limit", None) is not None and opts.limit < 1)
             or command == "search" and opts.since is not None and not valid_date(opts.since)
             or command == "recent" and opts.days is not None and not 0 <= opts.days <= 365000
@@ -195,6 +200,11 @@ def dispatch(command, opts):
         return data
 
 
+def _show_successor(data):
+    if target := data.get("successor"):
+        print(t("Active successor: {name} · {summary}", name=target["name"], summary=target["summary"]))
+
+
 def _print(command, data):
     if data.get("index") in ("modified", "stale", "missing") and command not in ("status", "lint"):
         print(t("Index out of date or modified. Check it before running reindex."), file=sys.stderr)
@@ -214,12 +224,16 @@ def _print(command, data):
             print(t("Error: {message}", message=message))
         for message in data["warnings"]:
             print(t("Warning: {text}", text=message))
+    _show_successor(data)
     if "text" in data:
         print(data["text"], end="" if data["text"].endswith("\n") else "\n")
     if command in ("search", "recent"):
         for hit in data["results"]:
             replacement = " → " + hit["superseded_by"] if hit.get("superseded_by") else ""
             print(f"{hit['name']} · {hit['type']} [{hit['status']}{replacement}] · {hit['updated']} · {hit['summary']}")
+            if "via" in hit:
+                print(t("  Replaces: {name}", name=hit["via"]))
+            _show_successor(hit)
             if hit.get("snippet"):
                 print("  " + hit["snippet"])
         if not data["results"]:
@@ -268,6 +282,8 @@ def main(argv=None):
                 sys.stdout.buffer.write(data["text"].encode())
             else:
                 _print(command, data)
+        if command == "migrate" and opts.diff and not data["ok"]:
+            return 3
         return 0 if data["ok"] else 1
     except (VaultError, OSError, ValueError, subprocess.SubprocessError) as exc:
         error = exc if isinstance(exc, VaultError) else VaultError(t("Cannot access the vault or input file. Check the path and permissions."))

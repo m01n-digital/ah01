@@ -62,6 +62,7 @@ contrasts with and supersedes.
 
 ## Maintenance
 Search and read first. Preserve reasons and sources when updating a page with save --base.
+Record the date, source and scope of decisions and time-sensitive facts.
 Use move for renames and type changes. After manual edits run lint and reindex.
 """)
 
