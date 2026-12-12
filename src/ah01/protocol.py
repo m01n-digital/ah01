@@ -97,8 +97,9 @@ def subagent_source(source):
 
 
 def claude_subagent(payload):
-    return bool("/subagents/" in str(payload.get("transcript_path") or "") or payload.get("isSidechain")
-                or payload.get("agent_id") or payload.get("agent_type"))
+    # Claude also sets agent_type in main sessions started with a named agent.
+    return bool(f"{os.sep}subagents{os.sep}" in str(payload.get("transcript_path") or "")
+                or payload.get("isSidechain") is True or payload.get("agent_id"))
 
 
 def is_start_prompt(text):

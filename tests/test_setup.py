@@ -2094,13 +2094,13 @@ class StatuslineTest(IsolatedCase):
     def test_solo_status_and_claude_subagents(self):
         bus = self.make_run()
         env = dict(AH01_SOLO="1", BUS_DIR=bus, REX_BLOCK="block:7")
-        code, line = self.run_tap([], self.PAYLOAD, **env)
+        code, line = self.run_tap([], dict(self.PAYLOAD, agent_type="reviewer"), **env)
         self.assertEqual(code, 0)
         self.assertIn("ah01 Solo", line)
         key = runs.ctx_key("conductor", "", "block:7")
         before = runs.read_ctx(bus, key)
         self.assertEqual(before["role"], "solo")
-        for marker in ({"agent_id": "id"}, {"agent_type": "helper"}, {"isSidechain": True},
+        for marker in ({"agent_id": "id"}, {"isSidechain": True},
                        {"transcript_path": "/x/subagents/a.jsonl"}):
             self.assertIsNone(statusline.store(dict(self.PAYLOAD, session_id="child", **marker), env))
             self.assertEqual(runs.read_ctx(bus, key), before)

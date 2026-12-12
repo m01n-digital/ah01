@@ -521,6 +521,15 @@ class RexHost:
         reg = core.registry_load(ctx["bus_dir"]) if ctx.get("bus_dir") else {}
         return {b.get("block_id") for b, _ in self.run_blocks(ctx, info, reg) if b.get("block_id")}
 
+    def block_gone(self, own_block, old_block):
+        """Confirm absence anywhere on the server that currently holds the caller's block."""
+        block_id = re.compile(r"block:[A-Za-z0-9-]+")
+        if not own_block or not isinstance(old_block, str) or not block_id.fullmatch(old_block):
+            return False
+        out = self.call(["rex", NO_AUTOSTART, "block", "ls", "--all", "--quiet", "--short=false"])
+        ids = set(out.splitlines())
+        return own_block in ids and old_block not in ids and all(block_id.fullmatch(bid) for bid in ids)
+
     def all_ids(self, session_id):
         """All block ids of a session across all windows, including a separate worker tab.
 

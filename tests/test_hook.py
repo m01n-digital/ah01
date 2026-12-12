@@ -163,13 +163,22 @@ class ClientRoleTests(HookCase):
         self.assertNotIn("result-", text)
         self.assertNotIn("--watch", text)
         before = self.read_json(self.pane_file())
-        for marker in ({"agent_id": "id"}, {"agent_type": "helper"}, {"isSidechain": True},
+        for marker in ({"agent_id": "id"}, {"isSidechain": True},
                        {"transcript_path": "/x/subagents/a.jsonl"}):
             self.assertEqual(hook.run_client(self.prompt(session="child", **marker)), {})
             self.assertEqual(before, self.read_json(self.pane_file()))
         del os.environ["AH01_SOLO"]
         self.conductor()
         self.assertIn("You are the conductor", context(hook.run_client(self.prompt())))
+
+    def test_claude_named_main_agent_gets_card_but_subagent_id_is_isolated(self):
+        os.environ.update(AH01_SOLO="1", BUS_DIR=self.bus, AH01_AGENT="claude")
+        main = self.prompt(event="SessionStart", agent_type="reviewer")
+        self.assertIn("[AH01 Solo |", context(hook.run_client(main, "claude")))
+        before = self.read_json(self.pane_file())
+        child = self.prompt(event="SessionStart", session="child", agent_id="a1")
+        self.assertEqual(hook.run_client(child, "claude"), {})
+        self.assertEqual(before, self.read_json(self.pane_file()))
 
 
     def test_no_role_returns_nothing_but_binds_the_block(self):

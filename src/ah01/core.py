@@ -4275,7 +4275,7 @@ def check_start_client(kind, dry):
         require_installed(kind)
 
 
-def claim_solo(bus, ctx, kind, opts, dry=False):
+def claim_solo(adapter, bus, ctx, kind, opts, dry=False):
     """Serialize competing starts before consuming park state or changing any bindings."""
     with runs.locked_run(bus) as locked:
         current = checked_manifest(bus) if locked else None
@@ -4294,7 +4294,14 @@ def claim_solo(bus, ctx, kind, opts, dry=False):
                 and previous.get("handover_file") == os.path.abspath(opts.get("handover_arg") or "")):
             mode = previous["target_mode"]
         elif runs.pid_alive(current.get("conductor_pid")):
-            raise UsageError(t("Error: this AH01 Solo run already has a live owner."))
+            # A recycled PID can outlive its Rex block. An inconclusive lookup preserves the lockout.
+            block_gone = getattr(adapter, "block_gone", None)
+            try:
+                gone = block_gone(block, current.get("conductor_block_id")) if block_gone else False
+            except HostError:
+                gone = False
+            if not gone:
+                raise UsageError(t("Error: this AH01 Solo run already has a live owner."))
         check_start_client(kind, dry)
         if not dry:
             current.update(conductor_pid=os.getpid(), conductor_block_id=block or "", mode=mode,
@@ -4355,7 +4362,7 @@ def start(adapter, prog, opts):
     if not worker:
         require_conductor_agent(kind, 2 if solo else 1)
     if solo and not new:
-        mode = claim_solo(bus_dir, ctx, kind, opts, dry)
+        mode = claim_solo(adapter, bus_dir, ctx, kind, opts, dry)
         solo = mode == "solo"
     else:
         check_start_client(kind, dry)

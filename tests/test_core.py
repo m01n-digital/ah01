@@ -19,6 +19,7 @@ from unittest import mock
 from tests.helpers import IsolatedCase, worker_grid
 
 from ah01 import config, core, protocol, runs
+from ah01.host_rex import RexHost
 
 
 class FakeAdapter:
@@ -3385,12 +3386,45 @@ class Solo(CoreCase):
         _, bus = self.make_run(mode="solo")
         self.fake_bin("codex")
         opts = {"model": None, "effort": None}
-        core.claim_solo(bus, {"block_id": "first"}, "codex", opts)
+        adapter = FakeAdapter()
+        core.claim_solo(adapter, bus, {"block_id": "first"}, "codex", opts)
         with self.assertRaises(core.UsageError):
-            core.claim_solo(bus, {"block_id": "second"}, "codex", opts)
+            core.claim_solo(adapter, bus, {"block_id": "second"}, "codex", opts)
         self.assertEqual(runs.read_manifest(bus)["conductor_block_id"], "first")
         for payload in ({"kind": "codex", "mode": "solo"}, {"kind": "claude", "worker": "worker"}):
             self.assertEqual(self.invoke("--pty-run", json.dumps(payload), BUS_DIR=bus, REX_BLOCK="other")[0], 2)
+
+    def test_continue_solo_with_live_pid_requires_confirmed_missing_owner_block(self):
+        self.fake_bin("claude")
+        self.configure("[board]\nauto_open = false\n[quota]\nfetch_claude_usage = false\n")
+        adapter = FakeAdapter(block="block:next")
+        host = RexHost()
+        rid, bus = self.make_run(mode="solo", conductor_pid=os.getppid())
+        runs.write_binding(self.state, adapter.ctx["window_id"], rid, bus)
+        before = runs.read_manifest(bus)
+        self.assertTrue(runs.pid_alive(before["conductor_pid"]))
+        for listing, expected in (("block:next\nblock:conductor\n", 2),
+                                  (core.HostTimeout("Rex unavailable"), 2),
+                                  ("block:next\nunexpected output\n", 2),
+                                  ("", 2), ("block:next\n", 0)):
+            with self.subTest(listing=listing), mock.patch.dict(os.environ, self.clean_env(), clear=True), \
+                    mock.patch.object(adapter, "block_gone", lambda *args: host.block_gone(*args), create=True), \
+                    mock.patch.object(host, "call") as call, \
+                    mock.patch("os.execv", side_effect=SystemExit(0)) as launch:
+                if isinstance(listing, Exception):
+                    call.side_effect = listing
+                else:
+                    call.return_value = listing
+                code, _, error = self.run_json(core.main, ["--continue"], "ah01", adapter)
+                self.assertEqual(code, expected, error)
+                if expected == 2:
+                    launch.assert_not_called()
+                    self.assertEqual(runs.read_manifest(bus), before)
+                else:
+                    launch.assert_called_once()
+                    claimed = runs.read_manifest(bus)
+                    self.assertEqual((claimed["mode"], claimed["conductor_block_id"], claimed["conductor_pid"]),
+                                     ("solo", "block:next", os.getpid()))
 
     def test_client_selection(self):
         cfg = config.Config(path="")
