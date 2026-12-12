@@ -678,10 +678,10 @@ class TrackOneGateTest(IsolatedCase):
     OTHER_CODE = {"de": "4. **Übriger Code, Backend, CLI, Server, Infra, Recherche (Spur 2)**",
                   "en": "4. **Other code, backend, CLI, servers, infra, research (Track 2)**"}
     PROFILE = {"de": ("**Spur 1 (kein Reviewer):**", "Konfig-Updates", "lokales Ausprobieren",
-                      "Übernahme oder Deploy geprüfter Stände mit Backup",
-                      "begrenzte, reversible lokale Logik-Fixes mit hartem Zieltest (Bug: vorher rot)",
+                      "Übernahme/Deploy geprüfter Stände mit Backup",
+                      "begrenzte, reversible lokale Logik-Fixes mit hartem Zieltest (Bug: derselbe Test rot -> grün)",
                       "lückenloser `SELBST-CHECK:`", "Dirigent prüft selbst, auch nach Handover, Patch ab Auftragsstand "
-                      "inkl. neuer Dateien und Zielnachweis",
+                      "inkl. neuer Dateien + Zielnachweis",
                       "nie bei Löschen, Daten aufräumen/überschreiben, Pfad-/Symlink-/Dateisystem-Grenzen, "
                       "Rechten/Auth/Geheimnissen, Kernarchitektur/Schnittstellen, Layout/Design/Medien/öffentlichen "
                       "Texten, Server/Live/Deploy, Geräten/Flash",
@@ -689,7 +689,7 @@ class TrackOneGateTest(IsolatedCase):
                       "Geräte-, Lösch-, Flash- oder Berechtigungs-Schutzprüfungen -> Spur 2"),
                "en": ("**Track 1 (no reviewer):**", "config updates", "local tryouts",
                       "taking over or deploying reviewed states with a backup",
-                      "bounded, reversible local logic fixes with a hard target test (bug: red before)",
+                      "bounded, reversible local logic fixes with a hard target test (bug: same test red before, green after)",
                       "gap-free `SELF-CHECK:`", "the conductor personally checks, also after a handover, the patch vs. "
                       "the task state incl. new files and the target proof",
                       "never on deleting, cleaning up/overwriting data, path/symlink/file system boundaries, "
@@ -739,4 +739,3 @@ class TrackOneGateTest(IsolatedCase):
         rule = start_card("de").splitlines()[6]
         for text in (rule, self.guide("de", "SKILL"), self.guide("de", "REVIEW_PROFILES")):
             self.assertNotRegex(text, "[—–]")
-

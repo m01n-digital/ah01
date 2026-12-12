@@ -166,7 +166,7 @@ class ProportionalityBrakeTest(unittest.TestCase):
         for name, lead, needs in (
                 ("REVIEW_PROFILES.de.md", "**Spur 1 (kein Reviewer):**",
                  ("eindeutige Mini-Änderungen", "Konfig-Updates", "lokales Ausprobieren",
-                  "Übernahme oder Deploy geprüfter Stände mit Backup", "`SELBST-CHECK:`",
+                  "Übernahme/Deploy geprüfter Stände mit Backup", "`SELBST-CHECK:`",
                   "Geräte-, Lösch-, Flash- oder Berechtigungs-Schutzprüfungen -> Spur 2")),
                 ("REVIEW_PROFILES.md", "**Track 1 (no reviewer):**",
                  ("unambiguous mini changes", "config updates", "local tryouts",
