@@ -178,7 +178,9 @@ Steps:
    c) For a v0.2 vault, run only `ah01 --memory migrate --plan --vault <path>` first. Review
       the plan with me and agree on separate stage and backup paths before using
       `migrate --stage <target> --backup <backup> --vault <path>`. Show me the migration prompt
-      and lint results. Switch only after I approve the compiled wiki.
+      and lint results. Before switching, run `ah01 --memory migrate --diff --backup <backup>
+      --vault <path>` to check the source against the backup. Review any changes with me and
+      reconcile them in the staged wiki. Stop on errors. Switch only after I approve the compiled wiki.
 
 Do not start a conductor and do not run `ah01 --park`. Ask me before anything that is not on this list.
 ```
@@ -343,7 +345,7 @@ Start with `ah01 --no-memory` to disable wiki commands and card hints for the ru
 
 ### Migrating a v0.2 vault to v0.3
 
-Keep the old vault configured or pass `--vault PATH` to each migration command. The old layout remains readable with status, recent, search and links. Start with the read-only plan. Stop editing the source before staging. Choose two separate, new or empty folders outside the source.
+Keep the old vault configured or pass `--vault PATH` to each migration command. The old layout remains readable with status, recent, search and links. Start with the read-only plan. Run `ah01 --memory migrate --plan --details` to see the full lists. Stop editing the source before staging. Choose two separate, new or empty folders outside the source.
 
 ```bash
 STAGE="$HOME/Documents/ah01-Wiki"
@@ -355,8 +357,16 @@ ah01 --memory migrate --prompt --stage "$STAGE" --backup "$BACKUP"
 
 The backup contains a SHA-256-verified copy under `vault/`, including Git and Obsidian files. Symlinks and special files stop migration. Keep this folder private. Staging imports concepts, handwritten project and topic sections, and attachments. Check `migration-manifest.json` in the backup for hashes, substantive diary entries, project variants, imported pages and unresolved links. Automatic sync entries and empty hubs stay out of the wiki. Give your agent the printed prompt or the backup's `migration-prompt.md` to compile the remaining material. Review the result before switching.
 
+Run these checks before switching. The comparison returns exit code 0 if the source is unchanged or 3 if it changed. Review any changes and reconcile them in the staged wiki. Stop if lint fails or the comparison returns an error.
+
 ```bash
 ah01 --memory lint --vault "$STAGE"
+ah01 --memory migrate --diff --backup "$BACKUP"
+```
+
+Once you have reviewed the staged wiki and accounted for any source changes, switch to it.
+
+```bash
 ah01 --init --memory-vault "$STAGE"
 unset AH01_MEMORY_VAULT
 ah01 --memory status
@@ -577,6 +587,7 @@ Turn on the shared memory with `ah01 --init --memory-vault PATH` (alias `--vault
 | `ah01 --board --open-pane [FILE]` / `--toggle-pane` | Open the board block of this window or point it at a file, show or hide it. |
 | `ah01 --board list` / `add [-s SECTION] TEXT` / `check QUERY` / `uncheck QUERY` / `edit` / `--path` | Read and change the board from the command line. |
 | `ah01 --memory init\|index\|search\|read\|links\|recent\|save\|move\|schema\|lint\|reindex\|status\|migrate ...` | Manage the optional [shared wiki](#shared-memory-optional) without Rex. |
+| `ah01 --memory migrate --plan --details` / `ah01 --memory migrate --diff --backup <BACKUP>` | Show the full migration plan or compare the source with its backup before switching. |
 | `ah01 --no-memory` | Start a run with the shared wiki disabled. |
 | `ah01 --web [--host HOST] [--port PORT] [--state-dir PATH]...` | Serve the local mobile-first web chat and gallery PWA (default `127.0.0.1:8787`, port `0` picks a free port). See [Mobile web interface](#mobile-web-interface). |
 | `ah01 --quota` | Weekly and 5-hour usage with the configured limits per agent, and a recommendation. |

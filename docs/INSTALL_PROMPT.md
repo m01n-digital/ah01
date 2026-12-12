@@ -95,7 +95,9 @@ Steps:
    c) For a v0.2 vault, run only `ah01 --memory migrate --plan --vault <path>` first. Review
       the plan with me and agree on separate stage and backup paths before using
       `migrate --stage <target> --backup <backup> --vault <path>`. Show me the migration prompt
-      and lint results. Switch only after I approve the compiled wiki.
+      and lint results. Before switching, run `ah01 --memory migrate --diff --backup <backup>
+      --vault <path>` to check the source against the backup. Review any changes with me and
+      reconcile them in the staged wiki. Stop on errors. Switch only after I approve the compiled wiki.
 
 Do not start a conductor and do not run `ah01 --park`. Ask me before anything that is not on this list.
 ```
