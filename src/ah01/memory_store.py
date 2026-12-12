@@ -1,0 +1,399 @@
+"""Vault access and transactions. All names below the root are relative to pinned directories."""
+import contextlib
+import datetime
+import difflib
+import errno
+import fcntl
+import json
+import os
+import re
+import secrets
+import stat
+import subprocess
+import time
+
+from . import config, i18n, runs
+from .i18n import t
+from .memory_graph import Snapshot, similar
+from .memory_model import (FOLDERS, MAX_NOTE_BYTES, WIKI, Conflict, VaultError, check_name,
+                           check_secret, digest, edit, header, key, preserve)
+
+SCHEMA = "_Schema.md"
+INDEX = "_Index.md"
+LOCK = ".ah01-memory.lock"
+MAX_NOTES = 20000
+MAX_TOTAL = 128 * 1024 * 1024
+LOCK_TIMEOUT_S = 10
+DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+MARKER = re.compile(r"<!-- ah01:wiki v=1 lang=(de|en) -->")
+INDEX_MARKER = re.compile(r"<!-- ah01:index v=1 source=[a-f0-9]{64} body=([a-f0-9]{64}) -->")
+
+
+def schema_text():
+    return t("""# Memory
+
+## Pages
+All subjects are welcome, including software, abstract problems, ideas, legal and personal matters.
+Connect useful insights across subjects. Keep passwords, tokens, API keys and run logs out.
+Projects (project) describe current work and cases. Knowledge (knowledge) explains reusable methods,
+solutions and facts. Concepts (concept) develop designs and comparisons. Ideas (idea) capture early thoughts.
+
+## Fields
+```yaml
+---
+type: idea
+summary: "Compare two routes on foot to see which is quieter at different times of day."
+status: draft
+updated: 2026-01-01
+aliases: ["Quiet routes"]
+---
+```
+Use a plain one-line summary of 40 to 240 characters in one or two sentences.
+Status is draft, active, parked, done, superseded or archived. Dates use YYYY-MM-DD.
+Optional fields are created, aliases (a list of strings) and superseded_by (a replacement page).
+Follow with one H1 and independent prose of at least 100 characters for ideas or 200 for other pages.
+
+## Links
+Use an existing file stem in `[[Page]]`, `[[Page|label]]` or `[[Page#Section]]`.
+Backlinks are computed automatically. An optional `## Connections` section uses one line per link,
+for example `- builds on: [[Page]] - explains how to measure noise`. Give at least 15 characters
+of reason after ` - ` or `: `. Relations are solves, builds on, originated in, used in / uses,
+contrasts with and supersedes.
+
+## Maintenance
+Search and read first. Preserve reasons and sources when updating a page with save --base.
+Use move for renames and type changes. After manual edits run lint and reindex.
+""")
+
+
+def vault_path(explicit=None, env=None):
+    if explicit:
+        return os.path.abspath(os.path.expanduser(explicit))
+    return config.memory_vault_path(env=env)
+
+
+def decode(data):
+    if data is None:
+        raise VaultError(t("Expected a regular UTF-8 file of at most 2 MiB."))
+    try:
+        return data.decode("utf-8")
+    except UnicodeError:
+        raise VaultError(t("Invalid UTF-8.")) from None
+
+
+def _stat(fd, name):
+    try:
+        return os.stat(name, dir_fd=fd, follow_symlinks=False)
+    except FileNotFoundError:
+        return None
+
+
+def _existing(fd, name):
+    st = _stat(fd, name)
+    if st is None:
+        raise Conflict(t("The vault changed. Read the page again."))
+    return st
+
+
+def _read(fd, name):
+    st = _stat(fd, name)
+    if st is None:
+        return None
+    if not stat.S_ISREG(st.st_mode):
+        raise VaultError(t("Unsafe vault entry. Check for symlinks or special files."))
+    return decode(runs.read_regular(name, MAX_TOTAL if name == INDEX else MAX_NOTE_BYTES, dir_fd=fd))
+
+
+@contextlib.contextmanager
+def locked(root_fd, write=False, create=False, timeout=None):
+    flags = (os.O_RDWR if write else os.O_RDONLY) | os.O_NOFOLLOW | os.O_NONBLOCK
+    if create:
+        flags |= os.O_CREAT
+    try:
+        fd = os.open(LOCK, flags, 0o600, dir_fd=root_fd)
+    except FileNotFoundError:
+        if write:
+            raise VaultError(t("Missing wiki lock. Run init on this wiki first.")) from None
+        yield
+        return
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise VaultError(t("Unsafe vault entry. Check for symlinks or special files."))
+        deadline = time.monotonic() + (LOCK_TIMEOUT_S if timeout is None else timeout)
+        while True:
+            try:
+                fcntl.flock(fd, (fcntl.LOCK_EX if write else fcntl.LOCK_SH) | fcntl.LOCK_NB)
+                break
+            except OSError as exc:
+                if exc.errno not in (errno.EAGAIN, errno.EACCES, errno.EINTR):
+                    raise
+                if time.monotonic() >= deadline:
+                    raise VaultError(t("Another process is writing to the vault. Try again in a moment."))
+                time.sleep(.01)
+        yield
+    finally:
+        os.close(fd)
+
+
+def _publish(fd, name, expected, value, mode):
+    """Exclusive creation even on case-insensitive volumes. Check again immediately before replace."""
+    tmp = ".ah01-" + secrets.token_hex(12) + ".tmp"
+    if value is not None:
+        out = os.open(tmp, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o600, dir_fd=fd)
+    try:
+        if value is not None:
+            with os.fdopen(out, "wb") as stream:
+                os.fchmod(out, mode)
+                stream.write(value.encode())
+                stream.flush()
+                os.fsync(out)
+        if _read(fd, name) != expected:
+            raise Conflict(t("The vault changed. Read the page again."))
+        if value is None:
+            os.unlink(name, dir_fd=fd)
+        elif expected is None:
+            if any(key(n) == key(name) for n in os.listdir(fd)):
+                raise Conflict(t("This name already exists."))
+            os.link(tmp, name, src_dir_fd=fd, dst_dir_fd=fd, follow_symlinks=False)
+        else:
+            os.replace(tmp, name, src_dir_fd=fd, dst_dir_fd=fd)
+    finally:
+        if value is not None:
+            with contextlib.suppress(FileNotFoundError):
+                os.unlink(tmp, dir_fd=fd)
+
+
+class Journal:
+    """Only undo our own successful publications, never an intervening external edit."""
+    def __init__(self):
+        self.undo = []
+
+    def change(self, fd, name, before, after, mode=0o600):
+        if before == after:
+            return
+        if before is not None:
+            mode = stat.S_IMODE(_existing(fd, name).st_mode)
+        _publish(fd, name, before, after, mode)
+        self.undo.append((fd, name, after, before, mode))
+
+    def rollback(self):
+        failed = False
+        for entry in reversed(self.undo):
+            try:
+                _publish(*entry)
+            except Exception:
+                failed = True
+        if failed:
+            raise VaultError(t("Rollback incomplete. Check the vault before writing again."))
+
+
+def _language(schema):
+    match = MARKER.fullmatch((schema or "").partition("\n")[0].rstrip("\r"))
+    if not match:
+        raise VaultError(t("Unknown wiki format. Use an empty folder or migrate the old vault."))
+    check_secret(schema)
+    return match[1]
+
+
+def _root(path, init=False):
+    if not path:
+        raise VaultError(t("No memory vault is configured. Create one with: ah01 --memory init PATH --set-config"))
+    check_secret(str(path))
+    path = os.path.abspath(path)
+    if init:
+        os.makedirs(path, mode=0o700, exist_ok=True)
+    return os.open(path, DIR_FLAGS)
+
+
+def init_vault(path, git=False):
+    with contextlib.ExitStack() as stack:
+        root = _root(path, init=True)
+        stack.callback(os.close, root)
+        if set(os.listdir(root)) - {LOCK}:
+            _language(_read(root, SCHEMA))
+        stack.enter_context(locked(root, write=True, create=True))
+        existing = set(os.listdir(root)) - {LOCK}
+        lang = _language(_read(root, SCHEMA)) if existing else i18n.language()
+        created = []
+        journal = Journal()
+        try:
+            if not existing:
+                for folder in FOLDERS[lang].values():
+                    os.mkdir(folder, mode=0o700, dir_fd=root)
+                    created.append(folder)
+                schema = f"<!-- ah01:wiki v=1 lang={lang} -->\n" + schema_text()
+                journal.change(root, SCHEMA, None, schema)
+                journal.change(root, INDEX, None, Snapshot({}, lang).render())
+            if git and not _stat(root, ".git"):
+                if not _stat(root, ".gitignore"):
+                    journal.change(root, ".gitignore", None, LOCK + "\n.obsidian/workspace*.json\n.trash/\n.DS_Store\n")
+                env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+                result = subprocess.run(["git", "init", "-q", os.path.abspath(path)], env=env,
+                                        capture_output=True, timeout=30)
+                if result.returncode:
+                    raise VaultError(t("Git initialization failed."))
+        except BaseException:
+            journal.rollback()
+            for folder in reversed(created):
+                os.rmdir(folder, dir_fd=root)
+            raise
+        return dict(vault=os.path.abspath(path), language=lang, created=created + [e[1] for e in journal.undo])
+
+
+def _index_state(index, expected):
+    if index is None:
+        return "missing"
+    first, _, body = index.partition("\n")
+    match = INDEX_MARKER.fullmatch(first)
+    if not match or digest(body.encode()) != match[1]:
+        return "modified"
+    return "current" if index == expected else "stale"
+
+
+@contextlib.contextmanager
+def opened(path, write=False):
+    with contextlib.ExitStack() as stack:
+        root = _root(path)
+        stack.callback(os.close, root)
+        schema = _read(root, SCHEMA)
+        _language(schema)
+        stack.enter_context(locked(root, write, create=write))
+        schema = _read(root, SCHEMA)
+        lang = _language(schema)
+        folders = {"": root}
+        files = {}
+        total = 0
+        for name in os.listdir(root):
+            if name in (SCHEMA, INDEX) or name in FOLDERS[lang].values() or name.startswith("."):
+                continue
+            if name.casefold().endswith(".md") or not stat.S_ISREG(_existing(root, name).st_mode):
+                raise VaultError(t("Unexpected wiki folder or Markdown file. Check the layout with schema."))
+        for folder in FOLDERS[lang].values():
+            fd = os.open(folder, DIR_FLAGS, dir_fd=root)
+            folders[folder] = fd
+            stack.callback(os.close, fd)
+            for name in os.listdir(fd):
+                if not name.casefold().endswith(".md"):
+                    if not stat.S_ISREG(_existing(fd, name).st_mode):
+                        raise VaultError(t("Unsafe vault entry. Check for symlinks or special files."))
+                    continue
+                text = _read(fd, name)
+                if text is None:
+                    raise Conflict(t("The vault changed. Read the page again."))
+                total += len(text.encode())
+                if len(files) >= MAX_NOTES or total > MAX_TOTAL:
+                    raise VaultError(t("Wiki exceeds 20000 pages or 128 MiB."))
+                files[folder + "/" + name] = text
+        yield Vault(folders, schema, lang, files, _read(root, INDEX), write)
+
+
+class Vault:
+    def __init__(self, folders, schema, lang, files, index, writable):
+        self.folders = folders
+        self.schema = schema
+        self.lang = lang
+        self.files = files
+        self.index = index
+        self.writable = writable
+        self.graph = Snapshot(files, lang)
+        self.state = _index_state(index, self.graph.render())
+
+    def location(self, path):
+        folder, _, name = path.rpartition("/")
+        return self.folders[folder], name
+
+    def commit(self, files, dry_run=False, moved=None, check_duplicate=None):
+        if self.state == "modified":
+            raise Conflict(t("The index was edited by hand. Preserve your changes before rebuilding it."))
+        if len(files) > MAX_NOTES or sum(len(s.encode()) for s in files.values()) > MAX_TOTAL:
+            raise VaultError(t("Wiki exceeds 20000 pages or 128 MiB."))
+        compiled = Snapshot(files, self.lang).validate()
+        if check_duplicate:
+            page = compiled.pages[check_duplicate]
+            for other in self.graph.pages.values():
+                if similar(page, other):
+                    raise Conflict(t("Similar page: {name}. Read it first or use --force-new.", name=other.name))
+        index = compiled.render()
+        paths = sorted(p for p in files if files[p] != self.files.get(p)) + sorted(self.files.keys() - files.keys())
+        result = dict(changed=paths, dry_run=dry_run, index=index != self.index)
+        if dry_run:
+            result["diff"] = "".join("".join(difflib.unified_diff(
+                self.files.get(p, "").splitlines(True), files.get(p, "").splitlines(True), p, p)) for p in paths)
+            check_secret(result["diff"])
+            return result
+        if not self.writable:
+            raise VaultError(t("A write lock is required."))
+        journal = Journal()
+        try:
+            for path in paths:
+                mode = 0o600
+                if moved and path == moved[1]:
+                    mode = stat.S_IMODE(_existing(*self.location(moved[0])).st_mode)
+                journal.change(*self.location(path), self.files.get(path), files.get(path), mode)
+            journal.change(self.folders[""], INDEX, self.index, index)
+        except BaseException:
+            journal.rollback()
+            raise
+        return result
+
+    def save(self, name, text, base=None, force_new=False, dry_run=False):
+        check_secret(name, text)
+        front = header(text)
+        kind = front.values["type"]
+        check_name(name, kind)
+        if kind not in FOLDERS[self.lang]:
+            raise VaultError(t("Invalid type or folder. Use move --type to change the type."))
+        path = FOLDERS[self.lang][kind] + "/" + name + ".md"
+        old = self.graph.names.get(key(name))
+        if base is None:
+            if old or any(key(p) == key(path) for p in self.files):
+                raise Conflict(t("This name already exists."))
+        else:
+            if not old or old.revision != base or key(old.name) != key(name):
+                raise Conflict(t("The vault changed. Read the page again."))
+            if old.meta["type"] != kind:
+                raise VaultError(t("Invalid type or folder. Use move --type to change the type."))
+            path = old.path
+            text = preserve(old, text)
+            if old.text != text:
+                front = header(text)
+                text = edit(text, [(*front.spans["updated"], datetime.date.today().isoformat())])
+        files = {**self.files, path: text}
+        check = path if not old and not force_new else None
+        return dict(self.commit(files, dry_run, check_duplicate=check), revision=digest(text.encode()), path=path)
+
+    def move(self, old, new, kind=None, dry_run=False):
+        page = self.graph.validate().lookup(old)
+        kind = kind or page.meta["type"]
+        check_name(new, kind)
+        folder = FOLDERS[self.lang][kind]
+        path = folder + "/" + new + ".md"
+        if key(new) == key(page.name) and new != page.name:
+            raise Conflict(t("This name already exists."))
+        if key(path) == key(page.path):
+            raise Conflict(t("This name already exists."))
+        files = {}
+        for source in self.graph.pages.values():
+            edits = []
+            for link in source.links:
+                if not link.target or self.graph.resolve(source, link) is not page:
+                    continue
+                target = (folder + "/" if "/" in link.target else "") + new
+                if link.target.casefold().endswith(".md"):
+                    target += ".md"
+                if link.relation == "superseded_by":
+                    value = source.meta["superseded_by"]
+                    match = WIKI.fullmatch(value)
+                    if match:
+                        target = edit(value, [(*match.span(1), target)])
+                    target = json.dumps(target, ensure_ascii=False)
+                edits.append((link.start, link.end, target))
+            if source is page:
+                edits.append((*page.header.spans["type"], kind))
+            text = edit(source.text, edits)
+            if source is page and page.name != new:
+                text = header(text).add_alias(text, page.name)
+            files[path if source is page else source.path] = text
+        if len(files) != len(self.files):
+            raise Conflict(t("This name already exists."))
+        return dict(self.commit(files, dry_run, (page.path, path)), path=path, revision=digest(files[path].encode()))
