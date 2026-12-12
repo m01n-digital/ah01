@@ -116,6 +116,8 @@ class Migration(MemoryCase):
         prompt = self.real("migrate", "--prompt", *self.args)
         self.assertEqual(prompt.stdout, (self.backup / "migration-prompt.md").read_bytes())
         self.assertIn(b"--init --memory-vault", prompt.stdout)
+        self.assertIn(b"(sync_only_projects).\n", prompt.stdout)
+        self.assertNotIn(b"(sync_only_projects).\n\n", prompt.stdout)
         self.vault = str(self.stage)
         lint = self.invoke("lint")
         self.assertEqual((lint["language"], lint["index"], lint["errors"]), (lang, "current", []))
@@ -204,6 +206,7 @@ class Migration(MemoryCase):
         self.assertEqual(json.loads(manifest)["sync_only_projects"], expected)
         self.assertNotIn("gesamten Sync-Text", manifest)
         prompt = (self.backup / "migration-prompt.md").read_text()
+        self.assertIn("(sync_only_projects).\n- Nacht · ", prompt)
         for item in ("Nacht", *expected["Nacht"]):
             self.assertIn(item, plan["text"])
             self.assertIn(item, prompt)

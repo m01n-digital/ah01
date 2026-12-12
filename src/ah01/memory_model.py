@@ -18,7 +18,7 @@ FIELDS = {"type", "summary", "status", "updated", "created", "aliases", "superse
 MAX_NOTE_BYTES = 2 * 1024 * 1024
 DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 PLACEHOLDER = re.compile(
-    r"\b(?:todo|tbd|fixme|lorem\s+ipsum|placeholder(?:\s+text)?|platzhaltertext|"
+    r"\b(?:todo|tbd|fixme|lorem\s+ipsum|placeholder\s+text|(?:insert|add)\s+placeholder|platzhaltertext|"
     r"platzhalter\s+(?:einfügen|ersetzen|ergänzen)|(?:nur|ist)\s+ein\s+platzhalter|"
     r"hier\s+(?:noch\s+)?(?:ergänzen|einfügen)|"
     r"insert\s+(?:text|summary)\s+here|fill\s+in\s+later)\b", re.I)
@@ -26,7 +26,7 @@ PLACEHOLDER = re.compile(
 
 def summary_sentences(text):
     """Split at most twice. Mask ordinals and abbreviations without changing offsets."""
-    masked = re.sub(r"(?<![\w.])\d{1,3}\.(?=\s)|\b(?:z\.\s*b|d\.\s*h|u\.\s*a|e\.g|i\.e)\.",
+    masked = re.sub(r"(?<![\w.])\d{1,3}\.(?=\s)|\b(?:z\.\s*b|d\.\s*h|u\.\s*a|bzw|ca|nr|usw|e\.g|i\.e)\.",
                     lambda m: m[0].replace(".", " "), text, flags=re.I)
     parts = []
     start = 0

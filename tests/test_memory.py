@@ -245,6 +245,7 @@ class PageTest(MemoryCase):
                    "Das gilt z. B. für den 2. Versuch vom 04.12.2026.")
         parse_page("Ideas/Test.md", page(summary=summary), "en")
         for marker in ("TBD", "todo", "FIXME", "lorem ipsum", "placeholder text",
+                       "insert placeholder", "add placeholder",
                        "Platzhalter einfügen", "hier ergänzen"):
             with self.subTest(marker=marker), self.assertRaisesRegex(VaultError, "placeholder"):
                 parse_page("Ideas/Test.md", page(summary=summary + " " + marker), "en")
@@ -253,6 +254,15 @@ class PageTest(MemoryCase):
             with self.assertRaisesRegex(VaultError, reason) as error:
                 parse_page("Ideas/Test.md", page(summary=text), "en")
             self.assertNotIn(text, str(error.exception))
+
+    def test_summary_technical_placeholder_and_abbreviations(self):
+        parse_page("Ideas/Test.md", page(summary="Replace each name with a placeholder in every export file."), "en")
+        for phrase in ("Namen bzw. Kürzel", "ca. Mitte Mai", "Route Nr. Vier", "Karten usw. Montag abholen"):
+            with self.subTest(phrase=phrase):
+                summary = f"Die Notiz lautet: {phrase}. Ab dem 3. Mai gilt das."
+                parse_page("Ideas/Test.md", page(summary=summary), "en")
+                with self.assertRaisesRegex(VaultError, "two sentences"):
+                    parse_page("Ideas/Test.md", page(summary=summary + " Noch ein Satz."), "en")
 
     def test_thresholds(self):
         for kind, folder in FOLDERS["en"].items():
@@ -649,6 +659,19 @@ class SearchTest(MemoryCase):
         self.assertCountEqual(self.names("the"), ["Schedule", "Local search"])
         self.assertEqual(self.names("What have we agreed?"), ["Local search"])
         self.invoke("search", "What have we agreed for Easter?", code=1)
+
+    def test_decision_verbs_do_not_match_missing_topics(self):
+        self.add("Rundgang", body=BODY + " Mit den anderen besprochen, geplant und beschlossen. "
+                 "Die Zeiten sind vereinbart, entschieden, abgemacht und festgelegt. "
+                 "We discussed, planned, decided and agreed.")
+        self.add("Other notes", body=BODY + " What have we done?")
+        for query in ("Was hatten wir für Ostern vereinbart?", "Was hatten wir für Ostern beschlossen?",
+                      "Was hatten wir für Ostern geplant?", "Was haben wir zu Ostern besprochen?",
+                      "Was ist mit den anderen Feiertagen?", "Ostern entschieden", "Ostern abgemacht",
+                      "Ostern festgelegt", "Easter agreed", "Easter decided", "Easter planned", "Easter discussed"):
+            with self.subTest(query=query):
+                self.assertEqual(self.invoke("search", query, code=1)["results"], [])
+        self.assertEqual(self.names("What have we agreed or decided?"), ["Rundgang"])
 
     def test_winter_walk_queries(self):
         # Five small, independent notes. The indoor project has a different permit.

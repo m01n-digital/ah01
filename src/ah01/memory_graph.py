@@ -15,10 +15,14 @@ STOP_WORDS = frozenset("""
     mich mir uns sich mein unser dieser diese dieses und oder aber auch für von zu zum
     zur im in am an auf mit bei beim aus über ist sind war waren hat haben hatten
     wird werden kann können darf dürfen soll sollen lassen jetzt wer wie was wo wann
-    warum welche welcher welches
+    warum welche welcher welches andere anderen anderer keinen keine
     a an the i me you he she it we they my our this that these those and or but also
     for of to in on at with from about is are was were be have has had do does did
     will would can could may should now who how what where when why which
+""".split())
+WEAK_VERBS = frozenset("""
+    vereinbart beschlossen geplant besprochen entschieden abgemacht festgelegt
+    agreed decided planned discussed
 """.split())
 
 
@@ -263,10 +267,10 @@ def rank(pages, query, successors):
     terms = list(dict.fromkeys(tokens(query)))
     if not terms:
         raise VaultError(t("Enter at least one search term."))
-    # In questions about an agreement, the subject must match, not just "agreed".
     content = [term for term in terms if term not in STOP_WORDS]
-    if terms[0] in ("was", "what") and len(content) > 1:
-        content = [term for term in content if term not in ("vereinbart", "agreed")]
+    # Keep decision verbs searchable when the query has no other subject.
+    if len(content) > 1:
+        content = [term for term in content if term not in WEAK_VERBS] or content
     terms = content or terms
     docs, df, lengths, populated = [], Counter(), Counter(), Counter()
     for page in pages:
