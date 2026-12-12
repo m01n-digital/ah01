@@ -331,13 +331,10 @@ class ReviewProfilesTest(unittest.TestCase):
     def test_profiles_keep_their_specific_safeguards(self):
         for name, needs in (
                 ("REVIEW_PROFILES.de.md", {
-                    "code": ("`git status`/`git diff`", "Die zum Diff passenden Tests plus Basis-Check",
-                             "Release Notes nie nebenbei veröffentlichen: Profil `text`"),
+                    "code": ("`git status`/`git diff`", "Die zum Diff passenden Tests plus Basis-Check"),
                     "text": ("Fakten, Daten, Namen gegen die Quellen", "samt `--install-skill`",
-                             "`STATUS: NACHBESSERUNG NÖTIG`", "`RÜCKFRAGE`", "kein `open`/`xdg-open`",
-                             "kein eigenmächtiges `ah01 --show`"),
-                    "web-ui": ("`RÜCKFRAGE`", "sauberer Zuschnitt und sichtbare Details", "gestellten Scheinläufe",
-                               "„No-Tools“-Abkürzungen", "`STATUS: NACHBESSERUNG NÖTIG`",
+                             "`STATUS: NACHBESSERUNG NÖTIG`", "`RÜCKFRAGE`"),
+                    "web-ui": ("`RÜCKFRAGE`", "sauberer Zuschnitt und sichtbare Details",
                                "erst Nutzer-Sichtung, dann Härtung", "offene Prüflücke"),
                     "app-build": ("native Ziel-Laufzeit aus `brief.md`", "kein HTML- oder Canvas-Nachbau",
                                   "gestellten Scheinläufe", "„No-Tools“-Abkürzungen", "blockiert -> `RÜCKFRAGE`",
@@ -349,13 +346,10 @@ class ReviewProfilesTest(unittest.TestCase):
                                     "Bericht und Bus nur Eintragsname und Login-URL"),
                 }),
                 ("REVIEW_PROFILES.md", {
-                    "code": ("`git status`/`git diff`", "Run the tests that fit the diff plus the base check",
-                             "Never publish release notes on the side: profile `text`"),
+                    "code": ("`git status`/`git diff`", "Run the tests that fit the diff plus the base check"),
                     "text": ("check facts, dates and names against the sources", "incl. `--install-skill`",
-                             "`STATUS: REVISION NEEDED`", "`QUESTION`", "no `open`/`xdg-open`",
-                             "no `ah01 --show` on your own"),
-                    "web-ui": ("`QUESTION`", "clean crop and visible detail", "staged dummy runs",
-                               "\"no-tools\" shortcuts", "`STATUS: REVISION NEEDED`",
+                             "`STATUS: REVISION NEEDED`", "`QUESTION`"),
+                    "web-ui": ("`QUESTION`", "clean crop and visible detail",
                                "user look first, hardening second", "open review gap"),
                     "app-build": ("native target runtime from `brief.md`", "no HTML or canvas rebuild",
                                   "staged dummy runs", "\"no-tools\" shortcuts", "blocked -> `QUESTION`",
@@ -371,6 +365,33 @@ class ReviewProfilesTest(unittest.TestCase):
                 for phrase in phrases:
                     with self.subTest(file=name, profile=key, phrase=phrase):
                         self.assertIn(phrase, body)
+
+    def test_safeguards_repeated_in_profiles_stand_once_in_the_preamble(self):
+        """v0.3.0 made room for the Track 1 gate: the release-notes, viewer and real-material bullets that
+        repeated the preamble word for word left the code, text and web-ui profiles. The preamble always
+        applies, so each rule still stands there, once."""
+        for name, phrases in (
+                ("REVIEW_PROFILES.de.md", ("Öffentliche Release Notes, README, Installationsanleitung: Profil `text`, "
+                                           "vor dem Veröffentlichen an den Nutzer",
+                                           "(`open`, `xdg-open`) öffnest du niemals ungefragt",
+                                           "kein eigenmächtiges `ah01 --show`",
+                                           "keine gestellten Scheinläufe oder „No-Tools“-Abkürzungen",
+                                           "ist `STATUS: NACHBESSERUNG NÖTIG`")),
+                ("REVIEW_PROFILES.md", ("Public release notes, README and install guides: profile `text`, to the user "
+                                        "before publishing",
+                                        "Never open Preview or system viewers (`open`, `xdg-open`) unasked",
+                                        "do not call `ah01 --show` on your own",
+                                        "no staged dummy runs or \"no-tools\" shortcuts",
+                                        "is `STATUS: REVISION NEEDED`"))):
+            head, text = preamble(name), read_skill(name)
+            for phrase in phrases:
+                with self.subTest(file=name, phrase=phrase):
+                    self.assertIn(phrase, head)
+            for gone in ("Release Notes nie nebenbei", "Bilder im Ergebnis selbst ansehen", "Echtes Material und Aufnahmen",
+                         "Never publish release notes on the side", "View images in the result yourself",
+                         "Real material and real captures"):
+                with self.subTest(file=name, gone=gone):
+                    self.assertNotIn(gone, text)
 
 
 class HandbookTest(unittest.TestCase):
@@ -414,7 +435,7 @@ class HandbookTest(unittest.TestCase):
     def test_handbooks_encode_the_core_gates(self):
         checks = {
             "SKILL.md": (
-                r"never piggyback", r"never park it behind a running worker", r"overrides any serial .*handover\.md",
+                r"never piggyback", r"Disjoint work in parallel, then cross-model review", r"overrides any serial .*handover\.md",
                 r"no separate review pane", r"unambiguous mini changes", r"SELF-CHECK:",
                 r"real-target gate", r"verified after switching", r"never fall back to `localhost`",
                 r"forbids .*only reviewer checks on paper plans", r"1 real reference page", r"ah01 --show",
@@ -424,13 +445,13 @@ class HandbookTest(unittest.TestCase):
                 r"Capture user templates in full \(never guess from file heads",
                 r"Before a variant fan-out mirror frame \+ direction, get a go \(`decisions\.md`\)",
                 r"Reading to decide: yours", r"check header", r"R1 & show",
-                r"without logic, architecture or security risk", r"Failure or logic/layout/safety scope -> Track 2",
+                r"local reversible logic fix \+ target test \(exclusions: review profiles\)", r"Unclear/failure -> Track 2",
                 r"disabled, missing, over quota or lacking a tool", r"drop when done/waiting",
                 r"end turn without timer", r"last Q&A", r"Pi harness only", r"0 ▲` = new direction",
                 r"ask before global launchers/settings/hooks/skills", r"Never recommend compaction",
             ),
             "SKILL.de.md": (
-                r"kein Huckepack-Parken", r"klemme keinen neuen Auftrag hinter einen laufenden Worker",
+                r"kein Huckepack-Parken", r"Dateifremdes parallel, dann Cross-Model-Review",
                 r"schlägt jede serielle .*handover\.md", r"kein separates Review-Pane", r"eindeutige Mini-Änderungen",
                 r"SELBST-CHECK:", r"Echtes-Ziel-Gate", r"nach dem Umschalten geprüft wurde",
                 r"niemals auf `localhost` aus", r"verbietet .*nur Reviewer-Prüfungen auf Papierplänen",
@@ -440,7 +461,7 @@ class HandbookTest(unittest.TestCase):
                 r"Nutzer-Vorlagen ganz erfassen \(nie aus Dateiköpfen raten",
                 r"Vor Varianten-Fan-out Rahmen \+ Richtung spiegeln \+ Go \(`decisions\.md`\)",
                 r"Lesen zum Entscheiden: deins", r"Kopf prüfen", r"R1 & zeigen",
-                r"ohne Logik-/Architektur-/Sicherheitsrisiko", r"Fehlschlag/Ausweitung auf Logik, Layout, Sicherheit -> Spur 2",
+                r"lokaler reversibler Logik-Fix \+ Zieltest \(Ausschlüsse: Prüfprofile\)", r"Unklar/Fehlschlag -> Spur 2",
                 r"deaktiviert, fehlt, Quota, Werkzeug", r"bei Abschluss/Warten weg", r"Turn ohne Timer beenden",
                 r"letzte Frage \+ Antwort", r"nur Pi-Harness", r"0 ▲` = neue Richtung",
                 r"globale Starter/Settings/Hooks/Skills nur nach Rückfrage", r"Nie Komprimierung empfehlen",
@@ -455,10 +476,10 @@ class HandbookTest(unittest.TestCase):
     def test_decision_tree_in_both_languages(self):
         for name, markers in (
                 ("SKILL.md", ("## Task arrives -> Which branch?", "1. **Start", "2. **Question", "3. **Routine",
-                              "4. **Code", "5. **Website, UI, design", "Read `DESIGN_AND_CONTENT.md` first",
+                              "4. **Other code", "5. **Website, UI, design", "Read `DESIGN_AND_CONTENT.md` first",
                               "6. **Context near limit or handover active**")),
                 ("SKILL.de.md", ("## Aufgabe kommt rein -> Welcher Fall?", "1. **Start", "2. **Rückfrage",
-                                 "3. **Routine", "4. **Code", "5. **Website, UI, Design",
+                                 "3. **Routine", "4. **Übriger Code", "5. **Website, UI, Design",
                                  "ZUERST `DESIGN_AND_CONTENT.md` lesen", "(Paket: `DESIGN_AND_CONTENT.de.md`)",
                                  "6. **Kontext nahe Limit oder Handover aktiv**"))):
             head = read_skill(name)[:read_skill(name).index("## 1.")]

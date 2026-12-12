@@ -196,17 +196,18 @@ class QuotaWarningTest(IsolatedCase):
 
 FOUR_AGENTS = ("agy", "claude", "codex", "pi")
 THREE_AGENTS = ("agy", "claude", "codex")
-# The slimmed cards before Pi (skill diet, 174c75d): card_digest of its cards.py for every case of
-# CardsWithoutMemoryTest, made once with `git show 174c75d:src/ah01/cards.py` (see there).
+# The slimmed cards before Pi (skill diet, 174c75d) with the Track 1 gate of v0.3.0 in rule 5 of the start
+# card: card_digest of every case of CardsWithoutMemoryTest. Only rule 5 differs from 174c75d; the turn card
+# is the same.
 CARD_SHA256_WITHOUT_PI = {
-    ("en", "default"): "afa1e4b095ef22f65ce5b145741eaa707d00c54045b841ffa99a8255c84b591f",
-    ("en", "three"): "afa1e4b095ef22f65ce5b145741eaa707d00c54045b841ffa99a8255c84b591f",
-    ("en", "two"): "723441264fe24e447f56b3339e3e07ebe468f79be3e6f8953e6a8e63341afb17",
-    ("en", "pi table only"): "afa1e4b095ef22f65ce5b145741eaa707d00c54045b841ffa99a8255c84b591f",
-    ("de", "default"): "b40c178a93cf54c30beb9f5443b95732f57bb3322110ecd7dacf2e0ecd89b57a",
-    ("de", "three"): "b40c178a93cf54c30beb9f5443b95732f57bb3322110ecd7dacf2e0ecd89b57a",
-    ("de", "two"): "92fb0900ed28cb2ec105185394a2b57e5471b8a3bec9d5f5f455ea39f707894d",
-    ("de", "pi table only"): "b40c178a93cf54c30beb9f5443b95732f57bb3322110ecd7dacf2e0ecd89b57a",
+    ("en", "default"): "80cf4abc1573071d33ce8342497d87740fba7bebc1aa5a9ed2e5d9a65042727e",
+    ("en", "three"): "80cf4abc1573071d33ce8342497d87740fba7bebc1aa5a9ed2e5d9a65042727e",
+    ("en", "two"): "8a3b52f34633f4c2deb675f91c07a06ea2c0d73c6303e6751bf74e4c941ec28e",
+    ("en", "pi table only"): "80cf4abc1573071d33ce8342497d87740fba7bebc1aa5a9ed2e5d9a65042727e",
+    ("de", "default"): "d53cb9a5ee51915cc7c0996f7b04082974f27e0fc0a9b9b41b3bc36e71eb205d",
+    ("de", "three"): "d53cb9a5ee51915cc7c0996f7b04082974f27e0fc0a9b9b41b3bc36e71eb205d",
+    ("de", "two"): "2e0bdfacc7f258ad87e13f4660a8b5a889eeea86c745183587c73dc4ac48e728",
+    ("de", "pi table only"): "d53cb9a5ee51915cc7c0996f7b04082974f27e0fc0a9b9b41b3bc36e71eb205d",
 }
 
 
@@ -367,11 +368,11 @@ class StartCardTest(IsolatedCase):
              "--worktree under $WORK_DIR", "never queue behind workers"),
             ("4. Core job:", "--model, --effort deliberately by task/[roles]/quota", "never defaults",
              "local max 1 worker"),
-            ("5. Review proportionately (no review circus, no monster tasks; trifles never block; "
-             "\"try it out\" = local first, no release reflex).",
-             "Track 1: routine, mini fixes, takeover with backup", "SELF-CHECK: on target",
-             "logic/layout/device/security risk -> Track 2 (cross-model)",
-             "Live only after checking the real target", "(no localhost)",
+            ("5. Review proportionately (no review circus/monster jobs; trifles never block; tryouts local, no "
+             "release reflex).",
+             "Track 1: routine, mini fixes, takeover with backup", "local reversible logic fix + target test",
+             "(you check patch+proof; per branch 3)", "SELF-CHECK: on target, else Track 2",
+             "Live only after target check", "(no localhost)",
              "Images only `ah01 --show`", "`open`/`xdg-open` only when asked"),
             ("6. Run `ah01 --watch` after the batch", "parked items/free slots even on timeout",
              "self-contained `Bottom line:` at the bottom", "1-2 status sentences + URL", "open decisions numbered",
@@ -393,11 +394,11 @@ class StartCardTest(IsolatedCase):
              "nie hinter laufende Worker"),
             ("4. Hauptaufgabe:", "--model, --effort bewusst nach Aufgabe/[roles]/Quota wählen", "nie Defaults",
              "lokal max. 1 Worker"),
-            ("5. Verhältnismäßig prüfen (kein Prüf-Zirkus, keine Monster-Aufträge; Kleinkram blockiert nicht; "
-             "„Ausprobieren“ = erst lokal, kein Release-Reflex).",
-             "Spur 1: Routine, Mini-Fixes, Übernahme mit Backup", "SELBST-CHECK: am Ziel",
-             "Logik-/Layout-/Geräte-/Sicherheitsrisiko -> Spur 2 (Cross-Model)",
-             "Live erst nach Prüfung am echten Ziel", "(kein localhost)",
+            ("5. Verhältnismäßig prüfen (kein Prüf-Zirkus/Monsterauftrag; Kleinkram blockt nie; Ausprobieren lokal, "
+             "kein Release-Reflex).",
+             "Spur 1: Routine, Mini-Fixes, Übernahme mit Backup", "lokaler reversibler Logik-Fix + Zieltest",
+             "(Patch+Beleg selbst prüfen; Ausschlüsse Fall 3)", "SELBST-CHECK: am Ziel, sonst Spur 2",
+             "Live erst nach Zielprüfung", "(nie localhost)",
              "Bilder nur `ah01 --show`", "`open`/`xdg-open` nur auf Zuruf"),
             ("6. Nach dem Batch `ah01 --watch`", "auch bei Timeout Geparktes/freie Plätze prüfen",
              "eigenständiges `Fazit:` unten", "1-2 Sätze Stand + URL", "offene Entscheidungen nummeriert",
@@ -634,10 +635,10 @@ class ProportionalityBrakeTest(IsolatedCase):
     """Skill diet after v0.2.15: the start card and the turn anchor carry the brake against the review circus,
     and both cards got shorter than in v0.2.15 instead of growing."""
     V0215 = {"en": (2161, 510), "de": (2148, 519)}     # measured start card, turn card
-    START = {"de": "5. Verhältnismäßig prüfen (kein Prüf-Zirkus, keine Monster-Aufträge; Kleinkram blockiert nicht; "
-                   "„Ausprobieren“ = erst lokal, kein Release-Reflex).",
-             "en": "5. Review proportionately (no review circus, no monster tasks; trifles never block; "
-                   "\"try it out\" = local first, no release reflex)."}
+    START = {"de": "5. Verhältnismäßig prüfen (kein Prüf-Zirkus/Monsterauftrag; Kleinkram blockt nie; "
+                   "Ausprobieren lokal, kein Release-Reflex).",
+             "en": "5. Review proportionately (no review circus/monster jobs; trifles never block; "
+                   "tryouts local, no release reflex)."}
     ANCHOR = {"de": "verhältnismäßig prüfen, kein Prüf-Zirkus", "en": "review proportionately, no review circus"}
 
     def test_start_card_rule_five_opens_with_the_brake(self):
@@ -655,3 +656,87 @@ class ProportionalityBrakeTest(IsolatedCase):
             with self.subTest(lang=lang):
                 self.assertLess(measured(start_card(lang), lang), start)
                 self.assertLess(len(turn_card(lang)), turn)
+
+
+class TrackOneGateTest(IsolatedCase):
+    """v0.3.0: Track 1 keeps its routines and opens for small local, reversible logic fixes with a hard target
+    test. The start card, branch 3 of the handbook and the review profiles say the same in both languages:
+    the conductor checks the patch against the task state incl. new files and the target proof personally,
+    also after a handover, and the hard exclusions send a logic fix to Track 2. Branch 4 does not undo it."""
+    CARD = {"de": ("Spur 1: Routine, Mini-Fixes, Übernahme mit Backup", "lokaler reversibler Logik-Fix + Zieltest",
+                   "Patch+Beleg selbst prüfen", "Ausschlüsse Fall 3", "SELBST-CHECK: am Ziel, sonst Spur 2"),
+            "en": ("Track 1: routine, mini fixes, takeover with backup", "local reversible logic fix + target test",
+                   "you check patch+proof", "per branch 3", "SELF-CHECK: on target, else Track 2")}
+    BRANCH = {"de": ("3. **Routine, eindeutige Mini-Änderungen**", "Konfig-Updates", "lokales Ausprobieren",
+                     "Übernahme/Deploy geprüfter Stände mit Backup", "lokaler reversibler Logik-Fix + Zieltest",
+                     "(Ausschlüsse: Prüfprofile)", "Patch ab Auftragsstand inkl. neuer Dateien + Nachweis selbst prüfen",
+                     "auch nach Handover", "Unklar/Fehlschlag -> Spur 2"),
+              "en": ("3. **Routine, unambiguous mini changes**", "config updates", "local tryouts",
+                     "taking over/deploying reviewed states with a backup", "local reversible logic fix + target test",
+                     "(exclusions: review profiles)", "check patch vs. task state incl. new files + proof yourself",
+                     "also after handover", "Unclear/failure -> Track 2")}
+    OTHER_CODE = {"de": "4. **Übriger Code, Backend, CLI, Server, Infra, Recherche (Spur 2)**",
+                  "en": "4. **Other code, backend, CLI, servers, infra, research (Track 2)**"}
+    PROFILE = {"de": ("**Spur 1 (kein Reviewer):**", "Konfig-Updates", "lokales Ausprobieren",
+                      "Übernahme oder Deploy geprüfter Stände mit Backup",
+                      "begrenzte, reversible lokale Logik-Fixes mit hartem Zieltest (Bug: vorher rot)",
+                      "lückenloser `SELBST-CHECK:`", "Dirigent prüft selbst, auch nach Handover, Patch ab Auftragsstand "
+                      "inkl. neuer Dateien und Zielnachweis",
+                      "nie bei Löschen, Daten aufräumen/überschreiben, Pfad-/Symlink-/Dateisystem-Grenzen, "
+                      "Rechten/Auth/Geheimnissen, Kernarchitektur/Schnittstellen, Layout/Design/Medien/öffentlichen "
+                      "Texten, Server/Live/Deploy, Geräten/Flash",
+                      "Unklare Folgen, zu großer Patch, Fehlschlag, Nachweislücke",
+                      "Geräte-, Lösch-, Flash- oder Berechtigungs-Schutzprüfungen -> Spur 2"),
+               "en": ("**Track 1 (no reviewer):**", "config updates", "local tryouts",
+                      "taking over or deploying reviewed states with a backup",
+                      "bounded, reversible local logic fixes with a hard target test (bug: red before)",
+                      "gap-free `SELF-CHECK:`", "the conductor personally checks, also after a handover, the patch vs. "
+                      "the task state incl. new files and the target proof",
+                      "never on deleting, cleaning up/overwriting data, path/symlink/file system boundaries, "
+                      "permissions/auth/secrets, core architecture/interfaces, layout/design/media/public copy, "
+                      "servers/live/deploy, devices/flash",
+                      "Unclear consequences, a patch too big, failure, a proof gap",
+                      "device, deletion, flash or permission safety checks -> Track 2")}
+
+    @staticmethod
+    def guide(lang, base):
+        path = os.path.join(os.path.dirname(cards.skill_file(lang)), f"{base}.de.md" if lang == "de" else f"{base}.md")
+        with open(path, encoding="utf-8") as handle:
+            return handle.read()
+
+    def test_start_card_handbook_and_profiles_carry_the_same_gate(self):
+        for lang in ("de", "en"):
+            rule = start_card(lang).splitlines()[6]
+            head = self.guide(lang, "SKILL")
+            head = head[:head.index("## 1.")]
+            branch = [line for line in head.splitlines() if line.startswith("3. **")]
+            profiles = self.guide(lang, "REVIEW_PROFILES")
+            track = [line for line in profiles.splitlines() if line.startswith(self.PROFILE[lang][0])]
+            self.assertEqual((len(branch), len(track)), (1, 1), lang)
+            for place, text, phrases in (("card", rule, self.CARD[lang]), ("branch 3", branch[0], self.BRANCH[lang]),
+                                         ("profile", track[0], self.PROFILE[lang])):
+                for phrase in phrases:
+                    with self.subTest(lang=lang, place=place, phrase=phrase):
+                        self.assertIn(phrase, text)
+
+    def test_branch_four_only_covers_the_other_code(self):
+        for lang, old in (("de", "4. **Code,"), ("en", "4. **Code,")):
+            head = self.guide(lang, "SKILL")
+            head = head[:head.index("## 1.")]
+            with self.subTest(lang=lang):
+                self.assertIn(self.OTHER_CODE[lang], head)
+                self.assertNotIn(old, head)
+
+    def test_no_new_stage_field_or_report(self):
+        """No SPUR/TRACK field, no extra report: the gate lives in the existing texts only."""
+        for lang in ("de", "en"):
+            texts = start_card(lang) + self.guide(lang, "SKILL") + self.guide(lang, "REVIEW_PROFILES")
+            for field in ("SPUR:", "TRACK:", "Spur 0", "Track 0", "Spur 3", "Track 3"):
+                with self.subTest(lang=lang, field=field):
+                    self.assertNotIn(field, texts)
+
+    def test_german_texts_have_no_typographic_dashes(self):
+        rule = start_card("de").splitlines()[6]
+        for text in (rule, self.guide("de", "SKILL"), self.guide("de", "REVIEW_PROFILES")):
+            self.assertNotRegex(text, "[—–]")
+

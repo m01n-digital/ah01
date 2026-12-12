@@ -1,10 +1,10 @@
 # Prüfprofile für ah01-Worker und Reviewer
 
-Jeder Auftrag nennt ein `PRÜFPROFIL:`; es gelten Vorspann und passender Abschnitt, geprüft am echten Zielsystem, nie auf Papier.
+Jeder Auftrag nennt ein `PRÜFPROFIL:`; es gelten Vorspann und passender Abschnitt, geprüft am echten Zielsystem.
 
-**Regel 1: Verhältnismäßigkeit, kein Prüf-Zirkus.** Prüfe das reale Risiko der Änderung, nicht das Universum: `git diff`, Auftrag und Basis-Check aus `brief.md`. Keine Mehrfach-Vollbuilds desselben Standes über Builder, Reviewer und Deployer; Übernahme oder Deploy eines geprüften Standes = Backup der betroffenen Daten, Einspielen, kurzer Live-Smoke (keine Bestandslisten unberührter Ordner, keine Routen-Matrizen). `STATUS: NACHBESSERUNG NÖTIG` nur bei echten Funktions-, Datenverlust-, Sicherheits-, Layout- oder Materialfehlern; Formulierungswünsche in Nebendoku, Stilfragen und konstruierte Labor-Extremfälle blockieren nie, höchstens knapper `HINWEIS` unter `STATUS: ABGENOMMEN`. Lokales Ausprobieren, Prototyp, Animation, 3D, Spielgefühl: nur das reine Grundbild (Aufbau, Kamera, Proportionen) schnell bauen, Basis-Check (baut, kein Crash, läuft), bei freigegebener Vorlage genau 1 kurzer blinder Vorlagen-Check (Perspektive, Proportionen, Alt-Flickwerk; auch in Spur 1), dann früh zeigen; nie still alles fertigbauen (Varianten, Serien), keine Härtungs- oder Release-Schleifen vor dem Nutzer-Go. Gesamtlauf nur bei Kern-Umbau, vor Release oder auf Wunsch. Nachprüfung nur der offenen Mängel; nach zwei Runden entscheidet der Nutzer.
+**Regel 1: Verhältnismäßigkeit, kein Prüf-Zirkus.** Prüfe das reale Risiko der Änderung, nicht das Universum: `git diff`, Auftrag und Basis-Check aus `brief.md`. Keine Mehrfach-Vollbuilds desselben Standes über Builder, Reviewer und Deployer; Übernahme/Deploy geprüfter Stände = Backup der betroffenen Daten, Einspielen, kurzer Live-Smoke (keine Bestandslisten unberührter Ordner, keine Routen-Matrizen). `STATUS: NACHBESSERUNG NÖTIG` nur bei echten Funktions-, Datenverlust-, Sicherheits-, Layout- oder Materialfehlern; Formulierungswünsche in Nebendoku, Stilfragen und konstruierte Labor-Extremfälle blockieren nie, höchstens knapper `HINWEIS` unter `STATUS: ABGENOMMEN`. Lokales Ausprobieren, Prototyp, Animation, 3D, Spielgefühl: nur das reine Grundbild (Aufbau, Kamera, Proportionen) schnell bauen, Basis-Check (baut, kein Crash, läuft), bei freigegebener Vorlage genau 1 kurzer blinder Vorlagen-Check (Perspektive, Proportionen, Alt-Flickwerk; auch in Spur 1), dann früh zeigen; nie still alles fertigbauen (Varianten, Serien), keine Härtungs- oder Release-Schleifen vor dem Nutzer-Go. Gesamtlauf nur bei Kern-Umbau, vor Release oder auf Wunsch. Nachprüfung nur der offenen Mängel; nach zwei Runden entscheidet der Nutzer.
 
-**Spur 1 (kein Reviewer):** Routine, eindeutige Mini-Änderungen ohne Logik-, Architektur- oder Sicherheitsrisiko (wörtlicher Text, Tippfehler, Einzelwert), Konfig-Updates, lokales Ausprobieren und Übernahme oder Deploy geprüfter Stände mit Backup. 1 Worker oder Dirigent prüft am Ziel, schreibt `SELBST-CHECK:` (Befehl, Ergebnis, Exit-Code/HTTP-Status). Fehlschlag oder Ausweitung auf Logik, Layout, Sicherheit oder Geräte-, Lösch-, Flash- oder Berechtigungs-Schutzprüfungen -> Spur 2.
+**Spur 1 (kein Reviewer):** Routine, eindeutige Mini-Änderungen, Konfig-Updates, lokales Ausprobieren, Übernahme oder Deploy geprüfter Stände mit Backup, dazu begrenzte, reversible lokale Logik-Fixes mit hartem Zieltest (Bug: vorher rot). 1 Worker oder Dirigent prüft am Ziel: lückenloser `SELBST-CHECK:` (Befehl, Ergebnis, Exit-Code/HTTP-Status). Logik-Fix: Dirigent prüft selbst, auch nach Handover, Patch ab Auftragsstand inkl. neuer Dateien und Zielnachweis; nie bei Löschen, Daten aufräumen/überschreiben, Pfad-/Symlink-/Dateisystem-Grenzen, Rechten/Auth/Geheimnissen, Kernarchitektur/Schnittstellen, Layout/Design/Medien/öffentlichen Texten, Server/Live/Deploy, Geräten/Flash. Unklare Folgen, zu großer Patch, Fehlschlag, Nachweislücke oder Ausweitung auf Geräte-, Lösch-, Flash- oder Berechtigungs-Schutzprüfungen -> Spur 2.
 
 **Host-Schutz (Host-Rex-Server niemals stoppen):** nie `rex server stop`, `rex server restart`, `ah01 --park` oder Kills gegen den Host-Rex-Server oder fremde Sessions. Ein Demo-Rex-Server endet nur über die eigene geprüfte Demo-PID per `kill` (nicht `rex server stop`, das `REX_SERVER` ohne `-S` ignoriert).
 
@@ -23,20 +23,17 @@ Jeder Auftrag nennt ein `PRÜFPROFIL:`; es gelten Vorspann und passender Abschni
 - Die zum Diff passenden Tests plus Basis-Check real ausführen und im Bericht nennen.
 - Randfälle, Fehlerpfade, Rückwärtskompatibilität, soweit real relevant.
 - Skripte, Hooks, CLI: echter Aufruf, Exit-Code, Ausführrechte.
-- Release Notes nie nebenbei veröffentlichen: Profil `text`, vorher dem Nutzer vorlegen.
 
 ## Profil: text
 - Ganz lesen wie ein kritischer Redakteur; Fakten, Daten, Namen gegen die Quellen prüfen.
 - Diktatfehler, Regie-Zurufe, interne Klammern raus; natürlicher, zweckgerechter Ton.
 - Release Notes, README, Installationsanleitung aus Nutzersicht: neue Funktion erklärt, Setup- und Update-Befehle vollständig (samt `--install-skill`); fehlt Wesentliches -> `STATUS: NACHBESSERUNG NÖTIG`.
-- Bilder im Ergebnis selbst ansehen (kein `open`/`xdg-open`, kein eigenmächtiges `ah01 --show`).
 - Fehlende Belege -> `RÜCKFRAGE`; leblose Textwände -> `STATUS: NACHBESSERUNG NÖTIG`.
 
 ## Profil: web-ui
 - Geänderte Ansichten echt im Browser (Desktop und Mobil) plus schneller Smoke der direkten Nachbarn, nicht jede Seite, jeden Link, jedes Formular.
 - Referenz und freigegebene Vorlage treffen; Abweichungen nur nach `RÜCKFRAGE`.
 - Neue Bilder bei 100 %: sauberer Zuschnitt und sichtbare Details, keine Mockup-Reste, Wasserzeichen oder Dubletten.
-- Echtes Material und Aufnahmen, keine gestellten Scheinläufe oder „No-Tools“-Abkürzungen; UX-Unsinn ist `STATUS: NACHBESSERUNG NÖTIG`.
 - Animation, 3D, Look, Spielgefühl: erst Nutzer-Sichtung, dann Härtung (Grundbild, Blind-Check, früh zeigen; Gefühl als offene Prüflücke).
 
 ## Profil: app-build

@@ -492,21 +492,19 @@ class SkillTest(IsolatedCase):
     def test_web_ui_profile_names_general_image_checks(self):
         for lang, gone, kept, preamble_kept in (
                 ("en", ("double boards", "collage", "stamp-sized"),
-                 ("clean crop and visible detail", "approved template", "staged dummy runs",
-                  "user look first, hardening second"),
-                 ("unrelated industries", "duplicate menus", "earlier brainstorming")),
+                 ("clean crop and visible detail", "approved template", "user look first, hardening second"),
+                 ("unrelated industries", "duplicate menus", "earlier brainstorming", "staged dummy runs")),
                 ("de", ("Doppel-Boards", "Kollagekanten", "Briefmarken"),
-                 ("sauberer Zuschnitt und sichtbare Details", "freigegebene Vorlage", "gestellten Scheinläufe",
-                  "erst Nutzer-Sichtung, dann Härtung"),
-                 ("fremden Branchen", "doppelte Menüs", "älteres Brainstorming"))):
+                 ("sauberer Zuschnitt und sichtbare Details", "freigegebene Vorlage", "erst Nutzer-Sichtung, dann Härtung"),
+                 ("fremden Branchen", "doppelte Menüs", "älteres Brainstorming", "gestellten Scheinläufe"))):
             target = os.path.join(self.tmp, f"profiles-{lang}")
             self.cli("--lang", lang, "--install-skill", "--dir", target)
             with open(os.path.join(target, "REVIEW_PROFILES.md"), encoding="utf-8") as handle:
                 text = handle.read()
             profile = text[text.index(": web-ui\n"):]
             profile = profile[:profile.index("\n## ")]
-            # Skill diet: five short points, the shared gates live once in the preamble.
-            self.assertEqual(len(re.findall(r"^- ", profile, re.M)), 5, lang)
+            # Skill diet: four short points since v0.3.0, the shared gates live once in the preamble.
+            self.assertEqual(len(re.findall(r"^- ", profile, re.M)), 4, lang)
             for phrase in kept:
                 self.assertIn(phrase, profile, (lang, phrase))
             head = text[:text.index("\n## ")]
@@ -569,7 +567,7 @@ class SkillTest(IsolatedCase):
         target = os.path.join(self.tmp, "skill-de")
         self.cli("--lang", "de", "--install-skill", "--dir", target)
         with open(os.path.join(target, "SKILL.md"), encoding="utf-8") as handle:
-            self.assertIn("Rex-Agenten-Panes", handle.read())
+            self.assertIn("# ah01: Agenten in Rex dirigieren", handle.read())
         with open(os.path.join(target, "DESIGN_AND_CONTENT.md"), encoding="utf-8") as handle:
             self.assertIn("Leitfaden für Design", handle.read())
         with open(os.path.join(target, "REVIEW_PROFILES.md"), encoding="utf-8") as handle:
@@ -991,6 +989,83 @@ class SkillTest(IsolatedCase):
                     continue        # no history available (for example an unpacked sdist)
                 with self.subTest(file=f"{name}{suffix}", commit="55c763d"):
                     self.assertIn(hashlib.sha256(proc.stdout).hexdigest(), known)
+
+    V0220 = {"SKILL": ("174c75d", "14e58c1f1d1a15c33c9fc3716a31c0bf81389ab092014d0311f8477772b4e0d6",
+                       "7e37f2c2ce5cbdc2aa55914858878b792781f32b49d4fdc7cb0f667ff2273a6d"),
+             "REVIEW_PROFILES": ("1d59827", "7dc60eea7b1f36cbbd4cf92d60b62290bda127d1c145223aaa7cdbf1a5322442",
+                                 "b40d8a0a9d425976d2c8bb9352222a5975c29b2f6a175c97146e41388c56041b")}
+
+    def _files_of_v0220(self, lang):
+        """The handbook (v0.2.16 to v0.2.20) and review profiles (v0.2.17 to v0.2.20) as shipped before the
+        Track 1 gate of v0.3.0, from git; None without history (for example an unpacked sdist)."""
+        repo = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        suffix = ".de.md" if lang == "de" else ".md"
+        files = {}
+        for name, (commit, _, _) in self.V0220.items():
+            proc = subprocess.run(["git", "-C", repo, "show", f"{commit}:src/ah01/skills/{name}{suffix}"],
+                                  capture_output=True, check=False)
+            if proc.returncode != 0 or not proc.stdout:
+                return None
+            files[f"{name}.md"] = proc.stdout
+        return files
+
+    def test_v0220_handbook_and_profiles_are_known_packaged_versions(self):
+        """The handbook and review profiles of v0.2.20 (before the Track 1 gate) stay recognised for upgrade and
+        uninstall, and the current files are not legacy."""
+        for name, (commit, en, de) in self.V0220.items():
+            known = installer._PREVIOUS_PACKAGED_SHA256[f"{name}.md"]
+            for lang, digest in (("en", en), ("de", de)):
+                with self.subTest(file=name, lang=lang):
+                    self.assertIn(digest, known)
+                    current = self.packaged(f"{name}.md", lang=lang)
+                    self.assertNotIn(hashlib.sha256(current).hexdigest(), known, "the current file is not legacy")
+        for lang in ("en", "de"):
+            files = self._files_of_v0220(lang)
+            if files is None:
+                continue            # no history available
+            for name, (commit, en, de) in self.V0220.items():
+                with self.subTest(file=name, lang=lang, commit=commit):
+                    self.assertEqual(hashlib.sha256(files[f"{name}.md"]).hexdigest(), en if lang == "en" else de)
+
+    def test_v0220_install_keeps_the_user_backup_and_uninstall_keeps_edits(self):
+        """--install-skill recognises clean v0.2.20 files: next to an existing user SKILL.md.bak no further
+        copy is made (unknown files would land in SKILL.md.bak.1) and the user backup stays byte for byte;
+        --uninstall-skill removes clean v0.2.20 files and keeps an edited one."""
+        for lang in ("en", "de"):
+            files = self._files_of_v0220(lang)
+            if files is None:
+                self.skipTest("no git history for the v0.2.20 files")
+            with self.subTest(lang=lang, step="install"):
+                folder = os.path.join(self.tmp, f"v0220-{lang}")
+                user_backup = b"my own notes\n"
+                self.raw(os.path.join(folder, "SKILL.md.bak"), user_backup)
+                for name, data in files.items():
+                    self.raw(os.path.join(folder, name), data)
+                updated = installer.install_skill_to(folder, lang=lang)
+                self.assertEqual(updated["status"], "updated")
+                self.assertEqual(updated["backups"],
+                                 {"REVIEW_PROFILES.md": os.path.join(folder, "REVIEW_PROFILES.md.bak")})
+                for name in installer.INSTALLED_FILES:
+                    self.assertEqual(self.raw(os.path.join(folder, name)), self.packaged(name, lang=lang))
+                self.assertEqual(self.raw(os.path.join(folder, "SKILL.md.bak")), user_backup)
+                self.assertFalse(os.path.exists(os.path.join(folder, "SKILL.md.bak.1")))
+            with self.subTest(lang=lang, step="uninstall"):
+                folder = installer.skill_dir("codex")
+                self.raw(os.path.join(folder, "SKILL.md"), files["SKILL.md"] + b" ")
+                self.raw(os.path.join(folder, "REVIEW_PROFILES.md"), files["REVIEW_PROFILES.md"])
+                installer._write_receipt({folder: "codex"})
+                removed = installer.uninstall_skills()["codex"]
+                self.assertEqual((removed["status"], removed["files"], removed["kept"]),
+                                 ("removed", ["REVIEW_PROFILES.md"], ["SKILL.md"]))
+                self.assertEqual(self.raw(os.path.join(folder, "SKILL.md")), files["SKILL.md"] + b" ")
+                os.remove(os.path.join(folder, "SKILL.md"))
+                self.raw(os.path.join(folder, "SKILL.md"), files["SKILL.md"])
+                self.raw(os.path.join(folder, "REVIEW_PROFILES.md"), files["REVIEW_PROFILES.md"])
+                installer._write_receipt({folder: "codex"})
+                removed = installer.uninstall_skills()["codex"]
+                self.assertEqual((removed["status"], removed["files"], removed["kept"]),
+                                 ("removed", ["SKILL.md", "REVIEW_PROFILES.md"], []))
+                self.assertFalse(os.path.exists(folder))
 
     def test_33a950c_review_profiles_are_known_packaged_versions(self):
         """The profiles shipped before the host-safety paragraph stay recognised for upgrade and uninstall."""

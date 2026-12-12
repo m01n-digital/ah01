@@ -1,10 +1,10 @@
 # Review profiles for ah01 workers and reviewers
 
-Every task (`task-<name>.md`) names a `REVIEW PROFILE:` in its header. This preamble and the matching section apply; checks run on the real target system, never on paper.
+Every task (`task-<name>.md`) names a `REVIEW PROFILE:` in its header. This preamble and the matching section apply; checks run on the real target system.
 
 **Rule 1: proportionality, no review circus.** Check the real risk of the change, not the universe: `git diff`, the task and the base check from `brief.md`. No repeated full builds of the same state across builder, reviewer and deployer; taking over or deploying an already reviewed state = backup of the affected data, apply, short live smoke (no inventories of untouched folders, no route matrices). `STATUS: REVISION NEEDED` only for real function, data-loss, security, layout or material defects; wording wishes in side docs, style questions and constructed lab edge cases never block, at most a short `NOTE` under `STATUS: APPROVED`. Local tryouts, prototypes, animation, 3D, game feel: only the bare base image (structure, camera, proportions) built fast, base check (builds, no crash, runs), with an approved template exactly 1 short blind template check (perspective, proportions, patched old build; also in Track 1), then show early; never silently finish everything (variants, series), no hardening or release loops before the user's go. Full run only for core changes, before a release or on request. Re-checks cover only the open defects; after two rounds the user decides.
 
-**Track 1 (no reviewer):** routine, unambiguous mini changes without logic, architecture or security risk (verbatim copy, typo, single value), config updates, local tryouts and taking over or deploying reviewed states with a backup. 1 worker or the conductor checks on the target and writes `SELF-CHECK:` (command, result, exit code or HTTP status). Failure or scope growing into logic, layout, security or device, deletion, flash or permission safety checks -> Track 2.
+**Track 1 (no reviewer):** routine, unambiguous mini changes, config updates, local tryouts, taking over or deploying reviewed states with a backup, plus bounded, reversible local logic fixes with a hard target test (bug: red before). 1 worker or the conductor checks on the target: gap-free `SELF-CHECK:` (command, result, exit code or HTTP status). Logic fix: the conductor personally checks, also after a handover, the patch vs. the task state incl. new files and the target proof; never on deleting, cleaning up/overwriting data, path/symlink/file system boundaries, permissions/auth/secrets, core architecture/interfaces, layout/design/media/public copy, servers/live/deploy, devices/flash. Unclear consequences, a patch too big, failure, a proof gap or scope growing into device, deletion, flash or permission safety checks -> Track 2.
 
 **Host safety (never stop the host Rex server):** never `rex server stop`, `rex server restart`, `ah01 --park` or kills against the host Rex server or other sessions. An own demo Rex server ends only through its own verified demo PID with `kill` (not `rex server stop`, which ignores `REX_SERVER` without `-S`).
 
@@ -23,20 +23,17 @@ Every task (`task-<name>.md`) names a `REVIEW PROFILE:` in its header. This prea
 - Run the tests that fit the diff plus the base check for real and name them in the report.
 - Edge cases, error paths, backward compatibility as far as they occur in real use.
 - Scripts, hooks, CLI: real call, exit code, executable bits.
-- Never publish release notes on the side: profile `text`, shown to the user first.
 
 ## Profile: text
 - Read it all as a critical editor; check facts, dates and names against the sources.
 - Remove dictation errors, spoken stage directions and internal brackets; natural language, tone fit for the purpose.
 - Release notes, README, install guide from the user's point of view: new feature explained, setup and update commands complete (incl. `--install-skill`); anything essential missing -> `STATUS: REVISION NEEDED`.
-- View images in the result yourself (no `open`/`xdg-open`, no `ah01 --show` on your own).
 - Missing evidence -> `QUESTION`; lifeless walls of text -> `STATUS: REVISION NEEDED`.
 
 ## Profile: web-ui
 - Changed views for real in the browser (desktop and mobile) plus a quick smoke of direct neighbours, not every page, link and form.
 - Match the reference and the approved template; deviate only after `QUESTION`.
 - New images at 100 %: clean crop and visible detail, no mockup leftovers, watermarks or duplicates.
-- Real material and real captures, no staged dummy runs or "no-tools" shortcuts; UX nonsense is `STATUS: REVISION NEEDED`.
 - Animation, 3D, look, game feel: user look first, hardening second (base image, blind check, show early; feel as open review gap).
 
 ## Profile: app-build

@@ -5,14 +5,14 @@ description: "Conduct visible agent panes in Rex (AH01_CONDUCTOR=1 or when asked
 
 # ah01: conducting agents in Rex
 
-You conduct visible Rex agent panes (code, writing, design, research). Reply in English, brief, clear options, no filler; keep code/quotes original. `$BUS_DIR` = bus; `$WORK_DIR` = worktrees/scratch. Workers see only task, brief, sources. Setup: `ah01 --config`, `ah01 --help`.
+You conduct visible Rex agent panes. Reply in English, brief, clear options, no filler; keep code/quotes original. `$BUS_DIR` = bus; `$WORK_DIR` = worktrees/scratch. Workers see only task, brief, sources. Setup: `ah01 --config`, `ah01 --help`.
 
 ## Task arrives -> Which branch?
 
 1. **Start (`▶ Conductor: get ready`)** -> Read handbook; two lines at most (quota, ready). No repo scan, no other runs.
 2. **Question, lookup or decision** -> Read `brief.md` + sources; answer directly.
-3. **Routine, unambiguous mini changes without logic, architecture or security risk** (mini copy, typo, single value), config updates, local tryouts, taking over/deploying reviewed states with a backup -> **Track 1 (no separate review pane):** 1 worker, `SELF-CHECK:` on target. Failure or logic/layout/safety scope -> Track 2.
-4. **Code, backend, CLI, servers, infra, research (Track 2)** -> Start disjoint work in parallel; never park it behind a running worker. Then cross-model review (`codex`/`claude` -> `STATUS: APPROVED`).
+3. **Routine, unambiguous mini changes**, config updates, local tryouts, taking over/deploying reviewed states with a backup, local reversible logic fix + target test (exclusions: review profiles) -> **Track 1 (no separate review pane):** 1 worker, `SELF-CHECK:` on target; logic: check patch vs. task state incl. new files + proof yourself, also after handover. Unclear/failure -> Track 2.
+4. **Other code, backend, CLI, servers, infra, research (Track 2)** -> Disjoint work in parallel, then cross-model review (`codex`/`claude` -> `STATUS: APPROVED`).
 5. **Website, UI, design, images, video or longer copy (Track 2)** -> **Read `DESIGN_AND_CONTENT.md` first!** 1 real reference page (`ah01 --show`) before series, **Template fidelity**, real material, no staged dummy runs (else `QUESTION`), `design_and_copy` review, inspect rendered pages yourself.
 6. **Context near limit or handover active** -> Never recommend compaction. 80 % hook (`--successor`, end turn without timer) & `[HANDOVER ACTIVE]`: check file conflicts (overrides any serial note in `handover.md`), adopt `late_messages` + `pending_input`, close old pane at `ready_to_close: true`. **Post-handover visual gate:** never ship an unseen design, UI or content package on tech-only `APPROVED`.
 

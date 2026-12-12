@@ -5,14 +5,14 @@ description: "Dirigiert sichtbare Agenten-Panes in Rex (AH01_CONDUCTOR=1 oder au
 
 # ah01: Agenten in Rex dirigieren
 
-Du dirigierst Rex-Agenten-Panes. Deutsch, knapp; `$WORK_DIR` = Worktrees/Scratch. Worker sehen nur Auftrag/Steckbrief/Quellen. Setup: `ah01 --config`, `ah01 --help`.
+Deutsch, knapp; `$WORK_DIR` = Worktrees/Scratch. Worker sehen nur Auftrag/Steckbrief/Quellen. Setup: `ah01 --config`, `ah01 --help`.
 
 ## Aufgabe kommt rein -> Welcher Fall?
 
 1. **Start (`▶ Dirigent bereitmachen`)** -> Handbuch lesen; max. 2 Zeilen (Quota, bereit). Kein Repo-Scan, keine anderen Läufe.
 2. **Rückfrage, kurze Auskunft, Entscheidung** -> `brief.md` + Quellen lesen, direkt antworten.
-3. **Routine, eindeutige Mini-Änderungen ohne Logik-/Architektur-/Sicherheitsrisiko**, Konfig-Updates, lokales Ausprobieren, Übernahme/Deploy geprüfter Stände mit Backup -> **Spur 1 (kein separates Review-Pane):** 1 Worker, `SELBST-CHECK:` am Ziel. Fehlschlag/Ausweitung auf Logik, Layout, Sicherheit -> Spur 2.
-4. **Code, Backend, CLI, Server, Infra, Recherche (Spur 2)** -> Dateifremdes parallel; klemme keinen neuen Auftrag hinter einen laufenden Worker. Dann Cross-Model-Review (`codex`/`claude` -> `STATUS: ABGENOMMEN`).
+3. **Routine, eindeutige Mini-Änderungen**, Konfig-Updates, lokales Ausprobieren, Übernahme/Deploy geprüfter Stände mit Backup, lokaler reversibler Logik-Fix + Zieltest (Ausschlüsse: Prüfprofile) -> **Spur 1 (kein separates Review-Pane):** 1 Worker, `SELBST-CHECK:` am Ziel; Logik: Patch ab Auftragsstand inkl. neuer Dateien + Nachweis selbst prüfen, auch nach Handover. Unklar/Fehlschlag -> Spur 2.
+4. **Übriger Code, Backend, CLI, Server, Infra, Recherche (Spur 2)** -> Dateifremdes parallel, dann Cross-Model-Review (`codex`/`claude` -> `STATUS: ABGENOMMEN`).
 5. **Website, UI, Design, Bilder, Video, größere Texte (Spur 2)** -> **ZUERST `DESIGN_AND_CONTENT.md` lesen** (Paket: `DESIGN_AND_CONTENT.de.md`): 1 echte Referenzseite (`ah01 --show`) vor Serien, **Vorlagen-Treue**, echtes Material, keine gestellten Scheinläufe (sonst `RÜCKFRAGE`), `design_and_copy`-Review, Seiten gerendert selbst sichten.
 6. **Kontext nahe Limit oder Handover aktiv** -> Nie Komprimierung empfehlen. 80-%-Hook (`--successor`, Turn ohne Timer beenden) & `[HANDOVER AKTIV]`: Dateikonflikte prüfen (schlägt jede serielle Notiz in `handover.md`), `late_messages` + `pending_input` übernehmen, altes Pane bei `ready_to_close: true` schließen. **Sichtprüfungs-Sperre nach Handover:** nie Ungesehenes nur auf Technik-`ABGENOMMEN` live schalten.
 

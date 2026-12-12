@@ -40,7 +40,7 @@ SKILL_NAME = "ah01"
 INSTALLED_FILES = ("SKILL.md", "DESIGN_AND_CONTENT.md", "REVIEW_PROFILES.md", "SYSTEM_AND_OPS.md")
 # SHA-256 digests of unmodified previous packaged skill files (cf11691, 1113b14, 33a950c, 750e5c3, 1f52652, 04c2689,
 # a659868, 9901a72, 51f2d3f, 0b7c028, ba956a1, 4bf74e5, eea4dd3, 1a35968, 9bf06be, cd2b928, e3d2ef8, 378014b,
-# 55c763d;
+# 55c763d, 174c75d, 1d59827;
 # EN & DE), so upgrades preserve existing user backups and --uninstall-skill removes clean legacy installs.
 _PREVIOUS_PACKAGED_SHA256 = {
     "SKILL.md": frozenset({
@@ -60,6 +60,8 @@ _PREVIOUS_PACKAGED_SHA256 = {
         "0bd34e08f34bd5db7950fea53f0ac7065fd65bb3c563b1e194ea5b9a313b00fe",  # c059700 DE (v0.2.12)
         "654810270a4112d4c5dd602d592854d113e13b34da2b3a01e7fd597ddd76da36",  # 9bf06be EN (v0.2.13-v0.2.15)
         "4d5cbf27ebbd5abef44b77baa1ee6949926f417c8767105589a2a7d5e39a9bc0",  # 9bf06be DE (v0.2.13-v0.2.15)
+        "14e58c1f1d1a15c33c9fc3716a31c0bf81389ab092014d0311f8477772b4e0d6",  # 174c75d EN (v0.2.16-v0.2.20)
+        "7e37f2c2ce5cbdc2aa55914858878b792781f32b49d4fdc7cb0f667ff2273a6d",  # 174c75d DE (v0.2.16-v0.2.20)
     }),
     "DESIGN_AND_CONTENT.md": frozenset({
         "ee75ae8fc9dbf7221ef292477c92809beacd714e39f6d8152faa421bd65a95d5",  # 1f52652 EN
@@ -108,6 +110,8 @@ _PREVIOUS_PACKAGED_SHA256 = {
         "cf5ce8800f466fae5fe8833ae504436d69d3c89217d8bdbe90b077559e289fb7",  # e3d2ef8 DE (v0.2.14-v0.2.15)
         "05bba6f6ca7638cf83fac8b61e5c6382697c0c7d9b26ea37ba8afba1d69c7ec0",  # 55c763d EN (v0.2.16)
         "8e327f5fac5c8062b447b7eac15f51509e0426bf75eb74cdd5cc0d87cca4fdaa",  # 55c763d DE (v0.2.16)
+        "7dc60eea7b1f36cbbd4cf92d60b62290bda127d1c145223aaa7cdbf1a5322442",  # 1d59827 EN (v0.2.17-v0.2.20)
+        "b40d8a0a9d425976d2c8bb9352222a5975c29b2f6a175c97146e41388c56041b",  # 1d59827 DE (v0.2.17-v0.2.20)
     }),
     "SYSTEM_AND_OPS.md": frozenset({
         "5f3e446e8b3b100f3509eae2aa746d03c09ca3195bc3244193a7d66575d971ea",  # 04c2689 EN

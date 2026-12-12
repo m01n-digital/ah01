@@ -137,12 +137,12 @@ class LanguageTest(IsolatedCase):
         for lang, dispatch, delivery in (
                 ("de", ("Freie Plätze (max. 6) sofort parallel", "nie hinter laufende Worker"),
                  ("Verhältnismäßig prüfen (kein Prüf-Zirkus", "Spur 1: Routine, Mini-Fixes, Übernahme mit Backup",
-                  "SELBST-CHECK: am Ziel", "Logik-/Layout-/Geräte-/Sicherheitsrisiko -> Spur 2", "Cross-Model",
-                  "Live erst nach Prüfung am echten Ziel", "Stand + URL")),
+                  "SELBST-CHECK: am Ziel", "lokaler reversibler Logik-Fix + Zieltest", "sonst Spur 2",
+                  "Live erst nach Zielprüfung", "Stand + URL")),
                 ("en", ("Fill free slots (max 6) now in parallel", "never queue behind workers"),
                  ("Review proportionately (no review circus", "Track 1: routine, mini fixes, takeover with backup",
-                  "SELF-CHECK: on target", "logic/layout/device/security risk -> Track 2", "cross-model",
-                  "Live only after checking the real target", "sentences + URL"))):
+                  "SELF-CHECK: on target", "local reversible logic fix + target test", "else Track 2",
+                  "Live only after target check", "sentences + URL"))):
             with self.subTest(lang=lang):
                 card = cards.conductor_card(self.tmp, "", "", True, lang=lang)
                 for part in (*dispatch, *delivery, "--worktree under $WORK_DIR" if lang == "en" else "--worktree unter $WORK_DIR",

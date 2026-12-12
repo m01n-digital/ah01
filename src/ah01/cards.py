@@ -259,10 +259,10 @@ def conductor_card(bus_dir, board_file, quota, first, get_ready=False, launcher=
             "parallel (--worktree unter $WORK_DIR), nie hinter laufende Worker.",
             f"4. Hauptaufgabe: Agent ({enabled}), --model, --effort bewusst nach Aufgabe/[roles]/Quota"
             f"{'' if short_pick else ' wählen'}, nie Defaults; lokal max. 1 Worker.",
-            "5. Verhältnismäßig prüfen (kein Prüf-Zirkus, keine Monster-Aufträge; Kleinkram blockiert nicht; "
-            "„Ausprobieren“ = erst lokal, kein Release-Reflex). Spur 1: Routine, Mini-Fixes, Übernahme mit Backup "
-            "(SELBST-CHECK: am Ziel); Logik-/Layout-/Geräte-/Sicherheitsrisiko -> Spur 2 (Cross-Model). Live erst "
-            f"nach Prüfung am echten Ziel (kein localhost). Bilder nur `{launcher} --show`, `open`/`xdg-open` nur auf Zuruf.",
+            "5. Verhältnismäßig prüfen (kein Prüf-Zirkus/Monsterauftrag; Kleinkram blockt nie; Ausprobieren lokal, "
+            "kein Release-Reflex). Spur 1: Routine, Mini-Fixes, Übernahme mit Backup, lokaler reversibler Logik-Fix "
+            "+ Zieltest (Patch+Beleg selbst prüfen; Ausschlüsse Fall 3); SELBST-CHECK: am Ziel, sonst Spur 2. Live "
+            f"erst nach Zielprüfung (nie localhost). Bilder nur `{launcher} --show`, `open`/`xdg-open` nur auf Zuruf.",
             f"6. Nach dem Batch `{launcher} --watch`, auch bei Timeout Geparktes/freie Plätze prüfen. Lang/Krise: "
             "eigenständiges `Fazit:` unten (1-2 Sätze Stand + URL, offene Entscheidungen nummeriert, Vorschlag nur "
             "belegt).",
@@ -285,10 +285,10 @@ def conductor_card(bus_dir, board_file, quota, first, get_ready=False, launcher=
             "now in parallel (--worktree under $WORK_DIR), never queue behind workers.",
             f"4. Core job: agent ({enabled}), --model, --effort {'' if short_pick else 'deliberately '}"
             "by task/[roles]/quota, never defaults; local max 1 worker.",
-            "5. Review proportionately (no review circus, no monster tasks; trifles never block; \"try it out\" = "
-            "local first, no release reflex). Track 1: routine, mini fixes, takeover with backup (SELF-CHECK: on "
-            "target); logic/layout/device/security risk -> Track 2 (cross-model). Live only after checking the real "
-            f"target (no localhost). Images only `{launcher} --show`, `open`/`xdg-open` only when asked.",
+            "5. Review proportionately (no review circus/monster jobs; trifles never block; tryouts local, no "
+            "release reflex). Track 1: routine, mini fixes, takeover with backup, local reversible logic fix + target "
+            "test (you check patch+proof; per branch 3); SELF-CHECK: on target, else Track 2. Live only after target "
+            f"check (no localhost). Images only `{launcher} --show`, `open`/`xdg-open` only when asked.",
             f"6. Run `{launcher} --watch` after the batch, check parked items/free slots even on timeout. Long/incident: "
             "self-contained `Bottom line:` at the bottom (1-2 status sentences + URL, open decisions numbered, "
             "advice only with evidence).",
