@@ -281,6 +281,19 @@ class LanguageTest(IsolatedCase):
         self.assertEqual(i18n.language(), "en")
         self.assertEqual(i18n.t("Skill:"), "Skill:")
 
+    def test_help_ends_with_start_examples_in_both_languages(self):
+        for lang, heading in (("en", "Examples:"), ("de", "Beispiele:")):
+            with self.subTest(lang=lang):
+                result = self.cli("--help", env={"AH01_LANG": lang})
+                self.assertEqual(result.returncode, 0, result.stderr)
+                _, found, examples = result.stdout.rpartition(f"\n{heading}\n")
+                self.assertTrue(found, f"Missing heading: {heading}")
+                lines = [line.strip() for line in examples.splitlines()]
+                self.assertIn("ah01 --claude --model opus --effort high", lines)
+                self.assertIn("ah01 --solo --codex", lines)
+                self.assertIn("ah01 --models", lines)
+                self.assertEqual(examples.rstrip().splitlines()[-1].strip(), "ah01 --resume-all")
+
     def test_successor_help_describes_settings_and_overrides(self):
         for lang, settings, flags in (
                 ("en", "same conductor client, model and effort", "--agent, --model or --effort only for an explicit change"),

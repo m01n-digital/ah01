@@ -503,17 +503,23 @@ Setup:
   --version, --help
 
 Examples:
-  {prog}
-  {prog} --claude --model opus --effort high "Coordinate the release"
-  {prog} --spawn builder --kind claude --prompt "▶ Build the importer"
-  {prog} --spawn reviewer --kind codex --effort high --prompt "▶ Review the importer"
-  {prog} --watch --timeout 300
-  {prog} --read builder --lines 40
-  {prog} --prompt builder --wait "▶ Please add item 2"
-  {prog} --close builder
-  {prog} --successor
-  {prog} --park
-  {prog} --resume-all
+  Conductor (team):
+    {prog}
+    {prog} --claude --model opus --effort high
+    {prog} --agy --model MODEL --effort high "Coordinate the release"
+
+  Solo (one agent, no workers):
+    {prog} --solo
+    {prog} --solo --codex
+    {prog} --solo --codex --model MODEL --effort high
+    {prog} --solo --claude --model opus --effort high "Fix bug"
+    {prog} --solo --agy --effort high
+
+  Models, resume and parking:
+    {prog} --models
+    {prog} --continue
+    {prog} --park
+    {prog} --resume-all
 """:
         """Aufruf: {prog} [--solo] [--agy|--claude|--codex|--agent NAME] [--model M] [--effort E] [--handover [PFAD] | --continue] [--fresh] [--no-memory]
             [--resume-session ID] [--name TEXT] [PROMPT...]
@@ -713,16 +719,22 @@ Einrichtung:
   --version, --help
 
 Beispiele:
-  {prog}
-  {prog} --claude --model opus --effort high "Koordiniere das Release"
-  {prog} --spawn builder --kind claude --prompt "▶ Baue den Importer"
-  {prog} --spawn reviewer --kind codex --effort high --prompt "▶ Prüfe den Importer"
-  {prog} --watch --timeout 300
-  {prog} --read builder --lines 40
-  {prog} --prompt builder --wait "▶ Bitte Punkt 2 ergänzen"
-  {prog} --close builder
-  {prog} --successor
-  {prog} --park
-  {prog} --resume-all
+  Dirigent (Team):
+    {prog}
+    {prog} --claude --model opus --effort high
+    {prog} --agy --model MODELL --effort high "Koordiniere das Release"
+
+  Solo (ein Agent, ohne Worker):
+    {prog} --solo
+    {prog} --solo --codex
+    {prog} --solo --codex --model MODELL --effort high
+    {prog} --solo --claude --model opus --effort high "Fehler beheben"
+    {prog} --solo --agy --effort high
+
+  Modelle, Fortsetzen und Parken:
+    {prog} --models
+    {prog} --continue
+    {prog} --park
+    {prog} --resume-all
 """,
 }

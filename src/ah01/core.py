@@ -4906,17 +4906,23 @@ Setup:
   --version, --help
 
 Examples:
-  {prog}
-  {prog} --claude --model opus --effort high "Coordinate the release"
-  {prog} --spawn builder --kind claude --prompt "▶ Build the importer"
-  {prog} --spawn reviewer --kind codex --effort high --prompt "▶ Review the importer"
-  {prog} --watch --timeout 300
-  {prog} --read builder --lines 40
-  {prog} --prompt builder --wait "▶ Please add item 2"
-  {prog} --close builder
-  {prog} --successor
-  {prog} --park
-  {prog} --resume-all
+  Conductor (team):
+    {prog}
+    {prog} --claude --model opus --effort high
+    {prog} --agy --model MODEL --effort high "Coordinate the release"
+
+  Solo (one agent, no workers):
+    {prog} --solo
+    {prog} --solo --codex
+    {prog} --solo --codex --model MODEL --effort high
+    {prog} --solo --claude --model opus --effort high "Fix bug"
+    {prog} --solo --agy --effort high
+
+  Models, resume and parking:
+    {prog} --models
+    {prog} --continue
+    {prog} --park
+    {prog} --resume-all
 """, prog=prog)
 
 
