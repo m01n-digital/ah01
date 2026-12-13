@@ -1124,6 +1124,42 @@ class ScreenTest(unittest.TestCase):
                          ["first line\n  second line"])
         self.assertIsNone(host_rex.composer_input(["› 1. Yes", "  2. No"]))
 
+    def test_unframed_codex_empty_composer_with_footer(self):
+        screen = [
+            "› Ask Codex to do anything",
+            "",
+            "  GPT-6.3-Astra xhigh · ~/workspace · Ready",
+            "  ← for agents · ? for shortcuts                                    ⚠ 1 warning · f2 to view",
+        ]
+        for preceding in ([], ["▸ Worked for 47s • 11:08", ""]):
+            with self.subTest(preceding=preceding):
+                self.assertEqual(host_rex.composer_input(preceding + screen), [])
+
+    def test_unframed_codex_pending_input_with_footer(self):
+        screen = [
+            "› bitte noch prüfen",
+            "",
+            "  GPT-6.3-Astra xhigh · ~/workspace · Ready",
+            "  ← for agents · ? for shortcuts",
+        ]
+        self.assertEqual(host_rex.composer_input(screen), ["bitte noch prüfen"])
+
+    def test_unframed_codex_empty_composer_with_one_footer_line(self):
+        for footer in ("← for agents · ? for shortcuts", "o3 high · ~/workspace", "codex-mini · ~/workspace"):
+            with self.subTest(footer=footer):
+                self.assertEqual(host_rex.composer_input(["› Ask Codex to do anything", "", "  " + footer]), [])
+
+    def test_unframed_composer_keeps_multiline_input(self):
+        for first, second in (
+            ("Ask Codex to do anything", "noch mehr text"),
+            ("Hinweis:", "Claude hat gestern geantwortet"),
+            ("Hinweis:", "o3 high ist ein Modell"),
+            ("Hinweis:", "codex-mini ist ein Modell"),
+        ):
+            with self.subTest(second=second):
+                screen = ["› " + first, "  " + second]
+                self.assertEqual(host_rex.composer_input(screen), [first + "\n  " + second])
+
     def test_codex_completed_snapshot(self):
         # Codex 0.177 Solo handover, from the work summary through the composer (run path omitted).
         screen = """▸ Worked for 25s • 19:12

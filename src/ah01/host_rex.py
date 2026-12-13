@@ -237,8 +237,9 @@ def composer_input(tail):
             core = clean.rstrip("…").removesuffix("...") if text[-1].rstrip().endswith("(") else ""
             hint = bool(core) and (AGY_HINT_REST.startswith(core) or core.startswith(AGY_HINT_REST))
             if not hint and (re.match(r"(?:\d+\s*%\s+context (?:left|used)|\? for shortcuts|shift\+tab|esc to |ctrl\+"
-                                      r"|Ctx Used:\s*\d)", clean, re.I)
-                             or re.match(r"(?:gpt-\d|claude-|Gemini \d)", clean)):
+                                      r"|Ctx Used:\s*\d|←\s+for agents(?:\s*·|\s|$))", clean, re.I)
+                             or re.match(r"(?:gpt-\d|claude-|gemini \d"
+                                         r"|(?:o\d[\w.-]*|codex-[\w.-]+)\b.*\s·\s)", clean, re.I)):
                 break
         text.append(line.rstrip().strip("│┃║╎"))
     value = "\n".join(text).strip()
