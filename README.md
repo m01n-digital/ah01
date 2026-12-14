@@ -8,7 +8,7 @@ Hidden subagents run inside a black box, and manual copy-paste between terminal 
 
 `Rex-native (public CLI only)` · `Claude Code + Codex + Antigravity` · `Python 3.10+` · `Zero dependencies` · `MIT` · `EN / DE`
 
-[At a glance](#at-a-glance) · [What you can run](#what-you-can-run-with-it) · [How a run feels](#how-a-run-feels) · [Install by prompt](#install-by-prompt-recommended) · [The live board](#the-live-board) · [Shared memory](#shared-memory-optional) · [Mobile web interface](#mobile-web-interface) · [Configuration](#configuration) · [Commands](#commands) · [What ah01 reads](#what-ah01-reads)
+[At a glance](#at-a-glance) · [What you can run](#what-you-can-run-with-it) · [How a run feels](#how-a-run-feels) · [Solo mode](#solo-mode) · [Install by prompt](#install-by-prompt-recommended) · [The live board](#the-live-board) · [Shared memory](#shared-memory-optional) · [Mobile web interface](#mobile-web-interface) · [Configuration](#configuration) · [Commands](#commands) · [What ah01 reads](#what-ah01-reads)
 
 https://github.com/user-attachments/assets/9c23f131-6003-4120-9892-afa129679e79
 
@@ -21,6 +21,7 @@ https://github.com/user-attachments/assets/9c23f131-6003-4120-9892-afa129679e79
 | **Visible multi-agent panes** | Claude Code, Codex, and Antigravity run side by side in native Rex panes, never inside a black box. Add `pi` as an [optional fourth worker](#optional-pi-worker-local-or-own-models) for local or own models. |
 | **Plain Markdown file bus** | Every run is a folder of readable files (`brief.md`, `decisions.md`, `board.md`, `task-*.md`, `result-*.md`, `handover.md`), browsable by project name in `projects/`. |
 | **Built-in live checklist board** | Opens at the top right, follows active work (`⟳`), shows live worker progress (activity, elapsed time, context `%`, real step bars) and the run's uptime and active time in its header, highlights questions (`[?]`), and ticks off by key or mouse. |
+| **Solo mode (`ah01 --solo`)** | One visible agent works alone on the full ah01 infrastructure (board, gallery, optional wiki, context handover), with full Codex support. Ask for a team at any time and the agent switches with `ah01 --successor --team`. |
 | **Stack tasks & walk away** | Drop new ideas into the conductor chat mid-run; independent tasks run in parallel and dependent ones queue on the board. |
 | **Inline Kitty Graphics gallery** | Browse UI screenshots, layouts, and generated images right in Rex (`ah01 --show`) with arrow keys, voting, and notes. |
 | **Shared memory vault (`ah01 --memory`)** | Optional Obsidian-compatible Markdown folder with `[[wikilinks]]` and ranked search with up to two link hops across Claude, Codex, and Antigravity; works standalone without Rex, no vector DB. |
@@ -217,13 +218,23 @@ Then, in a Rex terminal inside your project directory:
 ah01                         # start the conductor (agy or claude, see config)
 ah01 --claude "Plan the release and split it into worker tasks"
 ah01 --name "Shop relaunch"  # name the run, so it is easy to find in projects/
+ah01 --solo --codex "Fix the failing test"   # one agent alone, see Solo mode
 ```
 
 From here the conductor runs the workflow using the commands below. You can invoke any of them directly as well.
 
+### Updating
+
+```bash
+git pull && ./install.sh   # in your ah01 clone: replaces the earlier installation
+ah01 --install-skill        # refreshes the handbooks for all agents
+```
+
+Installed without `./install.sh`? Use `uv tool install --force .`, `pipx install --force .` or `pip install --upgrade .` in the updated folder, then `ah01 --install-skill`.
+
 ## Solo mode
 
-Run `ah01 --solo` to work with one visible agent. Pick a client with `--agy`, `--claude` or `--codex`. You can also set the model and reasoning effort, for example `ah01 --solo --claude --model opus --effort high "Fix the failing test"`. The agent does the work and verifies it directly. It can use its client's native subagents internally without opening extra agent windows. Plain `ah01` still starts a team.
+Run `ah01 --solo` to work with one visible agent. Pick a client with `--agy`, `--claude` or `--codex`; Codex is fully supported in Solo. You can also set the model and reasoning effort, for example `ah01 --solo --claude --model opus --effort high "Fix the failing test"`. The agent does the work and verifies it directly. It can use its client's native subagents internally without opening extra agent windows. Plain `ah01` still starts a team.
 
 Solo shares the live board, gallery, optional wiki and context monitoring. At 80% context by default, the agent writes a short handover and runs `ah01 --successor`. A fresh Solo agent takes over in a focused pane, checks for late messages and pending input, then closes the old pane once the previous turn has ended and the handover is clear.
 
@@ -638,6 +649,12 @@ src/ah01/
   updater.py    agent CLI updates: --update-agents and the optional update before a start
   pi_agent.py   the optional Pi worker: its models.json (without keys) and an explicit provider per model
   installer.py  skill and hook installation
+  worktree.py   isolated Git worktrees for workers (--spawn NAME --worktree, --worktree list|remove|prune)
+  memory.py     public interface and CLI of the Markdown wiki (--memory)
+  memory_model.py wiki front matter, visible Markdown spans and page validation
+  memory_store.py vault access and transactions
+  memory_graph.py in-memory wiki compilation (links, search ranking)
+  memory_legacy.py read-only v0.2 adapter, backup and conversion into a new wiki
   doctor.py     --doctor
   statusline.py context measurement for Claude Code
   protocol.py   file names and status markers of the bus
@@ -647,7 +664,7 @@ src/ah01/
 - **Runs.** Each conductor start creates `~/.local/state/ah01/runs/<date>-<project>-<id>/` (`$XDG_STATE_HOME` is honoured). That directory is `$BUS_DIR`. Volatile state (worker registry, quota snapshot, context levels, activity tracking) lives in `.runtime/` inside it. `$WORK_DIR` (`~/.local/state/ah01/work/<run>`, next to `runs/`, overridable with `$AH01_WORK_ROOT`) holds heavy scratch material and the `--worktree` folders; unlike `/tmp` it survives a restart. Up to 0.2.17 it lay in `/tmp/ah01-work/<run>`: `ah01 --park` warns while work data is still there, and `ah01 --worktree list|remove|prune` still handles worktrees left there. The project part of the name is up to 28 characters of `--name` (if you pass it), otherwise of the git folder, or, for a start at home or in a folder that holds several projects, of the name of your Rex tab (a shell or window default such as `zsh` or `Window 1` does not count, then the folder name is used). To find a run in the Finder or any file manager, open `~/.local/state/ah01/projects/`: ah01 keeps a link there for every run that has a name, like `Relaunch webshop (2026-12-05)`. The name comes from the first real heading of the run's `brief.md`, which wins over everything else, then from the project name, the heading of `board.md` and the topic; a run with none of these gets no link and stays findable in `runs/`. The links are relative, appear automatically (the first start after an update links all existing runs that have a name) and follow the name while the brief takes shape. The folders in `runs/` are never renamed, so `$BUS_DIR` stays stable; ah01 only ever replaces or removes its own links in `projects/`.
 - **Rex.** ah01 uses only the public `rex` CLI: `split`, `send-key`, `capture`, `session inspect`, `block call`, `events`, `api call`. Worker status comes from Rex's program status records and event stream. A failed query is reported as `error`, never as `idle`.
 - **Layout.** The conductor takes 65 % of the window width on the left (at least 60 %). The board fills the top quarter of the right side. Below it, the first three workers stack vertically. Workers four to six split those rows from top to bottom into two columns. With a higher limit, each additional worker splits the bottom pane of the column with fewer workers. Once the configured limit is reached, the next worker opens in the `<topic> workers` tab. In a custom layout, ah01 appends panes at the edge.
-- **Roles.** The launcher sets `AH01_CONDUCTOR=1` or `AH01_WORKER=<name>` in the agent's environment. The hook turns that into a concise role card: who you are, where the bus is, the quota line, and core rules. The slim handbook (with a task decision tree) is read once per conductor conversation, while visual and editorial tasks load `DESIGN_AND_CONTENT.md` and server, hardware, OS setup, audit, destructive tasks, or commands that need your own input (`sudo`, interactive logins via a guarded `rex split --wait` that never captures the scrollback) load `SYSTEM_AND_OPS.md` on demand, and workers receive their specific `REVIEW PROFILE` section directly on the card. Agents that repeat the card in every turn (agy) get the full conductor card only at session start, after a compaction, with a handover or after a handbook change; normal follow-up turns get a two line card with the live header and the core guardrails.
+- **Roles.** The launcher sets `AH01_CONDUCTOR=1`, `AH01_SOLO=1` (Solo mode) or `AH01_WORKER=<name>` in the agent's environment. The hook turns that into a concise role card: who you are, where the bus is, the quota line, and core rules. The slim handbook (with a task decision tree) is read once per conductor conversation, while visual and editorial tasks load `DESIGN_AND_CONTENT.md` and server, hardware, OS setup, audit, destructive tasks, or commands that need your own input (`sudo`, interactive logins via a guarded `rex split --wait` that never captures the scrollback) load `SYSTEM_AND_OPS.md` on demand, and workers receive their specific `REVIEW PROFILE` section directly on the card. Agents that repeat the card in every turn (agy) get the full conductor card only at session start, after a compaction, with a handover or after a handbook change; normal follow-up turns get a two line card with the live header and the core guardrails.
 - **No sandbox, no daemon.** Agents run directly through their own CLIs. Standard `ah01` keeps no background service: the conductor's launcher process collects status only while it runs. Only when you explicitly start `ah01 --web` does the local HTTP server run for the web interface.
 
 ## Skill, hooks and status line

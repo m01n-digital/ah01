@@ -271,7 +271,7 @@ class ReviewProfilesTest(unittest.TestCase):
                         "`rex server stop`, `rex server restart`, `ah01 --park`", "eigene geprüfte Demo-PID per `kill`",
                         "`REX_SERVER` ohne `-S` ignoriert"),
                     "**Vorschau:**": (
-                        "eigenen Bild- oder Lese-Werkzeug", "(`open`, `xdg-open`) öffnest du niemals ungefragt",
+                        "Bilder, Assets mit dem eigenen Bild- oder Lese-Werkzeug", "(`open`, `xdg-open`) öffnest du niemals ungefragt",
                         "kein eigenmächtiges `ah01 --show`", "ausschließlich der Dirigent",
                         "wo `DESIGN_AND_CONTENT` `ah01 --show` nennt"),
                     "**Belegpflicht:**": (
@@ -300,7 +300,7 @@ class ReviewProfilesTest(unittest.TestCase):
                         "`rex server stop`, `rex server restart`, `ah01 --park`", "own verified demo PID with `kill`",
                         "which ignores `REX_SERVER` without `-S`"),
                     "**Preview:**": (
-                        "own image or read tool", "Never open Preview or system viewers (`open`, `xdg-open`) unasked",
+                        "check images and assets with your own image or read tool", "Never open Preview or system viewers (`open`, `xdg-open`) unasked",
                         "do not call `ah01 --show` on your own", "only the conductor populates",
                         "where `DESIGN_AND_CONTENT` names `ah01 --show`"),
                     "**Evidence first:**": (
@@ -403,33 +403,34 @@ class ReviewProfilesTest(unittest.TestCase):
 class PublicTextReviewTest(unittest.TestCase):
     """A public text page went live with a cryptic, context-free sentence at the top: only a tech review ran, and the
     re-review checked just the legal diff. Unclear public sentences are a defect, not style; the re-check of open
-    defects never replaces one full read of the finished visible text as a visitor, in the language role of [roles]."""
+    defects never replaces one full read of the finished visible text as a visitor for clarity, in the language role
+    of [roles]."""
     RULE_ONE = {
         "REVIEW_PROFILES.de.md": ("blockieren nie, höchstens knapper `HINWEIS` unter `STATUS: ABGENOMMEN`",
-                                  "kryptische oder kontextlose Sätze öffentlicher Seiten sind Mangel",
+                                  "unverständliche oder kontextlose Sätze öffentlicher Seiten sind Mangel",
                                   "Nachprüfung nur der offenen Mängel (öffentliche Textseiten: plus Gesamttext)"),
         "REVIEW_PROFILES.md": ("never block, at most a short `NOTE` under `STATUS: APPROVED`",
-                               "cryptic or context-free sentences on public pages are a defect",
+                               "unclear or context-free sentences on public pages are a defect",
                                "Re-checks cover only the open defects (public text pages: plus the full text)"),
     }
     PROFILES = {
         "REVIEW_PROFILES.de.md": {
-            "web-ui": ("öffentliche Textseiten: ganzen sichtbaren Text als Besucher lesen", "Sprach-Rolle nach `[roles]`"),
-            "text": ("Nach Nachbesserungen den fertigen Gesamttext neu lesen, nicht nur den Diff",),
+            "web-ui": ("öffentliche Textseiten: ganzen sichtbaren Text als Besucher auf Verständlichkeit lesen", "Sprach-Rolle nach `[roles]`"),
+            "text": ("Nach Nachbesserungen den fertigen Gesamttext neu auf Verständlichkeit lesen, nicht nur den Diff",),
         },
         "REVIEW_PROFILES.md": {
-            "web-ui": ("public text pages: read the whole visible text as a visitor", "language role per `[roles]`"),
-            "text": ("After revisions read the finished full text again, not just the diff",),
+            "web-ui": ("public text pages: read the whole visible text as a visitor for clarity", "language role per `[roles]`"),
+            "text": ("After revisions read the finished full text again for clarity, not just the diff",),
         },
     }
     GUIDE = {
         "DESIGN_AND_CONTENT.de.md": {
-            5: ("kryptische, kontextlose Sätze, falsche Referenzen sind `STATUS: NACHBESSERUNG NÖTIG`",),
+            5: ("unverständliche, kryptische, kontextlose Sätze, falsche Referenzen sind `STATUS: NACHBESSERUNG NÖTIG`",),
             6: ("Textseiten auch nach Nachbesserungen ganz als Besucher mit der Sprach-Rolle aus `[roles]` gegenlesen, "
                 "nie nur den Diff", "Ungesehenes oder Ungelesenes nie nur auf Technik-`STATUS: ABGENOMMEN`"),
         },
         "DESIGN_AND_CONTENT.md": {
-            5: ("cryptic or context-free sentences, wrong references are `STATUS: REVISION NEEDED`",),
+            5: ("unclear, cryptic or context-free sentences, wrong references are `STATUS: REVISION NEEDED`",),
             6: ("read text pages in full as a visitor with the language role from `[roles]`, after revisions too, "
                 "never just the diff", "never ship unseen or unread work live on a tech-only `STATUS: APPROVED`"),
         },
