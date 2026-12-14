@@ -342,7 +342,7 @@ class ReviewProfilesTest(unittest.TestCase):
                     "web-ui": ("`RÜCKFRAGE`", "sauberer Zuschnitt und sichtbare Details",
                                "erst Nutzer-Sichtung, dann Härtung", "offene Prüflücke"),
                     "app-build": ("native Ziel-Laufzeit aus `brief.md`", "kein HTML- oder Canvas-Nachbau",
-                                  "gestellten Scheinläufe", "„No-Tools“-Abkürzungen", "blockiert -> `RÜCKFRAGE`",
+                                  "echte Screenshots oder Mitschnitte der laufenden App", "blockiert -> `RÜCKFRAGE`",
                                   "erst Nutzer-Sichtung, dann Härtung", "offene Prüflücke"),
                     "server-live": ("gezieltes Backup der betroffenen Dateien", "Irreversibles nur nach Freigabe",
                                     "echter Messbeleg vom Zielhost", "genauer Konfigurations-Diff", "Vorab-Prüfung",
@@ -357,7 +357,7 @@ class ReviewProfilesTest(unittest.TestCase):
                     "web-ui": ("`QUESTION`", "clean crop and visible detail",
                                "user look first, hardening second", "open review gap"),
                     "app-build": ("native target runtime from `brief.md`", "no HTML or canvas rebuild",
-                                  "staged dummy runs", "\"no-tools\" shortcuts", "blocked -> `QUESTION`",
+                                  "real screenshots or recordings of the running app", "blocked -> `QUESTION`",
                                   "user look first, hardening second", "open review gap"),
                     "server-live": ("targeted backup of the affected files", "irreversible steps only after approval",
                                     "measured evidence from the real host", "the exact configuration diff", "a pre-check",
@@ -373,21 +373,22 @@ class ReviewProfilesTest(unittest.TestCase):
 
     def test_safeguards_repeated_in_profiles_stand_once_in_the_preamble(self):
         """v0.3.0 made room for the Track 1 gate: the release-notes, viewer and real-material bullets that
-        repeated the preamble word for word left the code, text and web-ui profiles. The preamble always
-        applies, so each rule still stands there, once."""
+        repeated the preamble word for word left the code, text and web-ui profiles. The public text rule
+        made room the same way: the staged-run ban left the app-build profile and the walls of text the text
+        profile. The preamble always applies, so each rule still stands there, once."""
         for name, phrases in (
                 ("REVIEW_PROFILES.de.md", ("Öffentliche Release Notes, README, Installationsanleitung: Profil `text`, "
                                            "vor dem Veröffentlichen an den Nutzer",
                                            "(`open`, `xdg-open`) öffnest du niemals ungefragt",
                                            "kein eigenmächtiges `ah01 --show`",
                                            "keine gestellten Scheinläufe oder „No-Tools“-Abkürzungen",
-                                           "ist `STATUS: NACHBESSERUNG NÖTIG`")),
+                                           "leblose Textwände", "ist `STATUS: NACHBESSERUNG NÖTIG`")),
                 ("REVIEW_PROFILES.md", ("Public release notes, README and install guides: profile `text`, to the user "
                                         "before publishing",
                                         "Never open Preview or system viewers (`open`, `xdg-open`) unasked",
                                         "do not call `ah01 --show` on your own",
                                         "no staged dummy runs or \"no-tools\" shortcuts",
-                                        "is `STATUS: REVISION NEEDED`"))):
+                                        "lifeless walls of text", "is `STATUS: REVISION NEEDED`"))):
             head, text = preamble(name), read_skill(name)
             for phrase in phrases:
                 with self.subTest(file=name, phrase=phrase):
@@ -397,6 +398,75 @@ class ReviewProfilesTest(unittest.TestCase):
                          "Real material and real captures"):
                 with self.subTest(file=name, gone=gone):
                     self.assertNotIn(gone, text)
+
+
+class PublicTextReviewTest(unittest.TestCase):
+    """A public text page went live with a cryptic, context-free sentence at the top: only a tech review ran, and the
+    re-review checked just the legal diff. Unclear public sentences are a defect, not style; the re-check of open
+    defects never replaces one full read of the finished visible text as a visitor, in the language role of [roles]."""
+    RULE_ONE = {
+        "REVIEW_PROFILES.de.md": ("blockieren nie, höchstens knapper `HINWEIS` unter `STATUS: ABGENOMMEN`",
+                                  "kryptische oder kontextlose Sätze öffentlicher Seiten sind Mangel",
+                                  "Nachprüfung nur der offenen Mängel (öffentliche Textseiten: plus Gesamttext)"),
+        "REVIEW_PROFILES.md": ("never block, at most a short `NOTE` under `STATUS: APPROVED`",
+                               "cryptic or context-free sentences on public pages are a defect",
+                               "Re-checks cover only the open defects (public text pages: plus the full text)"),
+    }
+    PROFILES = {
+        "REVIEW_PROFILES.de.md": {
+            "web-ui": ("öffentliche Textseiten: ganzen sichtbaren Text als Besucher lesen", "Sprach-Rolle nach `[roles]`"),
+            "text": ("Nach Nachbesserungen den fertigen Gesamttext neu lesen, nicht nur den Diff",),
+        },
+        "REVIEW_PROFILES.md": {
+            "web-ui": ("public text pages: read the whole visible text as a visitor", "language role per `[roles]`"),
+            "text": ("After revisions read the finished full text again, not just the diff",),
+        },
+    }
+    GUIDE = {
+        "DESIGN_AND_CONTENT.de.md": {
+            5: ("kryptische, kontextlose Sätze, falsche Referenzen sind `STATUS: NACHBESSERUNG NÖTIG`",),
+            6: ("Textseiten auch nach Nachbesserungen ganz als Besucher mit der Sprach-Rolle aus `[roles]` gegenlesen, "
+                "nie nur den Diff", "Ungesehenes oder Ungelesenes nie nur auf Technik-`STATUS: ABGENOMMEN`"),
+        },
+        "DESIGN_AND_CONTENT.md": {
+            5: ("cryptic or context-free sentences, wrong references are `STATUS: REVISION NEEDED`",),
+            6: ("read text pages in full as a visitor with the language role from `[roles]`, after revisions too, "
+                "never just the diff", "never ship unseen or unread work live on a tech-only `STATUS: APPROVED`"),
+        },
+    }
+
+    def test_rule_one_makes_unclear_public_sentences_a_defect_and_keeps_the_full_read(self):
+        for name, (brake, defect, recheck) in self.RULE_ONE.items():
+            rule = paragraph(preamble(name), "**Regel 1:" if name.endswith(".de.md") else "**Rule 1:")
+            with self.subTest(file=name):
+                self.assertIn(defect, rule)
+                self.assertIn(recheck, rule)
+                self.assertLess(rule.index(brake), rule.index(defect), "the exception follows the style brake")
+
+    def test_web_ui_and_text_profiles_read_the_finished_full_text(self):
+        for name, needs in self.PROFILES.items():
+            for key, phrases in needs.items():
+                body = profile(name, key)
+                for phrase in phrases:
+                    with self.subTest(file=name, profile=key, phrase=phrase):
+                        self.assertIn(phrase, body)
+
+    def test_design_guide_reads_the_full_text_before_deploy(self):
+        for name, sections in self.GUIDE.items():
+            text = read_skill(name)
+            for number, phrases in sections.items():
+                body = section(text, f"## {number}.")
+                for phrase in phrases:
+                    with self.subTest(file=name, section=number, phrase=phrase):
+                        self.assertIn(phrase, body)
+
+    def test_public_text_rule_stays_generic(self):
+        for base in ("REVIEW_PROFILES", "DESIGN_AND_CONTENT"):
+            for lang in ("en", "de"):
+                text = read_skill(skill_name(base, lang)).lower()
+                for word in ("datenschutz", "claude", "codex", "gpt-"):
+                    with self.subTest(file=skill_name(base, lang), word=word):
+                        self.assertNotIn(word, text)
 
 
 class HandbookTest(unittest.TestCase):
@@ -754,8 +824,9 @@ class BaseImageGateTest(unittest.TestCase):
                                                          "rebuild from the template, no patching the old build"),
         },
     }
-    VISUAL_PROFILES = {"REVIEW_PROFILES.de.md": "(Grundbild, Blind-Check, früh zeigen;",
-                       "REVIEW_PROFILES.md": "(base image, blind check, show early;"}
+    # web-ui and app-build point to rule 1 for the steps (base image, blind check, show early), pinned above.
+    VISUAL_PROFILES = {"REVIEW_PROFILES.de.md": "erst Nutzer-Sichtung, dann Härtung (Regel 1; Gefühl als offene Prüflücke)",
+                       "REVIEW_PROFILES.md": "user look first, hardening second (rule 1; feel as open review gap)"}
 
     def test_design_guide_builds_the_base_image_first_and_never_patches_the_old_build(self):
         for name, sections in self.GUIDE.items():

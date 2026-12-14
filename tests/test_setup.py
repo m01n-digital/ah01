@@ -990,6 +990,23 @@ class SkillTest(IsolatedCase):
                 with self.subTest(file=f"{name}{suffix}", commit="55c763d"):
                     self.assertIn(hashlib.sha256(proc.stdout).hexdigest(), known)
 
+    def test_1d59827_design_guide_is_a_known_packaged_version(self):
+        """The design guide of v0.2.17 to v0.2.20 (before the full-text read of public text pages in v0.3.0) stays
+        recognised for upgrade and uninstall, and the current guide is not legacy."""
+        repo = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        known = installer._PREVIOUS_PACKAGED_SHA256["DESIGN_AND_CONTENT.md"]
+        for lang, suffix, digest in (
+                ("en", ".md", "0ad56cfcdb8450fe14efec37810705b0c1fd2ce8ddb7450f21a4e8d33e863639"),
+                ("de", ".de.md", "4fbb835184c7ab1b9ab0682fc35c80c9a042651be7f6905500e26aa6c8cd24e2")):
+            with self.subTest(lang=lang):
+                self.assertIn(digest, known)
+                current = self.packaged("DESIGN_AND_CONTENT.md", lang=lang)
+                self.assertNotIn(hashlib.sha256(current).hexdigest(), known, "the current file is not legacy")
+                proc = subprocess.run(["git", "-C", repo, "show", f"1d59827:src/ah01/skills/DESIGN_AND_CONTENT{suffix}"],
+                                      capture_output=True, check=False)
+                if proc.returncode == 0 and proc.stdout:    # no history in an unpacked sdist
+                    self.assertEqual(hashlib.sha256(proc.stdout).hexdigest(), digest)
+
     V0220 = {"SKILL": ("174c75d", "14e58c1f1d1a15c33c9fc3716a31c0bf81389ab092014d0311f8477772b4e0d6",
                        "7e37f2c2ce5cbdc2aa55914858878b792781f32b49d4fdc7cb0f667ff2273a6d"),
              "REVIEW_PROFILES": ("1d59827", "7dc60eea7b1f36cbbd4cf92d60b62290bda127d1c145223aaa7cdbf1a5322442",

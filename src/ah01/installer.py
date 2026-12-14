@@ -78,6 +78,8 @@ _PREVIOUS_PACKAGED_SHA256 = {
         "4b8f0df8880b9f24035a328c7a9ad47c7818f3a81da8301a7bb1268c5580077e",  # cd2b928 DE (v0.2.14-v0.2.15)
         "5bd31a032d9630689eebede683e7c04d02d02b6e6b9c9d4b8fa02b1d05cc5e9c",  # 55c763d EN (v0.2.16)
         "6ffc807b5d3a2ea646197ddd15ba70e250cbd64422baae42b52512065e768231",  # 55c763d DE (v0.2.16)
+        "0ad56cfcdb8450fe14efec37810705b0c1fd2ce8ddb7450f21a4e8d33e863639",  # 1d59827 EN (v0.2.17-v0.2.20)
+        "4fbb835184c7ab1b9ab0682fc35c80c9a042651be7f6905500e26aa6c8cd24e2",  # 1d59827 DE (v0.2.17-v0.2.20)
     }),
     "REVIEW_PROFILES.md": frozenset({
         "d5f1f6a92b028f1d29b4bdd083d5bb3677e1d422e6436370f52248e4610e47a7",  # cf11691 EN

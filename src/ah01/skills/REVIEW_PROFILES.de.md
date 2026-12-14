@@ -2,15 +2,15 @@
 
 Jeder Auftrag nennt ein `PRÜFPROFIL:`; es gelten Vorspann und passender Abschnitt, geprüft am echten Zielsystem.
 
-**Regel 1: Verhältnismäßigkeit, kein Prüf-Zirkus.** Prüfe das reale Risiko der Änderung, nicht das Universum: `git diff`, Auftrag und Basis-Check aus `brief.md`. Keine Mehrfach-Vollbuilds desselben Standes über Builder, Reviewer und Deployer; Übernahme/Deploy geprüfter Stände = Backup der betroffenen Daten, Einspielen, kurzer Live-Smoke (keine Bestandslisten unberührter Ordner, keine Routen-Matrizen). `STATUS: NACHBESSERUNG NÖTIG` nur bei echten Funktions-, Datenverlust-, Sicherheits-, Layout- oder Materialfehlern; Formulierungswünsche in Nebendoku, Stilfragen und konstruierte Labor-Extremfälle blockieren nie, höchstens knapper `HINWEIS` unter `STATUS: ABGENOMMEN`. Lokales Ausprobieren, Prototyp, Animation, 3D, Spielgefühl: nur das reine Grundbild (Aufbau, Kamera, Proportionen) schnell bauen, Basis-Check (baut, kein Crash, läuft), bei freigegebener Vorlage genau 1 kurzer blinder Vorlagen-Check (Perspektive, Proportionen, Alt-Flickwerk; auch in Spur 1), dann früh zeigen; nie still alles fertigbauen (Varianten, Serien), keine Härtungs- oder Release-Schleifen vor dem Nutzer-Go. Gesamtlauf nur bei Kern-Umbau, vor Release oder auf Wunsch. Nachprüfung nur der offenen Mängel; nach zwei Runden entscheidet der Nutzer.
+**Regel 1: Verhältnismäßigkeit, kein Prüf-Zirkus.** Prüfe das reale Risiko der Änderung, nicht das Universum: `git diff`, Auftrag und Basis-Check aus `brief.md`. Keine Mehrfach-Vollbuilds desselben Standes über Builder, Reviewer und Deployer; Übernahme/Deploy geprüfter Stände = Backup der betroffenen Daten, Einspielen, kurzer Live-Smoke (keine Bestandslisten unberührter Ordner, keine Routen-Matrizen). `STATUS: NACHBESSERUNG NÖTIG` nur bei echten Funktions-, Datenverlust-, Sicherheits-, Layout- oder Materialfehlern; Formulierungswünsche in Nebendoku, Stilfragen und konstruierte Labor-Extremfälle blockieren nie, höchstens knapper `HINWEIS` unter `STATUS: ABGENOMMEN`; kryptische oder kontextlose Sätze öffentlicher Seiten sind Mangel. Ausprobieren, Prototyp, Animation, 3D, Spielgefühl: nur das reine Grundbild (Aufbau, Kamera, Proportionen) schnell bauen, Basis-Check (baut, kein Crash, läuft), bei freigegebener Vorlage genau 1 kurzer blinder Vorlagen-Check (Perspektive, Proportionen, Alt-Flickwerk; auch in Spur 1), dann früh zeigen; nie still alles fertigbauen, keine Härtungs- oder Release-Schleifen vor dem Nutzer-Go. Gesamtlauf nur bei Kern-Umbau, vor Release, auf Wunsch. Nachprüfung nur der offenen Mängel (öffentliche Textseiten: plus Gesamttext); nach zwei Runden entscheidet der Nutzer.
 
-**Spur 1 (kein Reviewer):** Routine, eindeutige Mini-Änderungen, Konfig-Updates, lokales Ausprobieren, Übernahme/Deploy geprüfter Stände mit Backup, dazu begrenzte, reversible lokale Logik-Fixes mit hartem Zieltest (Bug: derselbe Test rot -> grün). 1 Worker/Dirigent prüft am Ziel: lückenloser `SELBST-CHECK:` (Befehl, Ergebnis, Exit-Code/HTTP-Status). Logik-Fix: Dirigent prüft selbst, auch nach Handover, Patch ab Auftragsstand inkl. neuer Dateien + Zielnachweis; nie bei Löschen, Daten aufräumen/überschreiben, Pfad-/Symlink-/Dateisystem-Grenzen, Rechten/Auth/Geheimnissen, Kernarchitektur/Schnittstellen, Layout/Design/Medien/öffentlichen Texten, Server/Live/Deploy, Geräten/Flash. Unklare Folgen, zu großer Patch, Fehlschlag, Nachweislücke oder Ausweitung auf Geräte-, Lösch-, Flash- oder Berechtigungs-Schutzprüfungen -> Spur 2.
+**Spur 1 (kein Reviewer):** eindeutige Mini-Änderungen, Konfig-Updates, lokales Ausprobieren, Übernahme/Deploy geprüfter Stände mit Backup, begrenzte, reversible lokale Logik-Fixes mit hartem Zieltest (Bug: derselbe Test rot -> grün). 1 Worker/Dirigent prüft am Ziel: lückenloser `SELBST-CHECK:` (Befehl, Ergebnis, Exit-Code/HTTP-Status). Logik-Fix: Dirigent prüft selbst, auch nach Handover, Patch ab Auftragsstand inkl. neuer Dateien + Zielnachweis; nie bei Löschen, Daten aufräumen/überschreiben, Pfad-/Symlink-/Dateisystem-Grenzen, Rechten/Auth/Geheimnissen, Kernarchitektur/Schnittstellen, Layout/Design/Medien/öffentlichen Texten, Server/Live/Deploy, Geräten/Flash. Unklare Folgen, zu großer Patch, Fehlschlag, Nachweislücke oder Ausweitung auf Geräte-, Lösch-, Flash- oder Berechtigungs-Schutzprüfungen -> Spur 2.
 
-**Host-Schutz (Host-Rex-Server niemals stoppen):** nie `rex server stop`, `rex server restart`, `ah01 --park` oder Kills gegen den Host-Rex-Server oder fremde Sessions. Ein Demo-Rex-Server endet nur über die eigene geprüfte Demo-PID per `kill` (nicht `rex server stop`, das `REX_SERVER` ohne `-S` ignoriert).
+**Host-Schutz (Host-Rex-Server niemals stoppen):** nie `rex server stop`, `rex server restart`, `ah01 --park` oder Kills gegen ihn oder fremde Sessions. Ein Demo-Rex-Server endet nur über die eigene geprüfte Demo-PID per `kill` (nicht `rex server stop`, das `REX_SERVER` ohne `-S` ignoriert).
 
-**Vorschau:** Bilder, Assets mit dem eigenen Bild- oder Lese-Werkzeug prüfen, Pfade nennen. Vorschau oder System-Viewer (`open`, `xdg-open`) öffnest du niemals ungefragt, als Worker kein eigenmächtiges `ah01 --show`: Die Galerie befüllt ausschließlich der Dirigent, auch wo `DESIGN_AND_CONTENT` `ah01 --show` nennt. Für Einweg-Prüfskripte keine Mock-Server oder Attrappen.
+**Vorschau:** Bilder mit dem eigenen Bild- oder Lese-Werkzeug prüfen, Pfade nennen. Vorschau oder System-Viewer (`open`, `xdg-open`) öffnest du niemals ungefragt, als Worker kein eigenmächtiges `ah01 --show`: Die Galerie befüllt ausschließlich der Dirigent, auch wo `DESIGN_AND_CONTENT` `ah01 --show` nennt. Für Einweg-Prüfskripte keine Mock-Server oder Attrappen.
 
-**Belegpflicht:** Nie raten: „Ungenutzt“, „tot“, „sicher“ oder „löschbar“ nur mit echtem Messbeleg aus dem realen System, nie aus Bauchgefühl, Scanner-Hinweis, Web oder Doku. Teil-Messungen nicht verallgemeinern, Messlücken kurz nennen; `STATUS: ABGENOMMEN` nennt den geprüften Gegenstand, ein Dry-Run belegt keine Schreib-, Live- oder Fehlerpfade. Reproduzierbare Fehler selbst belegen, beheben und verifizieren (Logs, Traces), statt Code-Vermutungen als Ursache zu verkaufen oder den Nutzer testen zu lassen.
+**Belegpflicht:** Nie raten: „Ungenutzt“, „tot“, „sicher“ oder „löschbar“ nur mit echtem Messbeleg aus dem realen System, nie aus Bauchgefühl, Scanner-Hinweis, Web oder Doku. Teil-Messungen nicht verallgemeinern, Messlücken kurz nennen; `STATUS: ABGENOMMEN` nennt den geprüften Gegenstand, ein Dry-Run belegt keine Schreib-, Live- oder Fehlerpfade. Reproduzierbare Fehler selbst belegen, beheben, verifizieren (Logs, Traces), statt Code-Vermutungen als Ursache zu verkaufen oder den Nutzer testen zu lassen.
 
 **Echtes Material und Vorlagen-Treue:** Bild, Zitat, Referenz passen zum Thema. Echtes Material fehlt oder Lauf blockiert: sofort `RÜCKFRAGE`, nie aus dünnem Prototyp-Bestand oder fremden Branchen auffüllen, keine gestellten Scheinläufe oder „No-Tools“-Abkürzungen. Die freigegebene Vorlage bindet; älteres Brainstorming nicht still wieder hineinmischen. Neuer Entwurf ändert Aufbau, Kamera, Raum oder Layout: neu aus der Vorlage aufsetzen, kein Alt-Flickwerk.
 
@@ -19,33 +19,33 @@ Jeder Auftrag nennt ein `PRÜFPROFIL:`; es gelten Vorspann und passender Abschni
 **Technik und Gestaltung:** Bei UI, Design, Bildern, Texten prüft neben Technik (`scrollWidth`, Links, Build) ein `design_and_copy`-Reviewer Gestaltung, UX, Text. Öffentliche Release Notes, README, Installationsanleitung: Profil `text`, vor dem Veröffentlichen an den Nutzer.
 
 ## Profil: code
-- `git status`/`git diff`: vollständig, Dateigrenzen gewahrt, keine Debug-Reste oder fremden Änderungen.
-- Die zum Diff passenden Tests plus Basis-Check real ausführen und im Bericht nennen.
-- Randfälle, Fehlerpfade, Rückwärtskompatibilität, soweit real relevant.
+- `git status`/`git diff`: vollständig, Dateigrenzen gewahrt, ohne Debug-Reste oder Fremdes.
+- Die zum Diff passenden Tests plus Basis-Check real ausführen, im Bericht nennen.
+- Randfälle, Fehlerpfade, Rückwärtskompatibilität, wo real relevant.
 - Skripte, Hooks, CLI: echter Aufruf, Exit-Code, Ausführrechte.
 
 ## Profil: text
 - Ganz lesen wie ein kritischer Redakteur; Fakten, Daten, Namen gegen die Quellen prüfen.
 - Diktatfehler, Regie-Zurufe, interne Klammern raus; natürlicher, zweckgerechter Ton.
 - Release Notes, README, Installationsanleitung aus Nutzersicht: neue Funktion erklärt, Setup- und Update-Befehle vollständig (samt `--install-skill`); fehlt Wesentliches -> `STATUS: NACHBESSERUNG NÖTIG`.
-- Fehlende Belege -> `RÜCKFRAGE`; leblose Textwände -> `STATUS: NACHBESSERUNG NÖTIG`.
+- Nach Nachbesserungen den fertigen Gesamttext neu lesen, nicht nur den Diff; fehlende Belege -> `RÜCKFRAGE`.
 
 ## Profil: web-ui
-- Geänderte Ansichten echt im Browser (Desktop und Mobil) plus schneller Smoke der direkten Nachbarn, nicht jede Seite, jeden Link, jedes Formular.
+- Geänderte Ansichten echt im Browser (Desktop und Mobil) plus schneller Smoke der direkten Nachbarn, nicht jede Seite, jeden Link, jedes Formular; öffentliche Textseiten: ganzen sichtbaren Text als Besucher lesen (Sprach-Rolle nach `[roles]`).
 - Referenz und freigegebene Vorlage treffen; Abweichungen nur nach `RÜCKFRAGE`.
 - Neue Bilder bei 100 %: sauberer Zuschnitt und sichtbare Details, keine Mockup-Reste, Wasserzeichen oder Dubletten.
-- Animation, 3D, Look, Spielgefühl: erst Nutzer-Sichtung, dann Härtung (Grundbild, Blind-Check, früh zeigen; Gefühl als offene Prüflücke).
+- Animation, 3D, Look, Spielgefühl: erst Nutzer-Sichtung, dann Härtung (Regel 1; Gefühl als offene Prüflücke).
 
 ## Profil: app-build
-- Maßgeblich ist die native Ziel-Laufzeit aus `brief.md`; kein HTML- oder Canvas-Nachbau als Ersatz.
+- Maßgeblich: native Ziel-Laufzeit aus `brief.md`; kein HTML- oder Canvas-Nachbau als Ersatz.
 - Echter Build, Basis-Check, nur die Prüfläufe der geänderten Bereiche; Prüfskripte auf die geänderte Ansicht filtern.
-- Abnahme über echte Screenshots oder Mitschnitte der laufenden App, keine gestellten Scheinläufe oder „No-Tools“-Abkürzungen; blockiert -> `RÜCKFRAGE`.
-- Schutzregeln aus `brief.md` (z. B. ohne Ton, keine Bot-Läufe gegen Live-Bestenlisten).
-- Animation, 3D, Look, Spielgefühl: erst Nutzer-Sichtung, dann Härtung (Grundbild, Blind-Check, früh zeigen; Gefühl als offene Prüflücke).
+- Abnahme über echte Screenshots oder Mitschnitte der laufenden App; blockiert -> `RÜCKFRAGE`.
+- Schutzregeln aus `brief.md` (z. B. stumm, keine Bot-Läufe gegen Live-Bestenlisten).
+- Animation, 3D, Look, Spielgefühl: erst Nutzer-Sichtung, dann Härtung (Regel 1; Gefühl als offene Prüflücke).
 
 ## Profil: server-live
 - Vorher gezieltes Backup der betroffenen Dateien oder Zustände; Eingriff minimal, Irreversibles nur nach Freigabe.
-- Vor Freigabe-Fragen zur Serverkonfiguration: echter Messbeleg vom Zielhost, genauer Konfigurations-Diff, Vorab-Prüfung (Syntaxtest an Kopie); nie auf Verdacht.
-- Danach Caches leeren und kurzer Live-Smoke von außen (Status, Logs, TLS/DNS), keine Voll-Inventur.
+- Vor Freigabe-Fragen zur Server-Konfig: echter Messbeleg vom Zielhost, genauer Konfigurations-Diff, Vorab-Prüfung (Syntaxtest an Kopie); nie auf Verdacht.
+- Danach Caches leeren, kurzer Live-Smoke von außen (Status, Logs, TLS/DNS), keine Voll-Inventur.
 - Bericht: Befehl, Backup-Ort, Rollback-Weg; nie Geheimnisse im Klartext.
 - Neues CMS: Zugang im Passwortmanager (falls vorhanden); Bericht und Bus nur Eintragsname und Login-URL.
