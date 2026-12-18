@@ -704,6 +704,9 @@ class AgentCommand(CoreCase):
         for no_variants in (["no-level-here"], [{"slug": "gemini-pro-orchestrator-neon"}]):
             self.assertEqual(core.agy_families(no_variants), {})
         self.assertIn("gemini-4-neon", core.AGY_FAMILIES)
+        self.assertEqual(core.agy_families([])["gemini-helium"], ("low", "medium", "high", "xhigh"))
+        self.assertEqual(core.agy_model_slug("gemini-helium", "high", []), "gemini-helium-high")
+        self.assertEqual(core.agy_model_slug("gemini-helium", "ultra", []), "gemini-helium-xhigh")
         self.assertNotIn("gemini-4-argon", core.AGY_FAMILIES)
         self.assertNotIn("gemini-3.8-flash", core.AGY_FAMILIES)
 

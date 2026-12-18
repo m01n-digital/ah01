@@ -1135,6 +1135,16 @@ class ScreenTest(unittest.TestCase):
                 ([frame, "❯ 1. Do you want to deploy? Esc to cancel otherwise", frame],
                  "1. Do you want to deploy? Esc to cancel otherwise"),
                 ([frame, "> 1. Bitte prüfen", "  2. Dann testen", frame], "1. Bitte prüfen\n  2. Dann testen"),
+                # A multi-line draft may quote a menu hint or mention arrow keys: only a hint line by
+                # position and form marks a menu, so this text stays protected.
+                ([frame, "❯ 1. Bitte prüfen", "  2. Bitte „Esc to cancel“ übersetzen", frame],
+                 "1. Bitte prüfen\n  2. Bitte „Esc to cancel“ übersetzen"),
+                ([frame, "❯ 1. Bitte prüfen", "  2. Support arrow keys in the menu", frame],
+                 "1. Bitte prüfen\n  2. Support arrow keys in the menu"),
+                ([frame, "❯ 1. Bitte prüfen", "  2. Enter to select ergänzen", "  3. Dann testen", frame],
+                 "1. Bitte prüfen\n  2. Enter to select ergänzen\n  3. Dann testen"),
+                ([frame, "❯ 1. Bitte prüfen", "  2. Dann testen", frame, "esc to cancel  Gemini 3 Pro"],
+                 "1. Bitte prüfen\n  2. Dann testen"),
                 (["╭" + frame + "╮", "│ ❯ 1. Bitte prüfen │", "╰" + frame + "╯"], "1. Bitte prüfen")):
             with self.subTest(screen=screen):
                 self.assertEqual(host_rex.composer_text(screen), expected)
@@ -1150,6 +1160,10 @@ class ScreenTest(unittest.TestCase):
                 [frame, " Do you want to proceed?", " ❯ 1. Yes", "   2. No", frame],
                 [frame, "   1. Yes", " ❯ 2. No", frame],
                 [frame, " ❯ 1. Option A", "   2. Option B", frame, "Enter to select · ↑/↓ to navigate · Esc to cancel"],
+                [frame, " ❯ 1. Option A", "   2. Option B", "Enter to select · ↑/↓ to navigate · Esc to cancel", frame],
+                [frame, " ❯ 1. Option A", "   2. Option B", frame, "", "Press enter to confirm or esc to cancel"],
+                [frame, " ❯ 1. Option A", "   2. Option B", frame, "Enter to select · Tab/Arrow keys to navigate · Esc to cancel"],
+                [frame, " ❯ 1. Option A", "   2. Option B", frame, "↑↓ arrow keys to navigate · Tab to amend · Esc to cancel"],
                 [" ❯ 1. Yes", "   2. Yes, and don't ask again", "   3. No (esc)"],
                 [frame, "❯ 1. Yes"]):
             with self.subTest(screen=screen):
@@ -1377,6 +1391,19 @@ class ScreenTest(unittest.TestCase):
                 unframed = ["Done.", "> " + lines[0]] + ["  " + line for line in lines[1:]] + [self.AGY_FOOTER]
                 self.assertEqual(host_rex.composer_input(unframed), [])
         self.assertEqual(len(host_rex.composer_input(self.agy_screen(head, "shift+tab to", "cycle) mehr"))), 1)
+
+    def test_agy_footer_of_a_name_without_digit_is_no_input(self):
+        # Gemini Helium has no digit after "Gemini": its bare footer must still end the input field.
+        for footer in ("Gemini Helium · high", "auto · Gemini Helium · high", "auto · Gemini 4 Neon · xhigh",
+                       "Gemini Helium (high)", "  Gemini Helium · xhigh  "):
+            with self.subTest(footer=footer):
+                self.assertEqual(host_rex.composer_input(["Done.", "> hallo", footer]), ["hallo"])
+                self.assertEqual(host_rex.composer_input(["Done.", "> hallo", "  " + footer]), ["hallo"])
+        # Normal user text that merely starts with "Gemini" stays part of the input.
+        for text in ("Gemini Helium testen", "Gemini sagt etwas", "Gemini Helium · ist ein Modell",
+                     "Gemini Helium high"):
+            with self.subTest(text=text):
+                self.assertEqual(host_rex.composer_input(["Done.", "> hallo", text]), ["hallo\n" + text])
 
     def test_agy_wrap_never_changes_blanks_within_a_line(self):
         for placeholder in (["Review mo", "de: read only (shift+tab to cycle)"],

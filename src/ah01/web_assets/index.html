@@ -15,9 +15,9 @@
   <link rel="icon" type="image/svg+xml" href="/assets/icon.svg?v=4">
   <link rel="icon" type="image/png" sizes="192x192" href="/assets/icon-192.png?v=4">
   <link rel="apple-touch-icon" href="/assets/icon-192.png?v=4">
-  <link rel="stylesheet" href="/assets/style.css?v=5">
+  <link rel="stylesheet" href="/assets/style.css?v=6">
   <!-- Loaded in the head on purpose: the cached Rex theme is applied before the first paint. -->
-  <script src="/assets/app.js?v=5"></script>
+  <script src="/assets/app.js?v=6"></script>
 </head>
 <body>
   <div id="app" class="app-shell" data-view="list">
@@ -178,7 +178,19 @@
 
             <form id="composer-form" class="composer" novalidate>
               <div class="composer-inner">
+                <div id="composer-attachments" class="composer-attachments" hidden></div>
+                <div id="composer-status" class="sr-only" role="status" aria-live="polite"></div>
                 <div class="composer-box">
+                  <button id="attach-btn" type="button" class="attach-btn" aria-label="Add images">
+                    <span class="attach-circle">
+                      <svg class="attach-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <rect x="3" y="4.5" width="18" height="15" rx="3.5"/>
+                        <circle cx="8.7" cy="9.7" r="1.5"/>
+                        <path d="M3.6 16.6l4.6-4.3a1.6 1.6 0 0 1 2.2 0l3.3 3.2 1.7-1.6a1.6 1.6 0 0 1 2.2 0l2.8 2.7"/>
+                      </svg>
+                    </span>
+                  </button>
+                  <input id="composer-file-input" type="file" accept="image/*" multiple hidden>
                   <textarea
                     id="composer-input"
                     class="composer-input"

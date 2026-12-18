@@ -6,11 +6,16 @@ import os
 import plistlib
 import shutil
 import signal
+import stat
+import struct
 import subprocess
 import sys
 import threading
 import time
+import unittest
+import zlib
 from functools import partial
+from http.client import HTTPConnection
 from pathlib import Path
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
@@ -20,6 +25,41 @@ from tests.helpers import Completed, FakeRex, IsolatedCase
 from ah01 import __version__, gallery, protocol, runs, web
 
 NODE = shutil.which("node")
+SIPS = sys.platform == "darwin" and shutil.which("sips")
+
+
+def png_bytes(width, height):
+    """A real, valid PNG of one flat colour (tiny on disk even when large in pixels)."""
+    raw = b"".join(b"\x00" + b"\x80\x40\x20" * width for _ in range(height))
+
+    def chunk(kind, body):
+        return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body) & 0xFFFFFFFF)
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(raw, 9)) + chunk(b"IEND", b""))
+
+
+def png_size(data):
+    return struct.unpack(">II", data[16:24])
+
+
+# Real, complete 3 x 2 (WebP lossless 1 x 1) pictures: libjpeg, giflib, libwebp and sips all decode them.
+JPEG = bytes.fromhex(
+    "ffd8ffe000104a46494600010100000100010000ffdb004300100b0c0e0c0a100e0d0e1211101318281a181616183123251d283a333d"
+    "3c3933383740485c4e404457453738506d51575f626768673e4d71797064785c656763ffdb0043011112121815182f1a1a2f63423842"
+    "6363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363ffc000"
+    "11080002000303011100021101031101ffc40014000100000000000000000000000000000005ffc4001410010000000000000000000000"
+    "0000000000ffc4001501010100000000000000000000000000000405ffc40014110100000000000000000000000000000000ffda000c"
+    "03010002110311003f00182507ffd9")
+GIF = bytes.fromhex("47494638396103000200f0000080402000000021f90400000000002c0000000003000200000202845f003b")
+WEBP = b"RIFF\x1a\x00\x00\x00WEBPVP8L\x0d\x00\x00\x00/\x00\x00\x00\x10\x07\x10\x11\x11\x88\x88\xfe\x07\x00"
+WEBP_LOSSY = bytes.fromhex("52494646320000005745425056503820260000009001009d012a0300020002c04c25a00274ba00039800fe"
+                           "edcedf885dec6dbf8a0148e24e0000")
+WEBP_ALPHA = bytes.fromhex("524946465400000057454250565038580a00000010000000020000010000414c50480700000000808080"
+                           "80808000" + WEBP_LOSSY[12:].hex())  # VP8X + ALPH + VP8
+# What the first version wrongly stored as pictures: a JPEG without scan or EOI, a GIF without a frame.
+BROKEN_JPEG = b"\xff\xd8\xff\xe0\x00\x10JFIF\x00" + b"\x00" * 64
+BROKEN_GIF = b"GIF89a\x01\x00\x01\x00\x00\x00\x00;"
+HEIC = b"\x00\x00\x00\x18ftypheic\x00\x00\x00\x00mif1heic" + b"\x00" * 40
 
 
 class SoloWebTest(IsolatedCase):
@@ -128,6 +168,7 @@ class WebTest(IsolatedCase):
             self.assertEqual(headers.get_content_type(), mime)
             self.assertEqual(headers["Content-Security-Policy"], web.CSP)
             self.assertIn("media-src 'self';", headers["Content-Security-Policy"])
+            self.assertIn("img-src 'self' data: blob:;", headers["Content-Security-Policy"])
             if name != "main.css":
                 self.assertEqual(headers["Cache-Control"], "no-cache")
             if name == "sw.js":
@@ -1064,10 +1105,12 @@ assert.strictEqual(listPreviewSource({ role: "user", text: "Kurz.\nDetails:\nlan
     def test_details_shell_cache_matches_html(self):
         assets = Path(web.__file__).resolve().parent / "web_assets"
         index, worker = [(assets / name).read_text() for name in ("index.html", "sw.js")]
-        for url in ("/assets/style.css?v=5", "/assets/app.js?v=5"):
+        for url in ("/assets/style.css?v=6", "/assets/app.js?v=6"):
             self.assertIn(url, index)
             self.assertIn(url, worker)
-        self.assertIn("ah01-web-shell-v5", worker)
+        self.assertIn("ah01-web-shell-v6", worker)
+        self.assertNotIn("?v=5", index + worker)
+        self.assertNotIn("ah01-web-shell-v5", worker)
         app = (assets / "app.js").read_text()
         self.assertIn('details.className = "msg-details"', app)
         self.assertIn("role === \"assistant\" ? splitDetails", app)
@@ -1096,3 +1139,453 @@ assert.strictEqual(listPreviewSource({ role: "user", text: "Kurz.\nDetails:\nlan
             shown = web.summary_of(summary + "\n\nDetails:\nmehr")[:240]
             self.assertEqual(shown, summary[:240])
             self.assertNotIn("Det", shown)
+
+    # ---------------------------------------------------------------- pictures from the phone
+
+    def upload(self, data, status=201, **headers):
+        base = {"X-Requested-With": "ah01-web", "Content-Type": "application/octet-stream"}
+        return self.request(self.chat + "uploads", data, base | headers, status)[0]
+
+    def send(self, body, status=200):
+        return self.request(self.chat + "send", json.dumps(body).encode(), self.headers, status)[0]
+
+    def pasted(self):
+        return [json.loads(call[-1])["event"]["payload"]["text"] for call in self.rex.sent("api", "call", "block.event")]
+
+    def raw_post(self, headers, body=b"", path="uploads"):
+        conn = HTTPConnection("127.0.0.1", self.server.server_port, timeout=5)
+        try:
+            conn.putrequest("POST", self.chat + path, skip_host=True, skip_accept_encoding=True)
+            for key, value in headers:
+                conn.putheader(key, value)
+            conn.endheaders()
+            if body:
+                conn.send(body)
+            response = conn.getresponse()
+            return response.status, json.loads(response.read() or b"{}")
+        finally:
+            conn.close()
+
+    def test_upload_stores_one_picture_per_request_and_serves_it(self):
+        image = png_bytes(3, 2)
+        data = self.upload(image)
+        name = data["name"]
+        self.assertRegex(name, r"^[0-9]{8}-[0-9]{6}-[0-9a-f]{8}\.png$")
+        self.assertEqual(data, dict(ok=True, name=name, url=self.chat + "uploads/" + name, mime="image/png",
+                                    size=len(image)))
+        self.assertNotIn(self.tmp, json.dumps(data))
+        folder = self.bus / "uploads"
+        self.assertEqual(stat.S_IMODE(folder.stat().st_mode), 0o700)
+        self.assertEqual(stat.S_IMODE((folder / name).stat().st_mode), 0o600)
+        self.assertEqual(sorted(os.listdir(folder)), [name])  # no temporary file left behind
+        body, headers = self.request(data["url"])
+        self.assertEqual((body, headers.get_content_type()), (image, "image/png"))
+        self.assertEqual((headers["Content-Disposition"], headers["Cache-Control"]), ("inline", "no-store"))
+        for kind, raw, suffix, mime in (("jpeg", JPEG, ".jpg", "image/jpeg"), ("gif", GIF, ".gif", "image/gif"),
+                                        ("webp", WEBP, ".webp", "image/webp")):
+            with self.subTest(kind=kind):
+                # The client's own type is ignored: only the leading bytes count.
+                stored = self.upload(raw, **{"Content-Type": "text/html"})
+                self.assertTrue(stored["name"].endswith(suffix))
+                self.assertEqual(stored["mime"], mime)
+                body, headers = self.request(stored["url"])
+                self.assertEqual((body, headers.get_content_type()), (raw, mime))
+        self.request(self.chat + "uploads", status=404)
+        self.request(self.chat + "uploads/" + name, png_bytes(1, 1), self.headers, 404)
+
+    def test_upload_guards_run_before_the_body_and_the_conductor(self):
+        image = png_bytes(2, 2)
+        for headers, status in [
+            ({"Content-Type": "image/png"}, 403),
+            ({"X-Requested-With": "ah01-web", "Origin": "https://foreign.example"}, 403),
+            ({"X-Requested-With": "ah01-web", "Origin": "http://127.0.0.1:2"}, 403),
+            ({"X-Requested-With": "ah01-web", "Host": "foreign.example"}, 403),
+            ({"X-Requested-With": "other"}, 403),
+        ]:
+            with self.subTest(headers=headers):
+                self.assertIn("error", self.request(self.chat + "uploads", image, headers, status)[0])
+        host = ("Host", f"127.0.0.1:{self.server.server_port}")
+        marker = ("X-Requested-With", "ah01-web")
+        self.assertEqual(self.raw_post([host, marker, ("Content-Length", "0")])[0], 400)
+        self.assertEqual(self.raw_post([host, marker, ("Content-Length", "x")])[0], 400)
+        self.assertEqual(self.raw_post([host, marker, ("Transfer-Encoding", "chunked")], b"0\r\n\r\n")[0], 400)
+        status, data = self.raw_post([host, marker, ("Content-Length", str(web.MAX_UPLOAD_BYTES + 1))])
+        self.assertEqual(status, 413)
+        self.assertIn("20 MB", data["error"])
+        self.assertEqual(self.raw_post([host, marker, ("Content-Length", "9" * 40)])[0], 413)
+        # Any Transfer-Encoding is refused, even empty or an empty first of several, and even with a valid length.
+        message = json.dumps(dict(text="x")).encode()
+        for path, kind, body in (("uploads", "application/octet-stream", image), ("send", "application/json", message)):
+            for encoding in ([""], ["", "chunked"]):
+                with self.subTest(path=path, encoding=encoding):
+                    status, data = self.raw_post([host, marker, ("Content-Type", kind),
+                                                  *(("Transfer-Encoding", value) for value in encoding),
+                                                  ("Content-Length", str(len(body)))], body, path)
+                    self.assertEqual((status, data["error"]), (400, "Invalid body length."))
+        self.assertFalse(self.rex.calls)  # refused before the conductor was looked up
+        self.assertFalse((self.bus / "uploads").exists())
+        self.upload(image, Origin=self.base)
+        self.upload(image, Host="test.tailnet.ts.net", Origin="https://test.tailnet.ts.net")
+
+    def test_image_size_reads_only_complete_pictures(self):
+        image = png_bytes(3, 2)
+        for kind, raw, size in (("png", image, (3, 2)), ("jpeg", JPEG, (3, 2)), ("gif", GIF, (3, 2)),
+                                ("webp", WEBP, (1, 1)), ("webp", WEBP_LOSSY, (3, 2)), ("webp", WEBP_ALPHA, (3, 2))):
+            with self.subTest(kind=kind, size=len(raw)):
+                self.assertEqual(web.image_kind(raw[:64]), kind)
+                self.assertEqual(web.IMAGE_SIZE[kind](raw), size)
+        crc = image.index(b"IDAT") + 4 + struct.unpack(">I", image[33:37])[0]
+        zero = bytearray(png_bytes(1, 1))
+        zero[16:20] = bytes(4)
+        zero[29:33] = struct.pack(">I", zlib.crc32(bytes(zero[12:29])))
+        vp8_zero = bytearray(WEBP_LOSSY)
+        vp8_zero[26:28] = bytes(2)
+        for kind, raw in (
+            ("png", image[:8]), ("png", image[:-12]), ("png", image[:-1]), ("png", bytes(zero)),
+            ("png", image[:crc] + bytes(4) + image[crc + 4:]),
+            ("png", image[:33] + image[image.index(b"IEND") - 4:]),  # no image data
+            ("jpeg", BROKEN_JPEG), ("jpeg", JPEG[:-2]), ("jpeg", JPEG[:JPEG.index(b"\xff\xda")]),
+            ("jpeg", JPEG[:JPEG.index(b"\xff\xc0") + 5] + bytes(2) + JPEG[JPEG.index(b"\xff\xc0") + 7:]),
+            ("gif", BROKEN_GIF), ("gif", GIF[:-1]), ("gif", GIF[:-5] + GIF[-1:]), ("gif", GIF[:6] + bytes(4) + GIF[10:]),
+            ("webp", WEBP[:-4]), ("webp", WEBP[:12]), ("webp", WEBP_LOSSY[:-1]), ("webp", bytes(vp8_zero)),
+            ("webp", WEBP[:4] + (0x1000).to_bytes(4, "little") + WEBP[8:]), ("webp", WEBP_ALPHA[:30]),
+            ("webp", b"RIFF\x12\x00\x00\x00WEBPVP8X\x0a\x00\x00\x00" + bytes(10)),  # canvas but no image
+        ):
+            with self.subTest(kind=kind, raw=raw[:24]):
+                self.assertIsNone(web.IMAGE_SIZE[kind](raw))
+
+    def test_upload_refuses_damaged_pictures_and_keeps_nothing(self):
+        image = png_bytes(3, 2)
+        for raw in (BROKEN_JPEG, BROKEN_GIF, image[:8], image[:-12], JPEG[:-2], GIF[:-1], WEBP[:-4],
+                    WEBP_LOSSY[:4] + (0x1000).to_bytes(4, "little") + WEBP_LOSSY[8:]):
+            with self.subTest(raw=raw[:16], size=len(raw)):
+                data = self.upload(raw, 415)
+                self.assertEqual(data["error"], "The image is damaged or incomplete. Send another image.")
+                self.assertEqual(os.listdir(self.bus / "uploads"), [])
+        self.assertFalse(self.pasted())
+
+    def fake_sips(self, size, out=None):
+        """A stand-in for macOS sips: '-g' prints the given size (nothing for None); a conversion copies `out`
+        to its --out path, or fails without one."""
+        source = Path(self.tmp, "sips-out")
+        if out is not None:
+            source.write_bytes(out)
+        size_text = f"  pixelWidth: {size[0]}\\n  pixelHeight: {size[1]}\\n" if size else ""
+        convert = f'/bin/cp "{source}" "$last"' if out is not None else "exit 1"
+        self.fake_bin("sips", f'#!/bin/sh\nif [ "$1" = "-g" ]; then printf "{size_text}"; exit 0; fi\n'
+                              f"for last; do :; done\n{convert}\n")
+
+    def test_failed_sips_never_keeps_a_picture(self):
+        image, folder = png_bytes(3, 2), self.bus / "uploads"
+        with patch.object(web.sys, "platform", "darwin"), patch.dict(os.environ, PATH=self.bin):
+            for size, out, raw, error in (
+                (None, None, image, "damaged"),  # sips cannot read its size: never kept as a small picture
+                (None, None, JPEG, "damaged"),
+                (None, None, GIF, "damaged"),
+                ((3000, 1200), None, image, "smaller"),  # shrinking fails
+                ((3000, 1200), None, JPEG, "smaller"),
+                ((3000, 1200), image[:8], image, "smaller"),  # sips leaves a damaged file
+                ((3000, 1200), BROKEN_JPEG, JPEG, "smaller"),
+                ((3000, 1200), JPEG, image, "smaller"),  # or a file of another format
+                ((3000, 1200), None, HEIC, "converted"),  # HEIC: no JPEG comes out, no other converter
+                ((3000, 1200), BROKEN_JPEG, HEIC, "converted"),
+                (None, image, HEIC, "converted"),
+            ):
+                with self.subTest(size=size, out=out and out[:8], raw=raw[:8]):
+                    self.fake_sips(size, out)
+                    self.assertIn(error, self.upload(raw, 415)["error"])
+                    self.assertEqual(os.listdir(folder), [])
+            self.fake_sips((3000, 1200), JPEG)
+            data = self.upload(HEIC)
+            self.assertEqual((data["mime"], self.request(data["url"])[0]), ("image/jpeg", JPEG))
+            self.fake_sips((3, 2))
+            self.assertEqual(self.request(self.upload(GIF)["url"])[0], GIF)
+        self.assertEqual(len(os.listdir(folder)), 2)
+        self.assertFalse(self.pasted())
+
+    def test_upload_rejects_everything_that_is_not_a_picture(self):
+        for raw in (b'<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>',
+                    b"<?xml version='1.0'?><svg/>", b"%PDF-1.7\n%\xe2\xe3\xcf\xd3\n" + b"0" * 100,
+                    b"<!doctype html><html><body>x</body></html>", bytes(range(256)) * 4, b"\x89PN",
+                    b"RIFF\x00\x00\x00\x00WAVEfmt ", b"\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00isommp42",
+                    b"\x00\x00\x00\x18ftypavif\x00\x00\x00\x00avifmiaf"):
+            with self.subTest(raw=raw[:16]):
+                data = self.upload(raw, 415, **{"Content-Type": "image/png"})
+                self.assertIn("PNG, JPEG, GIF, WebP", data["error"])
+        self.assertEqual(os.listdir(self.bus / "uploads"), [])
+        self.assertEqual(web.image_kind(HEIC), "heic")
+        self.assertEqual(web.image_kind(b"\x00\x00\x00\x1cftypmif1\x00\x00\x00\x00mif1heixmiaf"), "heic")
+        self.assertIsNone(web.image_kind(b"\x00\x00\x00\x10ftypisom\x00\x00\x00\x00heic"))  # outside its box
+
+    def test_upload_needs_the_active_foreground_agent(self):
+        image = png_bytes(2, 2)
+        self.rex.answers[("block", "call", "process")] = {"foreground": {"name": "zsh"}}
+        self.upload(image, 404)
+        self.rex.answers[("block", "call", "process")] = Completed(returncode=1)
+        self.upload(image, 502)
+        self.rex.answers[("block", "call", "process")] = {"foreground": {"name": "claude"}}
+        for wid in ("window:gone", "window:workers"):
+            self.request(f"/api/conductors/{wid}/uploads", image,
+                         {"X-Requested-With": "ah01-web", "Content-Type": "image/png"}, 404)
+        self.manifest["status"] = "archived"
+        self.save_manifest()
+        self.upload(image, 404)
+        self.assertFalse((self.bus / "uploads").exists())
+
+    def test_upload_paths_stay_inside_the_run(self):
+        image = png_bytes(2, 2)
+        stored = self.upload(image)
+        folder = self.bus / "uploads"
+        secret = Path(self.tmp, "secret.png")
+        secret.write_bytes(b"secret")
+        name = "20250101-120000-0123abcd.png"
+        (folder / name).symlink_to(secret)
+        fifo = "20250101-120000-0123abce.png"
+        os.mkfifo(folder / fifo)
+        for item in (name, fifo, "..%2Fsecret.png", "%2e%2e", "secret.png", "20250101-120000-0123ABCD.png",
+                     "20250101-120000-0123abcd.svg", "20250101-120000-0123abcd.png.html", "a" * 5000):
+            with self.subTest(item=item[:40]):
+                self.request(self.chat + "uploads/" + item, status=404)
+        self.send(dict(text="", uploads=[name]), 404)
+        self.send(dict(text="", uploads=[fifo]), 404)
+        with open(folder / stored["name"], "ab") as handle:
+            handle.truncate(web.UPLOAD_SERVE_BYTES + 1)
+        self.request(stored["url"], status=413)
+        # A swapped upload folder is neither read nor written.
+        outside = Path(self.tmp, "outside")
+        outside.mkdir()
+        shutil.rmtree(folder)
+        (outside / stored["name"]).write_bytes(b"outside")
+        folder.symlink_to(outside, target_is_directory=True)
+        self.request(stored["url"], status=404)
+        self.upload(image, 500)
+        self.send(dict(text="x", uploads=[stored["name"]]), 404)
+        self.assertEqual(os.listdir(outside), [stored["name"]])
+        self.assertFalse(self.pasted())
+
+    def test_upload_quota_per_run(self):
+        image = png_bytes(2, 2)
+        with patch.object(web, "UPLOAD_MAX_FILES", 2):
+            self.upload(image)
+            self.upload(image)
+            self.assertIn("2", self.upload(image, 413)["error"])
+        with patch.object(web, "UPLOAD_MAX_TOTAL", len(image) * 2 + 10):
+            self.upload(image, 413)
+        self.assertEqual(len(os.listdir(self.bus / "uploads")), 2)
+
+    def test_heic_without_converter_and_with_a_fallback_tool(self):
+        with patch.object(web.sys, "platform", "linux"):
+            self.assertIn("HEIC", self.upload(HEIC, 415)["error"])
+            self.upload(JPEG)  # stored as it is without sips
+            jpeg = Path(self.tmp, "converted.jpg")
+            jpeg.write_bytes(JPEG)
+            log = Path(self.tmp, "magick.log")
+            self.fake_bin("magick", f'#!/bin/sh\necho "$@" > {log}\nfor last; do :; done\n'
+                                    f'cp {jpeg} "${{last#jpg:}}"\n')
+            data = self.upload(HEIC)
+            self.assertEqual((data["mime"], data["name"][-4:]), ("image/jpeg", ".jpg"))
+            self.assertEqual(self.request(data["url"])[0], JPEG)
+            args = log.read_text().split()
+            self.assertEqual(args[1:6], ["-auto-orient", "-resize", "2048x2048>", "-quality", "85"])
+            self.assertTrue(args[0].endswith("[0]") and args[-1].startswith("jpg:"))
+            # Output that is not a JPEG, not a complete one, or not a regular file, is never stored.
+            self.fake_bin("magick", '#!/bin/sh\nfor last; do :; done\necho "<svg/>" > "${last#jpg:}"\n')
+            self.assertIn("JPEG", self.upload(HEIC, 415)["error"])
+            broken = Path(self.tmp, "broken.jpg")
+            broken.write_bytes(BROKEN_JPEG)
+            self.fake_bin("magick", f'#!/bin/sh\nfor last; do :; done\ncp {broken} "${{last#jpg:}}"\n')
+            self.assertIn("converted", self.upload(HEIC, 415)["error"])
+            self.assertIn("damaged", self.upload(BROKEN_JPEG, 415)["error"])  # checked without sips as well
+            self.fake_bin("magick", f'#!/bin/sh\nfor last; do :; done\nln -s {jpeg} "${{last#jpg:}}"\n')
+            self.upload(HEIC, 415)
+        self.assertEqual(len(os.listdir(self.bus / "uploads")), 2)
+
+    @unittest.skipUnless(SIPS, "macOS sips not available")
+    def test_real_sips_converts_heic_and_shrinks_large_photos(self):
+        source = Path(self.tmp, "large.png")
+        source.write_bytes(png_bytes(3000, 1200))
+        stored = self.upload(source.read_bytes())
+        self.assertEqual(png_size(self.request(stored["url"])[0]), (2048, 819))
+        small = png_bytes(40, 30)
+        self.assertEqual(self.request(self.upload(small)["url"])[0], small)  # never enlarged
+        heic = source.with_suffix(".heic")
+        subprocess.run(["sips", "-s", "format", "heic", str(source), "--out", str(heic)], check=True,
+                       capture_output=True, timeout=60)
+        self.assertEqual(web.image_kind(heic.read_bytes()[:64]), "heic")
+        data = self.upload(heic.read_bytes())
+        self.assertEqual((data["mime"], data["name"][-4:]), ("image/jpeg", ".jpg"))
+        out = self.bus / "uploads" / data["name"]
+        self.assertEqual(web.sips_size(str(out)), (2048, 819))
+        jpeg = source.with_suffix(".jpg")
+        subprocess.run(["sips", "-s", "format", "jpeg", str(source), "--out", str(jpeg)], check=True,
+                       capture_output=True, timeout=60)
+        data = self.upload(jpeg.read_bytes())
+        self.assertEqual(web.sips_size(str(self.bus / "uploads" / data["name"])), (2048, 819))
+
+    def test_send_pastes_only_paths_of_this_runs_uploads(self):
+        first, second = (self.upload(png_bytes(2, 2))["name"] for _ in range(2))
+        folder = str(self.bus / "uploads")
+        self.assertEqual(self.send(dict(text="", uploads=[first])), dict(ok=True, block_id=self.bid, window_id=self.wid))
+        self.send(dict(uploads=[first, second, first]))
+        self.send(dict(text="  Look at these  \n", uploads=[first, second]))
+        self.send(dict(text="plain", uploads=[]))
+        self.send(dict(text="null list", uploads=None))
+        self.assertEqual(self.pasted(), [
+            f"[Uploaded image] {folder}/{first}",
+            f"[Uploaded image] {folder}/{first}\n[Uploaded image] {folder}/{second}",
+            f"  Look at these\n\n[Uploaded image] {folder}/{first}\n[Uploaded image] {folder}/{second}",
+            "plain", "null list"])
+        for body, status in [
+            (dict(text=""), 400), (dict(text="", uploads=[]), 400), (dict(uploads=[]), 400), ({}, 400),
+            (dict(text="x", uploads=first), 400), (dict(text="x", uploads=[first] * 11), 400),
+            (dict(text="x", uploads=["/etc/passwd"]), 400), (dict(text="x", uploads=["../" + first]), 400),
+            (dict(text="x", uploads=[3]), 400), (dict(text="\x00", uploads=[first]), 400),
+            (dict(text=3, uploads=[first]), 400), (dict(text="", uploads=["20250101-120000-00000000.png"]), 404),
+        ]:
+            with self.subTest(body=body):
+                self.assertIn("error", self.send(body, status))
+        self.assertEqual(len(self.pasted()), 5)
+        self.request(self.chat + "send", b"x" * 65537, self.headers, 413)  # the JSON limit is unchanged
+        self.rex.answers[("block", "call", "process")] = {"foreground": {"name": "zsh"}}
+        self.send(dict(text="", uploads=[first]), 404)
+        self.assertEqual(len(self.pasted()), 5)
+
+    def transcript_rows(self, agent, texts):
+        if agent == "agy":
+            return [dict(type="USER_INPUT", content="<USER_REQUEST>" + text + "</USER_REQUEST>") for text in texts]
+        if agent == "claude":
+            return [dict(type="user", message=dict(role="user", content=[{"type": "text", "text": text}]))
+                    for text in texts]
+        return [dict(type="event_msg", payload=dict(type="user_message", message=text)) for text in texts]
+
+    def test_transcripts_of_all_agents_show_uploads_as_attachments(self):
+        first, second = (self.upload(png_bytes(2, 2))["name"] for _ in range(2))
+        folder = self.bus / "uploads"
+        gone = "20250101-120000-0badc0de.jpg"
+        real = os.path.realpath(folder)
+        foreign = Path(self.tmp, "other", "uploads")
+        foreign.mkdir(parents=True)
+        (foreign / first).write_bytes(b"x")
+        texts = [
+            f"[Uploaded image] {folder}/{first}",
+            f"Look\n\n[Uploaded image] {folder}/{first}\n[Uploaded image] {real}/{second}\n"
+            f"[Uploaded image] {folder}/{gone}\n[Uploaded image] {folder}/{first}",
+            f"Mixed\n[Uploaded image] {foreign}/{first}\n[Uploaded image] {folder}/../uploads/{first}\n"
+            f"[Uploaded image] {folder}/secret.txt\n[Uploaded image] relative/{first}\n"
+            f"Not a marker: [Uploaded image] {folder}/{first}",
+        ]
+        base = self.chat + "uploads/"
+        for agent in ("agy", "claude", "codex"):
+            with self.subTest(agent=agent):
+                self.rows(agent, self.transcript_rows(agent, texts + texts[:1]))
+                messages = self.request(self.chat + "messages")[0]["messages"]
+                self.assertEqual([m["text"] for m in messages], [
+                    "", "Look",
+                    f"Mixed\n[Uploaded image] {foreign}/{first}\n[Uploaded image] {folder}/../uploads/{first}\n"
+                    f"[Uploaded image] {folder}/secret.txt\n[Uploaded image] relative/{first}\n"
+                    f"Not a marker: [Uploaded image] {folder}/{first}", ""])
+                self.assertEqual(messages[0]["attachments"], [dict(name=first, url=base + first, missing=False)])
+                self.assertEqual(messages[1]["attachments"], [dict(name=first, url=base + first, missing=False),
+                                                              dict(name=second, url=base + second, missing=False),
+                                                              dict(name=gone, url=base + gone, missing=True)])
+                self.assertNotIn("attachments", messages[2])
+                last = self.request("/api/conductors")[0]["conductors"][0]["last_message"]
+                self.assertEqual((last["role"], last["text"], last["attachments_count"]), ("user", "", 1))
+        self.rows("codex", self.transcript_rows("codex", ["Plain"]))
+        self.assertEqual(self.request("/api/conductors")[0]["conductors"][0]["last_message"]["attachments_count"], 0)
+
+    def test_upload_helpers_in_app_js(self):
+        if not NODE:
+            self.skipTest("node not available")
+        app_js = Path(web.__file__).resolve().parent / "web_assets" / "app.js"
+        script = r"""
+const app = require(process.argv[1]);
+const assert = require("assert");
+const ok = "/api/conductors/window%3Amain/uploads/20261218-071800-0123abcd.jpg";
+assert.strictEqual(app.sanitizeUploadUrl(ok), ok);
+for (const bad of [
+  "https://evil.example/api/conductors/w/uploads/20261218-071800-0123abcd.jpg",
+  "//evil.example/api/conductors/w/uploads/20261218-071800-0123abcd.jpg",
+  "/api/conductors/../uploads/20261218-071800-0123abcd.jpg",
+  "/api/conductors/%2e%2e/uploads/20261218-071800-0123abcd.jpg",
+  "/api/conductors/w/uploads/20261218-071800-0123abcd.svg",
+  "/api/conductors/w/uploads/../../etc/passwd",
+  "/api/conductors/w/uploads/20261218-071800-0123abcd.jpg?x=1",
+  "/api/conductors/w/gallery/0/media",
+  "javascript:alert(1)", "data:image/png;base64,AAAA", "blob:http://x/1", "", null, 3, {}]) {
+  assert.strictEqual(app.sanitizeUploadUrl(bad), null, String(bad));
+}
+const list = app.normalizeAttachments([
+  { name: "ignored", url: ok, missing: true }, { url: ok }, { url: "javascript:alert(1)" }, null, "x",
+  { url: ok.replace("0123abcd", "0123abce"), missing: "yes" }]);
+assert.deepStrictEqual(list, [
+  { name: "20261218-071800-0123abcd.jpg", url: ok, missing: true },
+  { name: "20261218-071800-0123abce.jpg", url: ok.replace("0123abcd", "0123abce"), missing: false }]);
+assert.deepStrictEqual(app.normalizeAttachments("nope"), []);
+assert.strictEqual(app.normalizeAttachments(Array.from({ length: 12 }, (_, i) =>
+  ({ url: ok.replace("0123abcd", "0123ab" + String(i).padStart(2, "0")) }))).length, 10);
+assert.ok(app.sameAttachments([{ url: ok }], [{ url: ok, missing: true }]));
+assert.ok(app.sameAttachments(undefined, []));
+assert.ok(!app.sameAttachments([{ url: ok }], []));
+assert.ok(!app.sameAttachments([{ url: ok }, { url: ok.replace("0123abcd", "0123abce") }],
+                               [{ url: ok.replace("0123abcd", "0123abce") }, { url: ok }]));
+assert.strictEqual(app.attachmentCountLabel(1, "de"), "1 Bild");
+assert.strictEqual(app.attachmentCountLabel(3, "de"), "3 Bilder");
+assert.strictEqual(app.attachmentCountLabel(1, "en"), "1 image");
+assert.strictEqual(app.attachmentCountLabel(3, "en"), "3 images");
+assert.strictEqual(app.listPreviewText({ role: "user", text: "", attachments_count: 3 }, "de"), "3 Bilder");
+assert.strictEqual(app.listPreviewText({ role: "user", text: "**Schau**", attachments_count: 1 }, "en"), "1 image · Schau");
+assert.strictEqual(app.listPreviewText({ role: "user", text: "Nur Text" }, "de"), "Nur Text");
+assert.strictEqual(app.listPreviewText({ role: "assistant", text: "Kurz.\nDetails:\nlang", attachments_count: 0 }, "de"), "Kurz.");
+const kind = (name, type) => app.uploadKindOf({ name: name, type: type });
+assert.strictEqual(kind("a.jpg", "image/jpeg"), "jpeg");
+assert.strictEqual(kind("IMG_1.HEIC", ""), "heic");
+assert.strictEqual(kind("IMG_1.heif", "application/octet-stream"), "heic");
+assert.strictEqual(kind("x.png", "image/heic"), "heic");
+assert.strictEqual(kind("shot.png", "image/png"), "png");
+assert.strictEqual(kind("a.gif", "image/gif"), "gif");
+assert.strictEqual(kind("a.webp", "image/webp"), "webp");
+for (const [name, type] of [["doc.pdf", "application/pdf"], ["x.svg", "image/svg+xml"], ["x.png", "text/html"],
+                            ["x.pdf", ""], ["noext", ""], ["x.tiff", "image/tiff"]]) {
+  assert.strictEqual(kind(name, type), null, name + " " + type);
+}
+assert.deepStrictEqual(app.fitWithin(4032, 3024, 2048), { width: 2048, height: 1536 });
+assert.deepStrictEqual(app.fitWithin(1170, 2532, 2048), { width: 946, height: 2048 });
+assert.deepStrictEqual(app.fitWithin(800, 600, 2048), { width: 800, height: 600 });
+assert.ok(app.needsClientScaling("jpeg", 4032, 3024, 2e6));
+assert.ok(app.needsClientScaling("png", 1170, 1500, 4 * 1024 * 1024));
+assert.ok(!app.needsClientScaling("png", 1170, 2048, 1e6));
+assert.ok(!app.needsClientScaling("gif", 5000, 5000, 9e6));
+assert.ok(!app.needsClientScaling("heic", 5000, 5000, 9e6));
+assert.deepStrictEqual(app.singleImageBox(4000, 3000), { width: 288, height: 216 });
+assert.deepStrictEqual(app.singleImageBox(3000, 4000), { width: 195, height: 260 });
+assert.deepStrictEqual(app.singleImageBox(100, 2000), { width: 96, height: 260 });
+assert.deepStrictEqual(app.singleImageBox(0, 0), { width: 288, height: 216 });
+const keys = ["attachImages", "removeImage", "uploadingImages", "imagePreview", "imageLabel", "openImage",
+              "imageMissing", "uploadErrorFallback", "uploadTooLarge", "uploadTooMany", "uploadUnsupported",
+              "imageOne", "imagesMany"];
+for (const key of keys) {
+  assert.ok(app.I18N.de[key] && app.I18N.en[key], key);
+  assert.ok(!/[\u2013\u2014]/.test(app.I18N.de[key]), key);
+}
+assert.deepStrictEqual(Object.keys(app.I18N.de).sort(), Object.keys(app.I18N.en).sort());
+"""
+        proc = subprocess.run([NODE, "-e", script, str(app_js)], capture_output=True, text=True, timeout=5)
+        self.assertEqual(proc.returncode, 0, proc.stderr or proc.stdout)
+
+    def test_upload_markup_and_reload_guards(self):
+        assets = Path(web.__file__).resolve().parent / "web_assets"
+        index, app = (assets / "index.html").read_text(), (assets / "app.js").read_text()
+        self.assertIn('<input id="composer-file-input" type="file" accept="image/*" multiple hidden>', index)
+        self.assertNotIn("capture=", index)
+        self.assertIn('id="attach-btn"', index)
+        self.assertIn('id="composer-attachments"', index)
+        self.assertIn("if (hasUnsentAttachments()) {", app)
+        self.assertIn("state.sending || state.uploading ||", app)
+        self.assertIn("URL.revokeObjectURL(item.objectUrl)", app)
+        self.assertIn('g.mode !== "gallery"', app)
+        # A picture that fails to load gets a visible placeholder instead of an invisible empty tile.
+        style = (assets / "style.css").read_text()
+        self.assertIn('btn.classList.add("is-broken")', app)
+        self.assertIn(".msg-attachment-btn.is-broken::before {", style)
+        self.assertIn(".msg-attachment-btn.is-broken .msg-attachment-img {\n  display: none;", style)

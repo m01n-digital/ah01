@@ -1079,3 +1079,210 @@ class ReviewPrefixNames(JournalCase):
         core.bind_task(self.bus, "api-check", "task-api-check.md", "test")
         self.assertEqual(self.main("--prompt", "api-check", f"▶ Work on {variant}")[0], 0)
         self.assertEqual(cards.task_binding(self.bus, "api-check")["task_file"], "task-api-check-2.md")
+
+
+class WorkerStaysInItsRun(JournalCase):
+    """Follow-up B2: a worker never switches to another run with --bus, whatever its role there."""
+
+    def setUp(self):
+        super().setUp()
+        # Run A ($BUS_DIR): qa builds. Run B: qa reviews api.
+        self.task("qa", "# Build\nROLE: builder\nREVIEW PROFILE: text\n")
+        core.bind_task(self.bus, "qa", "task-qa.md", "test")
+        _, self.other = self.make_run("other")
+        for name, role in (("qa", "reviewer"), ("api", "builder")):
+            self.write(os.path.join(self.other, f"task-{name}.md"), f"# T\nROLE: {role}\nREVIEW PROFILE: text\n")
+            core.bind_task(self.other, name, f"task-{name}.md", "test")
+        self.reviewer_report = self.write(os.path.join(self.other, "result-qa.md"), "STATUS: APPROVED\n\nreal\n")
+
+    def test_a_foreign_bus_is_refused_before_any_role_check(self):
+        before = events.read_events(self.other)
+        for argv in (("--verdict", "api", "--status", "approved"),
+                     ("--verdict", "api", "--status", "revision", "--finding", "x", "--deliver"),
+                     ("--report", "--summary", "foreign"),
+                     ("--ask", "q", "--no-wait"),
+                     ("--ack",),
+                     ("--events",)):
+            with self.subTest(argv=argv):
+                code, _, err = self.main(*argv, "--bus", self.other, worker_name="qa")
+                self.assertEqual(code, 2, err)
+                self.assertIn("works only in its own run", err)
+        self.assertEqual(events.read_events(self.other), before)
+        with open(self.reviewer_report, encoding="utf-8") as handle:
+            self.assertEqual(handle.read(), "STATUS: APPROVED\n\nreal\n")
+        self.assertFalse(os.path.exists(os.path.join(self.other, "task-api-fix-r1.md")))
+        # Without --bus the worker's own role in its own run still decides (builder: no verdict).
+        self.assertEqual(self.main("--verdict", "api", "--status", "approved", worker_name="qa")[0], 2)
+
+    def test_the_own_run_by_another_path_and_the_conductor_stay_allowed(self):
+        detour = os.path.join(self.bus, "..", os.path.basename(self.bus), ".")
+        for bus in (self.bus, detour):
+            with self.subTest(bus=bus):
+                self.assertEqual(self.main("--report", "--summary", "own", "--bus", bus, worker_name="qa")[0], 0)
+        # The conductor (no AH01_WORKER) may address any run explicitly.
+        code, _, err = self.main("--report", "--summary", "by conductor", "--name", "api", "--bus", self.other)
+        self.assertEqual(code, 0, err)
+
+    def test_a_worker_without_a_known_run_cannot_pick_one(self):
+        with mock.patch.dict(os.environ, {"BUS_DIR": ""}):
+            code, _, err = self.main("--report", "--summary", "x", "--bus", self.other, worker_name="qa")
+        self.assertEqual(code, 2, err)
+        self.assertEqual([e["type"] for e in events.read_events(self.other)], ["task", "task"])
+
+    def test_the_real_cli_refuses_the_switch(self):
+        env = {"AH01_ISOLATED": "1", "BUS_DIR": self.bus, "AH01_WORKER": "qa"}
+        result = self.cli("--verdict", "api", "--status", "approved", "--bus", self.other, env=env)
+        self.assertEqual(result.returncode, 2, result.stderr)
+        result = self.cli("--report", "--summary", "foreign", "--bus", self.other, env=env)
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertEqual([e["type"] for e in events.read_events(self.other)], ["task", "task"])
+
+
+class VerdictAndBuilderQuestionShareTheRunLock(JournalCase):
+    """Follow-up B4: the builder's report and the reviewer's fix decision are serialised by the run lock."""
+
+    QUESTION = ("--report", "--status", "question", "--summary", "Which?", "--question", "Release?")
+
+    def setUp(self):
+        super().setUp()
+        self.task("builder", "# Build\nROLE: builder\nREVIEW PROFILE: text\n")
+        core.bind_task(self.bus, "builder", "task-builder.md", "test")
+        self.task("api-check", "# Check\nROLE: reviewer\nREVIEW PROFILE: text\n")
+        core.bind_task(self.bus, "api-check", "task-api-check.md", "test")
+        self.fix = os.path.join(self.bus, "task-builder-fix-r1.md")
+
+    def builder_question(self):
+        env = self.clean_env(AH01_ISOLATED="1", BUS_DIR=self.bus, AH01_WORKER="builder")
+        return subprocess.Popen([sys.executable, "-B", "-m", "ah01", *self.QUESTION], env=env, cwd=self.tmp,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+
+    def verdict(self):
+        return self.main_json("--verdict", "builder", "--status", "revision", "--finding", "review", "--deliver",
+                              "--json", worker_name="api-check")
+
+    def test_a_question_finished_just_before_the_lock_is_seen(self):
+        real = runs.locked_run
+        done = []
+
+        def question_first(run_dir):
+            if not done:
+                proc = self.builder_question()
+                done.append(proc.communicate(timeout=60))
+                self.assertEqual(proc.returncode, 0, done[0][1])
+            return real(run_dir)
+
+        with mock.patch.object(runs, "locked_run", question_first):
+            code, out, err = self.verdict()
+        self.assertEqual(code, 0, err)
+        self.assertTrue(out["escalate_to_conductor"])
+        self.assertIn("open questions", out["reason"])
+        self.assertFalse(os.path.exists(self.fix))
+        self.assertEqual([e["data"]["source"] for e in self.journal("task") if e["target"] == "builder"], ["test"])
+
+    def test_a_question_during_the_decision_waits_for_it(self):
+        # The builder hands in its question while the reviewer is about to write its report (the moment of
+        # the reproduced race): the builder now waits for the run lock and its question lands after the fix.
+        real = core.write_atomic
+        procs = []
+
+        def paused(path, text):
+            if path == self.result_path("api-check") and not procs:
+                procs.append(self.builder_question())
+                with self.assertRaises(subprocess.TimeoutExpired):
+                    procs[0].wait(timeout=2.0)
+            return real(path, text)
+
+        with mock.patch.object(core, "write_atomic", paused):
+            code, out, err = self.verdict()
+        _, builder_err = procs[0].communicate(timeout=60)
+        self.assertEqual(procs[0].returncode, 0, builder_err)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(out["task"], "builder@2")
+        order = [(e["type"], e["actor"]) for e in self.journal() if e["type"] in ("verdict", "task", "report")]
+        self.assertEqual(order[-3:], [("verdict", "api-check"), ("task", "api-check"), ("report", "builder")])
+
+
+class OnlyTheBoundVersionIsWritten(JournalCase):
+    """Follow-up B5: with api@2 bound, an explicit older version never replaces the report nor binds a fix."""
+
+    def setUp(self):
+        super().setUp()
+        self.task("builder", "# Build\nROLE: builder\nREVIEW PROFILE: text\n")
+        core.bind_task(self.bus, "builder", "task-builder.md", "test")
+        self.task("builder", "# Build 2\nROLE: builder\nREVIEW PROFILE: text\n", file="task-builder-2.md")
+        core.bind_task(self.bus, "builder", "task-builder-2.md", "test")   # builder@2
+        self.task("api-check", "# Check\nROLE: reviewer\nREVIEW PROFILE: text\n")
+        core.bind_task(self.bus, "api-check", "task-api-check.md", "test")
+        self.assertEqual(self.main("--report", "--summary", "current", "--task", "builder@2",
+                                   worker_name="builder")[0], 0)
+        with open(self.result_path("builder"), "rb") as handle:
+            self.current = handle.read()
+        self.fix = os.path.join(self.bus, "task-builder-fix-r1.md")
+
+    def assert_untouched(self, before):
+        with open(self.result_path("builder"), "rb") as handle:
+            self.assertEqual(handle.read(), self.current)
+        self.assertEqual(self.journal(), before)
+        self.assertTrue(core.result_delivered(self.bus, "builder", core.result_info(self.bus, "builder")))
+        self.assertFalse(os.path.exists(self.fix))
+        self.assertFalse(os.path.exists(self.result_path("api-check")))
+
+    def test_an_older_or_newer_reference_is_refused(self):
+        before = self.journal()
+        for argv, name in ((("--report", "--summary", "late", "--task", "builder@1"), "builder"),
+                           (("--report", "--summary", "early", "--task", "builder@3"), "builder"),
+                           (("--verdict", "builder", "--status", "revision", "--finding", "a", "--task",
+                             "builder@1", "--deliver"), "api-check"),
+                           (("--verdict", "builder", "--status", "approved", "--task", "builder@1"), "api-check")):
+            with self.subTest(argv=argv):
+                code, _, err = self.main(*argv, worker_name=name)
+                self.assertEqual(code, 2, err)
+                self.assertIn("does not match the bound task builder@2", err)
+        self.assert_untouched(before)
+
+    def rebound_meanwhile(self, *argv, name):
+        """Runs argv while the conductor binds builder@3 right after the reference was read and before the
+        decision under the run lock: nothing may be written."""
+        real_build = core.build_report
+        before = self.journal()
+
+        def rebind(*args, **kwargs):
+            if not os.path.exists(os.path.join(self.bus, "task-builder-3.md")):
+                self.task("builder", "# Build 3\nROLE: builder\n", file="task-builder-3.md")
+                core.bind_task(self.bus, "builder", "task-builder-3.md", "test")
+            return real_build(*args, **kwargs)
+
+        with mock.patch.object(core, "build_report", rebind):
+            code, _, err = self.main(*argv, worker_name=name)
+        self.assertEqual(code, 2, err)
+        self.assertIn("does not match the bound task builder@3", err)
+        self.assertEqual([(e["type"], e["task"]) for e in self.journal() if e not in before],
+                         [("task", "builder@3")])
+        with open(self.result_path("builder"), "rb") as handle:
+            self.assertEqual(handle.read(), self.current)
+        self.assertFalse(os.path.exists(self.fix))
+        self.assertFalse(os.path.exists(self.result_path("api-check")))
+        self.assertEqual(self.journal("verdict"), [])
+
+    def test_a_verdict_checks_the_binding_again_under_the_lock(self):
+        self.rebound_meanwhile("--verdict", "builder", "--status", "revision", "--finding", "a", "--task",
+                               "builder@2", "--deliver", name="api-check")
+
+    def test_a_report_checks_the_binding_again_under_the_lock(self):
+        self.rebound_meanwhile("--report", "--summary", "late", "--task", "builder@2", name="builder")
+
+    def test_a_bare_name_and_the_exact_version_name_the_bound_version(self):
+        code, out, err = self.main_json("--report", "--summary", "bare", "--task", "builder", "--json",
+                                        worker_name="builder")
+        self.assertEqual((code, out["task"]), (0, "builder@2"), err)
+        code, out, err = self.main_json("--verdict", "builder", "--status", "revision", "--finding", "a",
+                                        "--task", "builder@2", "--deliver", "--json", worker_name="api-check")
+        self.assertEqual((code, out["task"]), (0, "builder@3"), err)
+        self.assertEqual(self.journal("verdict")[-1]["task"], "builder@2")
+
+    def test_a_report_without_head_keeps_its_time_rule(self):
+        path = self.write(self.result_path("builder"), "STATUS: DONE\n\nold format\n")
+        os.utime(path, (time.time() + 60, time.time() + 60))
+        self.assertTrue(core.result_delivered(self.bus, "builder", core.result_info(self.bus, "builder")))
+        os.utime(path, (time.time() - 3600, time.time() - 3600))
+        self.assertFalse(core.result_delivered(self.bus, "builder", core.result_info(self.bus, "builder")))

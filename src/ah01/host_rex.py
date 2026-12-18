@@ -245,6 +245,23 @@ _NUMBERED_PROMPT = re.compile(r"^[\s│┃|║╎]*[›❯>]\s*\d+[.)]\s")
 # The key hints a selection menu shows below its options and an input field never does.
 _MENU_HINT = re.compile(r"enter to (?:select|confirm|choose)|esc to (?:cancel|go back|exit|close)|↑\s*/?\s*↓"
                         r"|arrow keys|to navigate", re.I)
+# The form of a menu's hint line: nothing but key hints ("Enter to select · ↑/↓ to navigate · Esc to
+# cancel", "Press enter to confirm or esc to cancel"). Each part names one key and what it does; a line of
+# typed text that merely quotes such a hint ("2. Bitte „Esc to cancel“ übersetzen") has other words.
+_HINT_SEPARATOR = re.compile(r"\s*(?:[·•|,;]|\s{2,}|\bor\b|\band\b)\s*", re.I)
+_HINT_KEY = r"(?:enter|return|esc|tab|space|shift\+tab|ctrl\+\w+|arrow keys|[↑↓←→](?:\s*/?\s*[↑↓←→])*|\([a-z0-9]\))"
+_HINT_PART = re.compile(rf"(?:press\s+|use\s+)?{_HINT_KEY}(?:(?:\s*/\s*|\s+){_HINT_KEY})*(?:\s+to\s+\w+(?:\s+\w+)?)?",
+                        re.I)
+
+
+def _menu_hint_line(line):
+    """True if the whole line (frame bars aside) is a menu's hint line: only key hints, at least one of
+    them a hint no input field shows (_MENU_HINT)."""
+    clean = line.strip().strip("│┃║╎").strip()
+    if not clean or not _MENU_HINT.search(clean):
+        return False
+    parts = [part for part in _HINT_SEPARATOR.split(clean) if part]
+    return bool(parts) and all(_HINT_PART.fullmatch(part) for part in parts)
 
 
 def _menu_option(tail, i):
@@ -252,9 +269,11 @@ def _menu_option(tail, i):
     selection menu, not a numbered draft in the input field.
 
     Only an unmistakable input frame keeps such a line as input: a frame line right above it, a closing
-    frame line below, and no key hint of a menu below the cursor line through two lines after the closing
-    frame (the cursor line itself is the draft and never decides). Everything else stays a menu option as
-    before, so a dialog never counts as typed text."""
+    frame line below, and no hint line of a menu where a menu shows it: as the last line inside the frame
+    or in the two lines after the closing frame. A hint counts only by position and form (_menu_hint_line):
+    the cursor line and the other lines of a multi-line draft may quote "Esc to cancel" or mention arrow
+    keys and stay typed text. Everything else stays a menu option as before, so a dialog never counts as
+    typed text."""
     if not _NUMBERED_PROMPT.match(tail[i]):
         return False
     if i == 0 or not _frame_line(tail[i - 1]):
@@ -262,7 +281,9 @@ def _menu_option(tail, i):
     closing = next((n for n in range(i + 1, len(tail)) if _frame_line(tail[n])), None)
     if closing is None:
         return True
-    return any(_MENU_HINT.search(line) for line in tail[i + 1:closing + 3])
+    inside = [line for line in tail[i + 1:closing] if line.strip().strip("│┃║╎").strip()]
+    footer = inside[-1:] + tail[closing + 1:closing + 3]
+    return any(_menu_hint_line(line) for line in footer)
 
 
 def _composer_parts(tail):
@@ -296,7 +317,11 @@ def _composer_parts(tail):
             if not hint and (re.match(r"(?:\d+\s*%\s+context (?:left|used)|\? for shortcuts|shift\+tab|esc to |ctrl\+"
                                       r"|Ctx Used:\s*\d|←\s+for agents(?:\s*·|\s|$))", clean, re.I)
                              or re.match(r"(?:gpt-\d|claude-|gemini \d"
-                                         r"|(?:o\d[\w.-]*|codex-[\w.-]+)\b.*\s·\s)", clean, re.I)):
+                                         r"|(?:o\d[\w.-]*|codex-[\w.-]+)\b.*\s·\s)", clean, re.I)
+                             # agy footer of a name without digit ("Gemini Helium · high", "auto · Gemini
+                             # Helium · high", "Gemini Helium (high)"): the effort level closes the line.
+                             or re.match(r"(?:[\w-]+\s+·\s+)?gemini\s+[\w.-]+(?:\s+[\w.-]+){0,3}"
+                                         r"(?:\s+·\s+|\s+\()(?:low|medium|high|xhigh|max)\)?$", clean, re.I)):
                 break
         text.append(line.rstrip().strip("│┃║╎"))
     value = "\n".join(text).strip()

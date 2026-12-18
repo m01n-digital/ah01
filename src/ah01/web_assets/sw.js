@@ -1,8 +1,8 @@
-const CACHE_NAME = "ah01-web-shell-v5";
+const CACHE_NAME = "ah01-web-shell-v6";
 const SHELL_ASSETS = [
   "/",
-  "/assets/style.css?v=5",
-  "/assets/app.js?v=5",
+  "/assets/style.css?v=6",
+  "/assets/app.js?v=6",
   "/assets/icon.svg?v=4",
   "/assets/icon-192.png?v=4",
   "/assets/icon-512.png?v=4",

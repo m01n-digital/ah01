@@ -143,7 +143,20 @@
       tabsMany: "{n} Tabs",
       modelLabel: "Modell",
       effortLabel: "Denkstufe",
-      modelEffortLabel: "Modell und Denkstufe"
+      modelEffortLabel: "Modell und Denkstufe",
+      attachImages: "Bilder anhängen",
+      removeImage: "Bild entfernen",
+      uploadingImages: "Bild {i} von {n} wird hochgeladen...",
+      imagePreview: "Bildvorschau",
+      imageLabel: "Bild",
+      openImage: "Bild {i} von {n} öffnen",
+      imageMissing: "Bild nicht mehr vorhanden",
+      uploadErrorFallback: "Das Bild konnte nicht hochgeladen werden. Text und Bilder bleiben erhalten.",
+      uploadTooLarge: "{name} ist größer als 20 MB.",
+      uploadTooMany: "Pro Nachricht gehen höchstens 10 Bilder.",
+      uploadUnsupported: "{name} ist kein unterstütztes Bild. Möglich sind PNG, JPEG, GIF, WebP und HEIC.",
+      imageOne: "1 Bild",
+      imagesMany: "{n} Bilder"
     },
     en: {
       appTitle: "ah01",
@@ -249,7 +262,20 @@
       tabsMany: "{n} tabs",
       modelLabel: "Model",
       effortLabel: "Effort",
-      modelEffortLabel: "Model and effort"
+      modelEffortLabel: "Model and effort",
+      attachImages: "Add images",
+      removeImage: "Remove image",
+      uploadingImages: "Uploading image {i} of {n}...",
+      imagePreview: "Image preview",
+      imageLabel: "Image",
+      openImage: "Open image {i} of {n}",
+      imageMissing: "Image no longer available",
+      uploadErrorFallback: "Could not upload the image. Your text and images are kept.",
+      uploadTooLarge: "{name} is larger than 20 MB.",
+      uploadTooMany: "At most 10 images per message.",
+      uploadUnsupported: "{name} is not a supported image. Use PNG, JPEG, GIF, WebP or HEIC.",
+      imageOne: "1 image",
+      imagesMany: "{n} images"
     }
   };
 
@@ -826,6 +852,101 @@
     return rawUrl;
   }
 
+  const UPLOAD_URL_RE = /^\/api\/conductors\/([A-Za-z0-9._~%:@-]+)\/uploads\/([0-9]{8}-[0-9]{6}-[0-9a-f]{8}\.(?:png|jpg|webp|gif))$/;
+  const UPLOAD_MAX_BYTES = 20 * 1024 * 1024;
+  const UPLOAD_MAX_PER_MESSAGE = 10;
+  const UPLOAD_MAX_SIDE = 2048;
+  const UPLOAD_RECODE_BYTES = 3 * 1024 * 1024;
+  const UPLOAD_TYPES = {
+    "image/png": "png", "image/jpeg": "jpeg", "image/jpg": "jpeg", "image/pjpeg": "jpeg", "image/gif": "gif",
+    "image/webp": "webp", "image/heic": "heic", "image/heif": "heic", "image/heic-sequence": "heic",
+    "image/heif-sequence": "heic"
+  };
+  const UPLOAD_EXTENSIONS = {
+    png: "png", jpg: "jpeg", jpeg: "jpeg", gif: "gif", webp: "webp", heic: "heic", heif: "heic"
+  };
+
+  // Pictures sent from the composer load only from this server's own upload route of one run.
+  function sanitizeUploadUrl(rawUrl) {
+    if (typeof rawUrl !== "string" || rawUrl.length > 1024) {
+      return null;
+    }
+    const match = UPLOAD_URL_RE.exec(rawUrl);
+    if (!match || /^(?:\.|%2e){1,2}$/i.test(match[1])) {
+      return null;
+    }
+    return rawUrl;
+  }
+
+  function normalizeAttachments(raw) {
+    const out = [];
+    for (const entry of Array.isArray(raw) ? raw : []) {
+      const url = entry && typeof entry === "object" ? sanitizeUploadUrl(entry.url) : null;
+      if (!url || out.some((item) => item.url === url) || out.length >= UPLOAD_MAX_PER_MESSAGE) {
+        continue;
+      }
+      out.push({ name: UPLOAD_URL_RE.exec(url)[2], url: url, missing: entry.missing === true });
+    }
+    return out;
+  }
+
+  // An optimistic bubble and the server's copy belong together when they carry the same pictures.
+  function sameAttachments(left, right) {
+    const a = normalizeAttachments(left).map((item) => item.name);
+    const b = normalizeAttachments(right).map((item) => item.name);
+    return a.length === b.length && a.every((name, i) => name === b[i]);
+  }
+
+  function attachmentCountLabel(count, lang) {
+    const dict = I18N[lang] || I18N.en;
+    return count === 1 ? dict.imageOne : dict.imagesMany.replace("{n}", String(count));
+  }
+
+  // The list line of a message: its text, a picture count for a picture-only message, or both.
+  function listPreviewText(message, lang) {
+    const text = plainPreview(listPreviewSource(message));
+    const count = Number(message && message.attachments_count);
+    if (!Number.isInteger(count) || count <= 0) {
+      return text;
+    }
+    const label = attachmentCountLabel(count, lang);
+    return text ? label + " · " + text : label;
+  }
+
+  // Only the leading bytes decide on the server. Here type and name just keep obvious non-pictures out.
+  function uploadKindOf(file) {
+    const type = file && typeof file.type === "string" ? file.type.toLowerCase() : "";
+    if (UPLOAD_TYPES[type]) {
+      return UPLOAD_TYPES[type];
+    }
+    if (type && type !== "application/octet-stream") {
+      return null;
+    }
+    const name = file && typeof file.name === "string" ? file.name.toLowerCase() : "";
+    const dot = name.lastIndexOf(".");
+    return dot >= 0 ? UPLOAD_EXTENSIONS[name.slice(dot + 1)] || null : null;
+  }
+
+  // Large photos shrink on the phone before they travel: never enlarged, aspect ratio kept.
+  function fitWithin(width, height, max) {
+    const scale = Math.min(1, max / Math.max(width, height, 1));
+    return { width: Math.max(1, Math.round(width * scale)), height: Math.max(1, Math.round(height * scale)) };
+  }
+
+  // The box of a picture alone in a bubble: its own proportions, 96 to 288 px wide, at most 260 px high.
+  function singleImageBox(width, height) {
+    const ratio = width > 0 && height > 0 ? width / height : 4 / 3;
+    const boxWidth = Math.round(Math.min(288, Math.max(96, 260 * ratio)));
+    return { width: boxWidth, height: Math.round(Math.min(260, boxWidth / ratio)) };
+  }
+
+  function needsClientScaling(kind, width, height, size) {
+    if (kind !== "png" && kind !== "jpeg" && kind !== "webp") {
+      return false;
+    }
+    return Math.max(width, height) > UPLOAD_MAX_SIDE || size > UPLOAD_RECODE_BYTES;
+  }
+
   function normalizeGallery(raw) {
     const data = raw && typeof raw === "object" ? raw : {};
     const items = (Array.isArray(data.items) ? data.items : []).map((entry, position) => {
@@ -1294,6 +1415,15 @@
       splitDetails: splitDetails,
       listPreviewSource: listPreviewSource,
       sanitizeMediaUrl: sanitizeMediaUrl,
+      sanitizeUploadUrl: sanitizeUploadUrl,
+      normalizeAttachments: normalizeAttachments,
+      sameAttachments: sameAttachments,
+      attachmentCountLabel: attachmentCountLabel,
+      listPreviewText: listPreviewText,
+      uploadKindOf: uploadKindOf,
+      fitWithin: fitWithin,
+      singleImageBox: singleImageBox,
+      needsClientScaling: needsClientScaling,
       normalizeGallery: normalizeGallery,
       gallerySummary: gallerySummary,
       normalizeConductorOptions: normalizeConductorOptions,
@@ -1475,6 +1605,10 @@
       handoversByConductor: new Map(),
       optimisticByConductor: new Map(),
       draftByConductor: new Map(),
+      // Pictures chosen in the composer but not sent yet, per conductor. Files cannot be stashed for a reload.
+      attachmentsByConductor: new Map(),
+      attachmentSeq: 0,
+      uploading: false,
       noteDrafts: new Map(),
       noteResume: null,
       swPendingReload: false,
@@ -1495,6 +1629,8 @@
       skipPop: 0,
       starting: new Map(),
       gallery: {
+        // "gallery" reviews the conductor's gallery, "preview" only shows pictures from the thread.
+        mode: "gallery",
         session: null,
         data: null,
         index: 0,
@@ -1605,6 +1741,10 @@
       composerErrorClose: document.getElementById("composer-error-close"),
       composerForm: document.getElementById("composer-form"),
       composerInput: document.getElementById("composer-input"),
+      composerAttachments: document.getElementById("composer-attachments"),
+      composerStatus: document.getElementById("composer-status"),
+      attachBtn: document.getElementById("attach-btn"),
+      fileInput: document.getElementById("composer-file-input"),
       sendBtn: document.getElementById("send-btn"),
       composerHint: document.getElementById("composer-hint"),
       fontBtn: document.getElementById("font-btn"),
@@ -1748,6 +1888,8 @@
       els.composerHint.textContent = tr("composerHint");
       els.sendBtn.setAttribute("aria-label", tr("send"));
       els.sendBtn.title = tr("send");
+      els.attachBtn.setAttribute("aria-label", tr("attachImages"));
+      els.attachBtn.title = tr("attachImages");
       els.composerErrorClose.setAttribute("aria-label", tr("dismiss"));
 
       [els.fontBtn, els.chatFontBtn].forEach((btn) => {
@@ -1930,10 +2072,267 @@
 
     function updateSendButtonState() {
       const hasText = els.composerInput.value.trim().length > 0;
+      const hasImages = currentAttachments(state.selectedId).length > 0;
       // A conductor that is still booting can be written to, sending waits until it is there.
-      const disabled = !state.selectedId || state.sending || !hasText || Boolean(startingInfo(state.selectedId));
+      const disabled = !state.selectedId || state.sending || state.uploading || !(hasText || hasImages)
+        || Boolean(startingInfo(state.selectedId));
       els.sendBtn.disabled = disabled;
       els.sendBtn.classList.toggle("is-sending", state.sending);
+      els.attachBtn.disabled = !state.selectedId || state.sending;
+    }
+
+    /* ----------------------------------------------------------------
+     * Composer pictures: choose, preview, shrink, upload
+     * ---------------------------------------------------------------- */
+
+    function currentAttachments(conductorId) {
+      return (conductorId && state.attachmentsByConductor.get(conductorId)) || [];
+    }
+
+    function hasUnsentAttachments() {
+      for (const list of state.attachmentsByConductor.values()) {
+        if (list.length > 0) {
+          return true;
+        }
+      }
+      return false;
+    }
+
+    function releaseAttachment(item) {
+      if (item.objectUrl) {
+        URL.revokeObjectURL(item.objectUrl);
+        item.objectUrl = "";
+      }
+    }
+
+    function setAttachments(conductorId, list) {
+      if (list.length > 0) {
+        state.attachmentsByConductor.set(conductorId, list);
+      } else {
+        state.attachmentsByConductor.delete(conductorId);
+      }
+    }
+
+    function addFiles(fileList) {
+      const conductorId = state.selectedId;
+      if (!conductorId || state.sending) {
+        return;
+      }
+      const list = currentAttachments(conductorId).slice();
+      const problems = [];
+      for (const file of Array.from(fileList || [])) {
+        const kind = uploadKindOf(file);
+        if (!kind) {
+          problems.push(tr("uploadUnsupported", { name: file.name || tr("imageLabel") }));
+          continue;
+        }
+        if (list.length >= UPLOAD_MAX_PER_MESSAGE) {
+          problems.push(tr("uploadTooMany"));
+          break;
+        }
+        // Formats the browser can shrink get their chance first; everything else must fit as it is.
+        if (file.size > UPLOAD_MAX_BYTES && !(kind === "jpeg" || kind === "png" || kind === "webp")) {
+          problems.push(tr("uploadTooLarge", { name: file.name || tr("imageLabel") }));
+          continue;
+        }
+        state.attachmentSeq += 1;
+        list.push({
+          id: "a" + state.attachmentSeq,
+          file: file,
+          kind: kind,
+          objectUrl: URL.createObjectURL(file),
+          status: "pending",
+          uploaded: null
+        });
+      }
+      setAttachments(conductorId, list);
+      if (problems.length > 0) {
+        showComposerError(problems.filter((text, i) => problems.indexOf(text) === i).join(" "));
+      } else {
+        clearComposerError();
+      }
+      renderComposerAttachments();
+      updateSendButtonState();
+    }
+
+    function removeAttachment(id) {
+      const conductorId = state.selectedId;
+      if (!conductorId || state.sending) {
+        return;
+      }
+      const list = currentAttachments(conductorId).slice();
+      const at = list.findIndex((item) => item.id === id);
+      if (at < 0) {
+        return;
+      }
+      releaseAttachment(list[at]);
+      list.splice(at, 1);
+      setAttachments(conductorId, list);
+      renderComposerAttachments();
+      updateSendButtonState();
+      if (list.length === 0) {
+        els.composerInput.focus({ preventScroll: true });
+        tryPendingReload();
+      } else {
+        const next = els.composerAttachments.querySelectorAll(".attachment-remove")[Math.min(at, list.length - 1)];
+        if (next) {
+          next.focus({ preventScroll: true });
+        }
+      }
+    }
+
+    function renderComposerAttachments() {
+      const list = currentAttachments(state.selectedId);
+      els.composerAttachments.hidden = list.length === 0;
+      els.composerAttachments.classList.toggle("is-busy", state.sending);
+      els.attachBtn.classList.toggle("is-active", list.length > 0);
+      const sig = state.lang + "|" + list.map((item) => item.id + ":" + item.status).join(",") + "|" + state.sending;
+      if (els.composerAttachments._sig === sig) {
+        return;
+      }
+      els.composerAttachments._sig = sig;
+      els.composerAttachments.textContent = "";
+      list.forEach((item, position) => {
+        const tile = document.createElement("div");
+        tile.className = "attachment-tile is-" + item.status;
+        const img = document.createElement("img");
+        img.className = "attachment-thumb";
+        img.alt = tr("imageLabel") + " " + (position + 1);
+        img.decoding = "async";
+        img.draggable = false;
+        // HEIC shows only in Safari. Elsewhere the tile keeps a picture symbol and the file name.
+        img.addEventListener("error", () => {
+          tile.classList.add("is-unreadable");
+          img.remove();
+        }, { once: true });
+        img.src = item.objectUrl;
+        tile.appendChild(img);
+        const fallback = document.createElement("span");
+        fallback.className = "attachment-fallback";
+        fallback.appendChild(svgIcon(ICON_IMAGE, "attachment-fallback-icon"));
+        const label = document.createElement("span");
+        label.className = "attachment-fallback-name";
+        label.textContent = item.file && item.file.name ? item.file.name : tr("imageLabel");
+        fallback.appendChild(label);
+        tile.appendChild(fallback);
+        if (item.status === "uploading") {
+          const spinner = document.createElement("span");
+          spinner.className = "attachment-spinner";
+          spinner.setAttribute("aria-hidden", "true");
+          tile.appendChild(spinner);
+        } else if (item.status === "done" || item.status === "error") {
+          const badge = document.createElement("span");
+          badge.className = "attachment-badge";
+          badge.setAttribute("aria-hidden", "true");
+          badge.appendChild(svgIcon(item.status === "done" ? ["M5 12.5l4.5 4.5L19 7.5"] : ["M12 7v6", "M12 16.6v.1"],
+            "attachment-badge-icon"));
+          tile.appendChild(badge);
+        }
+        const remove = document.createElement("button");
+        remove.type = "button";
+        remove.className = "attachment-remove";
+        remove.disabled = state.sending;
+        remove.setAttribute("aria-label", tr("removeImage") + " " + (position + 1));
+        remove.title = tr("removeImage");
+        remove.appendChild(svgIcon(["M7.5 7.5l9 9", "M16.5 7.5l-9 9"], "attachment-remove-icon"));
+        remove.addEventListener("click", () => removeAttachment(item.id));
+        tile.appendChild(remove);
+        els.composerAttachments.appendChild(tile);
+      });
+    }
+
+    function setUploadStatus(text) {
+      els.composerStatus.textContent = text || "";
+    }
+
+    function decodeImage(file) {
+      if (typeof createImageBitmap !== "function") {
+        return Promise.reject(new Error("no decoder"));
+      }
+      return createImageBitmap(file, { imageOrientation: "from-image" }).catch(() => createImageBitmap(file));
+    }
+
+    function canvasBlob(canvas, type, quality) {
+      return new Promise((resolve) => {
+        try {
+          canvas.toBlob((blob) => resolve(blob || null), type, quality);
+        } catch (_) {
+          resolve(null);
+        }
+      });
+    }
+
+    // Large JPEG, PNG and WebP photos are shrunk to 2048 px before the upload. GIF, HEIC and anything
+    // the browser cannot decode go to the server unchanged.
+    async function prepareUpload(item) {
+      const file = item.file;
+      if (!(item.kind === "jpeg" || item.kind === "png" || item.kind === "webp")) {
+        return file;
+      }
+      let bitmap = null;
+      try {
+        bitmap = await decodeImage(file);
+      } catch (_) {
+        return file;
+      }
+      try {
+        if (!needsClientScaling(item.kind, bitmap.width, bitmap.height, file.size)) {
+          return file;
+        }
+        const size = fitWithin(bitmap.width, bitmap.height, UPLOAD_MAX_SIDE);
+        const canvas = document.createElement("canvas");
+        canvas.width = size.width;
+        canvas.height = size.height;
+        const ctx = canvas.getContext("2d");
+        if (!ctx) {
+          return file;
+        }
+        ctx.imageSmoothingQuality = "high";
+        ctx.drawImage(bitmap, 0, 0, size.width, size.height);
+        const png = item.kind === "png";
+        const blob = await canvasBlob(canvas, png ? "image/png" : "image/jpeg", png ? undefined : 0.85);
+        const shrunk = Math.max(bitmap.width, bitmap.height) > UPLOAD_MAX_SIDE;
+        // A picture that was small enough already keeps whichever version is lighter.
+        if (!blob || (!shrunk && blob.size >= file.size)) {
+          return file;
+        }
+        return blob;
+      } finally {
+        if (bitmap && typeof bitmap.close === "function") {
+          bitmap.close();
+        }
+      }
+    }
+
+    async function uploadAttachment(conductorId, item) {
+      const body = await prepareUpload(item);
+      if (body.size > UPLOAD_MAX_BYTES) {
+        throw new Error(tr("uploadTooLarge", { name: (item.file && item.file.name) || tr("imageLabel") }));
+      }
+      let res = null;
+      try {
+        res = await fetch("/api/conductors/" + encodeURIComponent(conductorId) + "/uploads", {
+          method: "POST",
+          headers: {
+            "Content-Type": body.type || "application/octet-stream",
+            "X-Requested-With": "ah01-web"
+          },
+          body: body
+        });
+      } catch (_) {
+        throw new Error(tr("uploadErrorFallback"));
+      }
+      let payload = null;
+      try {
+        payload = await res.json();
+      } catch (_) {
+        payload = null;
+      }
+      if (!res.ok || !payload || typeof payload.name !== "string" || !sanitizeUploadUrl(payload.url)) {
+        const message = payload && payload.error ? cleanText(String(payload.error), 240) : "";
+        throw new Error(message || tr("uploadErrorFallback"));
+      }
+      return { name: payload.name, url: payload.url };
     }
 
     /* ----------------------------------------------------------------
@@ -2274,7 +2673,8 @@
           c.gallery_count || 0,
           c.gallery_review_done ? 1 : 0,
           c.updated_at || "",
-          c.last_message ? c.last_message.role + ":" + c.last_message.timestamp + ":" + c.last_message.text : ""
+          c.last_message ? c.last_message.role + ":" + c.last_message.timestamp + ":" + c.last_message.text
+            + ":" + (c.last_message.attachments_count || 0) : ""
         ].join("~")).join("||")
       );
     }
@@ -2386,7 +2786,7 @@
           const isSystem = c.last_message.role === "system";
           const flatText = isSystem
             ? tr("handoverNotice")
-            : plainPreview(listPreviewSource(c.last_message));
+            : listPreviewText(c.last_message, state.lang);
           if (flatText) {
             const preview = document.createElement("p");
             preview.className = "card-preview";
@@ -2482,7 +2882,7 @@
           if (m.role !== "user") {
             return false;
           }
-          if (String(m.text || "").trim() !== normOpt) {
+          if (String(m.text || "").trim() !== normOpt || !sameAttachments(opt.attachments, m.attachments)) {
             return false;
           }
           if (!m.timestamp) {
@@ -2577,6 +2977,10 @@
       return kept;
     }
 
+    function attachmentsSig(msg) {
+      return normalizeAttachments(msg.attachments).map((item) => item.name + (item.missing ? "!" : "")).join(",");
+    }
+
     function buildTimeline(conductorId) {
       const lang = state.lang;
       const handovers = pruneLocalHandovers(conductorId);
@@ -2621,7 +3025,8 @@
           items.push({
             type: "msg",
             key: "m:" + msg.id,
-            sig: [lang, "m", msg.id, msg.role, msg.timestamp || "", msg.model || "", msg.text || ""].join("~"),
+            sig: [lang, "m", msg.id, msg.role, msg.timestamp || "", msg.model || "", msg.text || "",
+              attachmentsSig(msg)].join("~"),
             msg: msg,
             optimistic: false
           });
@@ -2644,7 +3049,7 @@
         items.push({
           type: "msg",
           key: "o:" + opt.id,
-          sig: [lang, "o", opt.id, opt.text].join("~"),
+          sig: [lang, "o", opt.id, opt.text, attachmentsSig(opt)].join("~"),
           msg: opt,
           optimistic: true
         });
@@ -2758,15 +3163,24 @@
       const bubble = document.createElement("div");
       bubble.className = "msg-bubble";
 
-      const content = document.createElement("div");
-      content.className = "msg-content";
-      const parts = role === "assistant" ? splitDetails(msg.text || "") : null;
-      content.appendChild(
-        renderMarkdownToFragment(parts ? parts.summary : msg.text || "", document, tr("copy"), tr("copied"))
-      );
-      bubble.appendChild(content);
-      if (parts) {
-        bubble.appendChild(createDetailsElement(parts, detailsKey(msg)));
+      const attachments = normalizeAttachments(msg.attachments);
+      const hasText = String(msg.text || "").trim().length > 0;
+      if (attachments.length > 0) {
+        bubble.classList.add("has-attachments");
+        bubble.classList.toggle("is-media-only", !hasText);
+        bubble.appendChild(createAttachmentsElement(attachments));
+      }
+      if (hasText || attachments.length === 0) {
+        const content = document.createElement("div");
+        content.className = "msg-content";
+        const parts = role === "assistant" ? splitDetails(msg.text || "") : null;
+        content.appendChild(
+          renderMarkdownToFragment(parts ? parts.summary : msg.text || "", document, tr("copy"), tr("copied"))
+        );
+        bubble.appendChild(content);
+        if (parts) {
+          bubble.appendChild(createDetailsElement(parts, detailsKey(msg)));
+        }
       }
       row.appendChild(bubble);
 
@@ -2792,6 +3206,58 @@
       }
 
       return row;
+    }
+
+    // One picture alone, two side by side, more in a two-column grid that shows four and counts the rest.
+    function createAttachmentsElement(attachments) {
+      const grid = document.createElement("div");
+      grid.className = "msg-attachments";
+      const shown = attachments.slice(0, 4);
+      grid.dataset.count = String(shown.length);
+      shown.forEach((item, position) => {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "msg-attachment-btn" + (item.missing ? " is-missing" : "");
+        btn.setAttribute("aria-label", tr("openImage", { i: position + 1, n: attachments.length }));
+        if (item.missing) {
+          btn.appendChild(svgIcon(ICON_IMAGE, "msg-attachment-missing-icon"));
+          const note = document.createElement("span");
+          note.className = "msg-attachment-missing";
+          note.textContent = tr("imageMissing");
+          btn.appendChild(note);
+        } else {
+          const img = document.createElement("img");
+          img.className = "msg-attachment-img";
+          img.alt = "";
+          img.decoding = "async";
+          img.draggable = false;
+          img.addEventListener("load", () => {
+            if (shown.length === 1 && img.naturalWidth && img.naturalHeight) {
+              const box = singleImageBox(img.naturalWidth, img.naturalHeight);
+              btn.style.width = box.width + "px";
+              btn.style.aspectRatio = box.width + " / " + box.height;
+            }
+            btn.classList.add("is-loaded");
+            // A picture that finishes loading must not push the newest message out of view.
+            if (state.stickBottom) {
+              pinMessagesToBottom();
+            }
+          }, { once: true });
+          img.addEventListener("error", () => btn.classList.add("is-broken"), { once: true });
+          img.src = item.url;
+          btn.appendChild(img);
+        }
+        const rest = attachments.length - shown.length;
+        if (rest > 0 && position === shown.length - 1) {
+          const more = document.createElement("span");
+          more.className = "msg-attachment-more";
+          more.textContent = "+" + rest;
+          btn.appendChild(more);
+        }
+        btn.addEventListener("click", () => openImagePreview(attachments, position, btn));
+        grid.appendChild(btn);
+      });
+      return grid;
     }
 
     function createStartingElement(slow) {
@@ -2974,6 +3440,7 @@
       const draft = conductorId ? state.draftByConductor.get(conductorId) || "" : "";
       els.composerInput.value = draft;
       resizeComposer();
+      renderComposerAttachments();
       updateSendButtonState();
     }
 
@@ -3219,23 +3686,54 @@
       // Dictation can keep writing into the field while the request is on its way.
       const sentRaw = els.composerInput.value;
       const text = sentRaw.trim();
-      if (!text || startingInfo(state.selectedId)) {
+      const conductorId = state.selectedId;
+      const pictures = currentAttachments(conductorId).slice();
+      if ((!text && pictures.length === 0) || startingInfo(conductorId)) {
         return;
       }
 
-      const conductorId = state.selectedId;
       state.sending = true;
       clearComposerError();
       updateSendButtonState();
+      renderComposerAttachments();
 
       try {
+        // Pictures go up one by one first. One that is already on the server is not sent twice.
+        const total = pictures.length;
+        for (let i = 0; i < total; i += 1) {
+          const item = pictures[i];
+          if (item.uploaded) {
+            continue;
+          }
+          state.uploading = true;
+          item.status = "uploading";
+          setUploadStatus(tr("uploadingImages", { i: i + 1, n: total }));
+          renderComposerAttachments();
+          try {
+            item.uploaded = await uploadAttachment(conductorId, item);
+            item.status = "done";
+          } catch (err) {
+            item.status = "error";
+            showComposerError(err && err.message ? err.message : tr("uploadErrorFallback"));
+            return;
+          } finally {
+            state.uploading = false;
+            setUploadStatus("");
+            renderComposerAttachments();
+          }
+        }
+        const uploads = pictures.map((item) => item.uploaded);
+        const body = { text: text };
+        if (uploads.length > 0) {
+          body.uploads = uploads.map((upload) => upload.name);
+        }
         const res = await fetch("/api/conductors/" + encodeURIComponent(conductorId) + "/send", {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
             "X-Requested-With": "ah01-web"
           },
-          body: JSON.stringify({ text: text })
+          body: JSON.stringify(body)
         });
 
         let payload = null;
@@ -3252,6 +3750,15 @@
         }
 
         // Only after the confirmed 200 OK, and only what was really sent: text added meanwhile stays.
+        const sentIds = new Set(pictures.map((item) => item.id));
+        const left = currentAttachments(conductorId).filter((item) => {
+          if (sentIds.has(item.id)) {
+            releaseAttachment(item);
+            return false;
+          }
+          return true;
+        });
+        setAttachments(conductorId, left);
         const onScreen = state.selectedId === conductorId;
         const current = onScreen ? els.composerInput.value : state.draftByConductor.get(conductorId) || "";
         const rest = remainingDraft(current, sentRaw);
@@ -3284,6 +3791,7 @@
           id: "opt-" + Date.now() + "-" + Math.random().toString(36).slice(2, 7),
           role: "user",
           text: text,
+          attachments: uploads.map((upload) => ({ name: upload.name, url: upload.url, missing: false })),
           timestamp: new Date().toISOString(),
           createdAt: Date.now()
         });
@@ -3299,6 +3807,9 @@
         showComposerError(tr("sendErrorFallback"));
       } finally {
         state.sending = false;
+        state.uploading = false;
+        setUploadStatus("");
+        renderComposerAttachments();
         updateSendButtonState();
         tryPendingReload();
       }
@@ -3374,6 +3885,7 @@
         return;
       }
       const g = state.gallery;
+      g.mode = "gallery";
       g.session = { conductorId: conductorId, revision: 0, ids: [], gen: 0, chain: Promise.resolve() };
       g.resumeNoteId = typeof resumeNoteId === "string" ? resumeNoteId : "";
       g.data = null;
@@ -3392,6 +3904,49 @@
       renderLightbox();
       els.lightboxClose.focus({ preventScroll: true });
       fetchGallery();
+    }
+
+    // Pictures from the thread open in the same stage: zoom, swipe and the strip, but no votes, notes or
+    // gallery requests. Without a session every review path stays closed.
+    function openImagePreview(attachments, startIndex, trigger) {
+      if (!state.selectedId || state.overlay || attachments.length === 0) {
+        return;
+      }
+      const g = state.gallery;
+      g.mode = "preview";
+      g.session = null;
+      g.resumeNoteId = "";
+      g.data = {
+        revision: 0,
+        current: 0,
+        reviewDone: false,
+        items: attachments.map((item, position) => ({
+          index: position,
+          id: "upload-" + item.name,
+          kind: "image",
+          name: item.name,
+          caption: "",
+          vote: null,
+          note: "",
+          missing: item.missing,
+          mediaUrl: item.url
+        }))
+      };
+      g.index = Math.min(Math.max(0, startIndex), attachments.length - 1);
+      g.error = "";
+      g.notice = null;
+      g.pendingOps = [];
+      g.noteOpen = false;
+      g.noteTarget = null;
+      g.completing = false;
+      g.loading = false;
+      g.stripIndex = -1;
+      g.seenCount = -1;
+      g.returnFocus = trigger || document.activeElement;
+      els.lightbox.hidden = false;
+      openOverlay(OVERLAY_GALLERY);
+      renderLightbox();
+      els.lightboxClose.focus({ preventScroll: true });
     }
 
     function hideGallery() {
@@ -3420,8 +3975,12 @@
       g.resumeNoteId = "";
       restoreFocus(g.returnFocus);
       g.returnFocus = null;
+      const reviewed = g.mode === "gallery";
+      g.mode = "gallery";
       // Badge and check mark in the header follow the review right away.
-      refreshAll(false);
+      if (reviewed) {
+        refreshAll(false);
+      }
       tryPendingReload();
     }
 
@@ -3601,7 +4160,7 @@
     function castVote(direction) {
       const g = state.gallery;
       const item = galleryItems()[g.index];
-      if (!item || g.completing) {
+      if (!item || g.completing || g.mode !== "gallery") {
         return;
       }
       // Tapping the active thumb takes the vote back.
@@ -3663,7 +4222,7 @@
     function openNoteEditor() {
       const g = state.gallery;
       const item = g.data ? g.data.items[g.index] : null;
-      if (!item || g.completing || g.noteOpen) {
+      if (!item || g.completing || g.noteOpen || g.mode !== "gallery" || !g.session) {
         return;
       }
       startNoteEditing(item.id, item.note, false);
@@ -3833,7 +4392,7 @@
     async function finishReview() {
       const g = state.gallery;
       const session = g.session;
-      if (!session || !g.data || g.completing) {
+      if (!session || !g.data || g.completing || g.mode !== "gallery") {
         return;
       }
       if (galleryReviewDone()) {
@@ -4161,9 +4720,17 @@
       const item = total > 0 ? items[g.index] : null;
       const summary = gallerySummary(items);
 
-      els.lightboxCounter.textContent = item ? (g.index + 1) + " / " + total : tr("gallery");
-      els.lightboxName.textContent = item ? item.name : "";
-      els.lightboxSummary.hidden = !item;
+      const preview = g.mode === "preview";
+      els.lightbox.setAttribute("aria-label", tr(preview ? "imagePreview" : "gallery"));
+      els.lightbox.classList.toggle("is-preview", preview);
+      if (preview) {
+        els.lightboxCounter.textContent = total > 1 ? (g.index + 1) + " / " + total : tr("imageLabel");
+        els.lightboxName.textContent = "";
+      } else {
+        els.lightboxCounter.textContent = item ? (g.index + 1) + " / " + total : tr("gallery");
+        els.lightboxName.textContent = item ? item.name : "";
+      }
+      els.lightboxSummary.hidden = !item || preview;
       els.lightboxUp.textContent = "▲ " + summary.up;
       els.lightboxDown.textContent = "▼ " + summary.down;
       els.lightboxPrev.disabled = !item || g.index <= 0;
@@ -4173,10 +4740,12 @@
       renderStrip(items);
 
       // An open note keeps its place even when its picture, or the last one, has left the gallery.
-      els.lightboxDock.hidden = !item && !g.noteOpen;
+      els.lightboxDock.hidden = preview || (!item && !g.noteOpen);
       els.lightbox.classList.toggle("is-noting", g.noteOpen);
       els.noteForm.hidden = !g.noteOpen;
-      renderLightboxDock(item);
+      if (!preview) {
+        renderLightboxDock(item);
+      }
       // A note is never written behind hidden bars.
       if (g.noteOpen && g.zoom.immersive) {
         setImmersive(false);
@@ -5524,6 +6093,7 @@
       renderConductorList(true);
       renderChatHeader();
       renderMessages({ force: true });
+      renderComposerAttachments();
       renderLightbox();
       renderNewSheet();
     }
@@ -5613,8 +6183,11 @@
         return;
       }
       const target = state.gallery.noteTarget;
-      if (state.sending || (target && target.sent !== null)) {
+      if (state.sending || state.uploading || (target && target.sent !== null)) {
         return; // a request with this text is on its way; its answer comes back here
+      }
+      if (hasUnsentAttachments()) {
+        return; // chosen pictures live only in this page; the reload waits until they are sent or removed
       }
       if (!stashForReload()) {
         return;
@@ -5722,6 +6295,24 @@
     });
 
     els.composerErrorClose.addEventListener("click", clearComposerError);
+
+    // Keep the keyboard where it is: the picker opens from the button, not from the text field.
+    els.attachBtn.addEventListener("mousedown", (event) => {
+      event.preventDefault();
+    });
+    els.attachBtn.addEventListener("click", () => {
+      if (!els.attachBtn.disabled) {
+        els.fileInput.click();
+      }
+    });
+    els.fileInput.addEventListener("change", () => {
+      const files = els.fileInput.files ? Array.from(els.fileInput.files) : [];
+      // Cleared at once, so the same photo can be chosen again later.
+      els.fileInput.value = "";
+      if (files.length > 0) {
+        addFiles(files);
+      }
+    });
 
     [els.fontBtn, els.chatFontBtn].forEach((btn) => {
       btn.addEventListener("click", () => toggleFontPopover(btn));

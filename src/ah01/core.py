@@ -1320,6 +1320,7 @@ AGY_FAMILIES = {
     "gemini-4-neon": ("low", "medium", "high", "xhigh"),
     "gemini-4-carbon": ("low", "medium", "high"),
     "gemini-4-hydrogen": ("low", "medium", "high", "xhigh"),
+    "gemini-helium": ("low", "medium", "high", "xhigh"),
     "claude-opus-5-5": ("low", "medium", "high"),
     "claude-sonnet-5-5": ("low", "medium", "high"),
 }
@@ -3519,7 +3520,16 @@ def parse_options(argv, usage, flags=(), valued=(), repeated=()):
 def journal_bus(opts, writing=True):
     """The run of a journal verb (--bus, $BUS_DIR or the binding of the window). Refuses Solo and, for
     writing, an archived run."""
-    bus_dir = resolve_bus_dir(window_id=os.environ.get("REX_WINDOW_ID"), explicit=opts.get("--bus"))
+    explicit = opts.get("--bus")
+    worker = (os.environ.get("AH01_WORKER") or "").strip()
+    if worker and explicit:
+        # A worker stays in its own run ($BUS_DIR, else the binding of its window): a --bus to another run
+        # is refused before any role check, so it can neither report, ask, confirm nor judge there.
+        own = resolve_bus_dir(window_id=os.environ.get("REX_WINDOW_ID"))
+        if not own or os.path.realpath(own) != os.path.realpath(explicit):
+            raise UsageError(t("Refused: an ah01 worker ({worker}) works only in its own run ({own}), not in "
+                               "{bus}. Nothing was written.", worker=worker, own=own or "-", bus=explicit), 2)
+    bus_dir = resolve_bus_dir(window_id=os.environ.get("REX_WINDOW_ID"), explicit=explicit)
     if not bus_dir or not os.path.isdir(bus_dir):
         raise UsageError(t("There is no run here (no --bus, no BUS_DIR, no binding of this window)."), 2)
     require_team(bus_dir)
@@ -3635,9 +3645,9 @@ def checked_profile(value):
 
 
 def checked_task_ref(value, binding):
-    """A stated --task NAME@REV: valid, and when a task is bound, that task's name with no revision beyond the
-    bound one (an unassigned version or another worker's task is refused). UsageError (exit 2) before
-    anything is written; "" when nothing is stated."""
+    """A stated --task NAME@REV: valid, and when a task is bound, exactly the bound version (an older one,
+    an unassigned one or another worker's task is refused; a bare NAME stands for the bound version).
+    UsageError (exit 2) before anything is written; "" when nothing is stated."""
     ref = (value or "").strip()
     if not ref:
         return ""
@@ -3650,10 +3660,18 @@ def checked_task_ref(value, binding):
         bound_name, bound_rev = protocol.parse_task_ref(bound) if bound else ("", None)
     except ValueError:
         bound_name, bound_rev = "", None
-    if bound_name and (name != bound_name or (rev is not None and bound_rev is not None and rev > bound_rev)):
+    if bound_name and (name != bound_name or (rev is not None and bound_rev is not None and rev != bound_rev)):
         raise UsageError(t("--task {value} does not match the bound task {bound}. Nothing was written.",
                            value=ref, bound=bound), 2)
-    return ref
+    return bound if bound_name and rev is None and bound_rev is not None else ref
+
+
+def same_task_ref(first, second):
+    """Whether two task references name the same task version (False for an invalid one)."""
+    try:
+        return protocol.parse_task_ref(first) == protocol.parse_task_ref(second)
+    except ValueError:
+        return False
 
 
 def emit(as_json, data, text):
@@ -3685,30 +3703,43 @@ def cmd_report(prog, argv):
     bus_dir = journal_bus(opts)
     name = journal_name(opts)
     profile = checked_profile(opts.get("--profile"))
-    binding = own_binding(bus_dir, name)
-    task = checked_task_ref(opts.get("--task"), binding) or binding.get("task") or ""
-    profile = profile or own_profile(bus_dir, name, binding)
-    text, parsed = build_report(bus_dir, name, status, opts, report_body(opts), task, profile)
+    body = report_body(opts)
     path = os.path.join(bus_dir, f"result-{name}.md")
-    out = {"ok": True, "file": path, "status": status, "task": task, "first_line": parsed["first_line"]}
-    if dry_run():
-        out.update(ok=True, dry_run=True)
-        emit(opts.get("--json"), out, t("Dry run: {file} would be written ({line}).", file=path,
-                                         line=parsed["first_line"]))
-        return 0
-    write_atomic(path, text)
-    header = parsed["header"]
-    try:
-        event = events.append_event(bus_dir, "report", actor=name, target="conductor", task=task, data={
-            "status": status, "file": os.path.basename(path), "summary": header["summary"],
-            "files": len(header["files"]), "checks": len(header["checks"]), "gaps": header["gaps"][:10],
-            "questions": header["questions"][:10]})
-    except (OSError, ValueError) as exc:
-        out.update(ok=False, event_error=str(exc))
-        emit(opts.get("--json"), out, t("{file} written, but the journal event failed: {error}", file=path,
-                                         error=exc))
-        print(t("Warning: journal event {kind} not written: {error}", kind="report", error=exc), file=sys.stderr)
-        return 1
+    # The run lock that --verdict holds while it reads this report and decides on a fix: a report (above
+    # all a question) lands either completely before that decision or after it, never in between. The
+    # bound version is read again under the lock, so an older --task never replaces the current report.
+    with runs.locked_run(bus_dir):
+        binding = own_binding(bus_dir, name)
+        task = checked_task_ref(opts.get("--task"), binding) or binding.get("task") or ""
+        profile = profile or own_profile(bus_dir, name, binding)
+        text, parsed = build_report(bus_dir, name, status, opts, body, task, profile)
+        out = {"ok": True, "file": path, "status": status, "task": task, "first_line": parsed["first_line"]}
+        if dry_run():
+            out.update(ok=True, dry_run=True)
+            emit(opts.get("--json"), out, t("Dry run: {file} would be written ({line}).", file=path,
+                                             line=parsed["first_line"]))
+            return 0
+        header = parsed["header"]
+        written = False
+        try:
+            with events.transaction(bus_dir) as journal:
+                bound = events.active_task(journal.records, name)
+                if opts.get("--task") and bound and bound["task"] and not same_task_ref(task, bound["task"]):
+                    raise UsageError(t("--task {value} does not match the bound task {bound}. Nothing was "
+                                       "written.", value=task, bound=bound["task"]), 2)
+                written = write_atomic(path, text) is not False
+                event = journal.append("report", actor=name, target="conductor", task=task, data={
+                    "status": status, "file": os.path.basename(path), "summary": header["summary"],
+                    "files": len(header["files"]), "checks": len(header["checks"]),
+                    "gaps": header["gaps"][:10], "questions": header["questions"][:10]})
+        except (OSError, ValueError) as exc:
+            out.update(ok=False, written=written, event_error=str(exc))
+            emit(opts.get("--json"), out, t("{file} written, but the journal event failed: {error}", file=path,
+                                             error=exc) if written else
+                 t("Report not written, result-{name}.md stays as it is: {errors}", name=name, errors=exc))
+            print(t("Warning: journal event {kind} not written: {error}", kind="report", error=exc),
+                  file=sys.stderr)
+            return 1
     out["seq"] = event["seq"]
     emit(opts.get("--json"), out, t("Report written: {file} ({line}).", file=path, line=parsed["first_line"]))
     return 0
@@ -4026,9 +4057,6 @@ def cmd_verdict(adapter, prog, argv):
         if not cards.is_reviewer(reviewer, cards.task_role(own_task) if own_task else ""):
             raise UsageError(t("Refused: {name} has no reviewer role in its task. Only a reviewer gives a verdict; "
                                "report with --report.", name=reviewer), 2)
-    builder_binding = own_binding(bus_dir, builder)
-    stated_task = checked_task_ref(opts.get("--task"), builder_binding)
-    profile = profile or own_profile(bus_dir, reviewer, binding)
     if not opts.get("--summary"):
         opts["--summary"] = (t("Approved: {builder}.", builder=builder) if status == "approved" else
                              t("Revision needed for {builder}: {count} finding(s).", builder=builder,
@@ -4038,68 +4066,85 @@ def cmd_verdict(adapter, prog, argv):
         heading = "## Befunde" if report_lang() == "de" else "## Findings"
         listed = "\n".join(f"B{i}. {f}" for i, f in enumerate(findings, 1))
         body = f"{heading}\n\n{listed}\n" + (f"\n{body}" if body else "")
-    text, parsed = build_report(bus_dir, reviewer, status, opts, body, binding.get("task", ""), profile)
     path = os.path.join(bus_dir, f"result-{reviewer}.md")
-    try:
-        rounds = events.revision_rounds(events.read_events(bus_dir), builder)
-    except (OSError, ValueError) as exc:
-        raise HostError(t("The run journal cannot be read: {error}", error=exc))
-    out = {"ok": True, "file": path, "builder": builder, "status": status, "findings": findings, "round": rounds + 1}
-    if dry_run():
-        out["dry_run"] = True
-        emit(opts.get("--json"), out, t("Dry run: nothing recorded."))
-        return 0
     deliver_fix = status == "revision" and bool(opts.get("--deliver"))
     fix_name = f"task-{builder}-fix-r1.md"
     fix_path = os.path.join(bus_dir, fix_name)
-    builder_file = cards.active_task_file(bus_dir, builder, bound_file=builder_binding.get("task_file", ""))
-    fix_profile = cards.task_review_profile(builder_file) if builder_file else ""
-    builder_asks = builder_open_questions(bus_dir, builder) if deliver_fix else False
-    write_atomic(path, text)
-    reasons, fix_rev, created = [], None, False
-    try:
-        # One exclusive step for every reviewer of the run: the builder's real bound version, the round,
-        # the open questions, the reserved fix file and both events. A second concurrent verdict sees
-        # round 2 here and escalates without a second fix.
-        with events.transaction(bus_dir) as journal:
-            records = journal.records
-            rounds = events.revision_rounds(records, builder)
-            bound = events.active_task(records, builder)
-            builder_task = stated_task or (bound["task"] if bound else builder_binding.get("task") or "")
-            verdict_id = events._next_id(records, "V")
-            if deliver_fix:
-                if rounds:
-                    reasons.append(t("review round {round}: only round 1 is delivered directly", round=rounds + 1))
-                if events._open_questions(records) or parsed["header"]["questions"] or builder_asks:
-                    reasons.append(t("open questions"))
-                if not reasons:
-                    fix_rev = 1 + max([protocol.parse_task_ref(e["task"])[1] or 0 for e in records
-                                       if e["type"] == "task" and e["target"] == builder and e["task"]]
-                                      + [builder_binding.get("rev") or 0])
-                    try:
-                        write_exclusive(fix_path, fix_task_text(builder, fix_rev, reviewer, verdict_id, findings,
-                                                                fix_profile, bus_dir, path))
-                        created = True
-                    except FileExistsError:
-                        reasons.append(t("{file} already exists", file=fix_name))
-            verdict = journal.append("verdict", actor=reviewer, target=builder, task=builder_task,
-                                     event_id=verdict_id,
-                                     data={"status": status, "findings": findings, "file": os.path.basename(path),
-                                           "summary": parsed["header"]["summary"]})
-            bound_fix = None
-            if created:
-                bound_fix = journal.append("task", actor=reviewer, target=builder, task=f"{builder}@{fix_rev}",
-                                           data={"task_file": fix_name, "rev": fix_rev, "attempt": 2,
-                                                 "profile": fix_profile, "source": "verdict", "verdict": verdict_id})
-    except (OSError, ValueError) as exc:
-        if created and not bound_fix_written(bus_dir, builder, fix_name):
-            try:
-                os.unlink(fix_path)   # nothing bound: the reservation is given back
-            except OSError:
-                pass
-        out.update(ok=False, event_error=str(exc))
-        emit(opts.get("--json"), out, t("{file} written, but the journal event failed: {error}", file=path, error=exc))
-        return 1
+    # The run lock that --report holds while the builder writes its report: the builder's bound version,
+    # its current report (an open question) and the decision on the fix are read and made in one step, so
+    # a question the builder hands in meanwhile is never passed over.
+    with runs.locked_run(bus_dir):
+        builder_binding = own_binding(bus_dir, builder)
+        stated_task = checked_task_ref(opts.get("--task"), builder_binding)
+        profile = profile or own_profile(bus_dir, reviewer, binding)
+        text, parsed = build_report(bus_dir, reviewer, status, opts, body, binding.get("task", ""), profile)
+        try:
+            rounds = events.revision_rounds(events.read_events(bus_dir), builder)
+        except (OSError, ValueError) as exc:
+            raise HostError(t("The run journal cannot be read: {error}", error=exc))
+        out = {"ok": True, "file": path, "builder": builder, "status": status, "findings": findings,
+               "round": rounds + 1}
+        if dry_run():
+            out["dry_run"] = True
+            emit(opts.get("--json"), out, t("Dry run: nothing recorded."))
+            return 0
+        builder_file = cards.active_task_file(bus_dir, builder, bound_file=builder_binding.get("task_file", ""))
+        fix_profile = cards.task_review_profile(builder_file) if builder_file else ""
+        builder_asks = builder_open_questions(bus_dir, builder) if deliver_fix else False
+        reasons, fix_rev, created, written = [], None, False, False
+        try:
+            # One exclusive step for every reviewer of the run: the builder's real bound version, the round,
+            # the open questions, the reserved fix file and both events. A second concurrent verdict sees
+            # round 2 here and escalates without a second fix.
+            with events.transaction(bus_dir) as journal:
+                records = journal.records
+                rounds = events.revision_rounds(records, builder)
+                bound = events.active_task(records, builder)
+                if stated_task and bound and bound["task"] and not same_task_ref(stated_task, bound["task"]):
+                    raise UsageError(t("--task {value} does not match the bound task {bound}. Nothing was "
+                                       "written.", value=stated_task, bound=bound["task"]), 2)
+                builder_task = stated_task or (bound["task"] if bound else builder_binding.get("task") or "")
+                verdict_id = events._next_id(records, "V")
+                written = write_atomic(path, text) is not False
+                if deliver_fix:
+                    if rounds:
+                        reasons.append(t("review round {round}: only round 1 is delivered directly",
+                                         round=rounds + 1))
+                    if events._open_questions(records) or parsed["header"]["questions"] or builder_asks:
+                        reasons.append(t("open questions"))
+                    if not reasons:
+                        fix_rev = 1 + max([protocol.parse_task_ref(e["task"])[1] or 0 for e in records
+                                           if e["type"] == "task" and e["target"] == builder and e["task"]]
+                                          + [builder_binding.get("rev") or 0])
+                        try:
+                            write_exclusive(fix_path, fix_task_text(builder, fix_rev, reviewer, verdict_id,
+                                                                    findings, fix_profile, bus_dir, path))
+                            created = True
+                        except FileExistsError:
+                            reasons.append(t("{file} already exists", file=fix_name))
+                verdict = journal.append("verdict", actor=reviewer, target=builder, task=builder_task,
+                                         event_id=verdict_id,
+                                         data={"status": status, "findings": findings,
+                                               "file": os.path.basename(path),
+                                               "summary": parsed["header"]["summary"]})
+                bound_fix = None
+                if created:
+                    bound_fix = journal.append("task", actor=reviewer, target=builder,
+                                               task=f"{builder}@{fix_rev}",
+                                               data={"task_file": fix_name, "rev": fix_rev, "attempt": 2,
+                                                     "profile": fix_profile, "source": "verdict",
+                                                     "verdict": verdict_id})
+        except (OSError, ValueError) as exc:
+            if created and not bound_fix_written(bus_dir, builder, fix_name):
+                try:
+                    os.unlink(fix_path)   # nothing bound: the reservation is given back
+                except OSError:
+                    pass
+            out.update(ok=False, written=written, event_error=str(exc))
+            emit(opts.get("--json"), out, t("{file} written, but the journal event failed: {error}", file=path,
+                                             error=exc) if written else
+                 t("Report not written, result-{name}.md stays as it is: {errors}", name=reviewer, errors=exc))
+            return 1
     out.update(id=verdict["id"], round=rounds + 1)
     code = 0
     if deliver_fix:

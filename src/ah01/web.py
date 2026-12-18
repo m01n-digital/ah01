@@ -1,17 +1,22 @@
 """Local HTTP interface for the active conductors in a running Rex server."""
 import hashlib
 import json
+import mmap
 import os
 import plistlib
 import re
+import secrets
 import shutil
 import signal
 import socket
 import stat
+import subprocess
 import sys
+import tempfile
 import time
 import threading
 import unicodedata
+import zlib
 from dataclasses import dataclass
 from functools import lru_cache
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -42,8 +47,24 @@ MIME = {".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8",
 MEDIA_MIME = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp",
               ".gif": "image/gif", ".mp4": "video/mp4", ".m4v": "video/mp4", ".mov": "video/quicktime",
               ".webm": "video/webm", ".mkv": "video/x-matroska"}
-CSP = ("default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; media-src 'self'; "
+CSP = ("default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; media-src 'self'; "
        "connect-src 'self'; manifest-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
+# Pictures sent from the phone: one per request, kept per run in <bus>/uploads.
+MAX_UPLOAD_BYTES = 20 * 1024 * 1024
+UPLOAD_SERVE_BYTES = 64 * 1024 * 1024
+UPLOAD_DIR = "uploads"
+UPLOAD_MAX_FILES = 100
+UPLOAD_MAX_TOTAL = 200 * 1024 * 1024
+UPLOAD_MAX_PER_MESSAGE = 10
+UPLOAD_MAX_SIDE = 2048
+UPLOAD_TIMEOUT = 60
+UPLOAD_NAME = re.compile(r"[0-9]{8}-[0-9]{6}-[0-9a-f]{8}\.(?:png|jpg|webp|gif)")
+# Protocol marker in the prompt, never translated: the agent reads the path, the web view the picture.
+UPLOAD_MARKER = "[Uploaded image]"
+UPLOAD_LINE = re.compile(r"\[Uploaded image\][ \t]+(/[^\x00-\x1f]+?)[ \t]*")
+HEIF_BRANDS = {b"heic", b"heix", b"hevc", b"hevx", b"mif1", b"msf1", b"heim", b"heis", b"hevm", b"hevs"}
+UPLOAD_SUFFIX = {"png": ".png", "jpeg": ".jpg", "gif": ".gif", "webp": ".webp"}
+UPLOAD_LOCK = threading.Lock()
 INTERNAL = re.compile(r"<(ADDITIONAL_METADATA|SYSTEM_MESSAGE|USER_SETTINGS_CHANGE|system-reminder|"
                       r"environment_context|permissions instructions|subagent_notification)\b[^>]*>.*?(?:</\1>|$)",
                       re.I | re.S)
@@ -464,6 +485,52 @@ def conductor_sessions(target, active_agent):
         yield bid, entry, active_agent if active else entry.get("agent") or active_agent
 
 
+def upload_folders(bus):
+    folder = os.path.join(str(bus), UPLOAD_DIR)
+    return {os.path.normpath(folder), os.path.realpath(folder)}
+
+
+def extract_uploads(msg, bus, wid, present):
+    """Turn the marker lines of pictures sent through the web view into attachments. Only files in the
+    upload folder of this very run count; any other path stays plain text."""
+    if msg.get("role") != "user" or UPLOAD_MARKER not in msg.get("text", ""):
+        return msg
+    folders, kept, names = upload_folders(bus), [], []
+    for line in msg["text"].split("\n"):
+        match = UPLOAD_LINE.fullmatch(line.strip())
+        if match:
+            path = match[1]
+            folder, name = os.path.split(path)
+            if os.path.normpath(path) == path and folder in folders and UPLOAD_NAME.fullmatch(name):
+                if name not in names:
+                    names.append(name)
+                continue
+        kept.append(line)
+    if names:
+        base = "/api/conductors/" + quote(wid, safe="") + "/uploads/"
+        msg["text"] = "\n".join(kept).strip()
+        msg["attachments"] = [dict(name=name, url=base + name, missing=not present(name)) for name in names]
+    return msg
+
+
+def upload_presence(bus):
+    """A cached check whether a named upload is still a regular file in this run's upload folder."""
+    cache = {}
+
+    def present(name):
+        if name not in cache:
+            try:
+                fd = open_uploads(bus, create=False)
+                try:
+                    cache[name] = stat.S_ISREG(os.stat(name, dir_fd=fd, follow_symlinks=False).st_mode)
+                finally:
+                    os.close(fd)
+            except OSError:
+                cache[name] = False
+        return cache[name]
+    return present
+
+
 def chat_history(target, agent, limit):
     batches, seen = [], set()
     readable, current_model = False, ""
@@ -489,6 +556,9 @@ def chat_history(target, agent, limit):
                                  timestamp=first["timestamp"] or timestamp(entry.get("measured_at")),
                                  block_id=first["block_id"]))
         messages.extend(batch)
+    present, wid = upload_presence(target.bus), target.ctx["window_id"]
+    for msg in messages:
+        extract_uploads(msg, target.bus, wid, present)
     return messages if readable else None, current_model
 
 
@@ -567,7 +637,8 @@ def describe(host, target, limit):
     model = entry.get("model") or manifest.get("model") or reported or ""
     last = messages[-1] if messages else {}
     shown = summary_of(last["text"]) if last and last["role"] == "assistant" else last and last["text"]
-    preview = dict(role=last["role"], text=shown[:240], timestamp=last["timestamp"]) if last else None
+    preview = dict(role=last["role"], text=shown[:240], timestamp=last["timestamp"],
+                   attachments_count=len(last.get("attachments") or ())) if last else None
     percent = entry.get("percent_used")
     if (type(percent) not in (float, int) or not 0 <= percent <= sys.float_info.max
             or entry.get("status") == "unknown"):
@@ -771,6 +842,385 @@ def review_gallery(host, roots, target, body):
 
 def input_string(value):
     return isinstance(value, str) and all(unicodedata.category(c) not in ("Cc", "Cs") for c in value)
+
+
+def image_kind(head):
+    """The picture format named by the leading bytes. Client type and file name are never trusted."""
+    if head.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "png"
+    if head.startswith(b"\xff\xd8\xff"):
+        return "jpeg"
+    if head[:6] in (b"GIF87a", b"GIF89a"):
+        return "gif"
+    if len(head) >= 12 and head[:4] == b"RIFF" and head[8:12] == b"WEBP":
+        return "webp"
+    if len(head) >= 12 and head[4:8] == b"ftyp":
+        box = int.from_bytes(head[:4], "big")
+        brands = [head[8:12]] + [head[i:i + 4] for i in range(16, min(box, len(head), 64) - 3, 4)]
+        if HEIF_BRANDS.intersection(brands):
+            return "heic"
+    return None
+
+
+def png_size(data):
+    """(width, height) of a complete PNG: IHDR first, image data, then IEND, every chunk whole and every
+    critical chunk with a matching checksum."""
+    if data[:8] != b"\x89PNG\r\n\x1a\n":
+        return None
+    pos, size, pixels = 8, None, False
+    while pos + 12 <= len(data):
+        length = int.from_bytes(data[pos:pos + 4], "big")
+        kind, end = data[pos + 4:pos + 8], pos + 12 + length
+        if length > 0x7FFFFFFF or end > len(data):
+            return None
+        if 65 <= kind[0] <= 90 and zlib.crc32(data[pos + 4:end - 4]) != int.from_bytes(data[end - 4:end], "big"):
+            return None
+        if size is None:
+            width, height = (int.from_bytes(data[at:at + 4], "big") for at in (pos + 8, pos + 12))
+            if kind != b"IHDR" or length != 13 or not 0 < width <= 0x7FFFFFFF or not 0 < height <= 0x7FFFFFFF:
+                return None
+            size = width, height
+        elif kind == b"IDAT":
+            pixels = pixels or length > 0
+        elif kind == b"IEND":
+            return size if pixels and length == 0 else None
+        pos = end
+    return None
+
+
+JPEG_FRAMES = set(range(0xC0, 0xD0)) - {0xC4, 0xC8, 0xCC}
+
+
+def jpeg_size(data):
+    """(width, height) of a complete JPEG: a frame header with both sides, a scan with data, then EOI."""
+    if data[:2] != b"\xff\xd8":
+        return None
+    pos, size = 2, None
+    while True:
+        pos = data.find(b"\xff", pos)  # like libjpeg, stray bytes between segments are skipped
+        while 0 <= pos < len(data) - 1 and data[pos + 1] == 0xFF:
+            pos += 1
+        if pos < 0 or pos + 4 > len(data):
+            return None
+        marker = data[pos + 1]
+        if marker == 0x01 or 0xD0 <= marker <= 0xD7:
+            pos += 2
+            continue
+        if marker in (0x00, 0xD8, 0xD9):
+            return None
+        length = int.from_bytes(data[pos + 2:pos + 4], "big")
+        end = pos + 2 + length
+        if length < 2 or end > len(data):
+            return None
+        if marker in JPEG_FRAMES:
+            if length < 8 or size is not None:
+                return None
+            height, width = int.from_bytes(data[pos + 5:pos + 7], "big"), int.from_bytes(data[pos + 7:pos + 9], "big")
+            components = data[pos + 9]
+            if not width or not height or not components or length != 8 + 3 * components:
+                return None
+            size = width, height
+        elif marker == 0xDA:
+            if size is None or length < 8 or length != 6 + 2 * data[pos + 4]:
+                return None
+            return size if data.find(b"\xff\xd9", end) > end else None
+        pos = end
+
+
+def gif_size(data):
+    """(width, height) of a complete GIF: a screen with both sides, at least one frame with image data,
+    every block whole, then the trailer."""
+    if data[:6] not in (b"GIF87a", b"GIF89a") or len(data) < 13:
+        return None
+    size = int.from_bytes(data[6:8], "little"), int.from_bytes(data[8:10], "little")
+    if not all(size):
+        return None
+    pos = 13 + (3 << ((data[10] & 7) + 1) if data[10] & 0x80 else 0)
+    frames = 0
+    while pos < len(data):
+        block = data[pos]
+        if block == 0x3B:
+            return size if frames else None
+        if block == 0x21:
+            pos += 2
+        elif block == 0x2C:
+            if pos + 11 > len(data):
+                return None
+            flags = data[pos + 9]
+            if not all(int.from_bytes(data[at:at + 2], "little") for at in (pos + 5, pos + 7)):
+                return None
+            pos += 10 + (3 << ((flags & 7) + 1) if flags & 0x80 else 0)
+            if pos >= len(data) or not 0 < data[pos] < 12:  # LZW minimum code size
+                return None
+            pos += 1
+        else:
+            return None
+        payload = 0
+        while True:
+            if pos >= len(data) or pos + 1 + data[pos] > len(data):
+                return None
+            count = data[pos]
+            pos += 1 + count
+            payload += count
+            if not count:
+                break
+        if block == 0x2C:
+            if not payload:
+                return None
+            frames += 1
+    return None
+
+
+def webp_size(data):
+    """(width, height) of a complete WebP: a RIFF size within the file, whole chunks, a VP8, VP8L or
+    VP8X header with both sides and at least one image chunk."""
+    if len(data) < 20 or data[:4] != b"RIFF" or data[8:12] != b"WEBP":
+        return None
+    end = 8 + int.from_bytes(data[4:8], "little")
+    if end < 20 or end > len(data):
+        return None
+    pos, size, image = 12, None, False
+    while pos + 8 <= end:
+        fourcc, length = data[pos:pos + 4], int.from_bytes(data[pos + 4:pos + 8], "little")
+        body = pos + 8
+        if body + length > end:
+            return None
+        if fourcc == b"VP8 ":
+            # Key frame flag, start code, then 14-bit width and height.
+            if length < 10 or data[body] & 1 or data[body + 3:body + 6] != b"\x9d\x01\x2a":
+                return None
+            frame = tuple(int.from_bytes(data[at:at + 2], "little") & 0x3FFF for at in (body + 6, body + 8))
+            if not all(frame):
+                return None
+        elif fourcc == b"VP8L":
+            bits = int.from_bytes(data[body + 1:body + 5], "little")
+            if length < 5 or data[body] != 0x2F or bits >> 29:
+                return None
+            frame = (bits & 0x3FFF) + 1, ((bits >> 14) & 0x3FFF) + 1
+        elif fourcc == b"VP8X" and size is None and pos == 12:
+            if length < 10:
+                return None
+            size = tuple(int.from_bytes(data[at:at + 3], "little") + 1 for at in (body + 4, body + 7))
+            frame = None
+        elif fourcc == b"ANMF" and size is not None:
+            if length < 24:
+                return None
+            frame = size
+        elif pos == 12:
+            return None
+        else:
+            frame = None
+        if frame:
+            size, image = size or frame, True
+        pos = body + length + (length & 1)
+    return size if image else None
+
+
+IMAGE_SIZE = dict(png=png_size, jpeg=jpeg_size, gif=gif_size, webp=webp_size)
+
+
+def image_size(path, kind):
+    """(width, height) of a complete, well-formed PNG, JPEG, GIF or WebP file, else None. Pure Python, so the
+    same check runs on every platform, before sips or any converter is asked."""
+    try:
+        with open(path, "rb") as stream:
+            with mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as data:
+                return IMAGE_SIZE[kind](data)
+    except (OSError, ValueError, IndexError, KeyError):
+        return None
+
+
+def open_uploads(bus, create):
+    """A descriptor of <bus>/uploads. Neither the run folder nor the upload folder may be a symlink."""
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_NONBLOCK
+    parent = os.open(str(bus), flags)
+    try:
+        if create:
+            try:
+                os.mkdir(UPLOAD_DIR, 0o700, dir_fd=parent)
+            except FileExistsError:
+                pass
+        fd = os.open(UPLOAD_DIR, flags, dir_fd=parent)
+    finally:
+        os.close(parent)
+    if create:
+        try:
+            os.fchmod(fd, 0o700)
+        except OSError:
+            os.close(fd)
+            raise
+    return fd
+
+
+def upload_usage(fd):
+    count = total = 0
+    for name in os.listdir(fd):
+        if UPLOAD_NAME.fullmatch(name):
+            try:
+                info = os.stat(name, dir_fd=fd, follow_symlinks=False)
+            except FileNotFoundError:
+                continue
+            if stat.S_ISREG(info.st_mode):
+                count, total = count + 1, total + info.st_size
+    return count, total
+
+
+def quota_failure():
+    return Failure(413, t("This run has reached its limit of {count} images or {size} MB.",
+                          count=UPLOAD_MAX_FILES, size=UPLOAD_MAX_TOTAL // (1024 * 1024)))
+
+
+def tool_output(command, timeout=60):
+    try:
+        done = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                              timeout=timeout, check=False)
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None
+    return done.stdout if done.returncode == 0 else None
+
+
+def sips_size(path):
+    out = tool_output(["sips", "-g", "pixelWidth", "-g", "pixelHeight", path], timeout=15)
+    found = dict(re.findall(r"(pixelWidth|pixelHeight):\s*([0-9]+)", out or ""))
+    if "pixelWidth" in found and "pixelHeight" in found:
+        return int(found["pixelWidth"]), int(found["pixelHeight"])
+    return None
+
+
+def sips_available():
+    return sys.platform == "darwin" and shutil.which("sips")
+
+
+def converted(path, kind):
+    """Check a converter's output like an upload: a regular file of the expected format within the size limit
+    that is a complete picture, and that sips can read where it exists."""
+    try:
+        info = os.lstat(path)
+        if not stat.S_ISREG(info.st_mode) or not 0 < info.st_size <= MAX_UPLOAD_BYTES:
+            return False
+        with open(path, "rb") as stream:
+            if image_kind(stream.read(64)) != kind:
+                return False
+    except OSError:
+        return False
+    return image_size(path, kind) is not None and (not sips_available() or sips_size(path) is not None)
+
+
+def damaged():
+    return Failure(415, t("The image is damaged or incomplete. Send another image."))
+
+
+def prepare_image(path, kind):
+    """Return (path, kind) of the picture to keep. Every PNG, JPEG, GIF and WebP must be a complete picture
+    (and readable by sips on macOS); HEIC becomes JPEG, and on macOS large JPEG and PNG photos shrink to
+    UPLOAD_MAX_SIDE. Converter output passes the same check. Anything else is refused with 415 and the
+    caller stores nothing."""
+    folder = os.path.dirname(path)
+    sips = sips_available()
+    if kind != "heic" and image_size(path, kind) is None:
+        raise damaged()
+    if kind == "webp" or (kind != "heic" and not sips):
+        return path, kind
+    size = sips_size(path) if sips else None
+    if kind != "heic" and size is None:
+        raise damaged()  # never kept as a "small" picture just because sips could not read its size
+    large = bool(size) and max(size) > UPLOAD_MAX_SIDE
+    if kind == "gif" or (kind in ("png", "jpeg") and not large):
+        return path, kind
+    if kind in ("png", "jpeg"):
+        out = os.path.join(folder, "scaled" + UPLOAD_SUFFIX[kind])
+        command = ["sips", "-Z", str(UPLOAD_MAX_SIDE), path, "--out", out]
+        if kind == "jpeg":
+            command[1:1] = ["-s", "format", "jpeg", "-s", "formatOptions", "85"]
+        if tool_output(command) is None or not converted(out, kind):
+            raise Failure(415, t("The image could not be made smaller. Send a smaller image."))
+        return out, kind
+    out = os.path.join(folder, "converted.jpg")
+    commands = []
+    if sips:
+        commands.append(["sips", "-s", "format", "jpeg", "-s", "formatOptions", "85",
+                         *(["-Z", str(UPLOAD_MAX_SIDE)] if large else []), path, "--out", out])
+    for tool in ("magick", "convert"):
+        if shutil.which(tool):
+            commands.append([tool, path + "[0]", "-auto-orient", "-resize",
+                             f"{UPLOAD_MAX_SIDE}x{UPLOAD_MAX_SIDE}>", "-quality", "85", "jpg:" + out])
+    for command in commands:
+        if tool_output(command) is not None and converted(out, "jpeg"):
+            return out, "jpeg"
+    if not commands:
+        raise Failure(415, t("HEIC photos cannot be converted on this computer. Send the photo as JPEG or PNG."))
+    raise Failure(415, t("The photo could not be converted. Send it as JPEG or PNG."))
+
+
+def publish_upload(bus, source, kind):
+    """Copy the finished picture into the run's upload folder: written under a temporary name, then
+    renamed, so a reader never sees half a file. Returns the new name and size."""
+    fd = open_uploads(bus, create=True)
+    try:
+        with UPLOAD_LOCK:
+            count, total = upload_usage(fd)
+            size = os.path.getsize(source)
+            if count >= UPLOAD_MAX_FILES or total + size > UPLOAD_MAX_TOTAL:
+                raise quota_failure()
+            while True:
+                name = time.strftime("%Y%m%d-%H%M%S") + "-" + secrets.token_hex(4) + UPLOAD_SUFFIX[kind]
+                try:
+                    os.stat(name, dir_fd=fd, follow_symlinks=False)
+                except FileNotFoundError:
+                    break
+            temp = "." + name + ".part"
+            out = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=fd)
+            try:
+                with os.fdopen(out, "wb") as target, open(source, "rb") as stream:
+                    shutil.copyfileobj(stream, target, 65536)
+                    target.flush()
+                    os.fsync(target.fileno())
+                os.replace(temp, name, src_dir_fd=fd, dst_dir_fd=fd)
+            except BaseException:
+                try:
+                    os.unlink(temp, dir_fd=fd)
+                except OSError:
+                    pass
+                raise
+        return name, size
+    finally:
+        os.close(fd)
+
+
+def upload_paths(bus, names):
+    """Absolute paths of uploads that exist as regular files in this run, else a Failure."""
+    if (not isinstance(names, list) or len(names) > UPLOAD_MAX_PER_MESSAGE
+            or not all(isinstance(n, str) and UPLOAD_NAME.fullmatch(n) for n in names)):
+        raise Failure(400, t("Invalid image list. Send at most {count} images per message.",
+                             count=UPLOAD_MAX_PER_MESSAGE))
+    names = list(dict.fromkeys(names))
+    if not names:
+        return []
+    try:
+        fd = open_uploads(bus, create=False)
+    except OSError:
+        raise Failure(404, t("An attached image is no longer available. Remove it and try again.")) from None
+    try:
+        for name in names:
+            try:
+                leaf = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
+            except OSError:
+                leaf = None
+            regular = leaf is not None and stat.S_ISREG(os.fstat(leaf).st_mode)
+            if leaf is not None:
+                os.close(leaf)
+            if not regular:
+                raise Failure(404, t("An attached image is no longer available. Remove it and try again."))
+    finally:
+        os.close(fd)
+    return [os.path.join(str(bus), UPLOAD_DIR, name) for name in names]
+
+
+def prompt_with_uploads(text, paths):
+    lines = "\n".join(f"{UPLOAD_MARKER} {path}" for path in paths)
+    if not paths:
+        return text
+    return text.rstrip() + "\n\n" + lines if text.strip() else lines
 
 
 def recent_cwds(roots):
@@ -1031,7 +1481,8 @@ class Handler(BaseHTTPRequestHandler):
             except OSError:
                 self.close_connection = True  # Headers already went out; abort this transfer.
 
-    def json_body(self):
+    def check_post_guards(self, limit, content_type=None, minimum=0, too_large=None):
+        """Shared checks of every POST before any body byte is read. Returns the body length."""
         if self.headers.get_all("X-Requested-With") != ["ah01-web"]:
             raise Failure(403, t("Request header rejected."))
         origins = self.headers.get_all("Origin") or []
@@ -1044,17 +1495,102 @@ class Handler(BaseHTTPRequestHandler):
                 hosts.append(forwarded[0])
         if origins and (len(origins) != 1 or not same_origin(origins[0], hosts)):
             raise Failure(403, t("Request origin rejected."))
-        if self.headers.get_content_type() != "application/json":
+        if content_type and self.headers.get_content_type() != content_type:
             raise Failure(400, t("Expected a JSON object."))
         sizes = self.headers.get_all("Content-Length") or []
-        if self.headers.get("Transfer-Encoding") or len(sizes) != 1 or not re.fullmatch(r"[0-9]+", sizes[0]):
+        # Any Transfer-Encoding header counts, even an empty one or an empty first of several.
+        chunked = self.headers.get_all("Transfer-Encoding") is not None
+        if chunked or len(sizes) != 1 or not re.fullmatch(r"[0-9]+", sizes[0]):
             raise Failure(400, t("Invalid body length."))
         length = sizes[0].lstrip("0") or "0"
-        if len(length) > len(str(BODY_BYTES)) or int(length) > BODY_BYTES:
-            raise Failure(413, t("Request body too large."))
+        if len(length) > len(str(limit)) or int(length) > limit:
+            raise Failure(413, too_large or t("Request body too large."))
+        if int(length) < minimum:
+            raise Failure(400, t("Invalid body length."))
+        return int(length)
+
+    def receive_upload(self, host, target, wid, length):
+        """Store one picture from the request body in the run's upload folder."""
+        foreground, inspected, _, _ = live_state(host, target)
+        if not inspected:
+            raise core.HostError(t("Could not verify the foreground process."))
+        if not foreground:
+            raise missing()
         try:
-            raw = self.rfile.read(int(length))
-            body = json.loads(raw.decode("utf-8")) if len(raw) == int(length) else None
+            fd = open_uploads(target.bus, create=True)
+            try:
+                count, total = upload_usage(fd)
+            finally:
+                os.close(fd)
+        except OSError:
+            raise Failure(500, t("The image could not be saved.")) from None
+        if count >= UPLOAD_MAX_FILES or total + length > UPLOAD_MAX_TOTAL:
+            raise quota_failure()
+        work = tempfile.mkdtemp(prefix="ah01-upload-")
+        self.connection.settimeout(UPLOAD_TIMEOUT)
+        try:
+            source, kind, remaining = os.path.join(work, "received"), None, length
+            with open(source, "xb") as out:
+                while remaining:
+                    chunk = self.rfile.read(min(remaining, 65536))
+                    if not chunk:
+                        raise Failure(400, t("The upload was interrupted. Try again."))
+                    if kind is None:
+                        kind = image_kind(chunk[:64])
+                        if kind is None:
+                            raise Failure(415, t("Only images can be sent: PNG, JPEG, GIF, WebP or HEIC."))
+                    out.write(chunk)
+                    remaining -= len(chunk)
+            path, kind = prepare_image(source, kind)
+            try:
+                name, size = publish_upload(target.bus, path, kind)
+            except OSError:
+                raise Failure(500, t("The image could not be saved.")) from None
+        finally:
+            self.connection.settimeout(10)
+            shutil.rmtree(work, ignore_errors=True)
+        url = "/api/conductors/" + quote(wid, safe="") + "/uploads/" + name
+        self.reply(201, dict(ok=True, name=name, url=url, mime=MEDIA_MIME[UPLOAD_SUFFIX[kind]], size=size))
+
+    def serve_upload(self, target, name):
+        if not UPLOAD_NAME.fullmatch(name):
+            raise missing()
+        try:
+            folder = open_uploads(target.bus, create=False)
+            try:
+                fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=folder)
+            finally:
+                os.close(folder)
+        except OSError:
+            raise missing() from None
+        with os.fdopen(fd, "rb") as stream:
+            info = os.fstat(stream.fileno())
+            if not stat.S_ISREG(info.st_mode):
+                raise missing()
+            if info.st_size > UPLOAD_SERVE_BYTES:
+                raise Failure(413, t("Media file too large."))
+            self.send_response(200)
+            self.send_header("Content-Type", MEDIA_MIME[os.path.splitext(name)[1]])
+            self.send_header("Content-Length", str(info.st_size))
+            self.send_header("Content-Disposition", "inline")
+            self.end_headers()
+            count = info.st_size
+            try:
+                while count:
+                    chunk = stream.read(min(count, 65536))
+                    if not chunk:
+                        self.close_connection = True
+                        break
+                    self.wfile.write(chunk)
+                    count -= len(chunk)
+            except OSError:
+                self.close_connection = True
+
+    def json_body(self):
+        length = self.check_post_guards(BODY_BYTES, "application/json")
+        try:
+            raw = self.rfile.read(length)
+            body = json.loads(raw.decode("utf-8")) if len(raw) == length else None
             if isinstance(body, dict):
                 json.dumps(body, ensure_ascii=False, allow_nan=False).encode("utf-8")
                 return body
@@ -1099,24 +1635,38 @@ class Handler(BaseHTTPRequestHandler):
                                       -(runs.epoch(c["updated_at"]) or 0),
                                       c["session_label"], c["title"], c["id"]))
             return self.reply(200, {"conductors": items, "server_time": runs.iso(time.time())})
-        match = re.fullmatch(r"/api/conductors/([^/]+)/(messages|send|gallery|gallery/review|gallery/([0-9]+)/media)", path)
-        if not match or post != (match[2] in ("send", "gallery/review")):
+        match = re.fullmatch(r"/api/conductors/([^/]+)/(messages|send|uploads|uploads/([^/]+)|gallery|"
+                             r"gallery/review|gallery/([0-9]+)/media)", path)
+        if not match or post != (match[2] in ("send", "uploads", "gallery/review")):
             raise missing()
         wid = unquote(match[1])
-        body = self.json_body() if post else None
+        length = None
+        if match[2] == "uploads":
+            # Headers first, then the conductor, and only then the picture itself.
+            length = self.check_post_guards(MAX_UPLOAD_BYTES, minimum=1, too_large=t(
+                "Images can be at most {size} MB.", size=MAX_UPLOAD_BYTES // (1024 * 1024)))
+        body = self.json_body() if post and match[2] != "uploads" else None
         target = next(targets(host, roots, wid), None)
         if not target:
             raise missing()
+        if match[2] == "uploads":
+            return self.receive_upload(host, target, wid, length)
+        if match[3] is not None:
+            return self.serve_upload(target, match[3])
         if match[2] == "gallery":
             return self.reply(200, gallery_payload(wid, read_gallery(target.bus / protocol.GALLERY_FILE)))
-        if match[3] is not None:
-            return self.media(target, match[3], query)
+        if match[4] is not None:
+            return self.media(target, match[4], query)
         if match[2] == "gallery/review":
             return self.reply(200, review_gallery(host, roots, target, body))
         if match[2] == "send":
-            value = body.get("text")
-            if not isinstance(value, str) or not value.strip() or re.search(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]", value):
+            names = body.get("uploads")
+            names = [] if names is None else names
+            value = body.get("text", "" if names else None)
+            if not isinstance(value, str) or re.search(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]", value) or not (
+                    value.strip() or (isinstance(names, list) and names)):
                 raise Failure(400, t("Expected a JSON object with non-empty text."))
+            upload_paths(target.bus, names)  # reject bad names before the lock
             # Serialize against handover and concurrent pastes, through the separate Enter event.
             with runs.locked_run(target.bus) as locked:
                 current = next(targets(host, roots, wid), None) if locked else None
@@ -1127,7 +1677,8 @@ class Handler(BaseHTTPRequestHandler):
                     raise core.HostError(t("Could not verify the foreground process."))
                 if not foreground:
                     raise missing()
-                host.prompt(current.ctx, current.block_id, value)
+                # Paths come from this run's own upload folder, checked again under the run lock.
+                host.prompt(current.ctx, current.block_id, prompt_with_uploads(value, upload_paths(current.bus, names)))
             return self.reply(200, {"ok": True, "block_id": current.block_id, "window_id": wid})
         try:
             limit = int(parse_qs(query, max_num_fields=32).get("limit", [80])[0])
@@ -1153,10 +1704,14 @@ class Handler(BaseHTTPRequestHandler):
         try:
             self.route(post)
         except Failure as exc:
+            if post:
+                self.close_connection = True  # a refused body may still be unread
             self.reply(exc.status, {"error": exc.message})
         except (BrokenPipeError, ConnectionResetError, TimeoutError):
             self.close_connection = True
         except (core.HostError, OSError):
+            if post:
+                self.close_connection = True
             self.reply(502, {"error": t("Rex request failed.")})
 
     def do_GET(self):

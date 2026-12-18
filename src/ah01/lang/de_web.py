@@ -37,4 +37,23 @@ MESSAGES = {
     "Request body too large.": "Der Inhalt der Anfrage ist zu groß.",
     "Could not verify the foreground process.": "Der Vordergrundprozess ließ sich nicht bestätigen.",
     "Rex request failed.": "Die Anfrage an Rex ist fehlgeschlagen.",
+    "Images can be at most {size} MB.": "Ein Bild darf höchstens {size} MB groß sein.",
+    "Only images can be sent: PNG, JPEG, GIF, WebP or HEIC.":
+        "Es lassen sich nur Bilder senden: PNG, JPEG, GIF, WebP oder HEIC.",
+    "The upload was interrupted. Try again.": "Das Hochladen wurde unterbrochen. Bitte versuche es erneut.",
+    "The image could not be saved.": "Das Bild konnte nicht gespeichert werden.",
+    "This run has reached its limit of {count} images or {size} MB.":
+        "Dieser Lauf hat sein Limit von {count} Bildern oder {size} MB erreicht.",
+    "HEIC photos cannot be converted on this computer. Send the photo as JPEG or PNG.":
+        "HEIC-Fotos lassen sich auf diesem Rechner nicht umwandeln. Schicke das Foto als JPEG oder PNG.",
+    "The photo could not be converted. Send it as JPEG or PNG.":
+        "Das Foto ließ sich nicht umwandeln. Schicke es als JPEG oder PNG.",
+    "The image is damaged or incomplete. Send another image.":
+        "Das Bild ist beschädigt oder unvollständig. Schicke ein anderes Bild.",
+    "The image could not be made smaller. Send a smaller image.":
+        "Das Bild ließ sich nicht verkleinern. Schicke ein kleineres Bild.",
+    "Invalid image list. Send at most {count} images per message.":
+        "Ungültige Bildliste. Pro Nachricht gehen höchstens {count} Bilder.",
+    "An attached image is no longer available. Remove it and try again.":
+        "Ein angehängtes Bild ist nicht mehr vorhanden. Entferne es und versuche es erneut.",
 }
