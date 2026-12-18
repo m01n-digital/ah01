@@ -1,6 +1,140 @@
 """German texts of core.py. Keys are the English source strings, see ah01.i18n."""
 
 MESSAGES = {
+    "--body-file cannot be read: {error}":
+        "--body-file ist nicht lesbar: {error}",
+    "--body-file is larger than {limit} bytes.":
+        "--body-file ist größer als {limit} Bytes.",
+    "--since expects a sequence number.":
+        "--since erwartet eine Ereignisnummer.",
+    "--timeout {value} must be between 0 and 3600 seconds.":
+        "--timeout {value} muss zwischen 0 und 3600 Sekunden liegen.",
+    "--to expects conductor or user.":
+        "--to erwartet conductor oder user.",
+    "--verdict needs --status approved or --status revision.":
+        "--verdict braucht --status approved oder --status revision.",
+    "A revision verdict needs at least one --finding.":
+        "Ein Nachbesserungs-Urteil braucht mindestens ein --finding.",
+    "A worker cannot judge its own work.":
+        "Ein Worker kann seine eigene Arbeit nicht beurteilen.",
+    "Answer not recorded: {error}":
+        "Antwort nicht festgehalten: {error}",
+    "Answer to {id} recorded for {name}.":
+        "Antwort auf {id} für {name} festgehalten.",
+    "Approved: {builder}.":
+        "Abgenommen: {builder}.",
+    "Confirmation not recorded: {error}":
+        "Bestätigung nicht festgehalten: {error}",
+    "Confirmed: {ref}.":
+        "Bestätigt: {ref}.",
+    "Correction not recorded: {error}":
+        "Korrektur nicht festgehalten: {error}",
+    "Correction {id} recorded for {name}.":
+        "Korrektur {id} für {name} festgehalten.",
+    "Dry run: nothing recorded.":
+        "Trockenlauf: nichts festgehalten.",
+    "Dry run: the question would be recorded.":
+        "Trockenlauf: Die Frage würde festgehalten.",
+    "Dry run: {file} would be written ({line}).":
+        "Trockenlauf: {file} würde geschrieben ({line}).",
+    "Invalid worker name(s): {names}":
+        "Ungültige Worker-Namen: {names}",
+    "Journal up to #{seq}.":
+        "Journal bis #{seq}.",
+    "Latest events: {count} of {total}":
+        "Letzte Ereignisse: {count} von {total}",
+    "Name a worker with --name NAME (letters, digits, . _ -); outside a worker AH01_WORKER is not set.":
+        "Nenne einen Worker mit --name NAME (Buchstaben, Ziffern, . _ -); außerhalb eines Workers ist AH01_WORKER nicht gesetzt.",
+    "No worker to correct: name them with --targets.":
+        "Kein Worker zum Korrigieren: Nenne sie mit --targets.",
+    "Nothing to confirm: no open task version or correction for {name}.":
+        "Nichts zu bestätigen: Für {name} ist keine Auftragsfassung und keine Korrektur offen.",
+    "Open confirmations: {count}":
+        "Offene Bestätigungen: {count}",
+    "Open questions: {count}":
+        "Offene Fragen: {count}",
+    "Possible secret ({kind}) in the report. Remove it and refer to where it is kept.":
+        "Mögliches Geheimnis ({kind}) im Bericht. Entferne es und verweise auf den Ort, an dem es liegt.",
+    "Question not recorded: {error}":
+        "Frage nicht festgehalten: {error}",
+    "Question {id} from {name}: {question}":
+        "Frage {id} von {name}: {question}",
+    "Question {id} is already answered.":
+        "Frage {id} ist bereits beantwortet.",
+    "Question {id} is recorded and still open.":
+        "Frage {id} ist festgehalten und noch offen.",
+    "Refused: {action} is locked for an ah01 worker ({worker}). Only the conductor may do this. Report with --report, ask with --ask.":
+        "Abgelehnt: {action} ist für einen ah01-Worker ({worker}) gesperrt. Das darf nur der Dirigent. Berichte mit --report, frage mit --ask.",
+    "Report not written, result-{name}.md stays as it is: {errors}":
+        "Bericht nicht geschrieben, result-{name}.md bleibt unverändert: {errors}",
+    "Report not written: {error}":
+        "Bericht nicht geschrieben: {error}",
+    "Report of {name}: {status}":
+        "Bericht von {name}: {status}",
+    "Report written: {file} ({line}).":
+        "Bericht geschrieben: {file} ({line}).",
+    "Revision needed for {builder}: {count} finding(s).":
+        "Nachbesserung nötig für {builder}: {count} Befund(e).",
+    "The report is larger than {limit} bytes.":
+        "Der Bericht ist größer als {limit} Bytes.",
+    "The run journal cannot be read: {error}":
+        "Das Lauf-Journal ist nicht lesbar: {error}",
+    "The run {bus} is archived: nothing is written there any more.":
+        "Der Lauf {bus} ist archiviert: Dort wird nichts mehr geschrieben.",
+    "There is no open question {id} in this run (see {prog} --events --open).":
+        "In diesem Lauf gibt es keine offene Frage {id} (siehe {prog} --events --open).",
+    "There is no run here (no --bus, no BUS_DIR, no binding of this window).":
+        "Hier gibt es keinen Lauf (kein --bus, kein BUS_DIR, keine Bindung dieses Fensters).",
+    "Unknown --status {status!r} (done, approved, revision, split or question).":
+        "Unbekannter --status {status!r} (done, approved, revision, split oder question).",
+    "Unknown option {option}. {usage}":
+        "Unbekannte Option {option}. {usage}",
+    "Usage: {prog} --ack [<TASK@REV|C-ID>] [--name NAME] [--note TEXT] [--json]":
+        "Aufruf: {prog} --ack [<AUFTRAG@REV|C-ID>] [--name NAME] [--note TEXT] [--json]",
+    "Usage: {prog} --answer <QID> <TEXT...> [--json]":
+        "Aufruf: {prog} --answer <QID> <TEXT...> [--json]",
+    "Usage: {prog} --ask \"QUESTION\" [--option TEXT ...] [--to conductor|user] [--name NAME] [--timeout SECONDS] [--no-wait] [--json]":
+        "Aufruf: {prog} --ask \"FRAGE\" [--option TEXT ...] [--to conductor|user] [--name NAME] [--timeout SEKUNDEN] [--no-wait] [--json]",
+    "Usage: {prog} --correction \"TEXT\" [--targets NAME,...] [--deliver] [--json]":
+        "Aufruf: {prog} --correction \"TEXT\" [--targets NAME,...] [--deliver] [--json]",
+    "Usage: {prog} --events [--since SEQ] [--open] [--json]":
+        "Aufruf: {prog} --events [--since SEQ] [--open] [--json]",
+    "Usage: {prog} --report [--status done|approved|revision|split|question] [--name NAME] [--task ID@REV] [--summary TEXT] [--file PATH ...] [--check CMD::EXIT::NOTE ...] [--gap TEXT ...] [--assumption TEXT ...] [--question TEXT ...] [--body TEXT | --body-file PATH | --stdin] [--profile P] [--json]":
+        "Aufruf: {prog} --report [--status done|approved|revision|split|question] [--name NAME] [--task ID@REV] [--summary TEXT] [--file PFAD ...] [--check BEFEHL::EXIT::NOTIZ ...] [--gap TEXT ...] [--assumption TEXT ...] [--question TEXT ...] [--body TEXT | --body-file PFAD | --stdin] [--profile P] [--json]",
+    "Usage: {prog} --verdict <BUILDER> --status approved|revision [--finding TEXT ...] [--name NAME] [--summary TEXT] [--file PATH ...] [--check CMD::EXIT::NOTE ...] [--gap TEXT ...] [--body TEXT | --body-file PATH | --stdin] [--deliver] [--json]":
+        "Aufruf: {prog} --verdict <BUILDER> --status approved|revision [--finding TEXT ...] [--name NAME] [--summary TEXT] [--file PFAD ...] [--check BEFEHL::EXIT::NOTIZ ...] [--gap TEXT ...] [--body TEXT | --body-file PFAD | --stdin] [--deliver] [--json]",
+    "Use only one of --body, --body-file and --stdin.":
+        "Nutze nur eines von --body, --body-file und --stdin.",
+    "Verdict {id} of {name} on {target}: {status}":
+        "Urteil {id} von {name} zu {target}: {status}",
+    "Verdict {id} on {builder}: {status}.":
+        "Urteil {id} zu {builder}: {status}.",
+    "Warning: journal event {kind} not written: {error}":
+        "Warnung: Journal-Ereignis {kind} nicht geschrieben: {error}",
+    "Warning: the task binding of {name} could not be noted in workers.json: {error}":
+        "Warnung: Die Auftragsbindung von {name} konnte nicht in workers.json vermerkt werden: {error}",
+    "Warning: {file} not written: {error}":
+        "Warnung: {file} nicht geschrieben: {error}",
+    "open questions":
+        "offene Fragen",
+    "review round {round}: only round 1 is delivered directly":
+        "Review-Runde {round}: Direkt zugestellt wird nur Runde 1",
+    "{file} already exists":
+        "{file} existiert bereits",
+    "{file} written, but the journal event failed: {error}":
+        "{file} geschrieben, aber das Journal-Ereignis ist fehlgeschlagen: {error}",
+    "{prog} --ask: question {id} is open. The conductor answers with `{prog} --answer {id} <text>`; look again with `{prog} --events --open`. Do not guess meanwhile.":
+        "{prog} --ask: Frage {id} ist offen. Der Dirigent antwortet mit `{prog} --answer {id} <Text>`; erneut nachsehen mit `{prog} --events --open`. Bis dahin nicht raten.",
+    "{prog} --correction: {id} recorded but not delivered to {name} ({reason}). Deliver it once the pane is free.":
+        "{prog} --correction: {id} festgehalten, aber nicht an {name} zugestellt ({reason}). Zustellen, sobald das Pane frei ist.",
+    "{prog} --prompt: not sent, the input field of {target} already holds unsent text. Read it with `{prog} --read {target}` and wait until it is sent or empty; send anyway only with --force.":
+        "{prog} --prompt: nicht gesendet, im Eingabefeld von {target} steht bereits ungesendeter Text. Lies ihn mit `{prog} --read {target}` und warte, bis er gesendet oder leer ist; trotzdem senden nur mit --force.",
+    "{prog} --verdict: not delivered to {builder} ({reason}). The conductor decides the next step.":
+        "{prog} --verdict: nicht an {builder} zugestellt ({reason}). Den nächsten Schritt entscheidet der Dirigent.",
+    "{ref} is not open for {name} (see {prog} --events --open).":
+        "{ref} ist für {name} nicht offen (siehe {prog} --events --open).",
+    "▶ Correction {id}: {text}\nConfirm with `{launcher} --ack {id}`.":
+        "▶ Korrektur {id}: {text}\nBestätige mit `{launcher} --ack {id}`.",
     "Error: the handover belongs to a different run.":
         "Fehler: Die Übergabe gehört zu einem anderen Lauf.",
     "Error: --solo cannot be used as an option value.":
@@ -99,12 +233,13 @@ MESSAGES = {
     "--effort xhigh plus ultracode": "--effort xhigh plus ultracode",
     "only models that offer ultra, otherwise max": "nur Modelle, die ultra anbieten, sonst max",
     "Open question: answer a confirmation dialog with `{prog} --send-key <name> ...` (no new work prompt into a "
-    "running turn); answer a QUESTION yourself if the task or the brief settles it; product and design "
-    "questions go to the user visibly and at once; then restart `{prog} --watch`.":
+    "running turn); answer a QUESTION yourself if the task or the brief settles it, a question with an id (Q1, "
+    "from --ask) with `{prog} --answer <ID> <text>`; product and design questions go to the user visibly and at "
+    "once; then restart `{prog} --watch`.":
         "Frage offen: Bestätigungsdialog gezielt mit `{prog} --send-key <name> ...` beantworten (kein neuer "
         "Arbeits-Prompt in einen laufenden Turn); eine RÜCKFRAGE selbst beantworten, wenn Auftrag oder "
-        "Steckbrief sie klären; Produkt- und Gestaltungsfragen sofort sichtbar an den Nutzer; danach "
-        "`{prog} --watch` neu starten.",
+        "Steckbrief sie klären, eine Frage mit ID (Q1, aus --ask) mit `{prog} --answer <ID> <Text>`; Produkt- "
+        "und Gestaltungsfragen sofort sichtbar an den Nutzer; danach `{prog} --watch` neu starten.",
     "A worker ran into the usage or rate limit of its client: spare that client (check `{prog} --quota`), hand "
     "the open task to another free client with `{prog} --spawn` and close the stopped worker once its task is "
     "covered; then restart `{prog} --watch`.":
@@ -167,8 +302,8 @@ MESSAGES = {
     "or pass the bus through the environment.":
         "Für dieses Fenster gibt es keinen Lauf (kein BUS_DIR, keine Zuordnung in bindings/). Erst `{prog}` als "
         "Dirigent starten oder den Bus über die Umgebung setzen.",
-    "Usage: {prog} --prompt <name|{target_id}> [--wait] [--timeout SECONDS] [--] <text>":
-        "Aufruf: {prog} --prompt <name|{target_id}> [--wait] [--timeout SEKUNDEN] [--] <text>",
+    "Usage: {prog} --prompt <name|{target_id}> [--wait] [--timeout SECONDS] [--force] [--] <text>":
+        "Aufruf: {prog} --prompt <name|{target_id}> [--wait] [--timeout SEKUNDEN] [--force] [--] <text>",
     "--timeout {value} must be greater than 0 and at most 600 seconds.":
         "--timeout {value} muss größer als 0 und höchstens 600 Sekunden sein.",
     "Unknown option for --prompt: {option}. {usage}": "Unbekannte Option bei --prompt: {option}. {usage}",
@@ -322,10 +457,14 @@ MESSAGES = {
        {prog} --list | --workers
        {prog} --watch [NAME|BLOCK_ID ...] [--timeout SECONDS]
        {prog} --read <NAME|BLOCK_ID> [--lines N]
-       {prog} --prompt <NAME|BLOCK_ID> [--wait] [--timeout SECONDS] [--] <TEXT>
+       {prog} --prompt <NAME|BLOCK_ID> [--wait] [--timeout SECONDS] [--force] [--] <TEXT>
        {prog} --send-key <NAME|BLOCK_ID> <KEY...>
        {prog} --close <NAME|BLOCK_ID...> [--remove-worktree] [--force]
-       {prog} --worktree list|remove <NAME...>|prune [--force] [--json] | --worktree --help
+       {prog} --worktree list|check <NAME> [--base REF]|remove <NAME...>|prune [--force] [--json] | --worktree --help
+       {prog} --report [--status done|approved|revision|split|question] [--summary TEXT] [--check CMD::EXIT::NOTE ...]
+       {prog} --ask "QUESTION" [--option TEXT ...] [--no-wait] | --answer <QID> <TEXT> | --ack [TASK@REV|C-ID]
+       {prog} --correction "TEXT" [--targets NAME,...] [--deliver] | --verdict <BUILDER> --status approved|revision
+       {prog} --events [--since SEQ] [--open] [--json]
        {prog} --successor [--team] [--agent agy|claude|codex] [--model M] [--effort E] [--handover PATH]
        {prog} --handover-check [--json]
        {prog} --quota | --models
@@ -391,14 +530,35 @@ Workers:
                              transition after the send, for example idle -> working. If it does not come
                              (--timeout SECONDS, default 10): exit 1. The text is never sent a second time.
                              Put text that starts with -- behind a separate --.
+                             If the target's input field holds unsent text, nothing is sent (exit 3,
+                             reason composer_busy); --force sends anyway.
   --send-key <TARGET> <KEY...>  Sends keys (for example esc, enter, y, ctrl+c) to a worker.
   --close <TARGET...>        Closes workers of this run. Board and conductor blocks are never closed.
                              A worker's worktree stays and is reported under "worktrees";
                              --remove-worktree removes it with the checks of --worktree remove.
-  --worktree list|remove|prune
-                             The worktrees of this run: state, safe removal (refused while a live worker
+  --worktree list|check|remove|prune
+                             The worktrees of this run: state, a read-only trial merge of a worker's branch
+                             (check <NAME>), safe removal (refused while a live worker
                              uses it, and without --force with uncommitted changes or unmerged commits).
                              Help: {prog} --worktree --help
+
+Run journal (events.jsonl in the bus, append only):
+  --report                   A worker's report: result-<NAME>.md with the status line, a checked head
+                             (summary, files, checks, gaps, assumptions, questions) and the body, plus a
+                             journal event. A missing summary, missing checks for a code profile or a
+                             secret refuse it (exit 2) and leave the file as it was.
+  --ask "QUESTION"           Records a question (Q1, Q2, ...) and waits for the answer (--timeout SECONDS,
+                             default 120): exit 0 with the answer, exit 3 while it is open (--no-wait).
+  --answer <QID> <TEXT>      Conductor only: answers an open question; a waiting --ask wakes up at once.
+  --ack [TASK@REV|C-ID]      A worker confirms that it took over its task version or a correction.
+  --correction "TEXT"        Conductor only: a correction (C1, ...) for --targets or all workers of the run;
+                             --deliver also sends it, never into unsent input.
+  --verdict <BUILDER> --status approved|revision [--finding TEXT ...]
+                             A reviewer's report and verdict. --deliver hands a revision of review round 1
+                             to the builder as task-<BUILDER>-fix-r1.md; later rounds or open questions
+                             go to the conductor.
+  --events [--open]          Open questions, open confirmations and the latest journal events.
+  A worker cannot run --spawn, --close, --prompt, --successor, --archive, --correction or --answer.
 
 Conductor chat:
   --web                      Open the conductor chat server. See {prog} --web --help
@@ -529,10 +689,14 @@ Examples:
        {prog} --list | --workers
        {prog} --watch [NAME|BLOCK_ID ...] [--timeout SEKUNDEN]
        {prog} --read <NAME|BLOCK_ID> [--lines N]
-       {prog} --prompt <NAME|BLOCK_ID> [--wait] [--timeout SEKUNDEN] [--] <TEXT>
+       {prog} --prompt <NAME|BLOCK_ID> [--wait] [--timeout SEKUNDEN] [--force] [--] <TEXT>
        {prog} --send-key <NAME|BLOCK_ID> <TASTE...>
        {prog} --close <NAME|BLOCK_ID...> [--remove-worktree] [--force]
-       {prog} --worktree list|remove <NAME...>|prune [--force] [--json] | --worktree --help
+       {prog} --worktree list|check <NAME> [--base REF]|remove <NAME...>|prune [--force] [--json] | --worktree --help
+       {prog} --report [--status done|approved|revision|split|question] [--summary TEXT] [--check BEFEHL::EXIT::NOTIZ ...]
+       {prog} --ask "FRAGE" [--option TEXT ...] [--no-wait] | --answer <QID> <TEXT> | --ack [AUFTRAG@REV|C-ID]
+       {prog} --correction "TEXT" [--targets NAME,...] [--deliver] | --verdict <BUILDER> --status approved|revision
+       {prog} --events [--since SEQ] [--open] [--json]
        {prog} --successor [--team] [--agent agy|claude|codex] [--model M] [--effort E] [--handover PFAD]
        {prog} --handover-check [--json]
        {prog} --quota | --models
@@ -600,14 +764,35 @@ Worker:
                              Übergang nach dem Versand, etwa idle -> working. Bleibt er aus (--timeout
                              SEKUNDEN, Standard 10): Exit 1. Der Text wird nie ein zweites Mal gesendet.
                              Text, der mit -- beginnt, hinter ein eigenes -- setzen.
+                             Steht im Eingabefeld des Ziels ungesendeter Text, wird nichts gesendet (Exit 3,
+                             reason composer_busy); --force sendet trotzdem.
   --send-key <ZIEL> <TASTE...>  Sendet Tasten (etwa esc, enter, y, ctrl+c) an einen Worker.
   --close <ZIEL...>          Schließt Worker dieses Laufs. Board- und Dirigenten-Blöcke werden nie geschlossen.
                              Der Worktree eines Workers bleibt und wird unter "worktrees" gemeldet;
                              --remove-worktree entfernt ihn mit den Prüfungen von --worktree remove.
-  --worktree list|remove|prune
-                             Die Worktrees dieses Laufs: Zustand, sicheres Entfernen (verweigert, solange ein
+  --worktree list|check|remove|prune
+                             Die Worktrees dieses Laufs: Zustand, rein lesender Probe-Merge des Worker-Branches
+                             (check <NAME>), sicheres Entfernen (verweigert, solange ein
                              lebender Worker ihn nutzt, und ohne --force bei uncommitteten Änderungen oder
                              ungemergten Commits). Hilfe: {prog} --worktree --help
+
+Lauf-Journal (events.jsonl im Bus, nur anhängend):
+  --report                   Bericht eines Workers: result-<NAME>.md mit Statuszeile, geprüftem Kopf
+                             (summary, files, checks, gaps, assumptions, questions) und Text, dazu ein
+                             Journal-Ereignis. Fehlende Zusammenfassung, fehlende Checks bei einem Code-Profil
+                             oder ein Geheimnis lehnen ihn ab (Exit 2), die Datei bleibt dann unverändert.
+  --ask "FRAGE"              Hält eine Frage fest (Q1, Q2, ...) und wartet auf die Antwort (--timeout SEKUNDEN,
+                             Standard 120): Exit 0 mit der Antwort, Exit 3, solange sie offen ist (--no-wait).
+  --answer <QID> <TEXT>      Nur Dirigent: beantwortet eine offene Frage; ein wartendes --ask wacht sofort auf.
+  --ack [AUFTRAG@REV|C-ID]   Ein Worker bestätigt, dass er seine Auftragsfassung oder eine Korrektur übernommen hat.
+  --correction "TEXT"        Nur Dirigent: eine Korrektur (C1, ...) für --targets oder alle Worker des Laufs;
+                             --deliver stellt sie auch zu, nie in ungesendete Eingaben hinein.
+  --verdict <BUILDER> --status approved|revision [--finding TEXT ...]
+                             Bericht und Urteil eines Reviewers. --deliver gibt eine Nachbesserung der Review-Runde 1
+                             als task-<BUILDER>-fix-r1.md direkt an den Builder; spätere Runden oder offene
+                             Fragen gehen an den Dirigenten.
+  --events [--open]          Offene Fragen, offene Bestätigungen und die letzten Journal-Ereignisse.
+  Ein Worker darf --spawn, --close, --prompt, --successor, --archive, --correction und --answer nicht ausführen.
 
 Dirigenten-Chat:
   --web                      Chatserver für aktive Dirigenten starten. Hilfe unter {prog} --web --help

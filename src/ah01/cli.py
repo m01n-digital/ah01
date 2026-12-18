@@ -4,7 +4,8 @@ Setup commands are handled here: --version, --doctor, --init, --config, --instal
 --uninstall-skill, --install-hooks, --uninstall-hooks, --update-agents (see updater.py), the two commands the agent CLIs call themselves
 (--hook, --statusline), the live board (--board, see board.main) and the shared memory (--memory, see
 memory.main), which both work without Rex. Everything else (starting a
-conductor, worker verbs, --park, --resume-all and --help) goes to core.main. After a Rex restart,
+conductor, worker verbs, the run journal verbs --report, --ask, --answer, --ack, --correction, --verdict and
+--events, --park, --resume-all and --help) goes to core.main, which also refuses --solo with them. After a Rex restart,
 --resume-all can also recover agents from the restored blocks without a prior --park.
 
 --lang en|de may stand anywhere before a `--` and sets the language of this call.

@@ -45,6 +45,8 @@ class FakeAdapter:
         self.fresh = []          # the fresh flag of every context() call
         self.tab = ""            # name of the Rex tab as the sidebar shows it
         self.on_list = None      # called with the context of a list_workers() call
+        self.busy = None         # an exception prompt() raises unless forced (input field holds text)
+        self.forced = []         # the force flag of every sent prompt
 
     def no_context(self):
         return "No active Rex session found."
@@ -98,8 +100,11 @@ class FakeAdapter:
     def send_keys(self, ctx, block_id, keys):
         self.keys.append((block_id, list(keys)))
 
-    def prompt(self, ctx, block_id, text):
+    def prompt(self, ctx, block_id, text, force=False):
+        if self.busy is not None and not force:
+            raise self.busy
         self.prompts.append((block_id, text))
+        self.forced.append(force)
 
     def prompt_state(self, ctx, block_id, text=""):
         state = self.states.pop(0) if len(self.states) > 1 else self.states[0]
@@ -650,6 +655,10 @@ class Parsing(CoreCase):
                                            "BLOCK_ID"), ("scout", "--force it", True, 15.0))
         self.assertEqual(core.parse_prompt(["scout", "keep", "--wait", "as text"], "ah01", "BLOCK_ID")[1],
                          "keep --wait as text")
+        self.assertEqual(core.parse_prompt(["--force", "scout", "go"], "ah01", "BLOCK_ID", with_force=True),
+                         ("scout", "go", False, core.PROMPT_WAIT_S, True))
+        self.assertEqual(core.parse_prompt(["scout", "--", "--force"], "ah01", "BLOCK_ID", with_force=True),
+                         ("scout", "--force", False, core.PROMPT_WAIT_S, False))
         for argv in (["scout"], ["--bogus", "scout", "x"], ["scout", "--timeout", "0", "x"],
                      ["scout", "--timeout", "abc", "x"]):
             with self.assertRaises(core.UsageError, msg=argv):

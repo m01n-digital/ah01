@@ -540,6 +540,39 @@ def _foreign_variant(stem, name, others):
     return any(stem == other or stem.startswith(other + "-") for other in others)
 
 
+def task_binding(bus_dir, name):
+    """The task the run binds to worker <name>: {"task", "task_file", "rev"} from its newest task event in
+    events.jsonl (a later close of the worker retires it), else from its entry in workers.json. None if
+    nothing is bound. The journal is only imported and read when it exists."""
+    if not bus_dir or not name:
+        return None
+    if os.path.isfile(os.path.join(bus_dir, protocol.EVENTS_FILE)):
+        try:
+            from . import events
+            for event in reversed(events.read_events(bus_dir, types=("task", "close"))):
+                if event["target"] != name:
+                    continue
+                if event["type"] == "close":
+                    break
+                rev = protocol.parse_task_ref(event["task"])[1] if event["task"] else None
+                return {"task": event["task"], "task_file": str(event["data"].get("task_file") or ""), "rev": rev}
+        except (OSError, ValueError):
+            pass
+    entries = [e for e in runs.read_registry(bus_dir).values()
+               if isinstance(e, dict) and e.get("name") == name and e.get("task_file")]
+    if entries:
+        entry = max(entries, key=lambda e: e.get("created_at") or 0)
+        rev = entry.get("task_rev") if type(entry.get("task_rev")) is int else None
+        task = f"{entry.get('task_id') or name}@{rev}" if rev is not None else ""
+        return {"task": task, "task_file": str(entry["task_file"]), "rev": rev}
+    return None
+
+
+def bound_task_file(bus_dir, name):
+    """The task file bound to worker <name> (see task_binding), or ""."""
+    return (task_binding(bus_dir, name) or {}).get("task_file", "")
+
+
 def active_task_file(bus_dir, name, bound_file=""):
     """The task file of worker <name>. bound_file (from the registry or the run journal) wins when it is a
     file in the bus. Otherwise task-<name>.md, or the newest variant task-<name>-*.md if that one is newer;
@@ -770,7 +803,8 @@ def initial_card(role, name, bus_dir, launcher="ah01", handover_file="", cfg=Non
     "conductor" or "worker". A worker gets exactly the card the hook would build for its task
     (task_worker_card). If the task file is not there yet, the card names task-<name>.md."""
     if role == "worker":
-        task_file = active_task_file(bus_dir, name) or os.path.join(bus_dir, f"task-{name}.md")
+        task_file = (active_task_file(bus_dir, name, bound_file=bound_task_file(bus_dir, name))
+                     or os.path.join(bus_dir, f"task-{name}.md"))
         return task_worker_card(name, bus_dir, task_file, lang, launcher=os.path.basename(launcher or "") or None)
     board = protocol.bus_file(bus_dir, protocol.BOARD_FILE)
     if role == "solo":

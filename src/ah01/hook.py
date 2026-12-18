@@ -700,7 +700,8 @@ def run_agy(payload):
                     consume_handover(info, handover_file, h_sig, state)
                 state["skill_sig"] = current_skill
         else:
-            task_file = active_task_file(info["bus_dir"], info["agent_name"])
+            task_file = active_task_file(info["bus_dir"], info["agent_name"],
+                                         bound_file=cards.bound_task_file(info["bus_dir"], info["agent_name"]))
             t_sig = file_sig(task_file) if task_file else ""
             if task_file and (card_due or new_checkpoint or t_sig != state.get("task_mtime")):
                 card = build_worker_card(info, task_file)
@@ -863,7 +864,8 @@ def run_client(payload, client="claude"):
         if event == "UserPromptSubmit":
             state["user_prompt_seen"] = True
     else:
-        task_file = active_task_file(info["bus_dir"], info["agent_name"])
+        task_file = active_task_file(info["bus_dir"], info["agent_name"],
+                                     bound_file=cards.bound_task_file(info["bus_dir"], info["agent_name"]))
         t_sig = file_sig(task_file) if task_file else ""
         if task_file and (fresh_session or t_sig != state.get("task_mtime")):
             card = build_worker_card(info, task_file)

@@ -28,7 +28,7 @@ import time
 import urllib.error
 import urllib.request
 
-from . import __version__, agents, cards, config, i18n, pi_agent, protocol, runs, updater
+from . import __version__, agents, cards, config, events, i18n, pi_agent, protocol, runs, updater
 from .agents import AGENT_MAP, VALID_AGENTS  # noqa: F401  (part of the core interface)
 from .i18n import t
 from .runs import RunError  # noqa: F401  (part of the core interface)
@@ -1761,6 +1761,8 @@ TIMEOUT_TAIL_LINES = 8   # visible lines per worker on "timeout" (a look for a w
 PROMPT_LINES = 15        # questions sit in the lower part of the TUI
 CONTEXT_BELOW = 3        # non-empty lines below the last question line belong to the fingerprint
 RESULT_STABLE_S = 2.0
+WATCH_CAPTURE_INTERVAL_S = 6.0   # a freshly reported working worker's screen is read at most this often
+WATCH_STALL_S = 600.0            # a working worker whose screen has not changed this long counts as silent
 
 # Interactive question and confirmation indicators of claude, codex and agy. Deliberately NOT:
 # "? for shortcuts", "bypass permissions on", "› Ask Codex to do anything", "esc to interrupt"
@@ -2044,19 +2046,74 @@ def work_proven(bus_dir, block, memo):
 def result_delivered(bus_dir, name, result):
     """True if the worker handed in the report for the task it is on: result-<name>.md opens with a
     final status (done, approved, revision, split) and is not older than its task file. A report from
-    an earlier task, a QUESTION and a missing report are no delivery."""
+    an earlier task, a QUESTION and a missing report are no delivery.
+
+    A report whose head names the task version (name@rev) of the bound task decides by that version: an
+    older revision never closes a newer bound one, the same or a newer one does. Without such a head the
+    modification times decide, as before."""
     if not result or not result.get("exists") or result.get("status_key") in (None, "question"):
         return False
-    task = cards.active_task_file(bus_dir, name) if bus_dir and name else ""
+    binding = cards.task_binding(bus_dir, name) if bus_dir and name else None
+    stated = result.get("task") or ""
+    if stated and binding and binding.get("task"):
+        try:
+            stated_name, stated_rev = protocol.parse_task_ref(stated)
+            bound_name, bound_rev = protocol.parse_task_ref(binding["task"])
+        except ValueError:
+            stated_rev = bound_rev = None
+        if stated_rev is not None and bound_rev is not None and stated_name == bound_name:
+            return stated_rev >= bound_rev
+    task = (cards.active_task_file(bus_dir, name, bound_file=(binding or {}).get("task_file", ""))
+            if bus_dir and name else "")
     try:
         return not task or result.get("mtime_ns", 0) >= os.stat(task).st_mtime_ns
     except OSError:
         return True
 
 
+_REPORT_CACHE = {}   # path -> ((mtime_ns, size), parsed report): the watch reads every tick
+
+
+def read_report_cached(path, stamp):
+    """protocol.read_report, read again only when the file changed."""
+    cached = _REPORT_CACHE.get(path)
+    if cached and cached[0] == stamp:
+        return cached[1]
+    parsed = protocol.read_report(path)
+    if len(_REPORT_CACHE) > 256:
+        _REPORT_CACHE.clear()
+    _REPORT_CACHE[path] = (stamp, parsed)
+    return parsed
+
+
+def report_head(parsed):
+    """The compact head of a structured report for the watch, or None for a report without a valid head."""
+    if not parsed or not parsed.get("has_header") or parsed.get("errors") or not parsed.get("status_key"):
+        return None
+    header = parsed["header"]
+    head = {"status_key": parsed["status_key"], "first_line": parsed["first_line"][:200]}
+    if header["task"]:
+        head["task"] = header["task"]
+    if header["summary"]:
+        head["summary"] = header["summary"][:1000]
+    if header["files"]:
+        head["files"] = header["files"][:20]
+        if len(header["files"]) > 20:
+            head["files_total"] = len(header["files"])
+    if header["checks"]:
+        head["checks"] = [{"cmd": c["cmd"][:200], "exit": c["exit"], **({"note": c["note"][:200]} if c["note"] else {})}
+                          for c in header["checks"][:10]]
+    for key in ("gaps", "assumptions", "questions"):
+        if header[key]:
+            head[key] = [item[:300] for item in header[key][:10]]
+    return head
+
+
 def result_info(bus_dir, name):
     """State of result-<name>.md: file, exists, mtime, first_line, status_key (protocol.parse_status)
-    and question (the first line is the protocol word QUESTION, in English or German)."""
+    and question (the first line is the protocol word QUESTION, in English or German). A report with a
+    structured head (protocol.read_report) adds has_header, task (name@rev, if stated) and head (the
+    compact head, see report_head); a report without one stays exactly as before."""
     if not name or not bus_dir:
         return None
     path = os.path.join(bus_dir, f"result-{name}.md")
@@ -2074,6 +2131,14 @@ def result_info(bus_dir, name):
         info["question"] = bool(protocol.RESULT_QUESTION.match(first))
     except OSError:
         pass
+    parsed = read_report_cached(path, (st.st_mtime_ns, st.st_size))
+    if parsed and parsed.get("has_header"):
+        info["has_header"] = True
+        head = report_head(parsed)
+        if head:
+            info["head"] = head
+            if head.get("task"):
+                info["task"] = head["task"]
     return info
 
 
@@ -2106,8 +2171,8 @@ def watch_hint(prog, outcome, kinds, free_slots=0, parked_count=0):
     if "question" in kinds:
         hint = t("Open question: answer a confirmation dialog with `{prog} --send-key <name> ...` (no new work "
                  "prompt into a running turn); answer a QUESTION yourself if the task or the brief settles "
-                 "it; product and design questions go to the user visibly and at once; then restart "
-                 "`{prog} --watch`.", prog=prog)
+                 "it, a question with an id (Q1, from --ask) with `{prog} --answer <ID> <text>`; product and "
+                 "design questions go to the user visibly and at once; then restart `{prog} --watch`.", prog=prog)
     elif "rate_limit" in kinds:
         hint = t("A worker ran into the usage or rate limit of its client: spare that client (check "
                  "`{prog} --quota`), hand the open task to another free client with `{prog} --spawn` and "
@@ -2202,6 +2267,98 @@ def worker_context_event(bus_dir, agent, memo, cache, threshold):
     return None
 
 
+def screen_activity(memo, tail, now):
+    """Remembers since when the screen of a worker shows the same content. Status and spinner lines and
+    ticking counters do not count as a change."""
+    text = "\n".join(normalize(line, True) for line in tail if not STATUS_LINE.search(line))
+    digest = hashlib.sha1(text.encode("utf-8", "replace")).hexdigest()[:16]
+    if digest != memo.get("screen_digest"):
+        memo["screen_digest"], memo["screen_since"] = digest, now
+
+
+def quiet_worker(bus_dir, entry, stalled=False):
+    """True for a worker whose visible lines a quiet timeout leaves out: it works normally (no error, no
+    limit, no open question, no long silence) or has stopped after delivering the report for its task."""
+    if entry.get("query_error") or entry.get("rate_limit") or entry.get("open_question") or stalled:
+        return False
+    status = entry.get("status")
+    if status == "working":
+        return True
+    if status in ("done", "idle") and entry.get("name"):
+        return result_delivered(bus_dir, entry["name"], result_info(bus_dir, entry["name"]))
+    return False
+
+
+def _clip_text(value, limit=300):
+    text = " ".join(str(value if value is not None else "").split())
+    return text if len(text) <= limit else text[:limit - 1] + "…"
+
+
+def compact_event(event):
+    """One journal event in a few fields for the watch and --events."""
+    out = {key: event[key] for key in ("seq", "ts", "type", "actor", "target", "task", "id")
+           if event.get(key) not in ("", None)}
+    data = event.get("data") or {}
+    for key in ("question", "options", "to", "answer", "status", "summary", "text", "note", "task_file",
+                "findings", "file", "rev"):
+        value = data.get(key)
+        if value in (None, "", []):
+            continue
+        if isinstance(value, list):
+            out[key] = [_clip_text(item) for item in value[:10]]
+        elif isinstance(value, str):
+            out[key] = _clip_text(value)
+        elif isinstance(value, (bool, int, float)):
+            out[key] = value
+    return out
+
+
+def watch_journal(bus_dir, state, triggers, journal_open, workers, names=None):
+    """Reads the run journal once per tick. A new open question (--ask) is a "question" trigger with its id,
+    text and options, a new report or verdict a "result" trigger. The first watch of a run only reports the
+    questions that are still open. Fills journal_open with the open questions and pending acks and returns
+    the names whose report the journal reported in this tick. `names` limits the triggers to watched workers."""
+    if not bus_dir:
+        return set()
+    if not os.path.isfile(events.events_path(bus_dir)):
+        state.setdefault("last_event_seq", 0)   # an empty journal is the baseline: what comes later is new
+        return set()
+    try:
+        records = events.read_events(bus_dir)
+    except (OSError, ValueError):
+        return set()
+    seen = state.get("last_event_seq")
+    questions = events._open_questions(records)
+    open_ids = {q["id"] for q in questions}
+    new = questions if type(seen) is not int else [e for e in records if e["seq"] > seen]
+    blocks = {w.get("name"): w.get("block_id") for w in workers or () if w.get("name")}
+    reported = set()
+    for event in new:
+        actor, kind = event["actor"], event["type"]
+        if not actor or actor == "conductor" or (names is not None and not ({actor, event["target"]} & names)):
+            continue
+        data = event["data"]
+        if kind == "ask" and event["id"] in open_ids:
+            question = _clip_text(data.get("question"), 1000)
+            triggers.append({"block_id": blocks.get(actor, ""), "name": actor, "type": "question",
+                             "detail": t("Question {id} from {name}: {question}", id=event["id"], name=actor,
+                                         question=question),
+                             "id": event["id"], "question": question,
+                             "options": [_clip_text(o) for o in data.get("options") or [] if isinstance(o, str)][:10]})
+        elif kind in ("report", "verdict"):
+            status = data.get("status") or ""
+            detail = (t("Verdict {id} of {name} on {target}: {status}", id=event["id"], name=actor,
+                        target=event["target"], status=status) if kind == "verdict"
+                      else t("Report of {name}: {status}", name=actor, status=status))
+            triggers.append({"block_id": blocks.get(actor, ""), "name": actor, "type": "result", "detail": detail,
+                             "event": event["id"] or event["seq"]})
+            reported.add(actor)
+    state["last_event_seq"] = records[-1]["seq"] if records else 0
+    journal_open["open_questions"] = [compact_event(q) for q in questions][:20]
+    journal_open["pending_acks"] = [compact_event(a) for a in events._pending_acks(records)][:20]
+    return reported
+
+
 def cmd_watch(adapter, prog, argv):
     usage = t("Usage: {prog} --watch [{target}|NAME ...] [--timeout SECONDS]", prog=prog, target=adapter.TARGET_ID)
 
@@ -2241,6 +2398,13 @@ def cmd_watch(adapter, prog, argv):
     except ValueError:
         interval = 1.5
     confirm_delay = min(0.5, interval)
+    # Fewer `rex capture` calls: a worker the collector reports as freshly working is read only every few
+    # seconds, scaled down for the short test intervals, always on its first poll and on a state change.
+    capture_every = WATCH_CAPTURE_INTERVAL_S * min(1.0, interval / 1.5)
+    try:
+        capture_every = max(0.0, float(os.environ.get("AH01_WATCH_CAPTURE_INTERVAL") or capture_every))
+    except ValueError:
+        pass
     cfg = config.load()
 
     try:
@@ -2277,6 +2441,8 @@ def cmd_watch(adapter, prog, argv):
     snapshot = {}  # block -> last seen state for the output
     last_workers = workers
     context_cache = {}
+    captured = {}  # block -> (time of the last screen read, state key then, tail)
+    journal_open = {"open_questions": [], "pending_acks": []}   # filled by watch_journal every tick
 
     gallery_path = protocol.bus_file(bus_dir, protocol.GALLERY_FILE) if bus_dir else None
     gallery_summary = None
@@ -2289,12 +2455,22 @@ def cmd_watch(adapter, prog, argv):
         for block in watched:
             entry = dict(snapshot.get(block) or {"block_id": block, "status": "unknown"})
             tail = entry.pop("tail", [])
-            # Output budget: on "event" only the triggering worker with visible lines, all others as a
-            # one-line status; on "timeout" only the last 8 visible lines per worker.
+            head = entry.pop("head", None)
+            stalled = entry.pop("stalled", False)
+            # Output budget: on "event" only the triggering worker, all others as a one-line status. A
+            # result with a valid report head is shown as that head instead of 25 terminal lines; a
+            # dialog, a limit, an error and a report without head keep the visible lines. On "timeout"
+            # a worker that works normally or has delivered shows none, any other the last 8.
             if outcome == "event":
                 if block in triggered:
-                    entry["visible_tail"] = tail[-TAIL_LINES:]
-            else:
+                    kinds = {trig["type"] for trig in triggers if trig["block_id"] == block}
+                    fresh = "result" in kinds or (entry.get("result") or {}).get("state") == "new"
+                    if (head and fresh and kinds <= {"result", "status"} and not entry.get("rate_limit")
+                            and entry.get("status") not in ("error", "blocked")):
+                        entry["report_header"] = head
+                    else:
+                        entry["visible_tail"] = tail[-TAIL_LINES:]
+            elif not quiet_worker(bus_dir, entry, stalled):
                 entry["visible_tail"] = tail[-TIMEOUT_TAIL_LINES:]
             report.append(entry)
         window_id = ctx.get("window_id")
@@ -2317,6 +2493,10 @@ def cmd_watch(adapter, prog, argv):
         }
         if gallery_summary and gallery_summary["completed"]:
             out["gallery_review"] = gallery_summary
+        if journal_open["open_questions"]:
+            out["open_questions"] = journal_open["open_questions"]
+        if journal_open["pending_acks"]:
+            out["pending_acks"] = journal_open["pending_acks"]
         if outcome == "no_workers":
             out["window_id"] = window_id
         if outcome == "event" and triggers and bus_dir:
@@ -2330,11 +2510,17 @@ def cmd_watch(adapter, prog, argv):
     signal.signal(signal.SIGTERM, on_signal)
     signal.signal(signal.SIGINT, on_signal)
 
+    names_watched = None
+    if targets:
+        names_watched = {(snapshot.get(b) or {}).get("name") or next(
+            (w.get("name") for w in workers if w.get("block_id") == b), "") for b in watched}
+
     first_poll = True
     while True:
         now = time.time()
         triggers, new_pending, carried = list(held), False, bool(held)
         held.clear()
+        journal_named = watch_journal(bus_dir, state, triggers, journal_open, last_workers, names_watched)
         if gallery_path:
             gallery_summary = protocol.gallery_review_summary(gallery_path)
             if gallery_summary and gallery_summary["completed"]:
@@ -2415,23 +2601,35 @@ def cmd_watch(adapter, prog, argv):
                     # not count: it ticks with the spinner while the same dialog stays open.
                     episode = f"{status}/{agent.get('state_change_seq')}/{agent.get('completion_seq')}"
 
-                    try:
-                        tail = adapter.read(ctx, block, READ_LINES)
-                    except HostError:
-                        tail = []
-                    digest, found = find_question(tail)
-                    if digest is None:
-                        memo.pop("reported_question", None)  # question answered: arm again
-                        pending.pop(block, None)
-                    elif f"{digest}@{episode}" == memo.get("reported_question"):
-                        pending.pop(block, None)  # already reported in this episode and still open
-                    elif pending.get(block) == digest:
-                        trigger("question", " | ".join(found))
-                        memo["reported_question"] = f"{digest}@{episode}"
-                        pending.pop(block, None)
+                    last = captured.get(block)
+                    skip = (last is not None and status == "working" and not blocked_kind
+                            and block not in pending and block not in pending_limit and last[1] == key
+                            and now - last[0] < capture_every)
+                    if skip:
+                        # Freshly working and unchanged: the screen of the last read still stands. No
+                        # question is armed or confirmed from it, the next real read does that.
+                        tail = last[2]
+                        digest, found = None, []
                     else:
-                        pending[block] = digest
-                        new_pending = True
+                        try:
+                            tail = adapter.read(ctx, block, READ_LINES)
+                        except HostError:
+                            tail = []
+                        captured[block] = (now, key, tail)
+                        digest, found = find_question(tail)
+                        if digest is None:
+                            memo.pop("reported_question", None)  # question answered: arm again
+                            pending.pop(block, None)
+                        elif f"{digest}@{episode}" == memo.get("reported_question"):
+                            pending.pop(block, None)  # already reported in this episode and still open
+                        elif pending.get(block) == digest:
+                            trigger("question", " | ".join(found))
+                            memo["reported_question"] = f"{digest}@{episode}"
+                            pending.pop(block, None)
+                        else:
+                            pending[block] = digest
+                            new_pending = True
+                        screen_activity(memo, tail, now)
 
                 result = result_info(bus_dir, name)
                 compact = None
@@ -2452,6 +2650,8 @@ def cmd_watch(adapter, prog, argv):
                             memo["result_mtime"] = mtime  # not the same change again as a result
                     if "result_mtime" not in memo:
                         memo["result_mtime"] = mtime  # baseline: a report from before the watch is old
+                    elif name in journal_named:
+                        memo["result_mtime"] = mtime  # the journal already reported this report
                     elif mtime > memo["result_mtime"] and now - mtime >= RESULT_STABLE_S:
                         trigger("result", t("{file} is new: {line}", file=rname, line=first_line))
                         memo["result_mtime"] = mtime
@@ -2488,6 +2688,10 @@ def cmd_watch(adapter, prog, argv):
                     unconfirmed.add(block)
                 snapshot[block] = {"block_id": block, "name": name, "agent": agent.get("agent"),
                                    "window_id": agent.get("window_id"), "status": status, "result": compact, "tail": tail}
+                if result and result.get("head"):
+                    snapshot[block]["head"] = result["head"]
+                if status == "working" and now - (_number(memo.get("screen_since")) or now) >= WATCH_STALL_S:
+                    snapshot[block]["stalled"] = True
                 if limit_digest is not None:
                     snapshot[block]["rate_limit"] = limit_line
                 if agent.get("query_error"):
@@ -2767,6 +2971,16 @@ def cmd_spawn(adapter, prog, argv):
                 worktree_confirmed(prog, bus_dir, name, tree)
             if res.get("worker_tab") and runs.read_manifest(bus_dir) is not None and run_open(bus_dir):
                 runs.update_manifest(bus_dir, worker_window_id=window)
+            # The journal: the spawn, and the task it starts with as <name>@<rev> (the file the prompt
+            # names, else the worker's current task file in the bus).
+            record_event(bus_dir, "spawn", actor="conductor", target=name, data={
+                "agent": kind, "block_id": res.get("block_id") or "", "model": model or "",
+                "effort": effort or "", "worktree": bool(tree), "adopted": bool(res.get("adopted"))})
+            task_file = (task_file_in_text(bus_dir, prompt, name)
+                         or os.path.basename(cards.active_task_file(bus_dir, name)))
+            bound = bind_task(bus_dir, name, task_file, "spawn")
+            if bound:
+                worker["task"] = bound["task"]
     runs.record_activity(bus_dir)
     print(json.dumps({"result": {"worker": worker}}, ensure_ascii=False, indent=2))
     return 0
@@ -2940,19 +3154,22 @@ PROMPT_WAIT_S = 10.0   # default deadline of --prompt --wait
 PROMPT_POLL_S = 0.25
 
 
-def parse_prompt(argv, prog, target_id):
-    """`--prompt [--wait] [--timeout SEC] <target> [--wait] [--timeout SEC] [--] <text...>`.
+def parse_prompt(argv, prog, target_id, with_force=False):
+    """`--prompt [--wait] [--timeout SEC] [--force] <target> [--wait] [--timeout SEC] [--force] [--] <text...>`.
 
     Options only count before the target or between target and text. From the first word of the text or
-    after `--` everything else is text and stays unchanged. --timeout implies --wait.
-    Returns (target, text, wait, timeout)."""
-    usage = t("Usage: {prog} --prompt <name|{target_id}> [--wait] [--timeout SECONDS] [--] <text>", prog=prog,
-              target_id=target_id)
-    target, text, wait, timeout, i = None, [], False, PROMPT_WAIT_S, 0
+    after `--` everything else is text and stays unchanged. --timeout implies --wait. --force sends even
+    when the target's input field holds unsent text.
+    Returns (target, text, wait, timeout), with with_force=True (target, text, wait, timeout, force)."""
+    usage = t("Usage: {prog} --prompt <name|{target_id}> [--wait] [--timeout SECONDS] [--force] [--] <text>",
+              prog=prog, target_id=target_id)
+    target, text, wait, timeout, force, i = None, [], False, PROMPT_WAIT_S, False, 0
     while i < len(argv):
         a = argv[i]
         if a == "--wait":
             wait, i = True, i + 1
+        elif a == "--force":
+            force, i = True, i + 1
         elif is_option(a, "--timeout"):
             raw, i = option_value(argv, i, "--timeout")
             try:
@@ -2972,6 +3189,8 @@ def parse_prompt(argv, prog, target_id):
             break
     if target is None or not text:
         raise UsageError(usage, 2)
+    if with_force:
+        return target, " ".join(text), wait, timeout, force
     return target, " ".join(text), wait, timeout
 
 
@@ -3020,9 +3239,10 @@ def wait_for_acceptance(adapter, ctx, block, text, before, timeout, sleep=time.s
 
 def cmd_prompt(adapter, prog, argv):
     """Sends a follow-up prompt. With --wait only a proven, fresh transition counts as success."""
-    target, text, wait, timeout = parse_prompt(argv, prog, adapter.TARGET_ID)
+    target, text, wait, timeout, force = parse_prompt(argv, prog, adapter.TARGET_ID, with_force=True)
     ctx = worker_context(adapter)
-    block = resolve_target(adapter, target, adapter.list_workers(ctx))
+    workers = adapter.list_workers(ctx)
+    block = resolve_target(adapter, target, workers)
     require_team(ctx.get("bus_dir"))
     if not block:
         raise no_worker(adapter, target)
@@ -3033,14 +3253,31 @@ def cmd_prompt(adapter, prog, argv):
             before = adapter.prompt_state(ctx, block, text)
         except HostError as exc:
             before = {"status": "error", "idle": False, "error": str(exc)}
-    adapter.prompt(ctx, block, text)
+    try:
+        adapter.prompt(ctx, block, text, force=force)
+    except HostError as exc:
+        pending = composer_busy(exc)
+        if pending is None:
+            raise
+        # Someone is typing in that pane: nothing was pasted or sent, last_prompt_at stays.
+        print(json.dumps({"ok": False, "sent": 0, "reason": "composer_busy", "block_id": block,
+                          "pending_input": pending}, ensure_ascii=False))
+        print(t("{prog} --prompt: not sent, the input field of {target} already holds unsent text. Read it with "
+                "`{prog} --read {target}` and wait until it is sent or empty; send anyway only with --force.",
+                prog=prog, target=target), file=sys.stderr)
+        return 3
 
     def mark(reg):
         if isinstance(reg.get(block), dict):
             reg[block]["last_prompt_at"] = time.time()
 
-    if block in registry_load(ctx["bus_dir"]):
+    reg = registry_load(ctx["bus_dir"])
+    if block in reg:
         registry_update(ctx["bus_dir"], mark)
+    # A prompt that names a task file of the bus binds that file as the worker's next task version.
+    name = (find_worker(target, workers) or {}).get("name") or (reg.get(block) or {}).get("name") or ""
+    if name and ctx.get("bus_dir"):
+        bind_task(ctx["bus_dir"], name, task_file_in_text(ctx["bus_dir"], text, name), "prompt")
     runs.record_activity(ctx["bus_dir"])
     out = {"ok": True, "block_id": block, "prompt": text}
     if wait:
@@ -3093,6 +3330,726 @@ def cmd_read(adapter, prog, argv):
     if not block:
         raise no_worker(adapter, target)
     print("\n".join(adapter.read(ctx, block, lines_n)))
+    return 0
+
+
+# ---------------------------------------------------------------------------
+# Run journal: role guard, task binding and the communication verbs
+# ---------------------------------------------------------------------------
+
+CONDUCTOR_ONLY = ("spawn", "close", "successor", "archive", "correction", "answer", "prompt")
+REPORT_STATUSES = ("done", "approved", "revision", "split", "question")
+ASK_TIMEOUT_S = 120.0
+ASK_POLL_S = 0.5
+EVENTS_SHOWN = 20
+REPORT_MAX_BYTES = protocol.BOARD_SCAN_BYTES
+SAFE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$")
+TASK_PATH = re.compile(r"[^\s`'\"<>()\[\]{}]*task-[A-Za-z0-9._-]+\.md")
+CORRECTION_ID = re.compile(r"^C\d{1,18}$")
+QUESTION_ID = re.compile(r"^Q\d{1,18}$")
+
+
+def require_conductor_role(action, env=None):
+    """Hard lock for what only the conductor may do. Raises UsageError (exit 2) inside a worker."""
+    env = os.environ if env is None else env
+    worker = (env.get("AH01_WORKER") or "").strip()
+    if worker:
+        raise UsageError(t("Refused: {action} is locked for an ah01 worker ({worker}). Only the conductor may do "
+                           "this. Report with --report, ask with --ask.", action=action, worker=worker), 2)
+
+
+def journal_open(bus_dir):
+    """Whether journal events are written: a real bus of an open run, outside a dry run."""
+    return bool(bus_dir) and not dry_run() and os.path.isdir(bus_dir) and run_open(bus_dir)
+
+
+def record_event(bus_dir, kind, **fields):
+    """Appends one journal event next to a main action that must not fail because of it. Returns the event or
+    None; a failure only warns."""
+    if not journal_open(bus_dir):
+        return None
+    try:
+        return events.append_event(bus_dir, kind, **fields)
+    except (OSError, ValueError) as exc:
+        print(t("Warning: journal event {kind} not written: {error}", kind=kind, error=exc), file=sys.stderr)
+        return None
+
+
+def task_file_in_text(bus_dir, text, name):
+    """Name of the first task file of worker <name> the text names (task-<name>.md or a variant
+    task-<name>-*.md that belongs to no reviewer and no other worker) that is a regular file directly in the
+    bus, or "". A prompt that names another worker's task (a reviewer told to check task-api.md) binds nothing."""
+    others = {str(e.get("name")) for e in registry_load(bus_dir).values()
+              if isinstance(e, dict) and e.get("name") and e.get("name") != name}
+    for match in TASK_PATH.findall(text or ""):
+        base = os.path.basename(match)
+        stem = base[len("task-"):-len(".md")]
+        if stem != name and not (stem.startswith(name + "-") and not cards._foreign_variant(stem, name, others)):
+            continue
+        if os.path.isabs(os.path.expanduser(match)):
+            try:
+                if os.path.realpath(os.path.dirname(os.path.expanduser(match))) != os.path.realpath(bus_dir):
+                    continue
+            except (OSError, ValueError):
+                continue
+        path = os.path.join(bus_dir, base)
+        if os.path.isfile(path) and not os.path.islink(path):
+            return base
+    return ""
+
+
+def task_revisions(bus_dir, name):
+    """Highest task revision the journal ever bound to <name> (0 if none)."""
+    highest = 0
+    for event in events.read_events(bus_dir, types="task"):
+        if event["target"] == name and event["task"]:
+            rev = protocol.parse_task_ref(event["task"])[1]
+            highest = max(highest, rev or 0)
+    return highest
+
+
+def bind_task(bus_dir, name, task_file, source, actor="conductor", **extra):
+    """Binds a task file to worker <name> as the next revision <name>@<rev>: a task event in the journal and
+    task_file, task_id, task_rev in its entry in workers.json. Nothing happens when the same file is already
+    bound, outside an open run, or for a name that is no valid task id. Returns the event or None."""
+    if not journal_open(bus_dir) or not task_file or not SAFE_NAME.match(name or ""):
+        return None
+    base = os.path.basename(task_file)
+    try:
+        current = cards.task_binding(bus_dir, name)
+        if current and current.get("task_file") == base:
+            return None
+        rev = task_revisions(bus_dir, name) + 1
+        profile = cards.task_review_profile(os.path.join(bus_dir, base))
+        event = events.append_event(bus_dir, "task", actor=actor, target=name, task=f"{name}@{rev}",
+                                    data=dict({"task_file": base, "rev": rev, "attempt": extra.pop("attempt", 1),
+                                               "profile": profile, "source": source}, **extra))
+    except (OSError, ValueError) as exc:
+        print(t("Warning: journal event {kind} not written: {error}", kind="task", error=exc), file=sys.stderr)
+        return None
+
+    def note(reg):
+        for entry in reg.values():
+            if isinstance(entry, dict) and entry.get("name") == name:
+                entry.update(task_file=base, task_id=name, task_rev=rev)
+
+    try:
+        registry_update(bus_dir, note)
+    except OSError as exc:
+        print(t("Warning: the task binding of {name} could not be noted in workers.json: {error}", name=name,
+                error=exc), file=sys.stderr)
+    return event
+
+
+def composer_busy(exc):
+    """The pending input of a host.ComposerBusyError, None for any other error."""
+    return getattr(exc, "pending_input", None) if isinstance(exc, HostError) else None
+
+
+def parse_options(argv, usage, flags=(), valued=(), repeated=()):
+    """Options of a journal verb. Words that are no option are returned in order; after `--` everything is a word."""
+    opts, words, i = {name: [] for name in repeated}, [], 0
+    while i < len(argv):
+        arg = argv[i]
+        name = arg.split("=", 1)[0]
+        if arg == "--":
+            words.extend(argv[i + 1:])
+            break
+        if arg in flags:
+            opts[arg], i = True, i + 1
+        elif name in valued or name in repeated:
+            value, i = option_value(argv, i, name)
+            if name in repeated:
+                opts[name].append(value)
+            else:
+                opts[name] = value
+        elif arg.startswith("--") and len(arg) > 2:
+            raise UsageError(t("Unknown option {option}. {usage}", option=arg, usage=usage), 2)
+        else:
+            words.append(arg)
+            i += 1
+    return opts, words
+
+
+def journal_bus(opts, writing=True):
+    """The run of a journal verb (--bus, $BUS_DIR or the binding of the window). Refuses Solo and, for
+    writing, an archived run."""
+    bus_dir = resolve_bus_dir(window_id=os.environ.get("REX_WINDOW_ID"), explicit=opts.get("--bus"))
+    if not bus_dir or not os.path.isdir(bus_dir):
+        raise UsageError(t("There is no run here (no --bus, no BUS_DIR, no binding of this window)."), 2)
+    require_team(bus_dir)
+    if writing and not run_open(bus_dir):
+        raise UsageError(t("The run {bus} is archived: nothing is written there any more.", bus=bus_dir), 2)
+    return bus_dir
+
+
+def journal_name(opts, default=""):
+    name = (opts.get("--name") or os.environ.get("AH01_WORKER") or default or "").strip()
+    if not SAFE_NAME.match(name):
+        raise UsageError(t("Name a worker with --name NAME (letters, digits, . _ -); outside a worker "
+                           "AH01_WORKER is not set."), 2)
+    return name
+
+
+def report_lang():
+    return "de" if i18n.language() == "de" else "en"
+
+
+def parse_check(value):
+    """`CMD::EXIT::NOTE`, `CMD::EXIT` or `CMD` -> {"cmd", "exit", "note"}. The command itself may contain ::."""
+    parts = value.split("::")
+
+    def code(raw):
+        raw = raw.strip()
+        if raw in ("", "-", "?"):
+            return None, True
+        return (int(raw), True) if re.fullmatch(r"-?\d{1,18}", raw) else (None, False)
+
+    if len(parts) >= 3:
+        exit_code, ok = code(parts[-2])
+        if ok:
+            return {"cmd": "::".join(parts[:-2]).strip(), "exit": exit_code, "note": parts[-1].strip()}
+    if len(parts) >= 2:
+        exit_code, ok = code(parts[-1])
+        if ok:
+            return {"cmd": "::".join(parts[:-1]).strip(), "exit": exit_code, "note": ""}
+    return {"cmd": value.strip(), "exit": None, "note": ""}
+
+
+def report_body(opts):
+    """Body text from --body, --body-file or --stdin (at most one of them)."""
+    given = [key for key in ("--body", "--body-file", "--stdin") if opts.get(key)]
+    if len(given) > 1:
+        raise UsageError(t("Use only one of --body, --body-file and --stdin."), 2)
+    if opts.get("--body-file"):
+        try:
+            with open(opts["--body-file"], "rb") as source:
+                raw = source.read(REPORT_MAX_BYTES + 1)
+        except OSError as exc:
+            raise UsageError(t("--body-file cannot be read: {error}", error=exc), 2)
+        if len(raw) > REPORT_MAX_BYTES:
+            raise UsageError(t("--body-file is larger than {limit} bytes.", limit=REPORT_MAX_BYTES), 2)
+        return raw.decode("utf-8", errors="replace")
+    if opts.get("--stdin"):
+        return sys.stdin.read(REPORT_MAX_BYTES + 1)
+    return opts.get("--body") or ""
+
+
+def build_report(bus_dir, name, status, opts, body, task, profile):
+    """The text of result-<name>.md in the canonical format, checked like an acceptance: status on line one,
+    the head, a summary, checks for a code profile, no secret, at most 1 MiB. UsageError (exit 2) otherwise;
+    nothing is written here."""
+    from .memory_model import find_secret
+    try:
+        checks = [parse_check(value) for value in opts.get("--check") or []]
+        text = protocol.format_report(status, lang=report_lang(), task=task, summary=opts.get("--summary") or "",
+                                      files=opts.get("--file") or [], checks=checks, gaps=opts.get("--gap") or [],
+                                      assumptions=opts.get("--assumption") or [],
+                                      questions=opts.get("--question") or [],
+                                      body=body if not body or body.endswith("\n") else body + "\n")
+    except ValueError as exc:
+        raise UsageError(t("Report not written: {error}", error=exc), 2)
+    parsed = protocol.parse_report(text)
+    errors = protocol.validate_report_header(parsed, profile=profile, strict=True)
+    if len(text.encode()) > REPORT_MAX_BYTES:
+        errors.append(t("The report is larger than {limit} bytes.", limit=REPORT_MAX_BYTES))
+    secret = find_secret(text)
+    if secret:
+        errors.append(t("Possible secret ({kind}) in the report. Remove it and refer to where it is kept.",
+                        kind=secret))
+    if errors:
+        raise UsageError(t("Report not written, result-{name}.md stays as it is: {errors}", name=name,
+                           errors="; ".join(errors)), 2)
+    return text, parsed
+
+
+def own_binding(bus_dir, name):
+    return cards.task_binding(bus_dir, name) or {}
+
+
+def own_profile(bus_dir, name, binding):
+    task_file = cards.active_task_file(bus_dir, name, bound_file=binding.get("task_file", ""))
+    return cards.task_review_profile(task_file) if task_file else ""
+
+
+def emit(as_json, data, text):
+    print(json.dumps(data, ensure_ascii=False, indent=2) if as_json else text)
+
+
+
+
+def cmd_report(prog, argv):
+    """Writes result-<name>.md with the status line, the structured head and the body, atomically, and a
+    report event in the journal. A report that fails the check or holds a secret is not written (exit 2)."""
+    usage = t("Usage: {prog} --report [--status done|approved|revision|split|question] [--name NAME] [--task ID@REV] "
+                "[--summary TEXT] [--file PATH ...] [--check CMD::EXIT::NOTE ...] [--gap TEXT ...] "
+                "[--assumption TEXT ...] [--question TEXT ...] [--body TEXT | --body-file PATH | --stdin] "
+                "[--profile P] [--json]", prog=prog)
+    if argv[:1] in (["--help"], ["-h"]):
+        print(usage)
+        return 0
+    opts, words = parse_options(argv, usage, flags=("--json", "--stdin"),
+                                valued=("--status", "--name", "--task", "--summary", "--body", "--body-file",
+                                        "--profile", "--bus"),
+                                repeated=("--file", "--check", "--gap", "--assumption", "--question"))
+    if words:
+        raise UsageError(usage, 2)
+    status = (opts.get("--status") or "done").strip().lower()
+    if status not in REPORT_STATUSES:
+        raise UsageError(t("Unknown --status {status!r} (done, approved, revision, split or question).",
+                           status=status), 2)
+    bus_dir = journal_bus(opts)
+    name = journal_name(opts)
+    binding = own_binding(bus_dir, name)
+    task = opts.get("--task") or binding.get("task") or ""
+    profile = (opts.get("--profile") or own_profile(bus_dir, name, binding)).strip().lower()
+    text, parsed = build_report(bus_dir, name, status, opts, report_body(opts), task, profile)
+    path = os.path.join(bus_dir, f"result-{name}.md")
+    out = {"ok": True, "file": path, "status": status, "task": task, "first_line": parsed["first_line"]}
+    if dry_run():
+        out.update(ok=True, dry_run=True)
+        emit(opts.get("--json"), out, t("Dry run: {file} would be written ({line}).", file=path,
+                                         line=parsed["first_line"]))
+        return 0
+    write_atomic(path, text)
+    header = parsed["header"]
+    try:
+        event = events.append_event(bus_dir, "report", actor=name, target="conductor", task=task, data={
+            "status": status, "file": os.path.basename(path), "summary": header["summary"],
+            "files": len(header["files"]), "checks": len(header["checks"]), "gaps": header["gaps"][:10],
+            "questions": header["questions"][:10]})
+    except (OSError, ValueError) as exc:
+        out.update(ok=False, event_error=str(exc))
+        emit(opts.get("--json"), out, t("{file} written, but the journal event failed: {error}", file=path,
+                                         error=exc))
+        print(t("Warning: journal event {kind} not written: {error}", kind="report", error=exc), file=sys.stderr)
+        return 1
+    out["seq"] = event["seq"]
+    emit(opts.get("--json"), out, t("Report written: {file} ({line}).", file=path, line=parsed["first_line"]))
+    return 0
+
+
+
+
+def cmd_ask(prog, argv):
+    """Records a question in the journal first (Q1, Q2, ...), then waits for its answer. Exit 0 with the
+    answer, exit 3 while it is still open (timeout or --no-wait)."""
+    usage = t("Usage: {prog} --ask \"QUESTION\" [--option TEXT ...] [--to conductor|user] [--name NAME] "
+             "[--timeout SECONDS] [--no-wait] [--json]", prog=prog)
+    if argv[:1] in (["--help"], ["-h"]):
+        print(usage)
+        return 0
+    opts, words = parse_options(argv, usage, flags=("--json", "--no-wait"),
+                                valued=("--to", "--name", "--timeout", "--bus"), repeated=("--option",))
+    question = " ".join(words).strip()
+    if not question:
+        raise UsageError(usage, 2)
+    to = (opts.get("--to") or "conductor").strip().lower()
+    if to not in ("conductor", "user"):
+        raise UsageError(t("--to expects conductor or user."), 2)
+    try:
+        timeout = float(opts.get("--timeout") or ASK_TIMEOUT_S)
+    except ValueError:
+        raise UsageError(t("Invalid --timeout {value!r} (seconds expected).", value=opts.get("--timeout")), 2)
+    if not 0 <= timeout <= 3600:
+        raise UsageError(t("--timeout {value} must be between 0 and 3600 seconds.", value=opts.get("--timeout")), 2)
+    bus_dir = journal_bus(opts)
+    name = journal_name(opts, default="conductor" if not os.environ.get("AH01_WORKER") else "")
+    if dry_run():
+        emit(opts.get("--json"), {"state": "dry_run", "question": question},
+             t("Dry run: the question would be recorded."))
+        return 0
+    try:
+        asked = events.append_event(bus_dir, "ask", actor=name, target=to, task=own_binding(bus_dir, name).get("task", ""),
+                                    data={"question": question, "options": opts.get("--option") or [], "to": to})
+    except ValueError as exc:
+        raise UsageError(t("Question not recorded: {error}", error=exc), 2)
+    except OSError as exc:
+        raise HostError(t("Question not recorded: {error}", error=exc))
+    qid = asked["id"]
+    try:
+        interval = min(5.0, max(0.01, float(os.environ.get("AH01_ASK_INTERVAL") or ASK_POLL_S)))
+    except ValueError:
+        interval = ASK_POLL_S
+    deadline = time.monotonic() + timeout
+    answer = None
+    try:
+        while not opts.get("--no-wait") and timeout > 0:
+            try:
+                answer = events.find_answer(bus_dir, qid)
+            except (OSError, ValueError):
+                answer = None
+            rest = deadline - time.monotonic()
+            if answer or rest <= 0:
+                break
+            time.sleep(min(interval, rest))
+    except KeyboardInterrupt:
+        answer = None
+    if answer:
+        text = str(answer["data"].get("answer") or "")
+        emit(opts.get("--json"), {"state": "answered", "id": qid, "question": question, "answer": text,
+                                  "by": answer["actor"], "seq": answer["seq"]}, text)
+        return 0
+    emit(opts.get("--json"), {"state": "pending", "id": qid, "question": question, "to": to,
+                              "options": opts.get("--option") or []},
+         t("Question {id} is recorded and still open.", id=qid))
+    print(t("{prog} --ask: question {id} is open. The conductor answers with `{prog} --answer {id} <text>`; "
+            "look again with `{prog} --events --open`. Do not guess meanwhile.", prog=prog, id=qid), file=sys.stderr)
+    return 3
+
+
+def cmd_answer(prog, argv):
+    """Answers an open question of the journal; a waiting --ask wakes up at once."""
+    usage = t("Usage: {prog} --answer <QID> <TEXT...> [--json]", prog=prog)
+    if argv[:1] in (["--help"], ["-h"]):
+        print(usage)
+        return 0
+    opts, words = parse_options(argv, usage, flags=("--json",), valued=("--bus",))
+    if len(words) < 2 or not QUESTION_ID.match(words[0]):
+        raise UsageError(usage, 2)
+    qid, text = words[0], " ".join(words[1:]).strip()
+    if not text:
+        raise UsageError(usage, 2)
+    bus_dir = journal_bus(opts)
+    try:
+        question = next((q for q in events.open_questions(bus_dir) if q["id"] == qid), None)
+        if question is None:
+            if events.find_answer(bus_dir, qid):
+                raise UsageError(t("Question {id} is already answered.", id=qid), 2)
+            raise UsageError(t("There is no open question {id} in this run (see {prog} --events --open).",
+                               id=qid, prog=prog), 2)
+        if dry_run():
+            emit(opts.get("--json"), {"ok": True, "dry_run": True, "id": qid}, t("Dry run: nothing recorded."))
+            return 0
+        event = events.append_event(bus_dir, "answer", actor="conductor", target=question["actor"],
+                                    task=question["task"], event_id=qid, data={"answer": text})
+    except ValueError as exc:
+        raise UsageError(t("Answer not recorded: {error}", error=exc), 2)
+    except OSError as exc:
+        raise HostError(t("Answer not recorded: {error}", error=exc))
+    emit(opts.get("--json"), {"ok": True, "id": qid, "to": question["actor"], "seq": event["seq"]},
+         t("Answer to {id} recorded for {name}.", id=qid, name=question["actor"]))
+    return 0
+
+
+def cmd_ack(prog, argv):
+    """Confirms that a worker took over a correction (C<n>) or a task version (name@rev). Without a reference
+    the latest one still open for the worker."""
+    usage = t("Usage: {prog} --ack [<TASK@REV|C-ID>] [--name NAME] [--note TEXT] [--json]", prog=prog)
+    if argv[:1] in (["--help"], ["-h"]):
+        print(usage)
+        return 0
+    opts, words = parse_options(argv, usage, flags=("--json",), valued=("--name", "--note", "--bus"))
+    if len(words) > 1:
+        raise UsageError(usage, 2)
+    bus_dir = journal_bus(opts)
+    name = journal_name(opts)
+    ref = words[0] if words else ""
+    try:
+        pending = [e for e in events.pending_acks(bus_dir) if e["target"] == name]
+        if not ref:
+            chosen = pending[-1] if pending else None
+            if chosen is None:
+                emit(opts.get("--json"), {"ok": True, "acked": None},
+                     t("Nothing to confirm: no open task version or correction for {name}.", name=name))
+                return 0
+        elif CORRECTION_ID.match(ref):
+            chosen = next((e for e in pending if e["type"] == "correction" and e["id"] == ref), None)
+        else:
+            ref_name, ref_rev = protocol.parse_task_ref(ref)
+            chosen = next((e for e in reversed(pending) if e["type"] == "task" and (
+                e["task"] == ref or (ref_rev is None and e["task"].partition("@")[0] == ref_name))), None)
+        if chosen is None:
+            raise UsageError(t("{ref} is not open for {name} (see {prog} --events --open).", ref=ref, name=name,
+                               prog=prog), 2)
+        kind = chosen["type"]
+        acked = chosen["id"] if kind == "correction" else chosen["task"]
+        if dry_run():
+            emit(opts.get("--json"), {"ok": True, "dry_run": True, "acked": acked}, t("Dry run: nothing recorded."))
+            return 0
+        event = events.append_event(bus_dir, "ack", actor=name, target="conductor",
+                                    task="" if kind == "correction" else chosen["task"],
+                                    event_id=chosen["id"] if kind == "correction" else "",
+                                    data={"note": opts.get("--note") or "", "kind": kind})
+    except ValueError as exc:
+        raise UsageError(t("Confirmation not recorded: {error}", error=exc), 2)
+    except OSError as exc:
+        raise HostError(t("Confirmation not recorded: {error}", error=exc))
+    emit(opts.get("--json"), {"ok": True, "acked": acked, "kind": kind, "seq": event["seq"]},
+         t("Confirmed: {ref}.", ref=acked))
+    return 0
+
+
+def worker_block(adapter, ctx, bus_dir, name):
+    """Block of worker <name>: its newest entry in workers.json, else the live list of the window."""
+    entries = [(e.get("created_at") or 0, block) for block, e in registry_load(bus_dir).items()
+               if isinstance(e, dict) and e.get("name") == name]
+    if entries:
+        return max(entries)[1]
+    worker = find_worker(name, adapter.list_workers(ctx))
+    return worker["block_id"] if worker else None
+
+
+def deliver(adapter, ctx, bus_dir, name, text):
+    """Sends a short prompt to a worker with the input-field guard (never forced). Returns a dict with
+    delivered and, if not, reason and pending_input."""
+    try:
+        block = worker_block(adapter, ctx, bus_dir, name)
+        if not block:
+            return {"delivered": False, "reason": "no_block"}
+        adapter.prompt(ctx, block, text, force=False)
+    except HostError as exc:
+        pending = composer_busy(exc)
+        if pending is not None:
+            return {"delivered": False, "reason": "composer_busy", "pending_input": pending}
+        return {"delivered": False, "reason": "error", "error": str(exc)}
+
+    def mark(reg):
+        if isinstance(reg.get(block), dict):
+            reg[block]["last_prompt_at"] = time.time()
+
+    if block in registry_load(bus_dir):
+        registry_update(bus_dir, mark)
+    return {"delivered": True, "block_id": block}
+
+
+def running_workers(bus_dir):
+    entries = sorted((e.get("created_at") or 0, e.get("name")) for e in registry_load(bus_dir).values()
+                     if isinstance(e, dict) and e.get("name"))
+    return list(dict.fromkeys(name for _, name in entries))
+
+
+def cmd_correction(adapter, prog, argv):
+    """Records a correction (C<n>) for each target worker (default: every worker of the run) and with
+    --deliver sends it as a short prompt behind the input-field guard. A worker confirms it with --ack."""
+    usage = t("Usage: {prog} --correction \"TEXT\" [--targets NAME,...] [--deliver] [--json]", prog=prog)
+    if argv[:1] in (["--help"], ["-h"]):
+        print(usage)
+        return 0
+    opts, words = parse_options(argv, usage, flags=("--json", "--deliver"), valued=("--targets", "--bus"))
+    text = " ".join(words).strip()
+    if not text:
+        raise UsageError(usage, 2)
+    bus_dir = journal_bus(opts)
+    targets = [n.strip() for n in (opts.get("--targets") or "").split(",") if n.strip()] or running_workers(bus_dir)
+    if not targets:
+        raise UsageError(t("No worker to correct: name them with --targets."), 2)
+    bad = [n for n in targets if not SAFE_NAME.match(n)]
+    if bad:
+        raise UsageError(t("Invalid worker name(s): {names}", names=", ".join(bad)), 2)
+    if dry_run():
+        emit(opts.get("--json"), {"ok": True, "dry_run": True, "targets": targets}, t("Dry run: nothing recorded."))
+        return 0
+    results = []
+    for name in targets:
+        try:
+            event = events.append_event(bus_dir, "correction", actor="conductor", target=name,
+                                        task=own_binding(bus_dir, name).get("task", ""), data={"text": text})
+        except ValueError as exc:
+            raise UsageError(t("Correction not recorded: {error}", error=exc), 2)
+        except OSError as exc:
+            raise HostError(t("Correction not recorded: {error}", error=exc))
+        results.append({"target": name, "id": event["id"], "seq": event["seq"]})
+    code = 0
+    if opts.get("--deliver"):
+        ctx = worker_context(adapter)
+        launcher = cards.worker_launcher()
+        for item in results:
+            prompt = t("▶ Correction {id}: {text}\nConfirm with `{launcher} --ack {id}`.", id=item["id"], text=text,
+                       launcher=launcher)
+            item.update(deliver(adapter, ctx, bus_dir, item["target"], prompt))
+            if not item["delivered"]:
+                code = 3
+                print(t("{prog} --correction: {id} recorded but not delivered to {name} ({reason}). Deliver it "
+                        "once the pane is free.", prog=prog, id=item["id"], name=item["target"],
+                        reason=item["reason"]), file=sys.stderr)
+    runs.record_activity(bus_dir)
+    emit(opts.get("--json"), {"ok": True, "corrections": results},
+         "\n".join(t("Correction {id} recorded for {name}.", id=i["id"], name=i["target"]) for i in results))
+    return code
+
+
+def fix_task_text(builder, rev, reviewer, verdict_id, findings, profile, bus_dir, review_file):
+    """The text of task-<builder>-fix-r1.md: numbered findings and the pointer to the verbatim goal."""
+    brief = protocol.bus_file(bus_dir, protocol.BRIEF_FILE)
+    result = os.path.join(bus_dir, f"result-{builder}.md")
+    cli = cards.worker_launcher()
+    numbered = "\n".join(f"B{i}. {' '.join(f.split())}" for i, f in enumerate(findings, 1)) or "B1. -"
+    if report_lang() == "de":
+        return "\n".join(filter(None, [
+            f"# Fix-Auftrag {builder} (Runde 1)", "", "ROLLE: builder",
+            f"PRÜFPROFIL: {profile}" if profile else "", f"task: {builder}@{rev}",
+            f"WOZU: Die Befunde aus dem Review {verdict_id} von {reviewer} beheben.",
+            "UMFANG: Nur die nummerierten Befunde unten, nichts anderes umbauen.", "",
+            "## Ziel",
+            f"Das wörtliche Ziel steht unverändert in {brief} (Aktuelle Nutzeraufgabe). Daran wird gemessen.", "",
+            "## Befunde", numbered, "", "## Belege des Reviews", review_file, "",
+            "## Abschluss",
+            f"Bericht nach {result} mit `{cli} --report --task {builder}@{rev}`, jeden Befund als B1, B2 ... "
+            f"einzeln belegen. Unklares sofort per `{cli} --ask`.",
+        ])) + "\n"
+    return "\n".join(filter(None, [
+        f"# Fix task {builder} (round 1)", "", "ROLE: builder",
+        f"REVIEW PROFILE: {profile}" if profile else "", f"task: {builder}@{rev}",
+        f"PURPOSE: fix the findings of review {verdict_id} by {reviewer}.",
+        "SCOPE: only the numbered findings below, change nothing else.", "",
+        "## Goal",
+        f"The verbatim goal is unchanged in {brief} (current user task). The result is measured against it.", "",
+        "## Findings", numbered, "", "## Evidence of the review", review_file, "",
+        "## Finish",
+        f"Report to {result} with `{cli} --report --task {builder}@{rev}`, give evidence per finding as B1, B2 "
+        f"... Ask at once with `{cli} --ask` when something is unclear.",
+    ])) + "\n"
+
+
+
+
+def cmd_verdict(adapter, prog, argv):
+    """A reviewer's verdict: its report result-<reviewer>.md and a verdict event for the builder. With
+    --status revision --deliver, only in review round 1 and without open questions, a fix task
+    task-<builder>-fix-r1.md is written, bound as the builder's next task version and delivered behind the
+    input-field guard. From round 2 on, or with open questions, nothing is delivered: the conductor decides."""
+    usage = t("Usage: {prog} --verdict <BUILDER> --status approved|revision [--finding TEXT ...] [--name NAME] "
+                 "[--summary TEXT] [--file PATH ...] [--check CMD::EXIT::NOTE ...] [--gap TEXT ...] "
+                 "[--body TEXT | --body-file PATH | --stdin] [--deliver] [--json]", prog=prog)
+    if argv[:1] in (["--help"], ["-h"]):
+        print(usage)
+        return 0
+    opts, words = parse_options(argv, usage, flags=("--json", "--deliver", "--stdin"),
+                                valued=("--status", "--name", "--summary", "--body", "--body-file", "--profile",
+                                        "--task", "--bus"),
+                                repeated=("--finding", "--file", "--check", "--gap", "--assumption", "--question"))
+    if len(words) != 1 or not SAFE_NAME.match(words[0]):
+        raise UsageError(usage, 2)
+    builder = words[0]
+    status = (opts.get("--status") or "").strip().lower()
+    if status not in ("approved", "revision"):
+        raise UsageError(t("--verdict needs --status approved or --status revision."), 2)
+    findings = [" ".join(f.split()) for f in opts.get("--finding") or [] if f.strip()]
+    if status == "revision" and not findings:
+        raise UsageError(t("A revision verdict needs at least one --finding."), 2)
+    bus_dir = journal_bus(opts)
+    reviewer = journal_name(opts)
+    if reviewer == builder:
+        raise UsageError(t("A worker cannot judge its own work."), 2)
+    binding = own_binding(bus_dir, reviewer)
+    builder_binding = own_binding(bus_dir, builder)
+    builder_task = opts.get("--task") or builder_binding.get("task") or ""
+    profile = (opts.get("--profile") or own_profile(bus_dir, reviewer, binding)).strip().lower()
+    if not opts.get("--summary"):
+        opts["--summary"] = (t("Approved: {builder}.", builder=builder) if status == "approved" else
+                             t("Revision needed for {builder}: {count} finding(s).", builder=builder,
+                               count=len(findings)))
+    body = report_body(opts)
+    if findings:
+        heading = "## Befunde" if report_lang() == "de" else "## Findings"
+        listed = "\n".join(f"B{i}. {f}" for i, f in enumerate(findings, 1))
+        body = f"{heading}\n\n{listed}\n" + (f"\n{body}" if body else "")
+    text, parsed = build_report(bus_dir, reviewer, status, opts, body, binding.get("task", ""), profile)
+    path = os.path.join(bus_dir, f"result-{reviewer}.md")
+    try:
+        rounds = events.review_round(bus_dir, builder, task_base=builder_task)
+        open_asks = [q for q in events.open_questions(bus_dir) if q["actor"] in (builder, reviewer)]
+    except (OSError, ValueError) as exc:
+        raise HostError(t("The run journal cannot be read: {error}", error=exc))
+    out = {"ok": True, "file": path, "builder": builder, "status": status, "findings": findings, "round": rounds + 1}
+    if dry_run():
+        out["dry_run"] = True
+        emit(opts.get("--json"), out, t("Dry run: nothing recorded."))
+        return 0
+    write_atomic(path, text)
+    try:
+        verdict = events.append_event(bus_dir, "verdict", actor=reviewer, target=builder, task=builder_task,
+                                      data={"status": status, "findings": findings, "file": os.path.basename(path),
+                                            "summary": parsed["header"]["summary"]})
+    except (OSError, ValueError) as exc:
+        out.update(ok=False, event_error=str(exc))
+        emit(opts.get("--json"), out, t("{file} written, but the journal event failed: {error}", file=path, error=exc))
+        return 1
+    out["id"] = verdict["id"]
+    code = 0
+    if status == "revision" and opts.get("--deliver"):
+        reasons = []
+        if rounds:
+            reasons.append(t("review round {round}: only round 1 is delivered directly", round=rounds + 1))
+        if open_asks or parsed["header"]["questions"]:
+            reasons.append(t("open questions"))
+        fix_name = f"task-{builder}-fix-r1.md"
+        fix_path = os.path.join(bus_dir, fix_name)
+        if not reasons and os.path.lexists(fix_path):
+            reasons.append(t("{file} already exists", file=fix_name))
+        if reasons:
+            out.update(delivered=False, escalate_to_conductor=True, reason="; ".join(reasons))
+        else:
+            rev = max(task_revisions(bus_dir, builder), builder_binding.get("rev") or 0) + 1
+            builder_file = cards.active_task_file(bus_dir, builder, bound_file=builder_binding.get("task_file", ""))
+            write_atomic(fix_path, fix_task_text(builder, rev, reviewer, verdict["id"], findings,
+                                                 cards.task_review_profile(builder_file) if builder_file else "",
+                                                 bus_dir, path))
+            bound = bind_task(bus_dir, builder, fix_name, "verdict", actor=reviewer, attempt=2, verdict=verdict["id"])
+            out.update(fix_task=fix_path, task=bound["task"] if bound else "")
+            start = "▶ Bearbeite {path}" if report_lang() == "de" else "▶ Work on {path}"
+            sent = deliver(adapter, worker_context(adapter), bus_dir, builder, start.format(path=fix_path))
+            out.update(sent, escalate_to_conductor=not sent["delivered"])
+            if not sent["delivered"]:
+                code = 3
+        if out["escalate_to_conductor"]:
+            print(t("{prog} --verdict: not delivered to {builder} ({reason}). The conductor decides the next step.",
+                    prog=prog, builder=builder, reason=out.get("reason") or ""), file=sys.stderr)
+    emit(opts.get("--json"), out, t("Verdict {id} on {builder}: {status}.", id=verdict["id"], builder=builder,
+                                    status=status))
+    return code
+
+
+def cmd_events(prog, argv):
+    """A compact view of the run journal: open questions, open confirmations and the latest events."""
+    usage = t("Usage: {prog} --events [--since SEQ] [--open] [--json]", prog=prog)
+    if argv[:1] in (["--help"], ["-h"]):
+        print(usage)
+        return 0
+    opts, words = parse_options(argv, usage, flags=("--json", "--open"), valued=("--since", "--bus"))
+    if words:
+        raise UsageError(usage, 2)
+    try:
+        since = int(opts.get("--since") or 0)
+    except ValueError:
+        raise UsageError(t("--since expects a sequence number."), 2)
+    bus_dir = journal_bus(opts, writing=False)
+    try:
+        records = events.read_events(bus_dir)
+    except (OSError, ValueError) as exc:
+        raise HostError(t("The run journal cannot be read: {error}", error=exc))
+    out = {"bus_dir": bus_dir, "last_seq": records[-1]["seq"] if records else 0,
+           "open_questions": [compact_event(e) for e in events._open_questions(records)],
+           "pending_acks": [compact_event(e) for e in events._pending_acks(records)]}
+    if not opts.get("--open"):
+        newer = [e for e in records if e["seq"] > since]
+        out["events"] = [compact_event(e) for e in newer[-EVENTS_SHOWN:]]
+        out["events_total"] = len(newer)
+    if opts.get("--json"):
+        print(json.dumps(out, ensure_ascii=False, indent=2))
+        return 0
+
+    def line(e):
+        head = f"#{e['seq']} {e.get('type')} {e.get('actor', '')}"
+        if e.get("target"):
+            head += f" -> {e['target']}"
+        for key in ("id", "task"):
+            if e.get(key):
+                head += f" {e[key]}"
+        detail = next((e[k] for k in ("question", "answer", "text", "summary", "status", "task_file", "note")
+                       if e.get(k)), "")
+        return head + (f": {detail}" if detail else "")
+
+    lines = [t("Journal up to #{seq}.", seq=out["last_seq"])]
+    lines.append(t("Open questions: {count}", count=len(out["open_questions"])))
+    lines += ["  " + line(e) for e in out["open_questions"]]
+    lines.append(t("Open confirmations: {count}", count=len(out["pending_acks"])))
+    lines += ["  " + line(e) for e in out["pending_acks"]]
+    if "events" in out:
+        lines.append(t("Latest events: {count} of {total}", count=len(out["events"]), total=out["events_total"]))
+        lines += ["  " + line(e) for e in out["events"]]
+    print("\n".join(lines))
     return 0
 
 
@@ -3220,6 +4177,39 @@ def transcript_messages(path, agent, since):
     return transcript_scan(path, agent, since)[:2]
 
 
+def journal_snapshot(bus_dir):
+    """events.handover_snapshot for the workers of the run, or None without a readable journal."""
+    if not bus_dir or not os.path.isfile(events.events_path(bus_dir)):
+        return None
+    try:
+        return events.handover_snapshot(bus_dir, workers=set(running_workers(bus_dir)) or None)
+    except (OSError, ValueError):
+        return None
+
+
+def write_handover_state(adapter, ctx, previous, handover):
+    """handover-state.json for the successor: the journal snapshot with the last exchange, unsent input and
+    late messages of the conductor that hands over, written atomically, plus a handover event."""
+    bus_dir = ctx["bus_dir"]
+    if not journal_open(bus_dir):
+        return None
+    check = handover_check(adapter, ctx, previous)
+    state = {"version": 1, "written_at": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
+             "old_block_id": ctx.get("block_id"), "handover_file": handover, "journal": check.get("journal"),
+             "last_exchange": check.get("last_exchange"), "pending_input": check.get("pending_input") or [],
+             "late_messages": check.get("late_messages") or []}
+    path = os.path.join(bus_dir, protocol.HANDOVER_STATE_FILE)
+    try:
+        write_atomic(path, json.dumps(state, ensure_ascii=False, indent=2))
+    except OSError as exc:
+        print(t("Warning: {file} not written: {error}", file=path, error=exc), file=sys.stderr)
+        return None
+    record_event(bus_dir, "handover", actor="conductor", data={
+        "file": protocol.HANDOVER_STATE_FILE, "handover_file": os.path.basename(handover),
+        "last_seq": (state["journal"] or {}).get("last_seq", 0)})
+    return path
+
+
 def handover_check(adapter, ctx, previous=None):
     """Whether the previous conductor may be closed: it has stopped working, has no unsent input in its
     composer, and every user message that arrived after the handover file was written got an answer."""
@@ -3227,7 +4217,8 @@ def handover_check(adapter, ctx, previous=None):
     previous = previous or (load_state(runtime(bus, "previous-conductor.json")) if bus else {})
     block = previous.get("conductor_block_id")
     out = {"old_block_id": block, "working": None, "pending_input": [], "late_messages": [],
-           "last_exchange": None, "ready_to_close": False, "errors": [], "needs_takeover": False, "takeover_note": ""}
+           "last_exchange": None, "ready_to_close": False, "errors": [], "needs_takeover": False, "takeover_note": "",
+           "journal": journal_snapshot(bus)}
     if not block:
         out["errors"].append(t("No stored predecessor for this run"))
         return out
@@ -3378,6 +4369,11 @@ def cmd_close(adapter, prog, argv):
     if solo:
         return close_result(bus_dir, closed, already, failed)
     gone = set(closed) | set(already)
+    for block in [b for b in closed + already if b in gone]:
+        name = (reg.get(block) or {}).get("name") or (find_worker(block, workers) or {}).get("name") or ""
+        if name:
+            record_event(bus_dir, "close", actor="conductor", target=name,
+                         data={"block_id": block, "already": block in already})
     if gone & set(reg):
         registry_update(bus_dir, lambda r: [r.pop(b, None) for b in gone])
     try:
@@ -3456,7 +4452,7 @@ def close_worktrees(adapter, ctx, bus_dir, reg, gone, remove, force):
 
 
 def cmd_worktree(adapter, prog, argv):
-    """`--worktree list|remove|prune`: the worktrees of this run, see worktree.main. remove and prune run
+    """`--worktree list|check|remove|prune`: the worktrees of this run, see worktree.main. remove and prune run
     under the run lock and look at the live workers only there."""
     from . import worktree as wt
     ctx = worker_context(adapter)
@@ -3648,6 +4644,7 @@ def cmd_successor(adapter, prog, argv):
             entry = runs.read_ctx(ctx["bus_dir"], runs.ctx_key("conductor", "", block))
             previous = predecessor(ctx, handover, entry)
             write_atomic(runtime(ctx["bus_dir"], "previous-conductor.json"), json.dumps(previous, ensure_ascii=False))
+            write_handover_state(adapter, ctx, previous, handover)
         res = adapter.successor(ctx, **options)
     out = dict(res, old_block_id=ctx.get("block_id"), agent=kind, handover_file=handover)
     if not dry_run():
@@ -4713,7 +5710,10 @@ VERBS = {
     "--successor": "successor", "--nachfolger": "successor",
     "--handover-check": "handover-check", "--handoff-check": "handover-check",
     "--archive": "archive", "--park": "park", "--resume-all": "resume-all", "--worktree": "worktree",
+    "--report": "report", "--ask": "ask", "--answer": "answer", "--ack": "ack", "--correction": "correction",
+    "--verdict": "verdict", "--events": "events",
 }
+JOURNAL_VERBS = ("report", "ask", "answer", "ack", "correction", "verdict", "events")
 
 
 def usage_text(prog):
@@ -4725,10 +5725,14 @@ def usage_text(prog):
        {prog} --list | --workers
        {prog} --watch [NAME|BLOCK_ID ...] [--timeout SECONDS]
        {prog} --read <NAME|BLOCK_ID> [--lines N]
-       {prog} --prompt <NAME|BLOCK_ID> [--wait] [--timeout SECONDS] [--] <TEXT>
+       {prog} --prompt <NAME|BLOCK_ID> [--wait] [--timeout SECONDS] [--force] [--] <TEXT>
        {prog} --send-key <NAME|BLOCK_ID> <KEY...>
        {prog} --close <NAME|BLOCK_ID...> [--remove-worktree] [--force]
-       {prog} --worktree list|remove <NAME...>|prune [--force] [--json] | --worktree --help
+       {prog} --worktree list|check <NAME> [--base REF]|remove <NAME...>|prune [--force] [--json] | --worktree --help
+       {prog} --report [--status done|approved|revision|split|question] [--summary TEXT] [--check CMD::EXIT::NOTE ...]
+       {prog} --ask "QUESTION" [--option TEXT ...] [--no-wait] | --answer <QID> <TEXT> | --ack [TASK@REV|C-ID]
+       {prog} --correction "TEXT" [--targets NAME,...] [--deliver] | --verdict <BUILDER> --status approved|revision
+       {prog} --events [--since SEQ] [--open] [--json]
        {prog} --successor [--team] [--agent agy|claude|codex] [--model M] [--effort E] [--handover PATH]
        {prog} --handover-check [--json]
        {prog} --quota | --models
@@ -4794,14 +5798,35 @@ Workers:
                              transition after the send, for example idle -> working. If it does not come
                              (--timeout SECONDS, default 10): exit 1. The text is never sent a second time.
                              Put text that starts with -- behind a separate --.
+                             If the target's input field holds unsent text, nothing is sent (exit 3,
+                             reason composer_busy); --force sends anyway.
   --send-key <TARGET> <KEY...>  Sends keys (for example esc, enter, y, ctrl+c) to a worker.
   --close <TARGET...>        Closes workers of this run. Board and conductor blocks are never closed.
                              A worker's worktree stays and is reported under "worktrees";
                              --remove-worktree removes it with the checks of --worktree remove.
-  --worktree list|remove|prune
-                             The worktrees of this run: state, safe removal (refused while a live worker
+  --worktree list|check|remove|prune
+                             The worktrees of this run: state, a read-only trial merge of a worker's branch
+                             (check <NAME>), safe removal (refused while a live worker
                              uses it, and without --force with uncommitted changes or unmerged commits).
                              Help: {prog} --worktree --help
+
+Run journal (events.jsonl in the bus, append only):
+  --report                   A worker's report: result-<NAME>.md with the status line, a checked head
+                             (summary, files, checks, gaps, assumptions, questions) and the body, plus a
+                             journal event. A missing summary, missing checks for a code profile or a
+                             secret refuse it (exit 2) and leave the file as it was.
+  --ask "QUESTION"           Records a question (Q1, Q2, ...) and waits for the answer (--timeout SECONDS,
+                             default 120): exit 0 with the answer, exit 3 while it is open (--no-wait).
+  --answer <QID> <TEXT>      Conductor only: answers an open question; a waiting --ask wakes up at once.
+  --ack [TASK@REV|C-ID]      A worker confirms that it took over its task version or a correction.
+  --correction "TEXT"        Conductor only: a correction (C1, ...) for --targets or all workers of the run;
+                             --deliver also sends it, never into unsent input.
+  --verdict <BUILDER> --status approved|revision [--finding TEXT ...]
+                             A reviewer's report and verdict. --deliver hands a revision of review round 1
+                             to the builder as task-<BUILDER>-fix-r1.md; later rounds or open questions
+                             go to the conductor.
+  --events [--open]          Open questions, open confirmations and the latest journal events.
+  A worker cannot run --spawn, --close, --prompt, --successor, --archive, --correction or --answer.
 
 Conductor chat:
   --web                      Open the conductor chat server. See {prog} --web --help
@@ -4967,6 +5992,11 @@ def _main(argv, prog, adapter=None):
     if verb in ("list", "spawn", "prompt", "send-key", "read", "close") and rest in (["--help"], ["-h"]):
         print(usage_text(prog), end="")
         return 0
+    if verb in CONDUCTOR_ONLY and rest[:1] not in (["--help"], ["-h"]):
+        require_conductor_role(f"{prog} --{verb}")
+    if verb in ("report", "ask", "answer", "ack", "events"):
+        return {"report": cmd_report, "ask": cmd_ask, "answer": cmd_answer, "ack": cmd_ack,
+                "events": cmd_events}[verb](prog, rest)
     if verb in ("park", "resume-all"):
         from . import park
         return park.main(verb, prog, rest)
@@ -4999,4 +6029,8 @@ def _main(argv, prog, adapter=None):
         return cmd_worktree(adapter, prog, rest)
     if verb == "handover-check":
         return cmd_handover_check(adapter, prog, rest)
+    if verb == "correction":
+        return cmd_correction(adapter, prog, rest)
+    if verb == "verdict":
+        return cmd_verdict(adapter, prog, rest)
     return cmd_successor(adapter, prog, rest)
