@@ -75,4 +75,8 @@ MESSAGES = {
         "rex split für den Nachfolger lieferte keine Block-ID.",
     "Error: 'ah01' must be started inside a Rex terminal (REX_SESSION / REX_BLOCK missing).":
         "Fehler: 'ah01' muss in einem Rex-Terminal gestartet werden (REX_SESSION / REX_BLOCK fehlt).",
+    "Not sent: the input field of {block} already holds unsent text ({excerpt}). "
+    "Read the pane first; send anyway only with force.":
+        "Nicht gesendet: Im Eingabefeld von {block} steht schon ungesendeter Text ({excerpt}). "
+        "Erst das Pane lesen; nur mit force trotzdem senden.",
 }

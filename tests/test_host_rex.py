@@ -994,10 +994,12 @@ class SpawnTest(HostCase):
 
 class PromptTest(HostCase):
     def test_prompt_is_one_paste_event_followed_by_enter(self):
-        host = self.host({("api", "call", "block.event"): "{}", ("send-key",): ""})
+        host = self.host({("api", "call", "block.event"): "{}", ("send-key",): "", ("capture",): ""})
         host.prompt(self.ctx(), "block:w1", "line one\nline two\n")
-        self.assertEqual(len(self.fake.calls), 2)
-        paste, enter = self.fake.calls
+        self.assertEqual(len(self.fake.calls), 3)
+        capture, paste, enter = self.fake.calls
+        self.assertEqual(capture, ["rex", "capture", "-s", SESSION, "-b", "block:w1", "--trim"],
+                         "the input field of the target is read before anything is pasted")
         self.assertEqual(paste[:6], ["rex", "api", "call", "-s", SESSION, "block.event"])
         payload = json.loads(paste[6])
         self.assertEqual(payload, {"block_id": "block:w1", "event": {

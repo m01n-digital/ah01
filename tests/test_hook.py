@@ -316,19 +316,20 @@ class ClientRoleTests(HookCase):
                     self.assertIn(phrase, card)
 
     def test_worker_card_keeps_workers_out_of_preview_and_gallery(self):
+        """The gallery ban is a code lock now (gallery.require_conductor_for_gallery): the card keeps one short
+        image rule (own tool, paths in the report, no unasked viewer) and no longer repeats the --show ban."""
         task, result = os.path.join(self.bus, "task-builder.md"), os.path.join(self.bus, "result-builder.md")
-        for lang, needs in (("en", ("IMAGES & PREVIEW", "own image/read tool", "paths in the report", "Never open Preview",
-                                    "`xdg-open`", "do not call `ah01 --show` on your own", "explicitly requested by the user",
-                                    "also applies when DESIGN_AND_CONTENT", "only the conductor populates the user's gallery",
+        for lang, needs in (("en", ("5. IMAGES:", "own image/read tool", "paths in the report",
+                                    "the conductor fills the gallery", "`open`/`xdg-open` only when the user explicitly asks",
                                     "6. Report:")),
-                            ("de", ("BILDER & VORSCHAU", "eigenen Bild-/Lese-Werkzeug", "Pfade im Bericht", "Öffne niemals ungefragt Vorschau",
-                                    "`xdg-open`", "nicht eigenmächtig `ah01 --show`", "ausdrücklichen Wunsch des Nutzers",
-                                    "auch, wenn DESIGN_AND_CONTENT", "ausschließlich der Dirigent",
+                            ("de", ("5. BILDER:", "eigenen Bild-/Lese-Werkzeug", "Pfade im Bericht",
+                                    "die Galerie befüllt der Dirigent", "`open`/`xdg-open` nur auf ausdrücklichen Wunsch des Nutzers",
                                     "6. Bericht:"))):
             card = cards.worker_card("builder", task, result, lang)
             for phrase in needs:
                 with self.subTest(lang=lang, phrase=phrase):
                     self.assertIn(phrase, card)
+            self.assertNotIn("--show", card)
             if lang == "de":
                 self.assertNotRegex(card, "[—–]")
 

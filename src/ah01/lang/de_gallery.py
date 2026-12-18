@@ -1,5 +1,9 @@
 """German messages for the media gallery."""
 MESSAGES = {
+    "Refused: ah01 {action} cannot be run from an ah01 worker ({worker}). Only the "
+    "conductor fills and tidies the gallery; name the checked image paths in your report.":
+        "Abgelehnt: ah01 {action} ist aus einem ah01-Worker ({worker}) gesperrt. Nur der Dirigent "
+        "befüllt und räumt die Galerie; nenne die geprüften Bildpfade im Bericht.",
     "Gallery changed. Check the selection before finishing.":
         "Die Galerie hat sich geändert. Prüfe die Auswahl vor dem Abschluss.",
     "Item is no longer in the gallery.":

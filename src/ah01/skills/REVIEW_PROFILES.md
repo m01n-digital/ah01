@@ -1,6 +1,6 @@
 # Review profiles for ah01 workers and reviewers
 
-Every task (`task-<name>.md`) names a `REVIEW PROFILE:` in its header. This preamble and the matching section apply; checks run on the real target system.
+Every task names a `REVIEW PROFILE:`; this preamble and the matching section apply, checked on the real target system.
 
 **Rule 1: proportionality, no review circus.** Check the real risk of the change, not the universe: `git diff`, the task and the base check from `brief.md`. No repeated full builds of the same state across builder, reviewer and deployer; taking over or deploying an already reviewed state = backup of the affected data, apply, short live smoke (no inventories of untouched folders, no route matrices). `STATUS: REVISION NEEDED` only for real function, data-loss, security, layout or material defects; wording wishes in side docs, style questions and constructed lab edge cases never block, at most a short `NOTE` under `STATUS: APPROVED`; unclear or context-free sentences on public pages are a defect. Local tryouts, prototypes, animation, 3D, game feel: only the bare base image (structure, camera, proportions) built fast, base check (builds, no crash, runs), with an approved template exactly 1 short blind template check (perspective, proportions, patched old build; also in Track 1), then show early; never silently finish everything, no hardening or release loops before the user's go. Full run only for core changes, before a release or on request. Re-checks cover only the open defects (public text pages: plus the full text); after two rounds the user decides.
 
@@ -8,11 +8,11 @@ Every task (`task-<name>.md`) names a `REVIEW PROFILE:` in its header. This prea
 
 **Host safety (never stop the host Rex server):** never `rex server stop`, `rex server restart`, `ah01 --park` or kills against it or other sessions. An own demo Rex server ends only through its own verified demo PID with `kill` (not `rex server stop`, which ignores `REX_SERVER` without `-S`).
 
-**Preview:** check images and assets with your own image or read tool and name the paths. Never open Preview or system viewers (`open`, `xdg-open`) unasked, and as a worker do not call `ah01 --show` on your own: only the conductor populates the gallery, also where `DESIGN_AND_CONTENT` names `ah01 --show`. No mock servers or dummies for throwaway check scripts.
+**Preview:** check images and assets with your own image or read tool and name the paths. Never open Preview or system viewers (`open`, `xdg-open`) unasked.
 
 **Evidence first:** never guess: "unused", "dead", "safe" or "deletable" only with real measured evidence from the live system, never from gut feel, a scanner hint, the web or docs. Never over-generalize partial measurements, name measurement gaps briefly; `STATUS: APPROVED` names the checked subject, and a dry run never proves write, live or error paths. Agents prove, fix and verify reproducible defects themselves (logs, traces) instead of selling code guesses as the cause or making the user test.
 
-**Real material and template fidelity:** image, quote and reference fit the topic. Real material missing or the run blocked: `QUESTION` at once; never pad from a thin prototype pool or unrelated industries, no staged dummy runs or "no-tools" shortcuts. The approved template binds; never silently mix earlier brainstorming back in. A new draft changes structure, camera, space or layout: rebuild from the template, no patching the old build.
+**Real material and template fidelity:** Real material missing or the run blocked: `QUESTION` at once; never pad from a thin prototype pool or unrelated industries, no staged dummy runs or "no-tools" shortcuts; never silently mix earlier brainstorming back in. A new draft changes structure, camera, space or layout: rebuild from the template, no patching the old build.
 
 **Critical, not box-ticking:** check against the user's goal, `brief.md`, `decisions.md` and the real product, even against the builder task; obvious nonsense (duplicate menus, lifeless walls of text, wrong examples) is `STATUS: REVISION NEEDED`. **Blind look for visuals:** a fresh reviewer first sees only the bare result images next to the approved template, without report, task and builder comparison boards, and judges the overall picture; report and details follow only after that. Never report motion feel, timing, game flow, sound or taste as passed from stills or 1-fps video; name them as an open review gap for the user's live look.
 
@@ -40,7 +40,6 @@ Every task (`task-<name>.md`) names a `REVIEW PROFILE:` in its header. This prea
 - The native target runtime from `brief.md` decides; no HTML or canvas rebuild as a substitute.
 - Real build, base check, only the check runs of the changed areas; filter check scripts to the changed view.
 - Sign off from real screenshots or recordings of the running app; blocked -> `QUESTION`.
-- Follow the project's protection rules from `brief.md` (for example muted, no bot runs against live leaderboards).
 - Animation, 3D, look, game feel: user look first, hardening second (rule 1; feel as open review gap).
 
 ## Profile: server-live
@@ -49,3 +48,9 @@ Every task (`task-<name>.md`) names a `REVIEW PROFILE:` in its header. This prea
 - Afterwards clear caches and run a short live smoke from outside (status, logs, TLS/DNS), no full inventory.
 - Report: command, backup location, rollback path; never secrets in plain text.
 - New CMS: access in the password manager (if configured); report and bus get only the entry name and login URL.
+
+## Profile: research
+- Read-only: no change to the repo, the target system or accounts, drafts only in the report.
+- Every claim with a real source (file:line, command output, dated link).
+- Answer the task's question; name measurement gaps and unverified assumptions openly.
+- Options with trade-offs, a recommendation only with evidence; open choice -> `QUESTION`.

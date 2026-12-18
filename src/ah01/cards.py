@@ -401,10 +401,21 @@ def handover_addendum(handover_file, bus_dir, board_file, launcher="ah01", lang=
             "old block at ready_to_close: true, after its turn ends (idle/done) and the user has a visible answer.")
 
 
-def worker_card(name, task_file, result_file, lang=None, profile=""):
+def worker_launcher(env=None):
+    """Short name of the launcher a worker calls (`ah01`, `ah01-test`): the start hands it down in
+    AH01_EXECUTABLE, so a worker of a test install never reaches the production command."""
+    env = os.environ if env is None else env
+    return os.path.basename(env.get("AH01_EXECUTABLE") or "") or "ah01"
+
+
+def worker_card(name, task_file, result_file, lang=None, profile="", launcher=None):
+    """Card of a worker. Rules the code enforces (no --show or gallery changes, no --park from a worker) are
+    not repeated as prose: the card keeps the three steps for anything unclear, the evidence duty, host
+    safety, the image paths in the report and the report head."""
     lang = _lang(lang)
     brief = brief_name(os.path.dirname(task_file))
     profile = (profile or "").strip().lower()
+    cli = launcher or worker_launcher()
     if lang == "de":
         profile_line = (
             f"3. PRÜFPROFIL ({profile}): Vorspann und Abschnitt „Profil: {profile}“ in {review_profiles_file(lang)}."
@@ -416,23 +427,23 @@ def worker_card(name, task_file, result_file, lang=None, profile=""):
             f"Du startest ohne den Chat des Dirigenten: Es zählen der Auftrag, {brief} daneben, die Belege "
             "und der echte Code oder Zustand. Eigene CLI-Sessions startest du mit AH01_ISOLATED=1.",
             "1. Unklar, widersprüchlich, echtes Material fehlt (z. B. Projektbilder, Referenzen, Belege) oder ein echter "
-            "Lauf ist blockiert: sofort FRAGEN, nie raten, niemals still aus fremden Branchen oder unpassenden Beispielen "
-            "auffüllen und keine gestellten Scheinläufe, Fake-Interaktionen oder No-Tools-Abkürzungen als Beleg liefern. "
+            "Lauf ist blockiert: nie raten, nie still aus fremden Branchen oder unpassenden Beispielen auffüllen, keine "
+            "gestellten Scheinläufe, Fake-Interaktionen oder No-Tools-Abkürzungen als Beleg. "
             "Behaupte niemals ungeprüft, etwas sei „ungenutzt“, „tot“ oder „sicher“, verallgemeinere keine "
-            "Teil-Messungen und nenne Messlücken offen. "
-            "RÜCKFRAGE oben in den Bericht und ins Pane.",
+            "Teil-Messungen und nenne Messlücken offen. Drei Stufen: Risiko, offene Wahl oder Fehlendes -> sofort "
+            f"`{cli} --ask`, RÜCKFRAGE oben in den Bericht und ins Pane; leicht Umkehrbares -> weiter mit erklärter "
+            "Annahme im Berichtskopf unter `assumptions`; niemals still raten.",
             "2. Zu groß oder ein anderer Agent nötig: Kernschritt erledigen, oben STATUS: AUFTEILUNG "
             "EMPFOHLEN mit den Teilpaketen.",
             profile_line,
             "4. HOST-SCHUTZ: Niemals `rex server stop`, `rex server restart`, `ah01 --park` oder Kills gegen den "
             "Host-Rex-Server oder fremde Sessions. Einen isolierten Demo-Rex-Server beendest du nur per `kill` auf "
             "seine eigene geprüfte Demo-PID, nie über `rex server stop`.",
-            "5. BILDER & VORSCHAU: Prüfe Screenshots und Bilder selbst mit deinem eigenen Bild-/Lese-Werkzeug und nenne die Pfade im Bericht. "
-            "Öffne niemals ungefragt Vorschau oder System-Viewer (`open`, `xdg-open`) und rufe als Worker nicht eigenmächtig `ah01 --show` auf "
-            "(die Galerie befüllt der Dirigent; externe Vorschau nur auf ausdrücklichen Wunsch des Nutzers). "
-            "Das gilt auch, wenn DESIGN_AND_CONTENT oder ein Leitfaden `ah01 --show` nennt: Builder und Reviewer melden die geprüften Bildpfade im Bericht, "
-            "die Nutzergalerie über `ah01 --show` befüllt ausschließlich der Dirigent.",
-            "6. Bericht: Zeile 1 laut Auftrag (Standard STATUS: FERTIG); schreibe Bericht und Antworten im Pane auf Deutsch.",
+            "5. BILDER: Prüfe Bilder selbst mit deinem eigenen Bild-/Lese-Werkzeug und nenne die Pfade im Bericht "
+            "(die Galerie befüllt der Dirigent); `open`/`xdg-open` nur auf ausdrücklichen Wunsch des Nutzers.",
+            f"6. Bericht: Auftrag mit `{cli} --ack` bestätigen. Zeile 1 laut Auftrag (Standard STATUS: FERTIG), "
+            "darunter der Kopfblock zwischen `---` (summary, files, checks, gaps, assumptions, questions), am "
+            f"einfachsten per `{cli} --report`; schreibe Bericht und Antworten im Pane auf Deutsch.",
         ])
     profile_line = (
         f'3. REVIEW PROFILE ({profile}): preamble and section "Profile: {profile}" in {review_profiles_file(lang)}.'
@@ -444,23 +455,24 @@ def worker_card(name, task_file, result_file, lang=None, profile=""):
         f"You start without the conductor's chat: what counts is the task, {brief} next to it, the evidence "
         "and the real code or state. Start CLI sessions of your own with AH01_ISOLATED=1.",
         "1. Unclear, contradictory, real material is missing (e.g. project images, references, sources) or a real run "
-        "is blocked: ASK immediately, never guess, never silently pad from unrelated industries or mismatched examples "
-        "and never fake demos, scripted interactions or no-tools shortcuts as evidence. "
+        "is blocked: never guess, never silently pad from unrelated industries or mismatched examples, never fake "
+        "demos, scripted interactions or no-tools shortcuts as evidence. "
         "Never claim something is \"unused\", \"dead\" or \"safe\" without real measured evidence, never "
-        "over-generalize partial measurements and state measurement gaps openly. "
-        "Put QUESTION at the top of the report and in the pane.",
+        "over-generalize partial measurements and state measurement gaps openly. Three steps: risk, open choice or "
+        f"missing input -> `{cli} --ask` at once. Put QUESTION at the top of the report and in the pane. Easily "
+        "reversible -> go on with an explained assumption in the report head under `assumptions`. Never guess "
+        "silently.",
         "2. Too large, or another agent is needed: finish the core step, then put STATUS: SPLIT RECOMMENDED "
         "with the parts at the top.",
         profile_line,
         "4. HOST SAFETY: never run `rex server stop`, `rex server restart`, `ah01 --park` or kill commands against "
         "the host Rex server or foreign sessions. Stop an isolated demo Rex server only via `kill` on its own "
         "verified demo PID, never via `rex server stop`.",
-        "5. IMAGES & PREVIEW: inspect screenshots and images yourself with your own image/read tool and list their paths in the report. "
-        "Never open Preview or system viewers (`open`, `xdg-open`) unasked and do not call `ah01 --show` on your own as a worker "
-        "(the conductor populates the gallery; external preview only when explicitly requested by the user). "
-        "This also applies when DESIGN_AND_CONTENT or a guide names `ah01 --show`: builders and reviewers report the inspected image paths in the report, "
-        "only the conductor populates the user's gallery via `ah01 --show`.",
-        "6. Report: line 1 as the task says (default STATUS: DONE); write the report and pane replies in English.",
+        "5. IMAGES: inspect images yourself with your own image/read tool and list their paths in the report "
+        "(the conductor fills the gallery); `open`/`xdg-open` only when the user explicitly asks.",
+        f"6. Report: confirm the task with `{cli} --ack`. Line 1 as the task says (default STATUS: DONE), below it "
+        "the head block between `---` (summary, files, checks, gaps, assumptions, questions), easiest with "
+        f"`{cli} --report`; write the report and pane replies in English.",
     ])
 
 
@@ -508,26 +520,62 @@ def reviewer_addendum(builder_task_hint, result_file, lang=None):
 # The worker's role, read from its task
 # ---------------------------------------------------------------------------
 
-def active_task_file(bus_dir, name):
-    """task-<name>.md, or the newest variant task-<name>-*.md if that one is newer. "" if neither exists."""
+def _bound_task_file(bus_dir, bound_file):
+    """bound_file (a name in the bus or a path) when it is a regular file directly in the bus, else ""."""
+    if not bound_file:
+        return ""
+    path = bound_file if os.path.isabs(bound_file) else os.path.join(bus_dir, bound_file)
+    try:
+        inside = os.path.dirname(os.path.realpath(path)) == os.path.realpath(bus_dir)
+    except (OSError, ValueError):
+        return ""
+    return path if inside and os.path.isfile(path) else ""
+
+
+def _foreign_variant(stem, name, others):
+    """True if task-<stem>.md, which starts with task-<name>-, belongs to someone else: a reviewer of the
+    worker (-reviewer, -auditor, -check) or another registered worker whose name starts with <name>-."""
+    if stem[len(name):].lower().endswith(REVIEWER_SUFFIXES):
+        return True
+    return any(stem == other or stem.startswith(other + "-") for other in others)
+
+
+def active_task_file(bus_dir, name, bound_file=""):
+    """The task file of worker <name>. bound_file (from the registry or the run journal) wins when it is a
+    file in the bus. Otherwise task-<name>.md, or the newest variant task-<name>-*.md if that one is newer;
+    a variant of a reviewer (task-<name>-check.md, -reviewer, -auditor) or of another registered worker
+    (task-api-2.md while api-2 runs) never counts for <name>. "" if nothing fits."""
+    bound = _bound_task_file(bus_dir, bound_file)
+    if bound:
+        return bound
     base = os.path.join(bus_dir, f"task-{name}.md")
     newest, newest_mtime = "", -1
+    prefix = f"task-{name}-"
     try:
-        prefix = f"task-{name}-"
-        for fn in os.listdir(bus_dir):
-            if fn.startswith(prefix) and fn.endswith(".md"):
-                full = os.path.join(bus_dir, fn)
+        names = os.listdir(bus_dir)
+    except OSError:
+        names = []
+    candidates = [fn for fn in names if fn.startswith(prefix) and fn.endswith(".md")]
+    if candidates:
+        others = {str(entry.get("name")) for entry in runs.read_registry(bus_dir).values()
+                  if isinstance(entry, dict) and entry.get("name") and entry.get("name") != name
+                  and str(entry.get("name")).startswith(name + "-")}
+        for fn in candidates:
+            if _foreign_variant(fn[len("task-"):-len(".md")], name, others):
+                continue
+            full = os.path.join(bus_dir, fn)
+            try:
                 if os.path.isfile(full):
                     mtime = os.stat(full).st_mtime_ns
                     if mtime > newest_mtime:
                         newest, newest_mtime = full, mtime
-    except Exception:
-        pass
+            except OSError:
+                continue
     if os.path.isfile(base):
         try:
             if newest and newest_mtime > os.stat(base).st_mtime_ns:
                 return newest
-        except Exception:
+        except OSError:
             pass
         return base
     return newest
@@ -596,12 +644,12 @@ def builder_task_hint(task_file, bus_dir, name, lang=None):
     return "task-<builder>.md bzw. handover.md" if _lang(lang) == "de" else "task-<builder>.md or handover.md"
 
 
-def task_worker_card(name, bus_dir, task_file, lang=None):
+def task_worker_card(name, bus_dir, task_file, lang=None, launcher=None):
     """The complete card of a worker for its task: the worker card, and for a reviewer the review
     addendum with both acceptance markers. The one place where a worker's card is put together, used
     by the hook and by the card the launcher delivers itself (initial_card)."""
     result_file = os.path.join(bus_dir, f"result-{name}.md")
-    card = worker_card(name, task_file, result_file, lang, profile=task_review_profile(task_file))
+    card = worker_card(name, task_file, result_file, lang, profile=task_review_profile(task_file), launcher=launcher)
     if is_reviewer(name, task_role(task_file)):
         card += "\n" + reviewer_addendum(builder_task_hint(task_file, bus_dir, name, lang), result_file, lang)
     return card
@@ -723,7 +771,7 @@ def initial_card(role, name, bus_dir, launcher="ah01", handover_file="", cfg=Non
     (task_worker_card). If the task file is not there yet, the card names task-<name>.md."""
     if role == "worker":
         task_file = active_task_file(bus_dir, name) or os.path.join(bus_dir, f"task-{name}.md")
-        return task_worker_card(name, bus_dir, task_file, lang)
+        return task_worker_card(name, bus_dir, task_file, lang, launcher=os.path.basename(launcher or "") or None)
     board = protocol.bus_file(bus_dir, protocol.BOARD_FILE)
     if role == "solo":
         card = solo_card(bus_dir, board, get_ready=get_ready and not handover_file, launcher=launcher, cfg=cfg, lang=lang)

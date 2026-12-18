@@ -38,6 +38,7 @@ STREAM_PAUSE_S = (1.0, 2.0, 5.0, 10.0)  # waiting times before reconnecting the 
 # After an unclear answer to `rex split` or `rex window new`: how often the session is looked at for the
 # new block, half a second apart. The worker launcher in it needs a moment to report in the registry.
 FIND_NEW_BLOCK_POLLS = 12
+PROMPT_CHECK_LINES = 60        # screen lines read before a prompt to find unsent text in the target's input field
 # Session events that change neither windows nor blocks nor layout.
 EVENTS_WITHOUT_STRUCTURE = ("client_connected", "client_disconnected", "block_owner_changed")
 
@@ -169,6 +170,8 @@ AGY_MODE_PLACEHOLDERS = (
 )
 AGY_MODE_GENERIC = re.compile(r"[A-Z][A-Za-z0-9]*(?:-[A-Za-z0-9]+)* mode: [^()]{3,80} \(shift\+tab to cycle\)")
 AGY_HINT_REST = "shift+tab to cycle)"
+# Claude Code fills an empty input field with a grey example that changes ("Try \"fix lint errors\"").
+CLAUDE_TRY_PLACEHOLDER = re.compile(r'Try "[^"\n]{1,120}"')
 FRAME_LINE = re.compile(r"^[─━╭╮┌┐┬╰╯└┘┴]+$")
 # A cut-off placeholder ("...") only counts from this many characters: "Auto mode: ..." stays input.
 PLACEHOLDER_MIN_PREFIX = 20
@@ -191,7 +194,7 @@ def empty_placeholder(value):
 
     A narrow terminal wraps placeholders softly (even in the middle of a word) or cuts them off on the
     right with an ellipsis. Anything else (extra lines, other text, a missing blank) counts as typed input."""
-    if value in COMPOSER_PLACEHOLDERS:
+    if value in COMPOSER_PLACEHOLDERS or CLAUDE_TRY_PLACEHOLDER.fullmatch(value):
         return True
     lines = [line.strip() for line in value.split("\n")]
     if not 1 <= len(lines) <= PLACEHOLDER_MAX_LINES or not all(lines):
@@ -210,6 +213,35 @@ def empty_placeholder(value):
 
 def composer_input(tail):
     """The last composer including multi-line text and the visible queue. None means: no composer found."""
+    parts = _composer_parts(tail)
+    if parts is None:
+        return None
+    value, queue = parts
+    return ([value] if value else []) + (["\n".join(queue)] if queue else [])
+
+
+def composer_text(tail):
+    """Only the unsent text in the input field of the last composer, without the queue: "" for an empty
+    field or a known placeholder, None if no composer is recognisable."""
+    parts = _composer_parts(tail)
+    return None if parts is None else parts[0]
+
+
+class ComposerBusyError(core.HostError):
+    """The target's input field already holds unsent text (someone is typing there): a prompt was neither
+    pasted nor submitted. pending_input is the text found there."""
+
+    def __init__(self, block_id, pending_input):
+        self.block_id = block_id
+        self.pending_input = pending_input
+        excerpt = " ".join(pending_input.split())
+        excerpt = excerpt if len(excerpt) <= 80 else excerpt[:79] + "…"
+        super().__init__(t("Not sent: the input field of {block} already holds unsent text ({excerpt}). "
+                           "Read the pane first; send anyway only with force.", block=block_id, excerpt=excerpt))
+
+
+def _composer_parts(tail):
+    """(value, queue lines) of the last composer, or None if no composer is found."""
     prompt = re.compile(r"^[\s│┃|║╎]*[›❯>](?!\s*\d+[.)]\s)\s?(.*?)[│┃║╎]*$")
     indices = [i for i, line in enumerate(tail) if prompt.match(line)]
     if not indices:
@@ -267,7 +299,7 @@ def composer_input(tail):
         if line.strip().startswith("Press up to edit queued messages"):
             queue.append(line)
             break
-    return ([value] if value else []) + (["\n".join(queue)] if queue else [])
+    return value, queue
 
 
 def collect_layout_rects(node, out=None):
@@ -995,16 +1027,34 @@ class RexHost:
     def send_keys(self, ctx, block_id, keys):
         self.call(["rex", "send-key", "-s", ctx["session_id"], "-b", block_id, *keys])
 
-    def prompt(self, ctx, block_id, text):
+    def prompt(self, ctx, block_id, text, force=False):
         """Sends the text as one paste event (block.event) and then Enter separately.
 
         Rex hands over a paste in one piece and, if the program asks for it, as a bracketed paste. So a
         multi-line text stays whole and is not submitted in the middle. The pasted text ends without a
-        line break, the submit is the Enter after it alone."""
+        line break, the submit is the Enter after it alone.
+
+        Before that the target's current screen is read: if its input field already holds unsent text
+        (the user is typing there), nothing is pasted or sent and ComposerBusyError carries that text.
+        force=True and a dry run skip the check; an unreadable screen or no recognisable composer sends
+        as before."""
+        if not force and not core.dry_run():
+            self.check_composer_free(ctx, block_id)
         self.api_call(ctx, "block.event", {"block_id": block_id, "event": {
             "type": "paste", "payload": {"text": text.rstrip("\r\n")}}})
         self._sleep(0.15)
         self.call(["rex", "send-key", "-s", ctx["session_id"], "-b", block_id, "enter"])
+
+    def check_composer_free(self, ctx, block_id, lines=PROMPT_CHECK_LINES):
+        """Raises ComposerBusyError when the input field of the block holds unsent text. A failed capture or
+        a screen without a recognisable composer is no evidence of typing and lets the prompt through."""
+        try:
+            tail = self.read(ctx, block_id, lines)
+        except core.HostError:
+            return
+        pending = composer_text(tail)
+        if pending:
+            raise ComposerBusyError(block_id, pending)
 
     def prompt_state(self, ctx, block_id, text=""):
         """The real state of a block for --prompt --wait: status record of the server (state, kind,
