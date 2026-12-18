@@ -49,8 +49,9 @@ _STATUS_LINE = re.compile(r"^[\s#>*_`]*(STATUS\s*:\s*[^*_`]+?)[\s*_`.]*$", re.IG
 
 # Header line of a task file: ROLE (German: ROLLE) and REVIEW PROFILE (German: PRÜFPROFIL).
 ROLE_LINE = re.compile(r"^[\s>*_-]*(?:ROLE|ROLLE)\s*:[\s*_]*(builder|reviewer|scout)\b", re.IGNORECASE)
+REVIEW_PROFILES = ("code", "text", "web-ui", "app-build", "server-live", "research")
 PROFILE_LINE = re.compile(
-    r"^[\s>*_-]*[*_`]*(?:REVIEW\s+PROFILE|PRÜFPROFIL)[*_`]*\s*:[\s*_`]*(code|text|web-ui|app-build|server-live|research)(?![A-Za-z0-9_-])",
+    r"^[\s>*_-]*[*_`]*(?:REVIEW\s+PROFILE|PRÜFPROFIL)[*_`]*\s*:[\s*_`]*(" + "|".join(REVIEW_PROFILES) + r")(?![A-Za-z0-9_-])",
     re.IGNORECASE,
 )
 

@@ -200,6 +200,64 @@ class Journal(IsolatedCase):
                          task_file="task-api.md", attempt=2, profile="code", ts=task["ts"]))
         self.assertIsNone(events.latest_binding(self.bus, "other"))
 
+    def test_close_newer_version_and_report_settle_pending_acks(self):
+        # C-B1: two versions, one ack (for the newest), then close: nothing stays open.
+        self.add("task", target="api", task="api@1")
+        self.add("report", actor="api", target="conductor", data={"status": "done"})
+        self.add("task", target="api", task="api@2")
+        self.add("ack", actor="api", target="conductor", task="api@2")
+        self.add("report", actor="api", target="conductor", task="api@2", data={"status": "done"})
+        correction = self.add("correction", target="api")
+        self.assertEqual(events.pending_acks(self.bus), [correction], "api@1 is replaced by api@2")
+        self.add("close", actor="conductor", target="api")
+        self.assertEqual(events.pending_acks(self.bus), [])
+        self.assertEqual(events.handover_snapshot(self.bus)["pending_acks"], [])
+        # A report with exactly that version takes it over; another version does not.
+        task = self.add("task", target="db", task="db@1")
+        self.add("report", actor="db", target="conductor", task="db@2", data={"status": "done"})
+        self.add("report", actor="other", target="conductor", task="db@1", data={"status": "done"})
+        self.assertEqual(events.pending_acks(self.bus), [task])
+        self.add("report", actor="db", target="conductor", task="db@1", data={"status": "done"})
+        self.assertEqual(events.pending_acks(self.bus), [])
+        # A worker spawned again under the same name after its close has a new open version.
+        again = self.add("task", target="api", task="api@3")
+        self.assertEqual(events.pending_acks(self.bus), [again])
+
+    def test_answer_is_checked_under_the_append_lock(self):
+        # B9: of several concurrent answers to one question exactly one is written.
+        question = self.add("ask", actor="api", task="api@1")
+        script = ("from ah01 import events; import sys, time\n"
+                  "time.sleep(max(0.0, float(sys.argv[3]) - time.time()))\n"
+                  "try:\n    events.append_answer(sys.argv[1], 'Q1', sys.argv[2])\nexcept ValueError:\n"
+                  "    sys.exit(2)\n")
+        start = str(__import__("time").time() + 1.0)
+        answers = [subprocess.Popen([sys.executable, "-B", "-c", script, str(self.bus), f"answer {i}", start],
+                                    env=self.clean_env(AH01_ISOLATED="1")) for i in range(6)]
+        codes = sorted(answer.wait(timeout=30) for answer in answers)
+        self.assertEqual(codes, [0] + [2] * 5)
+        written = events.read_events(self.bus, types="answer")
+        self.assertEqual(len(written), 1)
+        self.assertEqual((written[0]["id"], written[0]["target"], written[0]["task"]), ("Q1", "api", "api@1"))
+        self.assertEqual(events.open_questions(self.bus), [])
+        with self.assertRaisesRegex(ValueError, "already answered"):
+            events.append_answer(self.bus, question["id"], "late")
+        with self.assertRaisesRegex(ValueError, "No open question"):
+            events.append_answer(self.bus, "Q9", "none")
+        self.assertEqual(len(events.read_events(self.bus, types="answer")), 1)
+
+    def test_transaction_checks_and_appends_atomically(self):
+        self.add("task", target="api", task="api@1")
+        with events.transaction(self.bus) as journal:
+            self.assertEqual(events.active_task(journal.records, "api")["task"], "api@1")
+            verdict = journal.append("verdict", actor="api-check", target="api", data={"status": "revision"})
+            self.assertEqual(events.revision_rounds(journal.records, "api"), 1)
+        self.assertEqual((verdict["seq"], verdict["id"]), (2, "V1"))
+        self.assertEqual(events.read_events(self.bus)[-1], verdict)
+        self.add("verdict", actor="x", target="api", task="other@1", data={"status": "revision"})
+        self.assertEqual(events.revision_rounds(events.read_events(self.bus), "api"), 2, "a free reference counts")
+        self.add("close", target="api")
+        self.assertIsNone(events.active_task(events.read_events(self.bus), "api"))
+
     def test_archive_preserves_only_exact_protocol_names(self):
         run_id, bus = runs.create_run(self.state, "archive")
         runs.write_manifest(bus, {"run_id": run_id, "mode": "team", "status": "active"})

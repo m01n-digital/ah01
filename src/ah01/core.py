@@ -153,6 +153,22 @@ def write_atomic(path, text):
     return True
 
 
+def write_exclusive(path, text):
+    """Writes a new file through a temp file and a hard link: all or nothing, and FileExistsError when the
+    name is already taken, so of two concurrent writers exactly one creates it. Never replaces a file."""
+    folder = os.path.dirname(path) or "."
+    fd, tmp = tempfile.mkstemp(dir=folder, prefix=os.path.basename(path) + ".", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(text)
+        os.link(tmp, path)
+    finally:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+
+
 def registry_load(bus_dir):
     """Reads workers.json. Read only, without a lock (os.replace is atomic)."""
     if not bus_dir:
@@ -2048,21 +2064,19 @@ def result_delivered(bus_dir, name, result):
     final status (done, approved, revision, split) and is not older than its task file. A report from
     an earlier task, a QUESTION and a missing report are no delivery.
 
-    A report whose head names the task version (name@rev) of the bound task decides by that version: an
-    older revision never closes a newer bound one, the same or a newer one does. Without such a head the
-    modification times decide, as before."""
+    A report whose head names a task (name@rev) while a task is bound decides by that reference alone: only
+    exactly the bound name and revision is a delivery. Another worker's task (api-check@1 for api@1), an older
+    or a not yet assigned revision (api@3 for api@2) is none. Without such a head the modification times
+    decide, as before."""
     if not result or not result.get("exists") or result.get("status_key") in (None, "question"):
         return False
     binding = cards.task_binding(bus_dir, name) if bus_dir and name else None
     stated = result.get("task") or ""
     if stated and binding and binding.get("task"):
         try:
-            stated_name, stated_rev = protocol.parse_task_ref(stated)
-            bound_name, bound_rev = protocol.parse_task_ref(binding["task"])
+            return protocol.parse_task_ref(stated) == protocol.parse_task_ref(binding["task"])
         except ValueError:
-            stated_rev = bound_rev = None
-        if stated_rev is not None and bound_rev is not None and stated_name == bound_name:
-            return stated_rev >= bound_rev
+            return False
     task = (cards.active_task_file(bus_dir, name, bound_file=(binding or {}).get("task_file", ""))
             if bus_dir and name else "")
     try:
@@ -2314,10 +2328,15 @@ def compact_event(event):
 
 
 def watch_journal(bus_dir, state, triggers, journal_open, workers, names=None):
-    """Reads the run journal once per tick. A new open question (--ask) is a "question" trigger with its id,
-    text and options, a new report or verdict a "result" trigger. The first watch of a run only reports the
-    questions that are still open. Fills journal_open with the open questions and pending acks and returns
-    the names whose report the journal reported in this tick. `names` limits the triggers to watched workers."""
+    """Reads the run journal once per tick. An open question (--ask) not reported yet is a "question" trigger
+    with its id, text and options, a new report or verdict a "result" trigger. The first watch of a run takes
+    the journal as it stands as the baseline for reports and verdicts. Fills journal_open with the open
+    questions and pending acks and returns the names whose report the journal reported in this tick.
+
+    `names` limits the triggers to watched workers. Such a watch only consumes what it reported or what
+    concerns its workers: a question or report of another worker stays new for a later watch of that worker
+    and for a watch of the whole run (questions by id in reported_questions, reports and verdicts by the
+    read position of each worker in journal_seen on top of the common position last_event_seq)."""
     if not bus_dir:
         return set()
     if not os.path.isfile(events.events_path(bus_dir)):
@@ -2327,35 +2346,57 @@ def watch_journal(bus_dir, state, triggers, journal_open, workers, names=None):
         records = events.read_events(bus_dir)
     except (OSError, ValueError):
         return set()
-    seen = state.get("last_event_seq")
+    last = records[-1]["seq"] if records else 0
+    base = state.get("last_event_seq")
+    if type(base) is not int:
+        base = last   # first watch of the run: earlier reports and verdicts are old, open questions are not
+    seen = {name: seq for name, seq in (state.get("journal_seen") or {}).items()
+            if isinstance(name, str) and type(seq) is int and seq > base}
     questions = events._open_questions(records)
     open_ids = {q["id"] for q in questions}
-    new = questions if type(seen) is not int else [e for e in records if e["seq"] > seen]
+    reported_questions = [qid for qid in state.get("reported_questions") or [] if qid in open_ids]
     blocks = {w.get("name"): w.get("block_id") for w in workers or () if w.get("name")}
     reported = set()
-    for event in new:
+
+    def involved(event):
+        return {n for n in (event["actor"], event["target"]) if n and n not in ("conductor", "user")}
+
+    for event in records:
         actor, kind = event["actor"], event["type"]
-        if not actor or actor == "conductor" or (names is not None and not ({actor, event["target"]} & names)):
+        if not actor or actor == "conductor" or kind not in ("ask", "report", "verdict"):
+            continue
+        if names is not None and not (involved(event) & names):
             continue
         data = event["data"]
-        if kind == "ask" and event["id"] in open_ids:
+        if kind == "ask":
+            if event["id"] not in open_ids or event["id"] in reported_questions:
+                continue
+            reported_questions.append(event["id"])
             question = _clip_text(data.get("question"), 1000)
             triggers.append({"block_id": blocks.get(actor, ""), "name": actor, "type": "question",
                              "detail": t("Question {id} from {name}: {question}", id=event["id"], name=actor,
                                          question=question),
                              "id": event["id"], "question": question,
                              "options": [_clip_text(o) for o in data.get("options") or [] if isinstance(o, str)][:10]})
-        elif kind in ("report", "verdict"):
-            status = data.get("status") or ""
-            detail = (t("Verdict {id} of {name} on {target}: {status}", id=event["id"], name=actor,
-                        target=event["target"], status=status) if kind == "verdict"
-                      else t("Report of {name}: {status}", name=actor, status=status))
-            triggers.append({"block_id": blocks.get(actor, ""), "name": actor, "type": "result", "detail": detail,
-                             "event": event["id"] or event["seq"]})
-            reported.add(actor)
-    state["last_event_seq"] = records[-1]["seq"] if records else 0
+            continue
+        if event["seq"] <= base or any(event["seq"] <= seen.get(n, 0) for n in involved(event)):
+            continue
+        status = data.get("status") or ""
+        detail = (t("Verdict {id} of {name} on {target}: {status}", id=event["id"], name=actor,
+                    target=event["target"], status=status) if kind == "verdict"
+                  else t("Report of {name}: {status}", name=actor, status=status))
+        triggers.append({"block_id": blocks.get(actor, ""), "name": actor, "type": "result", "detail": detail,
+                         "event": event["id"] or event["seq"]})
+        reported.add(actor)
+    if names is None:
+        state["last_event_seq"], seen = last, {}
+    else:
+        state["last_event_seq"] = base
+        seen.update({name: last for name in names if name and last > base})
+    state["journal_seen"] = seen
+    state["reported_questions"] = reported_questions
     journal_open["open_questions"] = [compact_event(q) for q in questions][:20]
-    journal_open["pending_acks"] = [compact_event(a) for a in events._pending_acks(records)][:20]
+    journal_open["pending_acks"] = [compact_event(a) for a in events._pending_acks(records)][-20:]
     return reported
 
 
@@ -3379,8 +3420,8 @@ def task_file_in_text(bus_dir, text, name):
     """Name of the first task file of worker <name> the text names (task-<name>.md or a variant
     task-<name>-*.md that belongs to no reviewer and no other worker) that is a regular file directly in the
     bus, or "". A prompt that names another worker's task (a reviewer told to check task-api.md) binds nothing."""
-    others = {str(e.get("name")) for e in registry_load(bus_dir).values()
-              if isinstance(e, dict) and e.get("name") and e.get("name") != name}
+    others = cards.longer_names((e.get("name") for e in registry_load(bus_dir).values() if isinstance(e, dict)),
+                                name)
     for match in TASK_PATH.findall(text or ""):
         base = os.path.basename(match)
         stem = base[len("task-"):-len(".md")]
@@ -3427,7 +3468,12 @@ def bind_task(bus_dir, name, task_file, source, actor="conductor", **extra):
     except (OSError, ValueError) as exc:
         print(t("Warning: journal event {kind} not written: {error}", kind="task", error=exc), file=sys.stderr)
         return None
+    note_binding(bus_dir, name, base, rev)
+    return event
 
+
+def note_binding(bus_dir, name, base, rev):
+    """task_file, task_id and task_rev of a binding in the entry of worker <name> in workers.json."""
     def note(reg):
         for entry in reg.values():
             if isinstance(entry, dict) and entry.get("name") == name:
@@ -3438,7 +3484,6 @@ def bind_task(bus_dir, name, task_file, source, actor="conductor", **extra):
     except OSError as exc:
         print(t("Warning: the task binding of {name} could not be noted in workers.json: {error}", name=name,
                 error=exc), file=sys.stderr)
-    return event
 
 
 def composer_busy(exc):
@@ -3484,7 +3529,14 @@ def journal_bus(opts, writing=True):
 
 
 def journal_name(opts, default=""):
-    name = (opts.get("--name") or os.environ.get("AH01_WORKER") or default or "").strip()
+    """The actor of a journal verb. Inside a worker it is always AH01_WORKER: a different --name is refused
+    (exit 2), so a worker can neither report, confirm, ask nor judge in someone else's name."""
+    worker = (os.environ.get("AH01_WORKER") or "").strip()
+    given = (opts.get("--name") or "").strip()
+    if worker and given and given != worker:
+        raise UsageError(t("Refused: an ah01 worker ({worker}) acts only in its own name, not as {name}.",
+                           worker=worker, name=given), 2)
+    name = (worker or given or default or "").strip()
     if not SAFE_NAME.match(name):
         raise UsageError(t("Name a worker with --name NAME (letters, digits, . _ -); outside a worker "
                            "AH01_WORKER is not set."), 2)
@@ -3572,6 +3624,38 @@ def own_profile(bus_dir, name, binding):
     return cards.task_review_profile(task_file) if task_file else ""
 
 
+def checked_profile(value):
+    """--profile of --report and --verdict: one of the review profiles or empty. UsageError (exit 2) before
+    anything is written."""
+    profile = (value or "").strip().lower()
+    if profile and profile not in protocol.REVIEW_PROFILES:
+        raise UsageError(t("Unknown --profile {profile!r} ({profiles} or empty). Nothing was written.",
+                           profile=value, profiles=", ".join(protocol.REVIEW_PROFILES)), 2)
+    return profile
+
+
+def checked_task_ref(value, binding):
+    """A stated --task NAME@REV: valid, and when a task is bound, that task's name with no revision beyond the
+    bound one (an unassigned version or another worker's task is refused). UsageError (exit 2) before
+    anything is written; "" when nothing is stated."""
+    ref = (value or "").strip()
+    if not ref:
+        return ""
+    try:
+        name, rev = protocol.parse_task_ref(ref)
+    except ValueError:
+        raise UsageError(t("Invalid --task {value!r} (expected NAME@REV). Nothing was written.", value=value), 2)
+    bound = (binding or {}).get("task") or ""
+    try:
+        bound_name, bound_rev = protocol.parse_task_ref(bound) if bound else ("", None)
+    except ValueError:
+        bound_name, bound_rev = "", None
+    if bound_name and (name != bound_name or (rev is not None and bound_rev is not None and rev > bound_rev)):
+        raise UsageError(t("--task {value} does not match the bound task {bound}. Nothing was written.",
+                           value=ref, bound=bound), 2)
+    return ref
+
+
 def emit(as_json, data, text):
     print(json.dumps(data, ensure_ascii=False, indent=2) if as_json else text)
 
@@ -3600,9 +3684,10 @@ def cmd_report(prog, argv):
                            status=status), 2)
     bus_dir = journal_bus(opts)
     name = journal_name(opts)
+    profile = checked_profile(opts.get("--profile"))
     binding = own_binding(bus_dir, name)
-    task = opts.get("--task") or binding.get("task") or ""
-    profile = (opts.get("--profile") or own_profile(bus_dir, name, binding)).strip().lower()
+    task = checked_task_ref(opts.get("--task"), binding) or binding.get("task") or ""
+    profile = profile or own_profile(bus_dir, name, binding)
     text, parsed = build_report(bus_dir, name, status, opts, report_body(opts), task, profile)
     path = os.path.join(bus_dir, f"result-{name}.md")
     out = {"ok": True, "file": path, "status": status, "task": task, "first_line": parsed["first_line"]}
@@ -3721,8 +3806,8 @@ def cmd_answer(prog, argv):
         if dry_run():
             emit(opts.get("--json"), {"ok": True, "dry_run": True, "id": qid}, t("Dry run: nothing recorded."))
             return 0
-        event = events.append_event(bus_dir, "answer", actor="conductor", target=question["actor"],
-                                    task=question["task"], event_id=qid, data={"answer": text})
+        # Checked again under the append lock: of two concurrent answers only the first is written.
+        event = events.append_answer(bus_dir, qid, text)
     except ValueError as exc:
         raise UsageError(t("Answer not recorded: {error}", error=exc), 2)
     except OSError as exc:
@@ -3932,10 +4017,18 @@ def cmd_verdict(adapter, prog, argv):
     reviewer = journal_name(opts)
     if reviewer == builder:
         raise UsageError(t("A worker cannot judge its own work."), 2)
+    profile = checked_profile(opts.get("--profile"))
     binding = own_binding(bus_dir, reviewer)
+    if (os.environ.get("AH01_WORKER") or "").strip():
+        # Inside a worker only a reviewer judges: the role line of its bound task, for an old task without
+        # one the reviewer name (cards.is_reviewer).
+        own_task = cards.active_task_file(bus_dir, reviewer, bound_file=binding.get("task_file", ""))
+        if not cards.is_reviewer(reviewer, cards.task_role(own_task) if own_task else ""):
+            raise UsageError(t("Refused: {name} has no reviewer role in its task. Only a reviewer gives a verdict; "
+                               "report with --report.", name=reviewer), 2)
     builder_binding = own_binding(bus_dir, builder)
-    builder_task = opts.get("--task") or builder_binding.get("task") or ""
-    profile = (opts.get("--profile") or own_profile(bus_dir, reviewer, binding)).strip().lower()
+    stated_task = checked_task_ref(opts.get("--task"), builder_binding)
+    profile = profile or own_profile(bus_dir, reviewer, binding)
     if not opts.get("--summary"):
         opts["--summary"] = (t("Approved: {builder}.", builder=builder) if status == "approved" else
                              t("Revision needed for {builder}: {count} finding(s).", builder=builder,
@@ -3948,8 +4041,7 @@ def cmd_verdict(adapter, prog, argv):
     text, parsed = build_report(bus_dir, reviewer, status, opts, body, binding.get("task", ""), profile)
     path = os.path.join(bus_dir, f"result-{reviewer}.md")
     try:
-        rounds = events.review_round(bus_dir, builder, task_base=builder_task)
-        open_asks = [q for q in events.open_questions(bus_dir) if q["actor"] in (builder, reviewer)]
+        rounds = events.revision_rounds(events.read_events(bus_dir), builder)
     except (OSError, ValueError) as exc:
         raise HostError(t("The run journal cannot be read: {error}", error=exc))
     out = {"ok": True, "file": path, "builder": builder, "status": status, "findings": findings, "round": rounds + 1}
@@ -3957,37 +4049,65 @@ def cmd_verdict(adapter, prog, argv):
         out["dry_run"] = True
         emit(opts.get("--json"), out, t("Dry run: nothing recorded."))
         return 0
+    deliver_fix = status == "revision" and bool(opts.get("--deliver"))
+    fix_name = f"task-{builder}-fix-r1.md"
+    fix_path = os.path.join(bus_dir, fix_name)
+    builder_file = cards.active_task_file(bus_dir, builder, bound_file=builder_binding.get("task_file", ""))
+    fix_profile = cards.task_review_profile(builder_file) if builder_file else ""
+    builder_asks = builder_open_questions(bus_dir, builder) if deliver_fix else False
     write_atomic(path, text)
+    reasons, fix_rev, created = [], None, False
     try:
-        verdict = events.append_event(bus_dir, "verdict", actor=reviewer, target=builder, task=builder_task,
-                                      data={"status": status, "findings": findings, "file": os.path.basename(path),
-                                            "summary": parsed["header"]["summary"]})
+        # One exclusive step for every reviewer of the run: the builder's real bound version, the round,
+        # the open questions, the reserved fix file and both events. A second concurrent verdict sees
+        # round 2 here and escalates without a second fix.
+        with events.transaction(bus_dir) as journal:
+            records = journal.records
+            rounds = events.revision_rounds(records, builder)
+            bound = events.active_task(records, builder)
+            builder_task = stated_task or (bound["task"] if bound else builder_binding.get("task") or "")
+            verdict_id = events._next_id(records, "V")
+            if deliver_fix:
+                if rounds:
+                    reasons.append(t("review round {round}: only round 1 is delivered directly", round=rounds + 1))
+                if events._open_questions(records) or parsed["header"]["questions"] or builder_asks:
+                    reasons.append(t("open questions"))
+                if not reasons:
+                    fix_rev = 1 + max([protocol.parse_task_ref(e["task"])[1] or 0 for e in records
+                                       if e["type"] == "task" and e["target"] == builder and e["task"]]
+                                      + [builder_binding.get("rev") or 0])
+                    try:
+                        write_exclusive(fix_path, fix_task_text(builder, fix_rev, reviewer, verdict_id, findings,
+                                                                fix_profile, bus_dir, path))
+                        created = True
+                    except FileExistsError:
+                        reasons.append(t("{file} already exists", file=fix_name))
+            verdict = journal.append("verdict", actor=reviewer, target=builder, task=builder_task,
+                                     event_id=verdict_id,
+                                     data={"status": status, "findings": findings, "file": os.path.basename(path),
+                                           "summary": parsed["header"]["summary"]})
+            bound_fix = None
+            if created:
+                bound_fix = journal.append("task", actor=reviewer, target=builder, task=f"{builder}@{fix_rev}",
+                                           data={"task_file": fix_name, "rev": fix_rev, "attempt": 2,
+                                                 "profile": fix_profile, "source": "verdict", "verdict": verdict_id})
     except (OSError, ValueError) as exc:
+        if created and not bound_fix_written(bus_dir, builder, fix_name):
+            try:
+                os.unlink(fix_path)   # nothing bound: the reservation is given back
+            except OSError:
+                pass
         out.update(ok=False, event_error=str(exc))
         emit(opts.get("--json"), out, t("{file} written, but the journal event failed: {error}", file=path, error=exc))
         return 1
-    out["id"] = verdict["id"]
+    out.update(id=verdict["id"], round=rounds + 1)
     code = 0
-    if status == "revision" and opts.get("--deliver"):
-        reasons = []
-        if rounds:
-            reasons.append(t("review round {round}: only round 1 is delivered directly", round=rounds + 1))
-        if open_asks or parsed["header"]["questions"]:
-            reasons.append(t("open questions"))
-        fix_name = f"task-{builder}-fix-r1.md"
-        fix_path = os.path.join(bus_dir, fix_name)
-        if not reasons and os.path.lexists(fix_path):
-            reasons.append(t("{file} already exists", file=fix_name))
+    if deliver_fix:
         if reasons:
             out.update(delivered=False, escalate_to_conductor=True, reason="; ".join(reasons))
         else:
-            rev = max(task_revisions(bus_dir, builder), builder_binding.get("rev") or 0) + 1
-            builder_file = cards.active_task_file(bus_dir, builder, bound_file=builder_binding.get("task_file", ""))
-            write_atomic(fix_path, fix_task_text(builder, rev, reviewer, verdict["id"], findings,
-                                                 cards.task_review_profile(builder_file) if builder_file else "",
-                                                 bus_dir, path))
-            bound = bind_task(bus_dir, builder, fix_name, "verdict", actor=reviewer, attempt=2, verdict=verdict["id"])
-            out.update(fix_task=fix_path, task=bound["task"] if bound else "")
+            note_binding(bus_dir, builder, fix_name, fix_rev)
+            out.update(fix_task=fix_path, task=bound_fix["task"])
             start = "▶ Bearbeite {path}" if report_lang() == "de" else "▶ Work on {path}"
             sent = deliver(adapter, worker_context(adapter), bus_dir, builder, start.format(path=fix_path))
             out.update(sent, escalate_to_conductor=not sent["delivered"])
@@ -3999,6 +4119,24 @@ def cmd_verdict(adapter, prog, argv):
     emit(opts.get("--json"), out, t("Verdict {id} on {builder}: {status}.", id=verdict["id"], builder=builder,
                                     status=status))
     return code
+
+
+def builder_open_questions(bus_dir, builder):
+    """True when the builder's current report holds an open question: a QUESTION status or a non-empty
+    questions field in its head."""
+    parsed = protocol.read_report(os.path.join(bus_dir, f"result-{builder}.md"))
+    info = result_info(bus_dir, builder) or {}
+    return bool(info.get("question") or (parsed and (parsed["status_key"] == "question"
+                                                       or parsed["header"]["questions"])))
+
+
+def bound_fix_written(bus_dir, builder, fix_name):
+    """Whether the journal already binds fix_name to the builder (then the fix file must stay)."""
+    try:
+        bound = events.active_task(events.read_events(bus_dir), builder)
+    except (OSError, ValueError):
+        return False
+    return bool(bound and bound["data"].get("task_file") == fix_name)
 
 
 def cmd_events(prog, argv):
@@ -4187,6 +4325,24 @@ def journal_snapshot(bus_dir):
         return None
 
 
+HANDOVER_REDACTED = "[redacted: possible secret; check pane/transcript manually]"
+
+
+def redact_secrets(value):
+    """(copy, redacted): every text in value (nested in dicts and lists) that looks like a secret replaced by
+    HANDOVER_REDACTED. A file that stays in the archive never holds such a text in plain."""
+    from .memory_model import find_secret
+    if isinstance(value, str):
+        return (HANDOVER_REDACTED, True) if find_secret(value) else (value, False)
+    if isinstance(value, dict):
+        pairs = [(key, redact_secrets(item)) for key, item in value.items()]
+        return {key: item for key, (item, _) in pairs}, any(flag for _, (_, flag) in pairs)
+    if isinstance(value, (list, tuple)):
+        pairs = [redact_secrets(item) for item in value]
+        return [item for item, _ in pairs], any(flag for _, flag in pairs)
+    return value, False
+
+
 def write_handover_state(adapter, ctx, previous, handover):
     """handover-state.json for the successor: the journal snapshot with the last exchange, unsent input and
     late messages of the conductor that hands over, written atomically, plus a handover event."""
@@ -4198,6 +4354,9 @@ def write_handover_state(adapter, ctx, previous, handover):
              "old_block_id": ctx.get("block_id"), "handover_file": handover, "journal": check.get("journal"),
              "last_exchange": check.get("last_exchange"), "pending_input": check.get("pending_input") or [],
              "late_messages": check.get("late_messages") or []}
+    state, redacted = redact_secrets(state)
+    if redacted:
+        state["secrets_redacted"] = True
     path = os.path.join(bus_dir, protocol.HANDOVER_STATE_FILE)
     try:
         write_atomic(path, json.dumps(state, ensure_ascii=False, indent=2))
@@ -5992,7 +6151,8 @@ def _main(argv, prog, adapter=None):
     if verb in ("list", "spawn", "prompt", "send-key", "read", "close") and rest in (["--help"], ["-h"]):
         print(usage_text(prog), end="")
         return 0
-    if verb in CONDUCTOR_ONLY and rest[:1] not in (["--help"], ["-h"]):
+    # Only a help call that stands alone passes the lock. `--close --help NAME` is a closing call.
+    if verb in CONDUCTOR_ONLY and rest not in (["--help"], ["-h"]):
         require_conductor_role(f"{prog} --{verb}")
     if verb in ("report", "ask", "answer", "ack", "events"):
         return {"report": cmd_report, "ask": cmd_ask, "answer": cmd_answer, "ack": cmd_ack,

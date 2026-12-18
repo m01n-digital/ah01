@@ -532,12 +532,19 @@ def _bound_task_file(bus_dir, bound_file):
     return path if inside and os.path.isfile(path) else ""
 
 
+def longer_names(names, name):
+    """The other worker names that start with <name>-: only they can own a variant task-<name>-*.md. A
+    shorter name (api next to api-check) never competes for the variants of the longer one."""
+    return {str(other) for other in names if other and str(other) != name and str(other).startswith(name + "-")}
+
+
 def _foreign_variant(stem, name, others):
     """True if task-<stem>.md, which starts with task-<name>-, belongs to someone else: a reviewer of the
-    worker (-reviewer, -auditor, -check) or another registered worker whose name starts with <name>-."""
+    worker (-reviewer, -auditor, -check) or another registered worker whose name starts with <name>-. Both
+    callers (active_task_file, core.task_file_in_text) share this filter, so any set of other names works."""
     if stem[len(name):].lower().endswith(REVIEWER_SUFFIXES):
         return True
-    return any(stem == other or stem.startswith(other + "-") for other in others)
+    return any(stem == other or stem.startswith(other + "-") for other in longer_names(others, name))
 
 
 def task_binding(bus_dir, name):
@@ -590,9 +597,8 @@ def active_task_file(bus_dir, name, bound_file=""):
         names = []
     candidates = [fn for fn in names if fn.startswith(prefix) and fn.endswith(".md")]
     if candidates:
-        others = {str(entry.get("name")) for entry in runs.read_registry(bus_dir).values()
-                  if isinstance(entry, dict) and entry.get("name") and entry.get("name") != name
-                  and str(entry.get("name")).startswith(name + "-")}
+        others = longer_names((entry.get("name") for entry in runs.read_registry(bus_dir).values()
+                               if isinstance(entry, dict)), name)
         for fn in candidates:
             if _foreign_variant(fn[len("task-"):-len(".md")], name, others):
                 continue

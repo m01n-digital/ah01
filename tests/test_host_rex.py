@@ -1126,6 +1126,37 @@ class ScreenTest(unittest.TestCase):
                          ["first line\n  second line"])
         self.assertIsNone(host_rex.composer_input(["› 1. Yes", "  2. No"]))
 
+    def test_numbered_draft_in_a_framed_composer_is_input(self):
+        # B7: a numbered draft in an unmistakable input frame is unsent text, not a menu option.
+        frame = "─" * 40
+        for screen, expected in (
+                ([frame, "❯ 1. Bitte prüfen", frame, "  ? for shortcuts"], "1. Bitte prüfen"),
+                ([frame, "❯ 2) Erst lesen", frame], "2) Erst lesen"),
+                ([frame, "❯ 1. Do you want to deploy? Esc to cancel otherwise", frame],
+                 "1. Do you want to deploy? Esc to cancel otherwise"),
+                ([frame, "> 1. Bitte prüfen", "  2. Dann testen", frame], "1. Bitte prüfen\n  2. Dann testen"),
+                (["╭" + frame + "╮", "│ ❯ 1. Bitte prüfen │", "╰" + frame + "╯"], "1. Bitte prüfen")):
+            with self.subTest(screen=screen):
+                self.assertEqual(host_rex.composer_text(screen), expected)
+                host = host_rex.RexHost(env={}, run=lambda *args, **kwargs: None)
+                host.read = lambda ctx, block, lines, screen=screen: screen
+                with self.assertRaises(host_rex.ComposerBusyError):
+                    host.check_composer_free({"session_id": "s"}, "block:1")
+
+    def test_real_selection_menus_stay_menus(self):
+        frame = "─" * 40
+        for screen in (
+                ["› 1. Yes", "  2. No"],
+                [frame, " Do you want to proceed?", " ❯ 1. Yes", "   2. No", frame],
+                [frame, "   1. Yes", " ❯ 2. No", frame],
+                [frame, " ❯ 1. Option A", "   2. Option B", frame, "Enter to select · ↑/↓ to navigate · Esc to cancel"],
+                [" ❯ 1. Yes", "   2. Yes, and don't ask again", "   3. No (esc)"],
+                [frame, "❯ 1. Yes"]):
+            with self.subTest(screen=screen):
+                self.assertIsNone(host_rex.composer_input(screen))
+        # A menu above an empty composer does not hide that composer.
+        self.assertEqual(host_rex.composer_input(["❯ 1. Yes", "  2. No", frame, "> ", frame]), [])
+
     def test_unframed_codex_empty_composer_with_footer(self):
         screen = [
             "› Ask Codex to do anything",

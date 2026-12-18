@@ -65,6 +65,16 @@ MESSAGES = {
         "Frage {id} ist festgehalten und noch offen.",
     "Refused: {action} is locked for an ah01 worker ({worker}). Only the conductor may do this. Report with --report, ask with --ask.":
         "Abgelehnt: {action} ist für einen ah01-Worker ({worker}) gesperrt. Das darf nur der Dirigent. Berichte mit --report, frage mit --ask.",
+    "Refused: an ah01 worker ({worker}) acts only in its own name, not as {name}.":
+        "Abgelehnt: Ein ah01-Worker ({worker}) handelt nur im eigenen Namen, nicht als {name}.",
+    "Unknown --profile {profile!r} ({profiles} or empty). Nothing was written.":
+        "Unbekanntes --profile {profile!r} ({profiles} oder leer). Nichts wurde geschrieben.",
+    "Invalid --task {value!r} (expected NAME@REV). Nothing was written.":
+        "Ungültiges --task {value!r} (erwartet NAME@FASSUNG). Nichts wurde geschrieben.",
+    "--task {value} does not match the bound task {bound}. Nothing was written.":
+        "--task {value} passt nicht zum gebundenen Auftrag {bound}. Nichts wurde geschrieben.",
+    "Refused: {name} has no reviewer role in its task. Only a reviewer gives a verdict; report with --report.":
+        "Abgelehnt: {name} hat in seinem Auftrag keine Reviewer-Rolle. Ein Urteil gibt nur ein Reviewer; berichte mit --report.",
     "Report not written, result-{name}.md stays as it is: {errors}":
         "Bericht nicht geschrieben, result-{name}.md bleibt unverändert: {errors}",
     "Report not written: {error}":

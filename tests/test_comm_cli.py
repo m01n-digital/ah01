@@ -7,6 +7,8 @@ Rex is never called: every test passes the FakeAdapter of test_core or uses the 
 import io
 import json
 import os
+import subprocess
+import sys
 import threading
 import time
 from unittest import mock
@@ -747,3 +749,333 @@ class Handover(JournalCase):
         self.assertIn("last_exchange", state)
         handover, = self.journal("handover")
         self.assertEqual((handover["data"]["file"], handover["data"]["last_seq"]), ("handover-state.json", 1))
+
+
+# ---------------------------------------------------------------------------
+# Regressions of the cross-model review (C-B1, B1-B10)
+# ---------------------------------------------------------------------------
+
+class ReviewHelpBypass(JournalCase):
+    """B1: help passes the role lock only when it stands alone."""
+
+    def test_mixed_help_is_a_locked_call(self):
+        self.fake_bin("claude")
+        for argv in (("--close", "--help", "nobody"), ("--close", "nobody", "--help"), ("--close", "-h", "builder"),
+                     ("--close", "--force", "--help", "builder"), ("--spawn", "--help", "x"),
+                     ("--correction", "-h", "stop"), ("--prompt", "--help", "builder", "go")):
+            with self.subTest(argv=argv):
+                code, _, err = self.main(*argv, worker_name="api-check")
+                self.assertEqual(code, 2, err)
+                self.assertIn("Only the conductor", err)
+        self.assertEqual((self.adapter.closed, self.adapter.spawned, self.adapter.prompts), ([], [], []))
+        self.assertEqual(self.journal(), [])
+        for argv in (("--close", "--help"), ("--close", "-h"), ("--spawn", "--help")):
+            self.assertEqual(self.main(*argv, worker_name="api-check")[0], 0, argv)
+
+
+class ReviewActorBinding(JournalCase):
+    """B2: inside a worker every journal verb acts in its own name; a verdict needs a reviewer role."""
+
+    def setUp(self):
+        super().setUp()
+        self.task("builder", "# Build\nROLE: builder\nREVIEW PROFILE: text\n")
+        core.bind_task(self.bus, "builder", "task-builder.md", "test")
+        self.task("api-check", "# Check\nROLE: reviewer\nREVIEW PROFILE: text\n")
+        core.bind_task(self.bus, "api-check", "task-api-check.md", "test")
+
+    def test_foreign_name_is_refused_before_anything_is_written(self):
+        before = self.journal()
+        for argv, worker_name in (
+                (("--verdict", "builder", "--status", "approved", "--name", "api-check"), "builder"),
+                (("--report", "--summary", "x", "--name", "api-check"), "builder"),
+                (("--ack", "api-check@1", "--name", "api-check"), "builder"),
+                (("--ask", "q", "--no-wait", "--name", "api-check"), "builder"),
+                (("--report", "--summary", "x", "--name", "db"), "api-check")):
+            with self.subTest(argv=argv):
+                code, _, err = self.main(*argv, worker_name=worker_name)
+                self.assertEqual(code, 2, err)
+                self.assertIn("acts only in its own name", err)
+        self.assertEqual(self.journal(), before)
+        self.assertFalse(os.path.exists(self.result_path("api-check")))
+        self.assertFalse(os.path.exists(self.result_path("db")))
+        # The own name given explicitly is fine, and the conductor still names a worker with --name.
+        self.assertEqual(self.main("--report", "--summary", "x", "--name", "builder", worker_name="builder")[0], 0)
+        self.assertEqual(self.main("--report", "--summary", "y", "--name", "api-check")[0], 0)
+
+    def test_verdict_needs_a_reviewer_role(self):
+        code, _, err = self.main("--verdict", "api-check", "--status", "approved", worker_name="builder")
+        self.assertEqual(code, 2)
+        self.assertIn("no reviewer role", err)
+        self.assertEqual(self.journal("verdict"), [])
+        self.assertFalse(os.path.exists(self.result_path("builder")))
+        # An old task without a role line: the reviewer name decides (cards.is_reviewer).
+        self.task("api-check", "# Check without role line\n")
+        self.assertEqual(self.main("--verdict", "builder", "--status", "approved", worker_name="api-check")[0], 0)
+        self.task("builder", "# Build without role line\n")
+        self.assertEqual(self.main("--verdict", "api-check", "--status", "approved", worker_name="builder")[0], 2)
+        self.assertEqual(len(self.journal("verdict")), 1)
+
+
+class ReviewExclusiveRound(JournalCase):
+    """B3: the first fix round is exclusive and counted against the builder, not a chosen --task."""
+
+    def setUp(self):
+        super().setUp()
+        self.task("builder", "# Build\nROLE: builder\nREVIEW PROFILE: text\n")
+        core.bind_task(self.bus, "builder", "task-builder.md", "test")
+        self.task("api-check", "# Check\nROLE: reviewer\nREVIEW PROFILE: text\n")
+        core.bind_task(self.bus, "api-check", "task-api-check.md", "test")
+        self.fix = os.path.join(self.bus, "task-builder-fix-r1.md")
+
+    def verdict(self, *argv, name="api-check"):
+        return self.main_json("--verdict", "builder", "--status", "revision", *argv, "--json", worker_name=name)
+
+    def test_a_free_task_reference_does_not_reset_the_round(self):
+        events.append_event(self.bus, "verdict", actor="api-check", target="builder", task="other@1",
+                            data={"status": "revision"})
+        code, out, _ = self.verdict("--finding", "b", "--deliver")
+        self.assertEqual((code, out["escalate_to_conductor"], out["round"]), (0, True, 2))
+        self.assertIn("round 2", out["reason"])
+        self.assertFalse(os.path.exists(self.fix))
+        self.assertEqual(self.verdict("--finding", "c", "--deliver", "--task", "other@1")[0], 2)
+
+    def test_the_round_is_decided_under_the_journal_lock(self):
+        # Another reviewer wins between this call's first read and its lock: the stale read must not count.
+        events.append_event(self.bus, "verdict", actor="ui-check", target="builder", task="builder@1",
+                            data={"status": "revision"})
+        real = events.read_events
+
+        def stale(bus_dir, **kwargs):
+            return [e for e in real(bus_dir, **kwargs) if e["type"] != "verdict"]
+
+        with mock.patch.object(events, "read_events", stale):
+            code, out, _ = self.verdict("--finding", "a", "--deliver")
+        self.assertEqual((code, out["escalate_to_conductor"], out["round"]), (0, True, 2))
+        self.assertFalse(os.path.exists(self.fix))
+        self.assertEqual([e["data"]["source"] for e in self.journal("task") if e["target"] == "builder"], ["test"])
+
+    def test_an_existing_fix_file_is_never_replaced(self):
+        self.write(self.fix, "someone else's fix\n")
+        code, out, _ = self.verdict("--finding", "a", "--deliver")
+        self.assertEqual((code, out["escalate_to_conductor"]), (0, True))
+        self.assertIn("already exists", out["reason"])
+        with open(self.fix, encoding="utf-8") as handle:
+            self.assertEqual(handle.read(), "someone else's fix\n")
+        self.assertEqual(cards.task_binding(self.bus, "builder")["task"], "builder@1")
+
+    def test_two_concurrent_reviewers_bind_exactly_one_fix(self):
+        script = ("import sys, time\n"
+                  "time.sleep(max(0.0, float(sys.argv[1]) - time.time()))\n"
+                  "from ah01 import core\n"
+                  "sys.exit(core.main(sys.argv[2:], 'ah01'))\n")
+        start = str(time.time() + 1.5)
+        procs = []
+        for name in ("api-check", "ui-check"):
+            env = self.clean_env(AH01_ISOLATED="1", BUS_DIR=self.bus, AH01_WORKER=name)
+            procs.append(subprocess.Popen(
+                [sys.executable, "-B", "-c", script, start, "--verdict", "builder", "--status", "revision",
+                 "--finding", f"from {name}", "--deliver", "--json"],
+                env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True))
+        results = [proc.communicate(timeout=60) for proc in procs]
+        outs = [json.loads(out) for out, _ in results]
+        verdicts = self.journal("verdict")
+        fixes = [e for e in self.journal("task") if e["target"] == "builder" and e["data"].get("source") == "verdict"]
+        self.assertEqual(len(verdicts), 2)
+        self.assertEqual(len(fixes), 1, "exactly one fix is bound")
+        winner = next(o for o in outs if o.get("fix_task"))
+        loser = next(o for o in outs if not o.get("fix_task"))
+        self.assertEqual(fixes[0]["data"]["verdict"], winner["id"])
+        self.assertTrue(loser["escalate_to_conductor"])
+        self.assertIn("round 2", loser["reason"])
+        with open(self.fix, encoding="utf-8") as handle:
+            self.assertIn(winner["id"], handle.read())
+
+
+class ReviewOpenQuestions(JournalCase):
+    """B4: any open question of the run or in the builder's report blocks direct delivery."""
+
+    def setUp(self):
+        super().setUp()
+        self.task("builder", "# Build\nROLE: builder\nREVIEW PROFILE: text\n")
+        core.bind_task(self.bus, "builder", "task-builder.md", "test")
+        self.task("api-check", "# Check\nROLE: reviewer\nREVIEW PROFILE: text\n")
+        core.bind_task(self.bus, "api-check", "task-api-check.md", "test")
+
+    def assert_escalates(self):
+        code, out, _ = self.main_json("--verdict", "builder", "--status", "revision", "--finding", "a",
+                                      "--deliver", "--json", worker_name="api-check")
+        self.assertEqual((code, out["escalate_to_conductor"], out["reason"]), (0, True, "open questions"))
+        self.assertFalse(os.path.exists(os.path.join(self.bus, "task-builder-fix-r1.md")))
+        self.assertEqual(cards.task_binding(self.bus, "builder")["task"], "builder@1", "no rebinding")
+        self.assertEqual(self.adapter.prompts, [])
+
+    def test_question_status_of_the_builder_report(self):
+        self.assertEqual(self.main("--report", "--status", "question", "--summary", "which",
+                                   worker_name="builder")[0], 0)
+        self.assert_escalates()
+
+    def test_questions_in_the_head_of_a_done_report(self):
+        self.assertEqual(self.main("--report", "--summary", "done", "--question", "Release?",
+                                   worker_name="builder")[0], 0)
+        self.assert_escalates()
+
+    def test_legacy_question_report(self):
+        self.write(self.result_path("builder"), "QUESTION: Which tax rate?\n")
+        self.assert_escalates()
+
+    def test_open_question_of_another_worker(self):
+        events.append_event(self.bus, "ask", actor="db", target="conductor", data={"question": "schema?"})
+        self.assert_escalates()
+
+
+class ReviewTaskReferences(JournalCase):
+    """B5: an explicit task reference must match exactly; profile and references are checked before writing."""
+
+    def setUp(self):
+        super().setUp()
+        self.task("builder", "# Build\nROLE: builder\nREVIEW PROFILE: code\n")
+        core.bind_task(self.bus, "builder", "task-builder.md", "test")
+        self.task("api-check", "# Check\nROLE: reviewer\nREVIEW PROFILE: text\n")
+        core.bind_task(self.bus, "api-check", "task-api-check.md", "test")
+
+    def delivered(self, ref):
+        path = self.write(self.result_path("builder"), protocol.format_report("done", task=ref, summary="x"))
+        os.utime(path, (time.time() + 60, time.time() + 60))   # newer than every task file
+        return core.result_delivered(self.bus, "builder", core.result_info(self.bus, "builder"))
+
+    def test_only_the_exact_bound_version_is_a_delivery(self):
+        self.assertTrue(self.delivered("builder@1"))
+        for ref in ("api-check@1", "builder-check@1", "builder@2"):
+            self.assertFalse(self.delivered(ref), ref)
+        self.task("builder", file="task-builder-2.md")
+        core.bind_task(self.bus, "builder", "task-builder-2.md", "test")   # builder@2
+        for ref, expected in (("builder@1", False), ("builder@3", False), ("builder@2", True)):
+            self.assertEqual(self.delivered(ref), expected, ref)
+
+    def test_invalid_profile_and_references_leave_reports_untouched(self):
+        old_builder = self.write(self.result_path("builder"), "STATUS: DONE\n\nold\n")
+        old_review = self.write(self.result_path("api-check"), "STATUS: APPROVED\n\nold review\n")
+        before = self.journal()
+        cases = (
+            (("--report", "--summary", "x", "--profile", "typo"), "builder"),
+            (("--report", "--summary", "x", "--check", "make::0", "--task", "builder@9"), "builder"),
+            (("--report", "--summary", "x", "--check", "make::0", "--task", "api-check@1"), "builder"),
+            (("--verdict", "builder", "--status", "approved", "--profile", "typo"), "api-check"),
+            (("--verdict", "builder", "--status", "revision", "--finding", "a", "--task", "../invalid"), "api-check"),
+            (("--verdict", "builder", "--status", "approved", "--task", "builder@5"), "api-check"),
+            (("--verdict", "../x", "--status", "approved"), "api-check"),
+        )
+        for argv, name in cases:
+            with self.subTest(argv=argv):
+                code, _, err = self.main(*argv, worker_name=name)
+                self.assertEqual(code, 2, err)
+        with open(old_builder, encoding="utf-8") as handle:
+            self.assertEqual(handle.read(), "STATUS: DONE\n\nold\n")
+        with open(old_review, encoding="utf-8") as handle:
+            self.assertEqual(handle.read(), "STATUS: APPROVED\n\nold review\n")
+        self.assertEqual(self.journal(), before)
+        # Valid forms still pass: a known profile and the bound version.
+        code, _, err = self.main("--report", "--summary", "x", "--profile", "TEXT", "--task", "builder@1",
+                                 worker_name="builder")
+        self.assertEqual(code, 0, err)
+
+
+class ReviewHandoverSecrets(JournalCase):
+    """B6: handover-state.json never holds a recognisable secret in plain."""
+
+    SECRET = "ghp_" + "a" * 36
+
+    def test_redact_secrets_is_recursive(self):
+        state = {"last_exchange": {"question": f"token {self.SECRET}", "answer": "fine"},
+                 "late_messages": [{"text": "ok", "answered": True}, {"text": f"use {self.SECRET}"}],
+                 "pending_input": [f"key {self.SECRET}"], "version": 1}
+        clean, redacted = core.redact_secrets(state)
+        self.assertTrue(redacted)
+        self.assertNotIn(self.SECRET, json.dumps(clean))
+        self.assertEqual(clean["last_exchange"], {"question": core.HANDOVER_REDACTED, "answer": "fine"})
+        self.assertEqual(clean["late_messages"][0], {"text": "ok", "answered": True})
+        self.assertEqual(clean["pending_input"], [core.HANDOVER_REDACTED])
+        self.assertEqual(core.redact_secrets({"a": ["x", 1, None]}), ({"a": ["x", 1, None]}, False))
+
+    def test_successor_redacts_and_the_close_lock_still_holds(self):
+        self.fake_bin("claude")
+        self.write(os.path.join(self.bus, "handover.md"), "# Handover\n")
+        self.adapter.handover = {"status": "idle", "pending_input": [f"half {self.SECRET}"]}
+        code, _, err = self.run_json(core.cmd_successor, self.adapter, "ah01", ["--agent", "claude"])
+        self.assertEqual(code, 0, err)
+        path = os.path.join(self.bus, protocol.HANDOVER_STATE_FILE)
+        with open(path, encoding="utf-8") as handle:
+            raw = handle.read()
+        self.assertNotIn(self.SECRET, raw)
+        state = json.loads(raw)
+        self.assertEqual((state["pending_input"], state["secrets_redacted"]), ([core.HANDOVER_REDACTED], True))
+        check = core.handover_check(self.adapter, self.adapter.context())
+        self.assertTrue(check["pending_input"])
+        self.assertFalse(check["ready_to_close"])
+
+
+class ReviewTargetedWatch(JournalCase):
+    """B8: a watch for some workers never consumes the events of others."""
+
+    def watch(self, *argv):
+        return self.run_json(core.cmd_watch, self.adapter, "ah01", list(argv))
+
+    def test_questions_and_reports_of_others_stay_new(self):
+        self.watch("--timeout", "0.05")   # the baseline of the run
+        events.append_event(self.bus, "ask", actor="api-check", target="conductor", data={"question": "schema?"})
+        events.append_event(self.bus, "report", actor="api-check", target="conductor", data={"status": "done"})
+        code, out, _ = self.watch("builder", "--timeout", "0.2")
+        self.assertEqual((code, out["triggers"]), (124, []))
+        code, out, _ = self.watch("api-check", "--timeout", "2")
+        self.assertEqual(code, 0)
+        self.assertEqual(sorted((t["type"], t["name"]) for t in out["triggers"]),
+                         [("question", "api-check"), ("result", "api-check")])
+        code, out, _ = self.watch("--timeout", "0.2")
+        self.assertEqual((code, out["triggers"]), (124, []), "reported once, also for the whole run")
+
+    def test_switch_between_targeted_and_whole_run(self):
+        self.watch("--timeout", "0.05")
+        events.append_event(self.bus, "ask", actor="api-check", target="conductor", data={"question": "Q?"})
+        self.assertEqual(self.watch("builder", "--timeout", "0.2")[0], 124)
+        code, out, _ = self.watch("--timeout", "2")
+        self.assertEqual([(t["type"], t.get("id")) for t in out["triggers"]], [("question", "Q1")])
+        events.append_event(self.bus, "report", actor="builder", target="conductor", data={"status": "done"})
+        self.assertEqual(self.watch("api-check", "--timeout", "0.2")[1]["triggers"], [])
+        code, out, _ = self.watch("--timeout", "2")
+        self.assertEqual([(t["type"], t["name"]) for t in out["triggers"]], [("result", "builder")])
+        self.assertEqual(self.watch("builder", "--timeout", "0.2")[1]["triggers"], [])
+
+
+class ReviewAnswerRace(JournalCase):
+    """B9: --answer checks the question again under the append lock."""
+
+    def test_a_concurrent_second_answer_fails_with_exit_2(self):
+        self.main("--ask", "q", "--no-wait", worker_name="builder")
+        question = events.open_questions(self.bus)
+        events.append_event(self.bus, "answer", actor="conductor", target="builder", event_id="Q1",
+                            data={"answer": "first"})
+        with mock.patch.object(events, "open_questions", lambda bus: question):   # the stale pre-check
+            code, _, err = self.main("--answer", "Q1", "second")
+        self.assertEqual(code, 2)
+        self.assertIn("already answered", err)
+        self.assertEqual([a["data"]["answer"] for a in self.journal("answer")], ["first"])
+
+
+class ReviewPrefixNames(JournalCase):
+    """B10: a shorter registered name never blocks the task variants of a longer one."""
+
+    def test_api_does_not_block_api_check_variants(self):
+        core.registry_update(self.bus, lambda reg: reg.update(
+            {"block:api": {"name": "api", "block_id": "block:api", "created_at": time.time()}}))
+        self.task("api-check")
+        variant = self.task("api-check", file="task-api-check-2.md")
+        self.assertEqual(core.task_file_in_text(self.bus, f"▶ Work on {variant}", "api-check"), "task-api-check-2.md")
+        self.assertEqual(core.task_file_in_text(self.bus, f"▶ Work on {variant}", "api"), "")
+        os.utime(variant, (time.time() + 60, time.time() + 60))
+        self.assertEqual(cards.active_task_file(self.bus, "api-check"), variant)
+        self.assertEqual(cards.active_task_file(self.bus, "api"), "")
+        self.assertEqual(cards.longer_names(["api", "api-check", "apix", "api-check-2", None], "api"),
+                         {"api-check", "api-check-2"})
+        core.bind_task(self.bus, "api-check", "task-api-check.md", "test")
+        self.assertEqual(self.main("--prompt", "api-check", f"▶ Work on {variant}")[0], 0)
+        self.assertEqual(cards.task_binding(self.bus, "api-check")["task_file"], "task-api-check-2.md")

@@ -240,10 +240,35 @@ class ComposerBusyError(core.HostError):
                            "Read the pane first; send anyway only with force.", block=block_id, excerpt=excerpt))
 
 
+_PROMPT_LINE = re.compile(r"^[\s│┃|║╎]*[›❯>]\s?(.*?)[│┃║╎]*$")
+_NUMBERED_PROMPT = re.compile(r"^[\s│┃|║╎]*[›❯>]\s*\d+[.)]\s")
+# The key hints a selection menu shows below its options and an input field never does.
+_MENU_HINT = re.compile(r"enter to (?:select|confirm|choose)|esc to (?:cancel|go back|exit|close)|↑\s*/?\s*↓"
+                        r"|arrow keys|to navigate", re.I)
+
+
+def _menu_option(tail, i):
+    """True if tail[i], a cursor line with a numbered item ("❯ 1. Yes", "› 2) No"), is the cursor of a
+    selection menu, not a numbered draft in the input field.
+
+    Only an unmistakable input frame keeps such a line as input: a frame line right above it, a closing
+    frame line below, and no key hint of a menu below the cursor line through two lines after the closing
+    frame (the cursor line itself is the draft and never decides). Everything else stays a menu option as
+    before, so a dialog never counts as typed text."""
+    if not _NUMBERED_PROMPT.match(tail[i]):
+        return False
+    if i == 0 or not _frame_line(tail[i - 1]):
+        return True
+    closing = next((n for n in range(i + 1, len(tail)) if _frame_line(tail[n])), None)
+    if closing is None:
+        return True
+    return any(_MENU_HINT.search(line) for line in tail[i + 1:closing + 3])
+
+
 def _composer_parts(tail):
     """(value, queue lines) of the last composer, or None if no composer is found."""
-    prompt = re.compile(r"^[\s│┃|║╎]*[›❯>](?!\s*\d+[.)]\s)\s?(.*?)[│┃║╎]*$")
-    indices = [i for i, line in enumerate(tail) if prompt.match(line)]
+    prompt = _PROMPT_LINE
+    indices = [i for i, line in enumerate(tail) if prompt.match(line) and not _menu_option(tail, i)]
     if not indices:
         return None
     i = indices[-1]
