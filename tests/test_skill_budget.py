@@ -20,7 +20,7 @@ BUDGETS = {
 }
 MIN_BYTES = 2000                # a guide that shrinks below this lost content, not ballast
 MAX_HANDBOOK_BYTES = BUDGETS["SKILL"]
-PROFILES = ("code", "text", "web-ui", "app-build", "server-live")
+PROFILES = ("code", "text", "web-ui", "app-build", "server-live", "research")
 
 CORE_TOKENS = (
     "--quota",
@@ -251,9 +251,9 @@ class ProportionalityBrakeTest(unittest.TestCase):
 
 
 class ReviewProfilesTest(unittest.TestCase):
-    """Every real protection rule stays, once and short, in the preamble; five profiles of 4 to 6 bullets."""
+    """Every real protection rule stays, once and short, in the preamble; six profiles of 4 to 6 bullets."""
 
-    def test_five_profiles_with_four_to_six_bullets(self):
+    def test_six_profiles_with_four_to_six_bullets(self):
         for name in ("REVIEW_PROFILES.md", "REVIEW_PROFILES.de.md"):
             text = read_skill(name)
             heads = re.findall(r"^## Profile?: (\S+)$", text, re.M)
@@ -271,9 +271,7 @@ class ReviewProfilesTest(unittest.TestCase):
                         "`rex server stop`, `rex server restart`, `ah01 --park`", "eigene geprüfte Demo-PID per `kill`",
                         "`REX_SERVER` ohne `-S` ignoriert"),
                     "**Vorschau:**": (
-                        "Bilder, Assets mit dem eigenen Bild- oder Lese-Werkzeug", "(`open`, `xdg-open`) öffnest du niemals ungefragt",
-                        "kein eigenmächtiges `ah01 --show`", "ausschließlich der Dirigent",
-                        "wo `DESIGN_AND_CONTENT` `ah01 --show` nennt"),
+                        "Bilder, Assets mit dem eigenen Bild- oder Lese-Werkzeug", "(`open`, `xdg-open`) öffnest du niemals ungefragt"),
                     "**Belegpflicht:**": (
                         "Nie raten", "nur mit echtem Messbeleg aus dem realen System",
                         "nie aus Bauchgefühl, Scanner-Hinweis, Web oder Doku", "Teil-Messungen nicht verallgemeinern",
@@ -300,9 +298,7 @@ class ReviewProfilesTest(unittest.TestCase):
                         "`rex server stop`, `rex server restart`, `ah01 --park`", "own verified demo PID with `kill`",
                         "which ignores `REX_SERVER` without `-S`"),
                     "**Preview:**": (
-                        "check images and assets with your own image or read tool", "Never open Preview or system viewers (`open`, `xdg-open`) unasked",
-                        "do not call `ah01 --show` on your own", "only the conductor populates",
-                        "where `DESIGN_AND_CONTENT` names `ah01 --show`"),
+                        "check images and assets with your own image or read tool", "Never open Preview or system viewers (`open`, `xdg-open`) unasked"),
                     "**Evidence first:**": (
                         "never guess", "only with real measured evidence from the live system",
                         "never from gut feel, a scanner hint, the web or docs", "Never over-generalize partial measurements",
@@ -332,6 +328,24 @@ class ReviewProfilesTest(unittest.TestCase):
                 for phrase in phrases:
                     with self.subTest(file=name, rule=lead, phrase=phrase):
                         self.assertIn(phrase, rule)
+
+    def test_gallery_ban_left_the_preamble_for_the_code_lock(self):
+        """gallery.require_conductor_for_gallery refuses --show and every writing --gallery action from a
+        worker (exit 2), so the review profiles no longer repeat that ban as prose; the viewer rule stays."""
+        for name in ("REVIEW_PROFILES.md", "REVIEW_PROFILES.de.md"):
+            text = read_skill(name)
+            for gone in ("ah01 --show", "populates the gallery", "befüllt ausschließlich der Dirigent"):
+                with self.subTest(file=name, gone=gone):
+                    self.assertNotIn(gone, text)
+            self.assertIn("`xdg-open`", preamble(name))
+
+    def test_research_profile_is_read_only_and_evidence_bound(self):
+        for name, needs in (("REVIEW_PROFILES.de.md", ("Nur lesend", "echter Quelle", "Messlücken", "`RÜCKFRAGE`")),
+                            ("REVIEW_PROFILES.md", ("Read-only", "real source", "measurement gaps", "`QUESTION`"))):
+            body = profile(name, "research")
+            for phrase in needs:
+                with self.subTest(file=name, phrase=phrase):
+                    self.assertIn(phrase, body)
 
     def test_profiles_keep_their_specific_safeguards(self):
         for name, needs in (
@@ -380,13 +394,11 @@ class ReviewProfilesTest(unittest.TestCase):
                 ("REVIEW_PROFILES.de.md", ("Öffentliche Release Notes, README, Installationsanleitung: Profil `text`, "
                                            "vor dem Veröffentlichen an den Nutzer",
                                            "(`open`, `xdg-open`) öffnest du niemals ungefragt",
-                                           "kein eigenmächtiges `ah01 --show`",
                                            "keine gestellten Scheinläufe oder „No-Tools“-Abkürzungen",
                                            "leblose Textwände", "ist `STATUS: NACHBESSERUNG NÖTIG`")),
                 ("REVIEW_PROFILES.md", ("Public release notes, README and install guides: profile `text`, to the user "
                                         "before publishing",
                                         "Never open Preview or system viewers (`open`, `xdg-open`) unasked",
-                                        "do not call `ah01 --show` on your own",
                                         "no staged dummy runs or \"no-tools\" shortcuts",
                                         "lifeless walls of text", "is `STATUS: REVISION NEEDED`"))):
             head, text = preamble(name), read_skill(name)

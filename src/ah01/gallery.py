@@ -808,6 +808,26 @@ Keys in the gallery:
   o                 open externally     r   reload     q or Ctrl+C   close""")
 
 
+# Read-only gallery actions a worker may run: listing the manifest, printing its path, the help.
+WORKER_READ_ONLY = {"list", "--path"}
+
+
+class WorkerRefused(Exception):
+    """A gallery action that writes the manifest or opens a pane was called by an ah01 worker."""
+
+
+def require_conductor_for_gallery(env=None, action="--show"):
+    """Hard worker lock: --show and every writing or pane-opening --gallery action (remove, prune, clear,
+    voting in the viewer, --open-pane, --toggle-pane) belong to the conductor and the user. With
+    AH01_WORKER set it raises WorkerRefused; only `--gallery list` and `--gallery --path` stay open."""
+    env = os.environ if env is None else env
+    worker = (env.get("AH01_WORKER") or "").strip()
+    if worker:
+        raise WorkerRefused(t("Refused: ah01 {action} cannot be run from an ah01 worker ({worker}). Only the "
+                              "conductor fills and tidies the gallery; name the checked image paths in your report.",
+                              action=action, worker=worker))
+
+
 def show(args):
     paths = []
     replace = no_open = False
@@ -852,9 +872,12 @@ def main(command, args):
         if args in (["--help"], ["-h"]):
             print(usage())
             return 0
-        if command == "--show":
-            return show(args)
         verb = args[0] if args and args[0] in GALLERY_COMMANDS | {"--open-pane", "--toggle-pane", "--path"} else ""
+        if command == "--show":
+            require_conductor_for_gallery(action="--show")
+            return show(args)
+        if verb not in WORKER_READ_ONLY:
+            require_conductor_for_gallery(action=" ".join(filter(None, ("--gallery", verb))))
         rest = args[1:] if verb else args
         if verb == "remove":
             explicit = None
@@ -909,6 +932,6 @@ def main(command, args):
             update_manifest(path)
             return view(path)
         return 0
-    except (ValueError, OSError, core.HostError) as exc:
+    except (ValueError, OSError, core.HostError, WorkerRefused) as exc:
         print_line(exc, sys.stderr)
-        return 2 if isinstance(exc, ValueError) else 1
+        return 2 if isinstance(exc, (ValueError, WorkerRefused)) else 1

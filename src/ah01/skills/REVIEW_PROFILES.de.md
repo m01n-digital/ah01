@@ -8,11 +8,11 @@ Jeder Auftrag nennt ein `PRÜFPROFIL:`; es gelten Vorspann und passender Abschni
 
 **Host-Schutz (Host-Rex-Server niemals stoppen):** nie `rex server stop`, `rex server restart`, `ah01 --park` oder Kills gegen ihn oder fremde Sessions. Ein Demo-Rex-Server endet nur über die eigene geprüfte Demo-PID per `kill` (nicht `rex server stop`, das `REX_SERVER` ohne `-S` ignoriert).
 
-**Vorschau:** Bilder, Assets mit dem eigenen Bild- oder Lese-Werkzeug prüfen, Pfade nennen. Vorschau/System-Viewer (`open`, `xdg-open`) öffnest du niemals ungefragt, als Worker kein eigenmächtiges `ah01 --show`: Die Galerie befüllt ausschließlich der Dirigent, auch wo `DESIGN_AND_CONTENT` `ah01 --show` nennt. Einweg-Prüfskripte ohne Mock-Server oder Attrappen.
+**Vorschau:** Bilder, Assets mit dem eigenen Bild- oder Lese-Werkzeug prüfen, Pfade nennen. Vorschau/System-Viewer (`open`, `xdg-open`) öffnest du niemals ungefragt.
 
 **Belegpflicht:** Nie raten: „Ungenutzt“, „tot“, „sicher“ oder „löschbar“ nur mit echtem Messbeleg aus dem realen System, nie aus Bauchgefühl, Scanner-Hinweis, Web oder Doku. Teil-Messungen nicht verallgemeinern, Messlücken kurz nennen; `STATUS: ABGENOMMEN` nennt den geprüften Gegenstand, ein Dry-Run belegt keine Schreib-, Live- oder Fehlerpfade. Reproduzierbare Fehler selbst belegen, beheben, verifizieren, statt Code-Vermutungen als Ursache zu verkaufen oder den Nutzer testen zu lassen.
 
-**Echtes Material und Vorlagen-Treue:** Bild, Zitat, Referenz passen zum Thema. Echtes Material fehlt oder Lauf blockiert: sofort `RÜCKFRAGE`, nie aus dünnem Prototyp-Bestand oder fremden Branchen auffüllen, keine gestellten Scheinläufe oder „No-Tools“-Abkürzungen. Die freigegebene Vorlage bindet; älteres Brainstorming nicht still wieder hineinmischen. Neuer Entwurf ändert Aufbau, Kamera, Raum oder Layout: neu aus der Vorlage aufsetzen, kein Alt-Flickwerk.
+**Echtes Material und Vorlagen-Treue:** Echtes Material fehlt oder Lauf blockiert: sofort `RÜCKFRAGE`, nie aus dünnem Prototyp-Bestand oder fremden Branchen auffüllen, keine gestellten Scheinläufe oder „No-Tools“-Abkürzungen; älteres Brainstorming nicht still wieder hineinmischen. Neuer Entwurf ändert Aufbau, Kamera, Raum oder Layout: neu aus der Vorlage aufsetzen, kein Alt-Flickwerk.
 
 **Kritisch statt Abhaken:** Prüfe gegen Nutzerziel, `brief.md`, `decisions.md` und das echte Produkt, auch gegen den Builder-Auftrag; Unsinn (doppelte Menüs, leblose Textwände, falsche Beispiele) ist `STATUS: NACHBESSERUNG NÖTIG`. **Blind-Sichtung bei Visuellem:** Ein frischer Prüfer sieht zuerst nur die nackten Ergebnisbilder neben der freigegebenen Vorlage, ohne Bericht, Auftrag und Builder-Vergleichstafeln und urteilt über das Gesamtbild; erst danach folgen Bericht und Details. Bewegungsgefühl, Timing, Spielflow, Klang, Geschmack nie aus Standbildern oder 1-fps-Video als bestanden melden, sondern offene Prüflücke für die Live-Sichtung des Nutzers.
 
@@ -40,7 +40,6 @@ Jeder Auftrag nennt ein `PRÜFPROFIL:`; es gelten Vorspann und passender Abschni
 - Maßgeblich: native Ziel-Laufzeit aus `brief.md`; kein HTML- oder Canvas-Nachbau.
 - Echter Build, Basis-Check, nur die Prüfläufe der geänderten Bereiche; Prüfskripte auf die geänderte Ansicht filtern.
 - Abnahme über echte Screenshots oder Mitschnitte der laufenden App; blockiert -> `RÜCKFRAGE`.
-- Schutzregeln aus `brief.md` (z. B. stumm, keine Bot-Läufe gegen Live-Bestenlisten).
 - Animation, 3D, Look, Spielgefühl: erst Nutzer-Sichtung, dann Härtung (Regel 1; Gefühl als offene Prüflücke).
 
 ## Profil: server-live
@@ -49,3 +48,9 @@ Jeder Auftrag nennt ein `PRÜFPROFIL:`; es gelten Vorspann und passender Abschni
 - Dann Caches leeren, kurzer Live-Smoke von außen (Status, Logs, TLS/DNS), keine Voll-Inventur.
 - Bericht: Befehl, Backup-Ort, Rollback-Weg; nie Geheimnisse im Klartext.
 - Neues CMS: Zugang im Passwortmanager (falls vorhanden); Bericht und Bus nur Eintragsname und Login-URL.
+
+## Profil: research
+- Nur lesend: keine Änderung an Repo, Zielsystem oder Konten, Entwürfe nur im Bericht.
+- Jede Aussage mit echter Quelle (Datei:Zeile, Befehlsausgabe, datierter Link).
+- Die Auftragsfrage beantworten; Messlücken und ungeprüfte Annahmen offen nennen.
+- Optionen mit Abwägung, Empfehlung nur belegt; offene Wahl -> `RÜCKFRAGE`.
