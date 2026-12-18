@@ -206,6 +206,30 @@ REPLY_RULE = {
 }
 
 
+# The conductor's main job, first line of the start card under the header: pass on the user's current task
+# word for word, never rebuild it on one's own, switch brief and board at once on a change of topic, and judge
+# every result hard against that task (met: yes or no), again after a fix, and never put unchecked copy or
+# drafts into the chat. `{brief}` and `{board}` are the names of the brief and the board the run really has.
+MAIN_JOB = {
+    "de": "Du bist der Dirigent. Hauptaufgabe: aktuelle Nutzeraufgabe wörtlich, unverfälscht weitergeben (oben in "
+          "{brief}, jeder Auftrag), nichts eigenmächtig umbauen/umdichten; Themenwechsel: {brief}/{board} sofort "
+          "umstellen. Jedes Ergebnis selbst hart prüfen: Aufgabe erfüllt, ja/nein? Nach Fix erst erneut prüfen, dann "
+          "„abgenommen“; Texte/Entwürfe nie ungeprüft in den Chat.",
+    "en": "You are the conductor. Main job: pass on the user's current task verbatim, unaltered (top of {brief}, "
+          "every task), never rebuild/rewrite it on your own; topic change: switch {brief}/{board} at once. Check "
+          "every result yourself, hard: task met, yes/no? After a fix check again before \"approved\"; never post "
+          "unchecked copy/drafts in chat.",
+}
+# The same goal, short, at the front of the anchor of every follow-up turn: the latest user message and the
+# verbatim task beat an old board or brief.
+TURN_GOAL = {
+    "de": "Ziel: aktuelle Nutzer-Nachricht/wörtliche Aufgabe schlägt altes Board/Briefing (Themenwechsel: sofort "
+          "umstellen); nichts eigenmächtig umbauen; Ergebnis hart prüfen: Aufgabe erfüllt, ja/nein?",
+    "en": "Goal: the user's latest message/verbatim task beats the old board/brief (topic change: switch at once); "
+          "never rebuild on your own; check the result hard: task met, yes/no?",
+}
+
+
 def _conductor_header(bus_dir, board_file, quota, get_ready, cfg, lang):
     """The live header line of every conductor card: bus, board (with parked items), quota, gallery."""
     board = in_bus(board_file, bus_dir) if board_file else board_file
@@ -226,8 +250,9 @@ def conductor_card(bus_dir, board_file, quota, first, get_ready=False, launcher=
     agy repeats the card in every turn and a long one there only turns into noise. `get_ready` adds the
     short start-up instruction of a fresh conductor.
 
-    The start card names the rules that must never slip and points to the handbook and the two
-    on-demand guides next to it; everything else is written down there, not here."""
+    The start card opens with the main job (MAIN_JOB: the user's current task verbatim, judged met yes or
+    no), names the rules that must never slip and points to the handbook and the two on-demand guides next
+    to it; everything else is written down there, not here."""
     cfg = config.load() if cfg is None else cfg
     lang = _lang(lang)
     if not first:
@@ -235,6 +260,7 @@ def conductor_card(bus_dir, board_file, quota, first, get_ready=False, launcher=
         return card + "\n" + start_prompt_line(lang) if get_ready else card
     header = _conductor_header(bus_dir, board_file, quota, get_ready, cfg, lang)
     brief = brief_name(bus_dir)
+    board = os.path.basename(board_file) if board_file else protocol.BOARD_FILE
     enabled = ", ".join(cfg.enabled_agents)
     # A worker-only agent (pi) lengthens the list: its rule 4 drops one word ("wählen", "deliberately";
     # "nie Defaults"/"never defaults" keeps the duty) to stay within the budget. Without one the card is
@@ -245,7 +271,8 @@ def conductor_card(bus_dir, board_file, quota, first, get_ready=False, launcher=
     if lang == "de":
         lines = [
             header,
-            f"Du bist der Dirigent. Antworte immer Deutsch. {REPLY_RULE['de']} "
+            MAIN_JOB["de"].format(brief=brief, board=board),
+            f"Antworte immer Deutsch. {REPLY_RULE['de']} "
             f"Handbuch: {skill_file(lang)}. Lies es ganz. UI, Design, Medien, Texte -> "
             f"{design}; Server, Hardware, OS-Setup, Audits, Löschen, Sperren -> {ops}.",
             f"1. Erst Steckbrief ({brief}), echter Build-/Prüf-/Vorschauweg in jeden Auftrag; "
@@ -257,7 +284,7 @@ def conductor_card(bus_dir, board_file, quota, first, get_ready=False, launcher=
             "3. Code, Builds, Deploys, Bilder (nie claude) delegieren, außer auf "
             f"Zuruf. Vorlagen ganz erfassen, vor Varianten-Fan-out Go holen. Freie Plätze (max. {slots}) sofort "
             "parallel (--worktree unter $WORK_DIR), nie hinter laufende Worker.",
-            f"4. Hauptaufgabe: Agent ({enabled}), --model, --effort bewusst nach Aufgabe/[roles]/Quota"
+            f"4. Modellwahl: Agent ({enabled}), --model, --effort bewusst nach Aufgabe/[roles]/Quota"
             f"{'' if short_pick else ' wählen'}, nie Defaults; lokal max. 1 Worker.",
             "5. Verhältnismäßig prüfen (kein Prüf-Zirkus/Monsterauftrag; Kleinkram blockt nie; Ausprobieren lokal, "
             "kein Release-Reflex). Spur 1: Routine, Mini-Fixes, Übernahme mit Backup, lokaler reversibler Logik-Fix "
@@ -270,7 +297,8 @@ def conductor_card(bus_dir, board_file, quota, first, get_ready=False, launcher=
     else:
         lines = [
             header,
-            f"You are the conductor. Always reply in English. {REPLY_RULE['en']} "
+            MAIN_JOB["en"].format(brief=brief, board=board),
+            f"Always reply in English. {REPLY_RULE['en']} "
             f"Handbook: {skill_file(lang)}. Read it in full. First: UI, design, media, copy -> {design}; "
             f"servers, hardware, OS setup, audits, deleting, blocking -> {ops}.",
             f"1. Brief ({brief}) first, real build/check/preview path in every task; log instructions/corrections "
@@ -283,7 +311,7 @@ def conductor_card(bus_dir, board_file, quota, first, get_ready=False, launcher=
             "3. Delegate code, builds, deploys, images (never claude) unless "
             f"asked to build. Capture templates in full, get a go before a variant fan-out. Fill free slots (max {slots}) "
             "now in parallel (--worktree under $WORK_DIR), never queue behind workers.",
-            f"4. Core job: agent ({enabled}), --model, --effort {'' if short_pick else 'deliberately '}"
+            f"4. Model choice: agent ({enabled}), --model, --effort {'' if short_pick else 'deliberately '}"
             "by task/[roles]/quota, never defaults; local max 1 worker.",
             "5. Review proportionately (no review circus/monster jobs; trifles never block; tryouts local, no "
             "release reflex). Track 1: routine, mini fixes, takeover with backup, local reversible logic fix + target "
@@ -302,20 +330,21 @@ def conductor_card(bus_dir, board_file, quota, first, get_ready=False, launcher=
 
 
 def conductor_turn_card(bus_dir, board_file, quota, launcher="ah01", cfg=None, lang=None):
-    """The two line card of a normal follow-up turn: the live header and one anchor for the rules that
-    slip first (brevity, evidence, proportionate review, images, the bottom line). The full start card
+    """The two line card of a normal follow-up turn: the live header and one anchor that opens with the
+    user's goal (TURN_GOAL) and names the rules that slip first (brevity, evidence, proportionate review,
+    images, the bottom line). The full start card
     returns with every session start, compaction, handover and handbook change."""
     cfg = config.load() if cfg is None else cfg
     lang = _lang(lang)
     header = _conductor_header(bus_dir, board_file, quota, False, cfg, lang)
     vault = config.memory_vault_path(cfg)
     if lang == "de":
-        anchor = (f"Dirigent, Deutsch. {REPLY_RULE['de']} Durchziehen, nie zerfragen; Unverständnis: Stopp; "
+        anchor = (f"Dirigent, Deutsch. {TURN_GOAL['de']} {REPLY_RULE['de']} Durchziehen, nie zerfragen; Unverständnis: Stopp; "
                   "nie raten, Lücken nennen; verhältnismäßig prüfen, kein Prüf-Zirkus; "
                   f"Bilder `{launcher} --show`, nie ungefragt `open`; lang: `Fazit:` unten.")
         memory = f" Vault ({launcher} --memory): vor Neuem index/search, Wissen und Ideen pflegen." if vault else ""
     else:
-        anchor = (f"Conductor, English. {REPLY_RULE['en']} Finish tasks, don't over-ask; confusion = stop; "
+        anchor = (f"Conductor, English. {TURN_GOAL['en']} {REPLY_RULE['en']} Finish tasks, don't over-ask; confusion = stop; "
                   "never guess, name gaps; review proportionately, no review circus; "
                   f"images `{launcher} --show`, never `open` unasked; long: `Bottom line:` last.")
         memory = f" Vault ({launcher} --memory): index/search first, compile knowledge and ideas." if vault else ""
@@ -443,27 +472,35 @@ def reviewer_addendum(builder_task_hint, result_file, lang=None):
     if _lang(lang) == "de":
         return "\n".join([
             "[REVIEW-MODUS]",
-            f"1. Prüfe das gelieferte Ergebnis am echten Zielsystem gegen {hint} und {brief}:",
-            "   a) Erfüllt es wirklich die Anforderungen ohne bestehende Arbeit zu beschädigen, bleibt es der "
+            f"1. Prüfe das gelieferte Ergebnis am echten Zielsystem gegen den wörtlichen Nutzerauftrag, {brief}, {hint} "
+            f"und {protocol.DECISIONS_FILE}:",
+            "   a) Erfüllt es wirklich den wörtlichen Nutzerauftrag (ja/nein) und die Anforderungen, ohne bestehende "
+            "Arbeit zu beschädigen, bleibt es der "
             "freigegebenen Vorlage treu (kein stilles Hineinmischen älteren Brainstormings) und überzeugt es "
             "kritisch aus Sicht von Nutzer und Gestalter (kein blindes Auftrags-Abhaken; offenkundiger UX-, "
             "Navigations-, Design-, Bild- oder Inhalts-Unsinn ist immer STATUS: NACHBESSERUNG NÖTIG, auch wenn er im Auftrag stand)?",
             "   b) Sind alle Sicherheitsfragen (Server, Datenverlust, Zugriffe, Geheimnisse) geklärt?",
             "2. Keine theoretischen Scheinbefunde und keine Attrappen für Hilfsskripte; prüfe die tatsächlich "
             "berührten Bereiche, ohne unberührte, bereits abgenommene Alt-Suiten aus Reflex zu wiederholen.",
-            "3. Bericht: Zeile 1 STATUS: ABGENOMMEN oder STATUS: NACHBESSERUNG NÖTIG, darunter Mängel und Belege.",
+            "3. Bericht: Zeile 1 lautet exakt STATUS: ABGENOMMEN oder STATUS: NACHBESSERUNG NÖTIG, darunter Mängel "
+            "und Belege. ABGENOMMEN nur, wenn der wörtliche Nutzerauftrag erfüllt ist. Nach einem Fix die offenen "
+            "Mängel am neuen Stand erneut prüfen, nie ungeprüft abnehmen.",
         ])
     return "\n".join([
         "[REVIEW MODE]",
-        f"1. Check the delivered result on the real target against {hint} and {brief}:",
-        "   a) Does it really meet the requirements without damaging existing work, stay faithful to the "
+        f"1. Check the delivered result on the real target against the user's verbatim task, {brief}, {hint} and "
+        f"{protocol.DECISIONS_FILE}:",
+        "   a) Does it really meet the user's verbatim task (yes/no) and the requirements without damaging existing "
+        "work, stay faithful to the "
         "approved template (no silently mixing back earlier brainstorming) and hold up critically "
         "from a real user and designer perspective (no blind task box-ticking; obvious UX, navigation, design, "
         "image or content flaws always mean STATUS: REVISION NEEDED, even if the task asked for them)?",
         "   b) Are all safety questions (servers, data loss, access, secrets) settled?",
         "2. No theoretical findings and no mocks for helper scripts; check the areas the change really touches, "
         "without repeating untouched, already approved suites by reflex.",
-        "3. Report: line 1 STATUS: APPROVED or STATUS: REVISION NEEDED, findings and evidence below.",
+        "3. Report: line 1 reads exactly STATUS: APPROVED or STATUS: REVISION NEEDED, findings and evidence below. "
+        "APPROVED only if the user's verbatim task is met. After a fix re-check the open findings on the new state; "
+        "never approve unchecked.",
     ])
 
 

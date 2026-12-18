@@ -179,7 +179,7 @@ class LanguageTest(IsolatedCase):
                     self.assertIn(phrase, rule[0])
                     self.assertLess(rule[0].index(phrase), rule[0].index(dispatch),
                                     "the gate stands before the call to start in parallel")
-                self.assertEqual(len(card.splitlines()), 8, "header, role line and the six rules")
+                self.assertEqual(len(card.splitlines()), 9, "header, main job, role line and the six rules")
 
     def test_quality_gates_in_cards_in_both_languages(self):
         from ah01 import cards

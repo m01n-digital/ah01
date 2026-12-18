@@ -3886,8 +3886,8 @@ class Start(CoreCase):
             self.assertIs(out["card_inlined"], True, repr(hooks_line))
             self.assertTrue(prompt.startswith(f"[WORKER check | Task: {bus}/task-check.md | "), repr(hooks_line))
             self.assertIn("[REVIEW MODE]", prompt, repr(hooks_line))
-            self.assertIn("against task-cart.md and brief.md", prompt, repr(hooks_line))
-            self.assertIn("STATUS: APPROVED or STATUS: REVISION NEEDED", prompt, repr(hooks_line))
+            self.assertIn("against the user's verbatim task, brief.md, task-cart.md and decisions.md", prompt, repr(hooks_line))
+            self.assertIn("line 1 reads exactly STATUS: APPROVED or STATUS: REVISION NEEDED,", prompt, repr(hooks_line))
             self.assertTrue(prompt.endswith("\n\n▶ review it"), repr(hooks_line))
             # Exactly the card the hook builds for this task, nothing of its own.
             self.assertEqual(prompt, cards.task_worker_card("check", bus, os.path.join(bus, "task-check.md"))
@@ -3902,8 +3902,8 @@ class Start(CoreCase):
         prompt = out["initial_prompt"]
         self.assertIs(out["card_inlined"], True)
         self.assertIn("[REVIEW-MODUS]", prompt)
-        self.assertIn("STATUS: ABGENOMMEN oder STATUS: NACHBESSERUNG NÖTIG", prompt)
-        self.assertIn("gegen task-<builder>.md bzw. handover.md und brief.md", prompt)
+        self.assertIn("Zeile 1 lautet exakt STATUS: ABGENOMMEN oder STATUS: NACHBESSERUNG NÖTIG,", prompt)
+        self.assertIn("gegen den wörtlichen Nutzerauftrag, brief.md, task-<builder>.md bzw. handover.md und decisions.md", prompt)
 
     def test_inlined_worker_card_reads_the_role_like_the_hook(self):
         # The role line decides, the name only counts without one, and the newest task variant is the task.
@@ -3918,7 +3918,7 @@ class Start(CoreCase):
         os.utime(newer, (stamp, stamp))
         code, out, _ = self.start("--worker", "scout", "--kind", "codex", "--bus", bus, "--", "▶ go")
         self.assertTrue(out["initial_prompt"].startswith(f"[WORKER scout | Task: {newer} | "))
-        self.assertIn("against task-api.md and brief.md", out["initial_prompt"])
+        self.assertIn("against the user's verbatim task, brief.md, task-api.md and decisions.md", out["initial_prompt"])
 
     def test_start_prompt_follows_the_language(self):
         os.environ["AH01_LANG"] = "de"

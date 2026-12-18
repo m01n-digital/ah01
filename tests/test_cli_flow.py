@@ -329,11 +329,11 @@ class WorkerVerbTest(FlowCase):
             prompt = plan["initial_prompt"]
             self.assertTrue(prompt.startswith("[WORKER check | Task: "), text)
             self.assertIn("[REVIEW MODE]", prompt, text)
-            self.assertIn("against task-builder.md and brief.md", prompt, text)
-            self.assertIn("STATUS: APPROVED or STATUS: REVISION NEEDED", prompt, text)
+            self.assertIn("against the user's verbatim task, brief.md, task-builder.md and decisions.md", prompt, text)
+            self.assertIn("line 1 reads exactly STATUS: APPROVED or STATUS: REVISION NEEDED,", prompt, text)
             self.assertEqual(plan["agent_argv"][-1], prompt, "the card really is what Codex is started with")
         german = json.loads(self.cli("--lang", "de", *argv, env=self.rex_env(AH01_DRY_RUN="1", REX_BLOCK=WORKER)).stdout)
-        self.assertIn("STATUS: ABGENOMMEN oder STATUS: NACHBESSERUNG NÖTIG", german["initial_prompt"])
+        self.assertIn("Zeile 1 lautet exakt STATUS: ABGENOMMEN oder STATUS: NACHBESSERUNG NÖTIG,", german["initial_prompt"])
         self.write(toml, "[features]\nhooks = true\n")
         plan = json.loads(self.cli(*argv, env=self.rex_env(AH01_DRY_RUN="1", REX_BLOCK=WORKER)).stdout)
         self.assertIs(plan["card_inlined"], False)
@@ -353,7 +353,7 @@ class WorkerVerbTest(FlowCase):
         flag, card, boundary, prompt = plan["agent_argv"][-4:]
         self.assertEqual((flag, boundary, prompt), ("--append-system-prompt", "--", "▶ Review the cart"))
         self.assertTrue(card.startswith("[WORKER check | Task: "))
-        self.assertIn("STATUS: APPROVED or STATUS: REVISION NEEDED", card)
+        self.assertIn("line 1 reads exactly STATUS: APPROVED or STATUS: REVISION NEEDED,", card)
 
     def test_spawn_needs_a_run_and_refuses_reserved_names(self):
         without_run = self.cli("--spawn", "builder", "--kind", "codex", env=self.rex_env(AH01_DRY_RUN="1"))

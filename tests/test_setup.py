@@ -1084,6 +1084,23 @@ class SkillTest(IsolatedCase):
                                  ("removed", ["SKILL.md", "REVIEW_PROFILES.md"], []))
                 self.assertFalse(os.path.exists(folder))
 
+    def test_v030_handbooks_are_known_packaged_versions(self):
+        """The handbooks of v0.3.0 (f93b2a4, before the main job above the decision tree) stay recognised for
+        upgrade and uninstall, and the current handbooks are not legacy."""
+        repo = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        known = installer._PREVIOUS_PACKAGED_SHA256["SKILL.md"]
+        for lang, suffix, digest in (
+                ("en", ".md", "bb49e282b800838146ce36d3850b0390380d21653aa0dc9ac917ca606b212b71"),
+                ("de", ".de.md", "510b82951ec6d8847c55d923c48843dc6ced4ba9cc36982a72a48c61edb512b5")):
+            with self.subTest(lang=lang):
+                self.assertIn(digest, known)
+                current = self.packaged("SKILL.md", lang=lang)
+                self.assertNotIn(hashlib.sha256(current).hexdigest(), known, "the current handbook is not legacy")
+                proc = subprocess.run(["git", "-C", repo, "show", f"f93b2a4:src/ah01/skills/SKILL{suffix}"],
+                                      capture_output=True, check=False)
+                if proc.returncode == 0 and proc.stdout:    # no history in an unpacked sdist
+                    self.assertEqual(hashlib.sha256(proc.stdout).hexdigest(), digest)
+
     def test_33a950c_review_profiles_are_known_packaged_versions(self):
         """The profiles shipped before the host-safety paragraph stay recognised for upgrade and uninstall."""
         repo = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))

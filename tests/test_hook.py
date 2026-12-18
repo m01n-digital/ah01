@@ -427,8 +427,8 @@ class ClientRoleTests(HookCase):
             self.worker(name, task)
             text = context(hook.run_client(self.prompt(session=f"r{session}"), "claude"))
             self.assertIn("[REVIEW MODE]", text, name)
-            self.assertIn(f"against {hint} and brief.md", text, name)
-            self.assertIn("STATUS: APPROVED or STATUS: REVISION NEEDED", text, name)
+            self.assertIn(f"against the user's verbatim task, brief.md, {hint} and decisions.md", text, name)
+            self.assertIn("line 1 reads exactly STATUS: APPROVED or STATUS: REVISION NEEDED,", text, name)
 
     def test_review_addendum_keeps_the_review_on_what_the_change_touches(self):
         from ah01 import cards
@@ -465,6 +465,41 @@ class ClientRoleTests(HookCase):
                     self.assertIn(phrase, text)
             self.assertEqual(len(cards.reviewer_addendum(
                 "task-builder.md", os.path.join(self.bus, "result-check.md"), lang).splitlines()), 6)
+
+    def test_review_addendum_checks_the_verbatim_user_task_and_never_approves_unchecked(self):
+        """A reviewer judges against the user's verbatim task and decisions.md, not only against the builder task
+        and the brief; approval needs the user's task met, and after a fix the open findings are checked again."""
+        from ah01 import cards
+        for lang, needs in (
+                ("en", ("against the user's verbatim task, brief.md, task-builder.md and decisions.md",
+                        "meet the user's verbatim task (yes/no)", "APPROVED only if the user's verbatim task is met.",
+                        "After a fix re-check the open findings on the new state; never approve unchecked.")),
+                ("de", ("gegen den wörtlichen Nutzerauftrag, brief.md, task-builder.md und decisions.md",
+                        "den wörtlichen Nutzerauftrag (ja/nein)", "ABGENOMMEN nur, wenn der wörtliche Nutzerauftrag erfüllt ist.",
+                        "Nach einem Fix die offenen Mängel am neuen Stand erneut prüfen, nie ungeprüft abnehmen."))):
+            addendum = cards.reviewer_addendum("task-builder.md", os.path.join(self.bus, "result-check.md"), lang)
+            self.assertEqual(len(addendum.splitlines()), 6, "the card stays short")
+            for phrase in needs:
+                with self.subTest(lang=lang, phrase=phrase):
+                    self.assertIn(phrase, addendum)
+            self.assertNotIn("(", addendum[addendum.index("3. "):], "no addition the reviewer could copy into line 1")
+            if lang == "de":
+                self.assertNotRegex(addendum, "[—–]")
+
+    def test_review_addendum_offers_exactly_the_two_first_lines_the_parser_reads(self):
+        """The reviewer copies line 1 from the card: both offered lines stand bare, without a condition in brackets,
+        and the real status parser reads them as approved and revision. The condition follows in its own sentence."""
+        from ah01 import cards
+        for lang, lead, join, condition in (
+                ("en", "line 1 reads exactly ", " or ", "APPROVED only if the user's verbatim task is met."),
+                ("de", "Zeile 1 lautet exakt ", " oder ", "ABGENOMMEN nur, wenn der wörtliche Nutzerauftrag erfüllt ist.")):
+            addendum = cards.reviewer_addendum("task-builder.md", os.path.join(self.bus, "result-check.md"), lang)
+            report = addendum[addendum.index(lead) + len(lead):]
+            offered = report[:report.index(",")].split(join)
+            with self.subTest(lang=lang):
+                self.assertEqual(offered, [protocol.marker("approved", lang), protocol.marker("revision", lang)])
+                self.assertEqual([protocol.parse_status(line) for line in offered], ["approved", "revision"])
+                self.assertLess(report.index(","), report.index(condition), "the condition follows the offered lines")
 
     def test_hook_card_and_inlined_card_of_a_worker_are_the_same_text(self):
         from ah01 import cards
@@ -539,7 +574,7 @@ class ClientRoleTests(HookCase):
         self.assertNotIn("brief.md daneben", text.replace("steckbrief.md", ""))
         self.worker("pruefer", "# Review\n**ROLLE:** reviewer\n")
         text = context(hook.run_client(self.prompt(session="r1"), "codex"))
-        self.assertIn("und steckbrief.md:", text)
+        self.assertIn("gegen den wörtlichen Nutzerauftrag, steckbrief.md,", text)
         self.assertNotIn(" brief.md", text)
 
     def test_conductor_and_handover_cards_name_the_files_that_exist(self):
@@ -577,7 +612,8 @@ class ClientRoleTests(HookCase):
     def test_reviewer_hint_from_the_builder_task_next_to_it(self):
         self.write(os.path.join(self.bus, "task-api.md"), "ROLE: builder\n")
         self.worker("api-reviewer", "# Review\n")
-        self.assertIn("against task-api.md and brief.md", context(hook.run_client(self.prompt(), "claude")))
+        self.assertIn("against the user's verbatim task, brief.md, task-api.md and decisions.md",
+                      context(hook.run_client(self.prompt(), "claude")))
 
     def test_changed_task_sends_the_card_again(self):
         self.worker()

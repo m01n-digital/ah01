@@ -12,9 +12,15 @@ from tests.helpers import IsolatedCase
 
 from ah01 import cards, config, runs
 
-START_CARD_MAX = 2420           # characters, without the memory line and the handover addendum
-TURN_CARD_MAX = 600             # characters, without the memory note
-TURN_CARD_WITH_MEMORY_MAX = 710
+# The main job of the start card and the goal at the front of the turn anchor have budgets of their own: they
+# came on top of the slimmed cards, everything else keeps the old budgets (2420, 600 and 710, see
+# RestWithinOldBudgetTest).
+MAIN_JOB_MAX = 370              # characters of the main job line, with brief.md and board.md
+TURN_GOAL_MAX = 190             # characters of the goal sentence in the turn anchor
+OLD_START_CARD_MAX, OLD_TURN_CARD_MAX, OLD_TURN_CARD_WITH_MEMORY_MAX = 2420, 600, 710
+START_CARD_MAX = OLD_START_CARD_MAX + MAIN_JOB_MAX + 1          # without the memory line and the handover addendum
+TURN_CARD_MAX = OLD_TURN_CARD_MAX + TURN_GOAL_MAX + 1           # without the memory note
+TURN_CARD_WITH_MEMORY_MAX = OLD_TURN_CARD_WITH_MEMORY_MAX + TURN_GOAL_MAX + 1
 # The reply rule, word for word: brief without filler and without an unasked tech dump, checked inside,
 # every concrete name and consequence plus the next step or options, no style announcements.
 REPLY_RULE = {
@@ -119,7 +125,7 @@ class SizeTest(IsolatedCase):
                 card = start_card(lang)
                 self.assertIn(cards.skill_file(lang), card)
                 self.assertLessEqual(measured(card, lang), START_CARD_MAX)
-                self.assertEqual(len(card.splitlines()), 8, "header, role line and the six rules")
+                self.assertEqual(len(card.splitlines()), 9, "header, main job, role line and the six rules")
 
     def test_turn_card_is_two_lines_within_its_budget(self):
         for lang in ("en", "de"):
@@ -138,7 +144,7 @@ class SizeTest(IsolatedCase):
     def test_turn_card_is_much_shorter_than_the_start_card(self):
         for lang in ("en", "de"):
             with self.subTest(lang=lang):
-                self.assertLess(len(turn_card(lang)) * 4, len(start_card(lang)))
+                self.assertLess(len(turn_card(lang)) * 3, len(start_card(lang)))
 
 
 class QuotaWarningTest(IsolatedCase):
@@ -249,18 +255,18 @@ class QuotaWarningTest(IsolatedCase):
 
 FOUR_AGENTS = ("agy", "claude", "codex", "pi")
 THREE_AGENTS = ("agy", "claude", "codex")
-# The slimmed cards before Pi (skill diet, 174c75d) with the Track 1 gate of v0.3.0 in rule 5 of the start
-# card: card_digest of every case of CardsWithoutMemoryTest. Only rule 5 differs from 174c75d; the turn card
-# is the same.
+# The slimmed cards before Pi (skill diet, 174c75d) with the Track 1 gate of v0.3.0 in rule 5 of the start card,
+# the main job above the role line, "Modellwahl"/"Model choice" in rule 4 and the goal at the front of the turn
+# anchor (MainJobTest): card_digest of every case of CardsWithoutMemoryTest.
 CARD_SHA256_WITHOUT_PI = {
-    ("en", "default"): "80cf4abc1573071d33ce8342497d87740fba7bebc1aa5a9ed2e5d9a65042727e",
-    ("en", "three"): "80cf4abc1573071d33ce8342497d87740fba7bebc1aa5a9ed2e5d9a65042727e",
-    ("en", "two"): "8a3b52f34633f4c2deb675f91c07a06ea2c0d73c6303e6751bf74e4c941ec28e",
-    ("en", "pi table only"): "80cf4abc1573071d33ce8342497d87740fba7bebc1aa5a9ed2e5d9a65042727e",
-    ("de", "default"): "d53cb9a5ee51915cc7c0996f7b04082974f27e0fc0a9b9b41b3bc36e71eb205d",
-    ("de", "three"): "d53cb9a5ee51915cc7c0996f7b04082974f27e0fc0a9b9b41b3bc36e71eb205d",
-    ("de", "two"): "2e0bdfacc7f258ad87e13f4660a8b5a889eeea86c745183587c73dc4ac48e728",
-    ("de", "pi table only"): "d53cb9a5ee51915cc7c0996f7b04082974f27e0fc0a9b9b41b3bc36e71eb205d",
+    ("en", "default"): "dff011f5c4d319125c5e868a58c6a257ae4bcfd16324305e8111a94010bd8895",
+    ("en", "three"): "dff011f5c4d319125c5e868a58c6a257ae4bcfd16324305e8111a94010bd8895",
+    ("en", "two"): "3839559006924cda16444a233b4ba47b9e26c7e9a09587a1e74b44e3ffa168aa",
+    ("en", "pi table only"): "dff011f5c4d319125c5e868a58c6a257ae4bcfd16324305e8111a94010bd8895",
+    ("de", "default"): "8da7d42e71958a7dabbc3babb37ef5e6d1af6d2191fc39d3287f255ca4a8c6fc",
+    ("de", "three"): "8da7d42e71958a7dabbc3babb37ef5e6d1af6d2191fc39d3287f255ca4a8c6fc",
+    ("de", "two"): "a4a569a5d4718307722464cb8149e6be2a6b4e48b3134f3fd1b2f6c5f1ee98e7",
+    ("de", "pi table only"): "8da7d42e71958a7dabbc3babb37ef5e6d1af6d2191fc39d3287f255ca4a8c6fc",
 }
 
 
@@ -341,16 +347,16 @@ class FourAgentBudgetTest(IsolatedCase):
 
     def test_rule_four_names_pi_in_its_short_form(self):
         cfg = config.Config(path="", enabled_agents=FOUR_AGENTS)
-        expected = {"de": "4. Hauptaufgabe: Agent (agy, claude, codex, pi), --model, --effort bewusst nach "
+        expected = {"de": "4. Modellwahl: Agent (agy, claude, codex, pi), --model, --effort bewusst nach "
                           "Aufgabe/[roles]/Quota, nie Defaults; lokal max. 1 Worker.",
-                    "en": "4. Core job: agent (agy, claude, codex, pi), --model, --effort by task/[roles]/quota, "
+                    "en": "4. Model choice: agent (agy, claude, codex, pi), --model, --effort by task/[roles]/quota, "
                           "never defaults; local max 1 worker."}
         for lang, rule in expected.items():
             with self.subTest(lang=lang):
                 self.assertIn(rule, start_card(lang, cfg).splitlines())
-        three = {"de": "4. Hauptaufgabe: Agent (agy, claude, codex), --model, --effort bewusst nach "
+        three = {"de": "4. Modellwahl: Agent (agy, claude, codex), --model, --effort bewusst nach "
                        "Aufgabe/[roles]/Quota wählen, nie Defaults; lokal max. 1 Worker.",
-                 "en": "4. Core job: agent (agy, claude, codex), --model, --effort deliberately by "
+                 "en": "4. Model choice: agent (agy, claude, codex), --model, --effort deliberately by "
                        "task/[roles]/quota, never defaults; local max 1 worker."}
         for lang, rule in three.items():
             with self.subTest(lang=lang, agents=3):
@@ -406,7 +412,11 @@ class CardsWithoutMemoryTest(IsolatedCase):
 class StartCardTest(IsolatedCase):
     RULES = {
         "en": (
-            ("You are the conductor.", "Always reply in English.", REPLY_RULE["en"], "Read it in full.",
+            ("You are the conductor. Main job:", "the user's current task verbatim, unaltered",
+             "top of brief.md, every task", "never rebuild/rewrite it on your own",
+             "topic change: switch brief.md/board.md at once", "Check every result yourself, hard: task met, yes/no?",
+             "After a fix check again before \"approved\"", "never post unchecked copy/drafts in chat"),
+            ("Always reply in English.", REPLY_RULE["en"], "Read it in full.",
              "First: UI, design, media, copy -> DESIGN_AND_CONTENT.md; servers,"),
             ("1. Brief (brief.md) first", "real build/check/preview path in every task",
              "instructions/corrections in decisions.md at once", "Never overwrite user work unasked."),
@@ -419,7 +429,7 @@ class StartCardTest(IsolatedCase):
             ("3. Delegate code, builds, deploys, images (never claude)", "unless asked to build",
              "Capture templates in full", "get a go before a variant fan-out", "Fill free slots (max 6) now in parallel",
              "--worktree under $WORK_DIR", "never queue behind workers"),
-            ("4. Core job:", "--model, --effort deliberately by task/[roles]/quota", "never defaults",
+            ("4. Model choice:", "--model, --effort deliberately by task/[roles]/quota", "never defaults",
              "local max 1 worker"),
             ("5. Review proportionately (no review circus/monster jobs; trifles never block; tryouts local, no "
              "release reflex).",
@@ -432,7 +442,12 @@ class StartCardTest(IsolatedCase):
              "advice only with evidence"),
         ),
         "de": (
-            ("Du bist der Dirigent.", "Antworte immer Deutsch.", REPLY_RULE["de"], "Lies es ganz."),
+            ("Du bist der Dirigent. Hauptaufgabe:", "aktuelle Nutzeraufgabe wörtlich, unverfälscht weitergeben",
+             "oben in brief.md, jeder Auftrag", "nichts eigenmächtig umbauen/umdichten",
+             "Themenwechsel: brief.md/board.md sofort umstellen",
+             "Jedes Ergebnis selbst hart prüfen: Aufgabe erfüllt, ja/nein?",
+             "Nach Fix erst erneut prüfen, dann „abgenommen“", "Texte/Entwürfe nie ungeprüft in den Chat"),
+            ("Antworte immer Deutsch.", REPLY_RULE["de"], "Lies es ganz."),
             ("1. Erst Steckbrief (brief.md)", "echter Build-/Prüf-/Vorschauweg in jeden Auftrag",
              "Vorgaben sofort in decisions.md", "Nutzerarbeit nie ungefragt überschreiben."),
             ("2. Aufträge, Pflichtteile, eigene Fixes durchziehen, nicht zerfragen;",
@@ -445,7 +460,7 @@ class StartCardTest(IsolatedCase):
              "Vorlagen ganz erfassen", "vor Varianten-Fan-out Go holen",
              "Freie Plätze (max. 6) sofort parallel", "--worktree unter $WORK_DIR",
              "nie hinter laufende Worker"),
-            ("4. Hauptaufgabe:", "--model, --effort bewusst nach Aufgabe/[roles]/Quota wählen", "nie Defaults",
+            ("4. Modellwahl:", "--model, --effort bewusst nach Aufgabe/[roles]/Quota wählen", "nie Defaults",
              "lokal max. 1 Worker"),
             ("5. Verhältnismäßig prüfen (kein Prüf-Zirkus/Monsterauftrag; Kleinkram blockt nie; Ausprobieren lokal, "
              "kein Release-Reflex).",
@@ -475,7 +490,7 @@ class StartCardTest(IsolatedCase):
                 ("de", "UI, Design, Medien, Texte -> DESIGN_AND_CONTENT.de.md",
                  "Server, Hardware, OS-Setup, Audits, Löschen, Sperren -> SYSTEM_AND_OPS.de.md")):
             with self.subTest(lang=lang):
-                role = start_card(lang).splitlines()[1]
+                role = start_card(lang).splitlines()[2]
                 self.assertIn(design_topics, role)
                 self.assertIn(ops_topics, role)
                 for guide in (cards.design_guide_file(lang), cards.ops_guide_file(lang)):
@@ -556,7 +571,7 @@ class TurnCardTest(IsolatedCase):
         for lang, rule in REPLY_RULE.items():
             with self.subTest(lang=lang):
                 card = start_card(lang).splitlines()
-                self.assertIn(rule, card[1])
+                self.assertIn(rule, card[2])
                 self.assertEqual("\n".join(card).count(rule), 1)
                 anchor = turn_card(lang).splitlines()[1]
                 self.assertEqual(anchor.count(rule), 1)
@@ -570,7 +585,7 @@ class TurnCardTest(IsolatedCase):
         for lang, duties in REPLY_DUTIES.items():
             with self.subTest(lang=lang):
                 self.assertEqual(REPLY_RULE[lang], cards.REPLY_RULE[lang])
-                for line in (start_card(lang).splitlines()[1], turn_card(lang).splitlines()[1]):
+                for line in (start_card(lang).splitlines()[2], turn_card(lang).splitlines()[1]):
                     for duty in duties:
                         with self.subTest(lang=lang, duty=duty, line=line[:20]):
                             self.assertIn(duty, line)
@@ -641,7 +656,7 @@ class CounterweightRuleTest(IsolatedCase):
     def test_start_card_rule_two_carries_the_counterweight_before_the_evidence_rule(self):
         for lang, phrases in self.START.items():
             with self.subTest(lang=lang):
-                rule = start_card(lang).splitlines()[3]
+                rule = start_card(lang).splitlines()[4]
                 for phrase in phrases:
                     self.assertIn(phrase, rule)
                 evidence = "nie raten" if lang == "de" else "never guess"
@@ -666,7 +681,7 @@ class CounterweightRuleTest(IsolatedCase):
                 card, anchor = start_card(lang), turn_card(lang).splitlines()[1]
                 self.assertIn(start_open, card)
                 self.assertIn(turn_open, anchor)
-                self.assertIn(start_bottom, card.splitlines()[7])
+                self.assertIn(start_bottom, card.splitlines()[8])
                 self.assertIn(turn_bottom, anchor)
                 for absolute in ("kein `open`", "no `open`"):
                     self.assertNotIn(absolute, card + anchor)
@@ -697,7 +712,7 @@ class ProportionalityBrakeTest(IsolatedCase):
     def test_start_card_rule_five_opens_with_the_brake(self):
         for lang, brake in self.START.items():
             with self.subTest(lang=lang):
-                self.assertTrue(start_card(lang).splitlines()[6].startswith(brake))
+                self.assertTrue(start_card(lang).splitlines()[7].startswith(brake))
 
     def test_turn_anchor_carries_the_brake(self):
         for lang, brake in self.ANCHOR.items():
@@ -705,10 +720,11 @@ class ProportionalityBrakeTest(IsolatedCase):
                 self.assertEqual(turn_card(lang).splitlines()[1].count(brake), 1)
 
     def test_both_cards_are_shorter_than_in_v0_2_15(self):
+        """Without the main job and the turn goal, which came later on purpose (MainJobTest)."""
         for lang, (start, turn) in self.V0215.items():
             with self.subTest(lang=lang):
-                self.assertLess(measured(start_card(lang), lang), start)
-                self.assertLess(len(turn_card(lang)), turn)
+                self.assertLess(measured(start_card(lang), lang) - len(start_card(lang).splitlines()[1]) - 1, start)
+                self.assertLess(len(turn_card(lang)) - len(cards.TURN_GOAL[lang]) - 1, turn)
 
 
 class TrackOneGateTest(IsolatedCase):
@@ -759,7 +775,7 @@ class TrackOneGateTest(IsolatedCase):
 
     def test_start_card_handbook_and_profiles_carry_the_same_gate(self):
         for lang in ("de", "en"):
-            rule = start_card(lang).splitlines()[6]
+            rule = start_card(lang).splitlines()[7]
             head = self.guide(lang, "SKILL")
             head = head[:head.index("## 1.")]
             branch = [line for line in head.splitlines() if line.startswith("3. **")]
@@ -789,6 +805,100 @@ class TrackOneGateTest(IsolatedCase):
                     self.assertNotIn(field, texts)
 
     def test_german_texts_have_no_typographic_dashes(self):
-        rule = start_card("de").splitlines()[6]
+        rule = start_card("de").splitlines()[7]
         for text in (rule, self.guide("de", "SKILL"), self.guide("de", "REVIEW_PROFILES")):
             self.assertNotRegex(text, "[—–]")
+
+
+class MainJobTest(IsolatedCase):
+    """Two conductors in a row worked past the user's task: they rebuilt it on their own, put process ticks above
+    the result and lost the thread on a change of topic. The start card now opens with the main job (the user's
+    current task verbatim, never rebuilt, every result judged met yes or no, again after a fix, no unchecked
+    copy in the chat); the turn anchor opens with the same goal; choosing the model stays a duty, but as a tool."""
+    MAIN = {
+        "de": ("Hauptaufgabe:", "aktuelle Nutzeraufgabe wörtlich, unverfälscht weitergeben", "nichts eigenmächtig",
+               "Themenwechsel", "sofort umstellen", "Aufgabe erfüllt, ja/nein?", "erst erneut prüfen",
+               "„abgenommen“", "nie ungeprüft in den Chat"),
+        "en": ("Main job:", "the user's current task verbatim, unaltered", "never rebuild/rewrite it on your own",
+               "topic change", "at once", "task met, yes/no?", "check again before \"approved\"",
+               "never post unchecked copy/drafts in chat"),
+    }
+    GOAL = {
+        "de": ("aktuelle Nutzer-Nachricht/wörtliche Aufgabe schlägt altes Board/Briefing",
+               "(Themenwechsel: sofort umstellen)", "nichts eigenmächtig umbauen",
+               "Ergebnis hart prüfen: Aufgabe erfüllt, ja/nein?"),
+        "en": ("the user's latest message/verbatim task beats the old board/brief", "(topic change: switch at once)",
+               "never rebuild on your own", "check the result hard: task met, yes/no?"),
+    }
+    MODEL = {"de": ("4. Modellwahl:", "nie Defaults"), "en": ("4. Model choice:", "never defaults")}
+
+    def test_main_job_is_the_first_line_under_the_header(self):
+        for lang, phrases in self.MAIN.items():
+            with self.subTest(lang=lang):
+                lines = start_card(lang).splitlines()
+                self.assertEqual(lines[1], cards.MAIN_JOB[lang].format(brief="brief.md", board="board.md"))
+                self.assertLessEqual(len(lines[1]), MAIN_JOB_MAX)
+                for phrase in phrases:
+                    with self.subTest(lang=lang, phrase=phrase):
+                        self.assertIn(phrase, lines[1])
+                self.assertEqual("\n".join(lines).count(phrases[0]), 1, "one main job only")
+
+    def test_model_choice_is_a_duty_but_no_longer_the_main_job(self):
+        for lang, (lead, duty) in self.MODEL.items():
+            with self.subTest(lang=lang):
+                card = start_card(lang)
+                rule = [line for line in card.splitlines() if line.startswith("4. ")]
+                self.assertEqual(len(rule), 1)
+                self.assertTrue(rule[0].startswith(lead))
+                self.assertIn(duty, rule[0])
+                self.assertIn("--model, --effort", rule[0])
+                for old in ("Hauptaufgabe: Agent", "Core job"):
+                    self.assertNotIn(old, card)
+
+    def test_turn_anchor_opens_with_the_goal(self):
+        for lang, phrases in self.GOAL.items():
+            with self.subTest(lang=lang):
+                anchor = turn_card(lang).splitlines()[1]
+                role = "Dirigent, Deutsch. " if lang == "de" else "Conductor, English. "
+                self.assertTrue(anchor.startswith(role + cards.TURN_GOAL[lang] + " " + REPLY_RULE[lang]))
+                self.assertLessEqual(len(cards.TURN_GOAL[lang]), TURN_GOAL_MAX)
+                self.assertEqual(anchor.count(cards.TURN_GOAL[lang]), 1)
+                for phrase in phrases:
+                    with self.subTest(lang=lang, phrase=phrase):
+                        self.assertIn(phrase, anchor)
+
+    def test_main_job_and_goal_follow_the_brief_name_and_stay_dash_free(self):
+        for lang in ("de", "en"):
+            self.assertIn("{brief}", cards.MAIN_JOB[lang])
+            self.assertIn("{board}", cards.MAIN_JOB[lang])
+            self.assertNotRegex(cards.MAIN_JOB[lang] + cards.TURN_GOAL[lang], "[–—]")
+
+
+class RestWithinOldBudgetTest(IsolatedCase):
+    """Only the main job and the turn goal are new: everything else on both cards stays within the old budgets,
+    in the worst cases (quota warnings, the 114 and 64 character bus, the launcher ah01-test, a 98 character
+    vault) and with three or four agents."""
+
+    def test_rest_of_the_cards_keeps_the_old_budgets(self):
+        """The same worst cases as FourAgentBudgetTest, measured without the main job line or the turn goal."""
+        bus64 = BUS.replace("project", "ah01-public")
+        vault = QuotaWarningTest.VAULT_98
+        starts = ((BUS, "ah01"), (LONG_BUS, "ah01"), (LONG_BUS, "ah01-test"), (bus64, "ah01-test"))
+        turns = ((BUS, "ah01", ""), (BUS, "ah01", vault), (BUS, "ah01-test", ""), (bus64, "ah01", ""),
+                 (bus64, "ah01-test", ""), (bus64, "ah01-test", vault))
+        for lang, agents in itertools.product(("en", "de"), (THREE_AGENTS, FOUR_AGENTS)):
+            quota = FourAgentBudgetTest.warned_quota(self, lang, agents)
+            for bus, launcher in starts:
+                with self.subTest(lang=lang, agents=len(agents), card="start", bus=len(bus), launcher=launcher):
+                    card = cards.conductor_card(bus, os.path.join(bus, "board.md"), quota, True, get_ready=True,
+                                                launcher=launcher, cfg=config.Config(path="", enabled_agents=agents),
+                                                lang=lang)
+                    self.assertLessEqual(measured(card, lang) - len(card.splitlines()[1]) - 1, OLD_START_CARD_MAX)
+            for bus, launcher, vault_path in turns:
+                with self.subTest(lang=lang, agents=len(agents), card="turn", bus=len(bus), launcher=launcher,
+                                  vault=bool(vault_path)):
+                    cfg = config.Config(path="", enabled_agents=agents, memory_vault=vault_path)
+                    card = cards.conductor_card(bus, os.path.join(bus, "board.md"), quota, False, launcher=launcher,
+                                                cfg=cfg, lang=lang)
+                    budget = OLD_TURN_CARD_WITH_MEMORY_MAX if vault_path else OLD_TURN_CARD_MAX
+                    self.assertLessEqual(len(card) - len(cards.TURN_GOAL[lang]) - 1, budget)

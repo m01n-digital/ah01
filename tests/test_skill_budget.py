@@ -500,6 +500,65 @@ class HandbookTest(unittest.TestCase):
                     with self.subTest(file=name, phrase=phrase):
                         self.assertIn(phrase, line[0])
 
+    def test_handbooks_open_with_the_main_job_and_keep_model_choice_as_a_tool(self):
+        """The main job stands above the decision tree: the user's current task verbatim at the top of brief.md
+        and in every task, never rebuilt, brief and board switched at once on a change of topic, every result
+        judged met yes or no. Chapter 4 keeps the model choice as a duty without calling it the main job, and
+        chapter 5 locks approval after a fix and keeps unchecked copy out of the chat."""
+        for name, lead, main, tree, model, lock in (
+                ("SKILL.de.md", "**Hauptaufgabe:**",
+                 ("aktuelle Nutzeraufgabe wörtlich, unverfälscht oben in `brief.md` und jeden Auftrag",
+                  "nichts eigenmächtig umbauen/umdichten", "Themenwechsel: `brief.md`/`board.md` sofort umstellen",
+                  "Jedes Ergebnis selbst hart prüfen: Aufgabe erfüllt, ja/nein?"),
+                 "## Aufgabe kommt rein", ("**Modellwahl (Pflicht):**", "nie Client-Defaults"),
+                 ("**Abnahme-Sperre:** „abgenommen“ erst nach neuer Prüfung",
+                  "Texte/Entwürfe nie ungeprüft in den Chat")),
+                ("SKILL.md", "**Main job:**",
+                 ("pass on the user's current task verbatim, unaltered, at the top of `brief.md` and every task",
+                  "never rebuild or rewrite it on your own", "topic change: switch `brief.md`/`board.md` at once",
+                  "Check every result yourself, hard: task met, yes/no?"),
+                 "## Task arrives", ("**Model choice (required):**", "never coast on client defaults"),
+                 ("**Acceptance lock:** \"approved\" only after a fresh check",
+                  "never post unchecked copy/drafts in chat"))):
+            text = read_skill(name)
+            with self.subTest(file=name):
+                rule = paragraph(text, lead)
+                self.assertLess(text.index(lead), text.index(tree), "the main job stands above the decision tree")
+                self.assertEqual(text.count(lead), 1, "one main job only")
+                for phrase in main:
+                    with self.subTest(file=name, phrase=phrase):
+                        self.assertIn(phrase, rule)
+                roles = section(text, "## 4.")
+                self.assertTrue(roles.splitlines()[2].startswith(model[0]), roles.splitlines()[2])
+                self.assertIn(model[1], roles)
+                for old in ("**Hauptaufgabe:** zuschneiden", "**Core job:**"):
+                    self.assertNotIn(old, text)
+                review = section(text, "## 5.")
+                for phrase in lock:
+                    with self.subTest(file=name, phrase=phrase):
+                        self.assertIn(phrase, review)
+
+    def test_r6_protects_running_workers_before_every_intervention(self):
+        """A conductor sent keys into a worker it had not read: the watch runs in the background, the current
+        output of the target pane is read before every intervention, and only a proven wrong track is stopped
+        with Esc. All three stand in R6, in this order; chapter 6 keeps the read command."""
+        for name, watch, read, stop in (
+                ("SKILL.de.md", "`ah01 --watch` im Hintergrund",
+                 "vor jedem Eingriff aktuelle Ausgabe des Ziel-Panes lesen",
+                 "belegter Irrweg: `--send-key <n> esc` stoppen"),
+                ("SKILL.md", "Background `ah01 --watch`",
+                 "before every intervention read the target pane's current output",
+                 "proven off track: stop with `--send-key <n> esc`")):
+            text = read_skill(name)
+            line = [row for row in text.splitlines() if row.startswith("- **R6 ")]
+            with self.subTest(file=name):
+                self.assertEqual(len(line), 1)
+                for phrase in (watch, read, stop):
+                    self.assertIn(phrase, line[0])
+                self.assertLess(line[0].index(watch), line[0].index(read))
+                self.assertLess(line[0].index(read), line[0].index(stop), "read first, then stop")
+                self.assertIn("`--read <n> --lines 40`", section(text, "## 6."))
+
     def test_handbooks_use_the_built_in_worktree_commands(self):
         for name in ("SKILL.md", "SKILL.de.md"):
             text = read_skill(name)
