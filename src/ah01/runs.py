@@ -38,6 +38,7 @@ MAX_ATTACHMENT_DEPTH = 32
 MAX_MANIFEST_BYTES = 1024 * 1024
 STALE_AFTER_S = 24 * 3600
 ALLOWED_EXACT = frozenset({protocol.BRIEF_FILE, protocol.BOARD_FILE, protocol.DECISIONS_FILE, MANIFEST,
+                           protocol.EVENTS_FILE, protocol.HANDOVER_STATE_FILE,
                            *protocol.BRIEF_ALIASES, *protocol.BOARD_ALIASES})
 ALLOWED_PATTERNS = ("task-*.md", "result-*.md", "handover*.md")
 ATTACHMENTS = "attachments"

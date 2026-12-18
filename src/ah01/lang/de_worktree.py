@@ -140,6 +140,18 @@ MESSAGES = {
         "{count} Commit(s) nicht im HEAD des Repositorys (erst mergen, oder --force)",
     "dry run: nothing removed": "Dry-Run: nichts entfernt",
     "branch kept: {error}": "Branch bleibt erhalten: {error}",
+    "Missing or invalid worktree: {path}": "Fehlender oder ungültiger Worktree: {path}",
+    "Branch {branch!r} is missing or not checked out in this worktree.":
+        "Der Branch {branch!r} fehlt oder ist in diesem Worktree nicht ausgecheckt.",
+    "git rev-list failed: {error}": "git rev-list ist gescheitert: {error}",
+    "git rev-parse failed: {error}": "git rev-parse ist gescheitert: {error}",
+    "Worktree check requires Git 2.38 or newer (merge-tree --write-tree).":
+        "Die Worktree-Prüfung benötigt Git ab 2.38 (merge-tree --write-tree).",
+    "git merge-tree failed: {error}": "git merge-tree ist gescheitert: {error}",
+    "{branch} -> {base}: clean {ok}, commits ahead {count}":
+        "{branch} -> {base}: sauber {ok}, zusätzliche Commits {count}",
+    "Uncommitted: {path}": "Nicht eingecheckt: {path}",
+    "Conflict: {path}": "Konflikt: {path}",
     "yes": "ja",
     "no": "nein",
     "No worktrees noted in this run.": "In diesem Lauf sind keine Worktrees eingetragen.",
@@ -151,6 +163,7 @@ MESSAGES = {
     "kept: {name}: {reason}": "behalten: {name}: {reason}",
     "failed: {name}: {reason}": "gescheitert: {name}: {reason}",
     """Usage: {prog} --worktree list [--json]
+       {prog} --worktree check <NAME> [--base REF] [--json]
        {prog} --worktree remove <NAME...> [--force] [--json]
        {prog} --worktree prune [--force] [--json]
        {prog} --spawn <NAME> --worktree [--base REF] [--branch NAME] [--cwd DIR] ...
@@ -164,6 +177,8 @@ and stay after --close until they are removed.
 
   list                 All worktrees of the run: branch, path, exists, dirty, unmerged (commits that
                        the repository's HEAD does not contain), active_worker and safe_to_remove.
+  check <NAME>         Test merging the worker branch into HEAD (or --base REF) with Git 2.38+.
+                       Exit 1 for conflicts, uncommitted changes or errors. No checkout or index changes.
   remove <NAME...>     Removes worktree and branch. Refused while a live worker works in it, and
                        without --force also with uncommitted, untracked or ignored files or with
                        commits the repository's HEAD does not contain (also on a detached HEAD).
@@ -177,6 +192,7 @@ and stay after --close until they are removed.
 AH01_DRY_RUN=1 shows what would happen and changes nothing.
 """:
         """Aufruf: {prog} --worktree list [--json]
+        {prog} --worktree check <NAME> [--base REF] [--json]
         {prog} --worktree remove <NAME...> [--force] [--json]
         {prog} --worktree prune [--force] [--json]
         {prog} --spawn <NAME> --worktree [--base REF] [--branch NAME] [--cwd ORDNER] ...
@@ -190,6 +206,8 @@ nach --close erhalten, bis sie entfernt werden.
 
   list                 Alle Worktrees des Laufs: Branch, Pfad, exists, dirty, unmerged (Commits, die
                        der HEAD des Repositorys nicht enthält), active_worker und safe_to_remove.
+  check <NAME>         Prüft den Merge des Worker-Branches in HEAD (oder --base REF) mit Git ab 2.38.
+                       Exit 1 bei Konflikten, offenen Änderungen oder Fehlern. Index und Dateien bleiben erhalten.
   remove <NAME...>     Entfernt Worktree und Branch. Verweigert, solange ein lebender Worker darin
                        arbeitet, und ohne --force auch bei uncommitteten, ungetrackten oder ignorierten
                        Dateien oder bei Commits, die der HEAD des Repositorys nicht enthält (auch auf

@@ -1,4 +1,4 @@
-"""Isolated Git worktrees for the workers of a run: `--spawn <name> --worktree`, `--worktree list|remove|prune`
+"""Isolated Git worktrees for the workers of a run: `--spawn <name> --worktree`, `--worktree list|check|remove|prune`
 and `--close <name> --remove-worktree`.
 
 Standard library plus the `git` command line, nothing else. Every worktree of a run lives directly in
@@ -33,6 +33,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import tempfile
 import time
 
 from . import runs
@@ -75,11 +76,14 @@ def git_env(env=None):
     return env
 
 
-def git(args, cwd, timeout=GIT_TIMEOUT_S):
+def git(args, cwd, timeout=GIT_TIMEOUT_S, *, object_dirs=None):
     """Runs `git -C <cwd> <args>`. Returns the CompletedProcess; git missing or a timeout is a WorktreeError."""
+    env = git_env()
+    if object_dirs:
+        env["GIT_OBJECT_DIRECTORY"], env["GIT_ALTERNATE_OBJECT_DIRECTORIES"] = object_dirs
     try:
         return subprocess.run(["git", "-C", cwd, *args], capture_output=True, text=True, timeout=timeout,
-                              env=git_env(), stdin=subprocess.DEVNULL)
+                              env=env, stdin=subprocess.DEVNULL)
     except FileNotFoundError:
         raise WorktreeError(t("git was not found on this machine. Install Git to use --worktree."))
     except subprocess.TimeoutExpired:
@@ -918,11 +922,98 @@ def prune(bus_dir, force=False, active=None, env=None):
 
 
 # ---------------------------------------------------------------------------
-# Command line: ah01 --worktree list|remove|prune
+# Command line: ah01 --worktree list|check|remove|prune
 # ---------------------------------------------------------------------------
+
+def check_merge(bus_dir, name, *, base=None, env=None):
+    """Check committed tips and report pending worker changes separately, without refreshing the index."""
+    rec = load(bus_dir, strict=True).get(name)
+    if not rec:
+        raise WorktreeError(t("no worktree of this run is noted under this name"))
+    repo = check_repo(rec.get("repo"))
+    path = canonical(rec.get("path"))
+    branch = rec.get("branch")
+    if not inside_work(path, checked_roots(bus_dir, env)) or not os.path.isdir(path):
+        raise WorktreeError(t("Missing or invalid worktree: {path}", path=path))
+    version = re.search(r"\b(\d+)\.(\d+)", git(["--version"], repo).stdout)
+    if version and tuple(map(int, version.groups())) < (2, 38):
+        raise WorktreeError(t("Worktree check requires Git 2.38 or newer (merge-tree --write-tree)."))
+    entry = _git_worktrees(repo).get(path)
+    if not entry or os.path.realpath(find_repo(path)[0]) != path:
+        raise WorktreeError(t("the folder is not a worktree that git knows"))
+    if not isinstance(branch, str) or not branch or entry["branch"] != f"refs/heads/{branch}" or not entry["head"]:
+        raise WorktreeError(t("Branch {branch!r} is missing or not checked out in this worktree.", branch=branch))
+    tip = _branch_head(repo, branch)
+    if tip != entry["head"] or tip != _commit(path, "HEAD"):
+        raise WorktreeError(t("the worktree's HEAD cannot be read"))
+    onto = check_base(repo, base)
+    count = git(["rev-list", "--count", f"{onto}..{tip}"], repo)
+    if count.returncode or not count.stdout.strip().isdigit():
+        raise WorktreeError(t("git rev-list failed: {error}", error=_detail(count)))
+    changes = git(["status", "--porcelain", "-z", "--no-renames", "--untracked-files=all"], path)
+    if changes.returncode:
+        raise WorktreeError(t("git status failed: {error}", error=_detail(changes)))
+    dirty = [item[3:] for item in changes.stdout.split("\0") if item]
+
+    # merge-tree creates tree and blob objects even on conflicts. Keep them out of the repository.
+    objects = git(["rev-parse", "--path-format=absolute", "--git-path", "objects"], repo)
+    if objects.returncode:
+        raise WorktreeError(t("git rev-parse failed: {error}", error=_detail(objects)))
+    alternate = json.dumps(objects.stdout.rstrip("\n"), ensure_ascii=False)
+    with tempfile.TemporaryDirectory(prefix="ah01-merge-") as scratch:
+        result = git(["merge-tree", "--write-tree", "--name-only", "-z", onto, tip], repo,
+                     object_dirs=(scratch, alternate))
+    if result.returncode == 129:
+        raise WorktreeError(t("Worktree check requires Git 2.38 or newer (merge-tree --write-tree)."))
+    if result.returncode not in (0, 1):
+        raise WorktreeError(t("git merge-tree failed: {error}", error=_detail(result)))
+    # NUL-delimited tree id and paths, then a blank field followed by diagnostic messages.
+    conflicts = result.stdout.partition("\0\0")[0].rstrip("\0").split("\0")[1:]
+    return dict(clean=result.returncode == 0 and not dirty, base=base or "HEAD", branch=branch,
+                commits_ahead=int(count.stdout), dirty_files=dirty, conflicts=conflicts)
+
+
+def _check_command(args, bus_dir, prog, env):
+    from .core import UsageError
+    usage = help_text(prog).split("\n\n")[0]
+    name = base = None
+    as_json = False
+    tokens = iter(args)
+    for token in tokens:
+        if token == "--json" and not as_json:
+            as_json = True
+        elif token == "--base" and base is None:
+            base = next(tokens, "")
+            if not base or base.startswith("-"):
+                raise UsageError(usage, 2)
+        elif token and not token.startswith("-") and name is None:
+            name = token
+        else:
+            raise UsageError(usage, 2)
+    if not name:
+        raise UsageError(usage, 2)
+    try:
+        result = check_merge(bus_dir, name, base=base, env=env)
+    except (WorktreeError, OSError, ValueError) as exc:
+        print(t("Error: --worktree {verb}: {error}", verb="check", error=exc), file=sys.stderr)
+        if as_json:
+            print(json.dumps({"clean": False, "error": str(exc)}, ensure_ascii=False))
+        return 1
+    if as_json:
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+    else:
+        print(t("{branch} -> {base}: clean {ok}, commits ahead {count}", branch=result["branch"],
+                base=result["base"], ok=t("yes") if result["clean"] else t("no"), count=result["commits_ahead"]))
+        for path in result["dirty_files"]:
+            print(t("Uncommitted: {path}", path=path))
+        for path in result["conflicts"]:
+            print(t("Conflict: {path}", path=path))
+    return 0 if result["clean"] else 1
+
 
 def help_text(prog="ah01"):
     return t("""Usage: {prog} --worktree list [--json]
+       {prog} --worktree check <NAME> [--base REF] [--json]
        {prog} --worktree remove <NAME...> [--force] [--json]
        {prog} --worktree prune [--force] [--json]
        {prog} --spawn <NAME> --worktree [--base REF] [--branch NAME] [--cwd DIR] ...
@@ -936,6 +1027,8 @@ and stay after --close until they are removed.
 
   list                 All worktrees of the run: branch, path, exists, dirty, unmerged (commits that
                        the repository's HEAD does not contain), active_worker and safe_to_remove.
+  check <NAME>         Test merging the worker branch into HEAD (or --base REF) with Git 2.38+.
+                       Exit 1 for conflicts, uncommitted changes or errors. No checkout or index changes.
   remove <NAME...>     Removes worktree and branch. Refused while a live worker works in it, and
                        without --force also with uncommitted, untracked or ignored files or with
                        commits the repository's HEAD does not contain (also on a detached HEAD).
@@ -984,11 +1077,13 @@ def _print_result(item):
 
 
 def main(argv, bus_dir, active, prog="ah01", env=None, lock=None):
-    """`--worktree list|remove|prune`. `active` is a set or dict of worktree names in use, None (unknown),
+    """`--worktree list|check|remove|prune`. `active` is a set or dict of worktree names in use, None (unknown),
     or a callable that returns one: then remove and prune ask it only under `lock` (the run lock), so the
     picture of the live workers is fresh and no spawn starts in between."""
     from .core import UsageError
     verb, rest = (argv[0], argv[1:]) if argv else ("", [])
+    if verb == "check":
+        return _check_command(rest, bus_dir, prog, env)
     flags = {a for a in rest if a.startswith("-")}
     names = [a for a in rest if not a.startswith("-")]
     allowed = {"list": {"--json"}, "remove": {"--json", "--force"}, "prune": {"--json", "--force"}}.get(verb)

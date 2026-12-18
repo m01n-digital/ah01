@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import re
+import stat
 
 # Files in the bus directory of a run. The first name is the one ah01 creates, the aliases are read
 # when they already exist.
@@ -21,6 +22,13 @@ BOARD_FILE = "board.md"
 BOARD_ALIASES = ("offen.md",)
 DECISIONS_FILE = "decisions.md"
 HANDOVER_FILE = "handover.md"
+EVENTS_FILE = "events.jsonl"
+HANDOVER_STATE_FILE = "handover-state.json"
+REPORT_FIELDS = ("task", "summary", "files", "checks", "gaps", "assumptions", "questions")
+_REPORT_ALIASES = {"auftrag": "task", "kern": "summary", "dateien": "files",
+                   "geprueft": "checks", "geprüft": "checks", "luecken": "gaps", "lücken": "gaps",
+                   "annahmen": "assumptions", "offen": "questions", "fragen": "questions"}
+TASK_ID_RE = re.compile(r"^([A-Za-z0-9._-]+?)(?:@(\d+))?$")
 
 # First line of result-<name>.md. Key -> (English, German).
 STATUS_MARKERS = {
@@ -42,7 +50,7 @@ _STATUS_LINE = re.compile(r"^[\s#>*_`]*(STATUS\s*:\s*[^*_`]+?)[\s*_`.]*$", re.IG
 # Header line of a task file: ROLE (German: ROLLE) and REVIEW PROFILE (German: PRÜFPROFIL).
 ROLE_LINE = re.compile(r"^[\s>*_-]*(?:ROLE|ROLLE)\s*:[\s*_]*(builder|reviewer|scout)\b", re.IGNORECASE)
 PROFILE_LINE = re.compile(
-    r"^[\s>*_-]*[*_`]*(?:REVIEW\s+PROFILE|PRÜFPROFIL)[*_`]*\s*:[\s*_`]*(code|text|web-ui|app-build|server-live)(?![A-Za-z0-9_-])",
+    r"^[\s>*_-]*[*_`]*(?:REVIEW\s+PROFILE|PRÜFPROFIL)[*_`]*\s*:[\s*_`]*(code|text|web-ui|app-build|server-live|research)(?![A-Za-z0-9_-])",
     re.IGNORECASE,
 )
 
@@ -140,6 +148,192 @@ HEADING = re.compile(r"##+\s+(.*)")
 CHECKBOX = re.compile(r"(\s*)[-*+]\s+\[( |x|X|\?)\]\s+(.*)")
 BULLET = re.compile(r"(\s*)[-*+]\s+(.*)")
 BOARD_SCAN_BYTES = 1024 * 1024
+_HEADER_BYTES = 64 * 1024
+
+
+def parse_task_ref(value):
+    match = TASK_ID_RE.fullmatch(value) if isinstance(value, str) else None
+    if not match or len(match[2] or "") > 18:
+        raise ValueError("Expected a task name or name@revision.")
+    return match[1], int(match[2]) if match[2] else None
+
+
+def _scalar(value):
+    """Plain text, single quotes with doubled apostrophes, or JSON string escapes."""
+    if value.startswith('"'):
+        value = json.loads(value)
+        value.encode()
+    elif value.startswith("'"):
+        if not re.fullmatch(r"'(?:[^']|'')*'", value):
+            raise ValueError
+        value = value[1:-1].replace("''", "'")
+    elif value.startswith(("[", "{", "!", "&", "*", "|", ">")):
+        raise ValueError
+    return value
+
+
+def _check_record(fields):
+    if isinstance(fields, str):
+        fields = {"cmd": fields}
+    if not isinstance(fields, dict) or fields.keys() - {"cmd", "exit", "note"}:
+        raise ValueError
+    cmd, code, note = fields.get("cmd"), fields.get("exit"), fields.get("note", "")
+    if not isinstance(cmd, str) or not cmd.strip() or not isinstance(note, str):
+        raise ValueError
+    if code is not None and (type(code) is not int or abs(code) >= 10**18):
+        raise ValueError
+    return {"cmd": cmd, "exit": code, "note": note}
+
+
+def _report_value(key, value, lines):
+    if key in ("task", "summary"):
+        if key == "summary" and value in ("|", "|-") and all(s.startswith("  ") for s in lines):
+            return "\n".join(s[2:] for s in lines)
+        if lines:
+            raise ValueError
+        return _scalar(value)
+    if value:
+        items = json.loads(value)
+        if not isinstance(items, list) or lines:
+            raise ValueError
+    else:
+        items = []
+        for line in lines:
+            if line.startswith("  - "):
+                raw = line[4:].strip()
+                if key != "checks" or not raw.startswith("cmd:"):
+                    items.append(_scalar(raw))
+                    continue
+                items.append({})
+            elif key == "checks" and items and isinstance(items[-1], dict) and line.startswith("    "):
+                raw = line[4:].strip()
+            else:
+                raise ValueError
+            field, sep, raw = raw.partition(":")
+            if not sep or field in items[-1]:
+                raise ValueError
+            raw = raw.strip()
+            if field == "exit":
+                if raw in ("", "null", "~"):
+                    raw = None
+                elif re.fullmatch(r"-?\d{1,18}", raw):
+                    raw = int(raw)
+                else:
+                    raise ValueError
+            else:
+                raw = _scalar(raw)
+            items[-1][field] = raw
+    if key == "checks":
+        return [_check_record(item) for item in items]
+    if not all(isinstance(item, str) for item in items):
+        raise ValueError
+    return items
+
+
+def _parse_header(block, header, errors):
+    """Only top-level fields, lists and one level of check records. No YAML object loading."""
+    lines = [line.rstrip() for line in block.split("\n") if line.strip()]
+    index = 0
+    seen = set()
+    while index < len(lines):
+        name, sep, value = lines[index].partition(":")
+        index += 1
+        start = index
+        while index < len(lines) and lines[index].startswith(" "):
+            index += 1
+        name = name.rstrip().casefold()
+        key = _REPORT_ALIASES.get(name, name)
+        if not sep or key not in REPORT_FIELDS or key in seen:
+            errors.append(f"Invalid or duplicate report field on header line {start}.")
+            continue
+        seen.add(key)
+        try:
+            parsed = _report_value(key, value.strip(), lines[start:index])
+            if key == "task" and parsed:
+                header["task_name"], header["task_rev"] = parse_task_ref(parsed)
+            if key == "summary" and len(parsed.splitlines()) > 10:
+                raise ValueError
+            header[key] = parsed
+        except (ValueError, RecursionError):
+            errors.append(f"Invalid report field: {key}.")
+
+
+def parse_report(text):
+    """Read both status-only Markdown reports and reports with a small structured header."""
+    first, _, body = (text or "").replace("\r\n", "\n").partition("\n")
+    header = dict(task="", task_name="", task_rev=None, summary="", files=[], checks=[],
+                  gaps=[], assumptions=[], questions=[])
+    errors = []
+    opening, _, rest = body.partition("\n")
+    has_header = opening == "---"
+    if has_header:
+        closing = re.search(r"(?m)^---(?:\n|\Z)", rest[:_HEADER_BYTES + 5])
+        if not closing or len(rest[:closing.start()].encode(errors="replace")) > _HEADER_BYTES:
+            errors.append("Missing closing --- or report header too large.")
+        else:
+            body = rest[closing.end():]
+            _parse_header(rest[:closing.start()], header, errors)
+    return dict(first_line=first, status_key=parse_status(first), has_header=has_header,
+                header=header, body=body, errors=errors)
+
+
+def read_report(path, max_bytes=BOARD_SCAN_BYTES):
+    """Never follow a report symlink, wait for a pipe, or parse a partial oversized report."""
+    if max_bytes < 0:
+        return None
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, "rb") as source:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                return None
+            raw = source.read(max_bytes + 1)
+    except (OSError, ValueError):
+        return None
+    return parse_report(raw.decode("utf-8", errors="replace")) if len(raw) <= max_bytes else None
+
+
+def format_report(status_key, *, lang="en", task="", summary="", files=(), checks=(), gaps=(),
+                  assumptions=(), questions=(), body=""):
+    """Keep the original marker on line one. Quote all text to prevent header injection."""
+    def quote(value):
+        if not isinstance(value, str):
+            raise ValueError("Expected report text.")
+        return json.dumps(value, ensure_ascii=False)
+
+    if task:
+        parse_task_ref(task)
+    if len(summary.splitlines()) > 10:
+        raise ValueError("Expected at most ten summary lines.")
+    lines = ["task: " + quote(task), "summary: " + quote(summary)]
+    for key, values in (("files", files), ("checks", checks), ("gaps", gaps),
+                        ("assumptions", assumptions), ("questions", questions)):
+        items = list(values)
+        lines.append(key + (":" if items else ": []"))
+        for item in items:
+            if key == "checks":
+                record = _check_record(item)
+                lines.extend(["  - cmd: " + quote(record["cmd"]),
+                              "    exit: " + json.dumps(record["exit"]),
+                              "    note: " + quote(record["note"])])
+            else:
+                lines.append("  - " + quote(item))
+    block = "\n".join(lines) + "\n"
+    if len(block.encode()) > _HEADER_BYTES:
+        raise ValueError("Report header too large.")
+    return f"{marker(status_key, lang)}\n---\n{block}---\n{body}"
+
+
+def validate_report_header(parsed, *, profile="", strict=False):
+    errors = list(parsed["errors"])
+    status, header = parsed["status_key"], parsed["header"]
+    if not status:
+        errors.append("Missing or unknown status marker on line one.")
+    if strict and not header["summary"].strip():
+        errors.append("A summary is required.")
+    if (profile in ("code", "app-build", "server-live", "web-ui")
+            and status not in ("question", "split") and not header["checks"]):
+        errors.append(f"At least one check is required for profile {profile}.")
+    return errors
 
 
 def gallery_note(text):
