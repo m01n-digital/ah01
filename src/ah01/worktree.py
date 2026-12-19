@@ -26,6 +26,7 @@ AH01_DRY_RUN=1 creates, deletes and writes nothing.
 """
 import contextlib
 import fcntl
+import fnmatch
 import json
 import os
 import re
@@ -925,6 +926,46 @@ def prune(bus_dir, force=False, active=None, env=None):
 # Command line: ah01 --worktree list|check|remove|prune
 # ---------------------------------------------------------------------------
 
+TEST_DIRS = frozenset(("test", "tests", "__tests__", "spec", "specs"))
+TEST_NAMES = ("test_*.*", "*_test.*", "*.test.*", "*.spec.*", "*_spec.*")
+
+
+def is_test_path(path):
+    """True for test files in any language: a folder test(s), __tests__ or spec(s), or a test-like file name."""
+    parts = path.lower().split("/")
+    return bool(TEST_DIRS.intersection(parts[:-1])) or any(fnmatch.fnmatchcase(parts[-1], p) for p in TEST_NAMES)
+
+
+def test_changes(path, onto, tip):
+    """Test files whose existing lines the worker changed or deleted, or that it deleted, read-only.
+
+    Compares the worktree as it is now (commits and uncommitted changes of tracked files) with the merge
+    base of `onto` and `tip`, so commits that reached `onto` after the fork never count as worker changes.
+    New test files and lines that were only added are no weakening and stay out."""
+    fork = git(["merge-base", onto, tip], path)
+    since = fork.stdout.strip() if fork.returncode == 0 and fork.stdout.strip() else onto
+    common = ["diff", "--no-ext-diff", "--no-textconv", "--no-renames", "-z", "--diff-filter=MD"]
+    names = git([*common, "--name-status", since, "--"], path)
+    stats = git([*common, "--numstat", since, "--"], path)
+    for res in (names, stats):
+        if res.returncode:
+            raise WorktreeError(t("git diff failed: {error}", error=_detail(res)))
+    fields = names.stdout.split("\0")
+    status = {fields[i + 1]: fields[i] for i in range(0, len(fields) - 1, 2) if fields[i] in ("M", "D")}
+    found = []
+    for record in stats.stdout.split("\0"):
+        added, _, rest = record.partition("\t")
+        deleted, _, rel = rest.partition("\t")
+        if not rel or rel not in status or not is_test_path(rel):
+            continue
+        added = int(added) if added.isdigit() else None
+        deleted = int(deleted) if deleted.isdigit() else None
+        kind = "deleted" if status[rel] == "D" else "modified"
+        if kind == "deleted" or deleted is None or deleted > 0:
+            found.append(dict(path=rel, status=kind, added=added, deleted=deleted))
+    return sorted(found, key=lambda item: item["path"])
+
+
 def check_merge(bus_dir, name, *, base=None, env=None):
     """Check committed tips and report pending worker changes separately, without refreshing the index."""
     rec = load(bus_dir, strict=True).get(name)
@@ -970,7 +1011,8 @@ def check_merge(bus_dir, name, *, base=None, env=None):
     # NUL-delimited tree id and paths, then a blank field followed by diagnostic messages.
     conflicts = result.stdout.partition("\0\0")[0].rstrip("\0").split("\0")[1:]
     return dict(clean=result.returncode == 0 and not dirty, base=base or "HEAD", branch=branch,
-                commits_ahead=int(count.stdout), dirty_files=dirty, conflicts=conflicts)
+                commits_ahead=int(count.stdout), dirty_files=dirty, conflicts=conflicts,
+                test_changes=test_changes(path, onto, tip))
 
 
 def _check_command(args, bus_dir, prog, env):
@@ -1004,6 +1046,14 @@ def _check_command(args, bus_dir, prog, env):
     else:
         print(t("{branch} -> {base}: clean {ok}, commits ahead {count}", branch=result["branch"],
                 base=result["base"], ok=t("yes") if result["clean"] else t("no"), count=result["commits_ahead"]))
+        for item in result["test_changes"]:
+            if item["status"] == "deleted":
+                detail = t("deleted")
+            elif item["deleted"] is None:
+                detail = t("binary")
+            else:
+                detail = f"-{item['deleted']}/+{item['added']}"
+            print(t("Test lines modified/deleted: {path} ({detail})", path=item["path"], detail=detail))
         for path in result["dirty_files"]:
             print(t("Uncommitted: {path}", path=path))
         for path in result["conflicts"]:
@@ -1029,6 +1079,7 @@ and stay after --close until they are removed.
                        the repository's HEAD does not contain), active_worker and safe_to_remove.
   check <NAME>         Test merging the worker branch into HEAD (or --base REF) with Git 2.38+.
                        Exit 1 for conflicts, uncommitted changes or errors. No checkout or index changes.
+                       Also lists test files whose existing lines the worker changed or deleted.
   remove <NAME...>     Removes worktree and branch. Refused while a live worker works in it, and
                        without --force also with uncommitted, untracked or ignored files or with
                        commits the repository's HEAD does not contain (also on a detached HEAD).

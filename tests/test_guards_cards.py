@@ -8,6 +8,7 @@ import json
 import os
 import subprocess
 import time
+from types import SimpleNamespace
 from unittest import mock
 
 from tests.helpers import Completed, FakeRex, IsolatedCase, SRC
@@ -243,13 +244,13 @@ class WorkerCardTest(IsolatedCase):
                         "erklärter Annahme im Berichtskopf unter `assumptions`", "niemals still raten",
                         "`ah01 --ack`", "`ah01 --report`", "Zeile 1 laut Auftrag (Standard STATUS: FERTIG)",
                         "summary, files, checks, gaps, assumptions, questions", "Pfade im Bericht",
-                        "HOST-SCHUTZ")),
+                        "Host-Schutz")),
                 ("en", ("Three steps", "risk, open choice or missing input -> `ah01 --ask` at once",
                         "Put QUESTION at the top of the report", "Easily reversible",
                         "explained assumption in the report head under `assumptions`", "Never guess silently",
                         "`ah01 --ack`", "`ah01 --report`", "Line 1 as the task says (default STATUS: DONE)",
                         "summary, files, checks, gaps, assumptions, questions", "paths in the report",
-                        "HOST SAFETY"))):
+                        "Host safety"))):
             card = self.card(lang)
             for phrase in needs:
                 with self.subTest(lang=lang, phrase=phrase):
@@ -279,6 +280,45 @@ class WorkerCardTest(IsolatedCase):
         card = cards.task_worker_card("api-check", bus, task, "en")
         self.assertIn("[REVIEW MODE]", card)
         self.assertIn("`ah01 --ask`", card)
+
+    def test_card_labels_are_calm_and_surprises_go_into_the_report(self):
+        """Point labels are normal words; only the protocol markers the parsers read stay in capitals."""
+        for lang, calm, loud, surprise in (
+                ("de", ("3. Prüfprofil (code):", "4. Host-Schutz:", "5. Bilder:", "7. Stil (ASD-STE100):"),
+                 ("PRÜFPROFIL", "HOST-SCHUTZ", "BILDER:", "STIL (ASD"),
+                 "Überraschendes (veraltete Doku, unerwartete Falle) kurz unter gaps oder assumptions nennen."),
+                ("en", ("3. Review profile (code):", "4. Host safety:", "5. Images:", "7. Style (ASD-STE100):"),
+                 ("REVIEW PROFILE", "HOST SAFETY", "IMAGES:", "STYLE (ASD"),
+                 "Note surprises (stale docs, an unexpected trap) briefly under gaps or assumptions.")):
+            card = self.card(lang, cfg=SimpleNamespace(asd_ste100=True))
+            for phrase in (*calm, surprise):
+                with self.subTest(lang=lang, phrase=phrase):
+                    self.assertIn(phrase, card)
+            for phrase in loud:
+                with self.subTest(lang=lang, gone=phrase):
+                    self.assertNotIn(phrase, card)
+            report = [line for line in card.splitlines() if line.startswith("6. ")][0]
+            self.assertIn(surprise, report)
+            self.assertTrue(card.startswith("[WORKER builder |"))
+
+    def test_reviewer_filters_lab_cases_and_checks_weakened_tests(self):
+        for lang, needs in (
+                ("de", ("[REVIEW-MODUS]", "vor STATUS: NACHBESSERUNG NÖTIG am echten Code und realen Betrieb",
+                        "Tritt er im normalen Einsatz auf?",
+                        "Konstruierte Laborfälle, dokumentierte Design-Abwägungen und Stilfragen sind höchstens ein "
+                        "kurzer HINWEIS unter STATUS: ABGENOMMEN, nie STATUS: NACHBESSERUNG NÖTIG",
+                        "ob bestehende Tests abgeschwächt oder gelöscht wurden, statt den Code zu reparieren")),
+                ("en", ("[REVIEW MODE]", "against the real code and real operation before STATUS: REVISION NEEDED",
+                        "can it happen in normal use?",
+                        "Constructed lab cases, documented design trade-offs and style questions are at most a short "
+                        "NOTE under STATUS: APPROVED, never STATUS: REVISION NEEDED",
+                        "whether existing tests were weakened or deleted instead of fixing the code"))):
+            text = cards.reviewer_addendum("task-api.md", "/b/result-api-check.md", lang)
+            point = [line for line in text.splitlines() if line.startswith("2. ")][0]
+            for phrase in needs[1:]:
+                with self.subTest(lang=lang, phrase=phrase):
+                    self.assertIn(phrase, point)
+            self.assertTrue(text.startswith(needs[0]))
 
 
 class SkillAndProfileTest(IsolatedCase):
@@ -327,6 +367,19 @@ class LegacyDigestTest(IsolatedCase):
         "REVIEW_PROFILES.md": ("e8ee72e5204e8fb2ad1e3e9476271b9a75fce63a8b01fd7a47538b4b9cb6052c",
                                "bdf88841b53e817ea6c4e54737bed45c4f62341dd65402f4316f475ff2c40a1e"),
     }
+    # The review profiles before the lab-case filter of the code profile (e4fd0cc, EN and DE).
+    DIGESTS_E4FD0CC = ("a02ca6dc33ba7abd3ed84406a35b61bd19af3b4286f8507d23581b50ccf88daa",
+                       "0348e416bd9509e6a5d0c574d83469d13d16877a5502cfc6142b3045fc2363ec")
+
+    def test_review_profiles_of_e4fd0cc_are_known(self):
+        known = installer._PREVIOUS_PACKAGED_SHA256["REVIEW_PROFILES.md"]
+        for digest, suffix in zip(self.DIGESTS_E4FD0CC, (".md", ".de.md")):
+            with self.subTest(file="REVIEW_PROFILES" + suffix):
+                self.assertIn(digest, known)
+                proc = subprocess.run(["git", "-C", REPO, "show", f"e4fd0cc:src/ah01/skills/REVIEW_PROFILES{suffix}"],
+                                      capture_output=True, check=False)
+                if proc.returncode == 0 and proc.stdout:     # no history in an unpacked sdist
+                    self.assertEqual(hashlib.sha256(proc.stdout).hexdigest(), digest)
 
     def test_previous_files_are_known_and_the_current_ones_are_not(self):
         for name, digests in self.DIGESTS.items():

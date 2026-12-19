@@ -994,5 +994,5 @@ class Ste100CardsTest(IsolatedCase):
                          "[AH01 | Style rule ASD-STE100 is off: back to the normal reply style from now on.]")
         self.assertEqual(cards.ste100_notice(True, "conductor", "en"), f"[AH01 | {self.RULE['en']}]")
         worker = cards.ste100_notice(True, "worker", "de")
-        self.assertTrue(worker.startswith("[AH01 | STIL (ASD-STE100): "), worker)
+        self.assertTrue(worker.startswith("[AH01 | Stil (ASD-STE100): "), worker)
         self.assertIn("SELBST-CHECK bleibt vollständig", worker)

@@ -120,6 +120,8 @@ _PREVIOUS_PACKAGED_SHA256 = {
         "b40d8a0a9d425976d2c8bb9352222a5975c29b2f6a175c97146e41388c56041b",  # 1d59827 DE (v0.2.17-v0.2.20)
         "e8ee72e5204e8fb2ad1e3e9476271b9a75fce63a8b01fd7a47538b4b9cb6052c",  # b886d9e EN (v0.3.0 to ecb9b3d)
         "bdf88841b53e817ea6c4e54737bed45c4f62341dd65402f4316f475ff2c40a1e",  # b886d9e DE (v0.3.0 to ecb9b3d)
+        "a02ca6dc33ba7abd3ed84406a35b61bd19af3b4286f8507d23581b50ccf88daa",  # e4fd0cc EN
+        "0348e416bd9509e6a5d0c574d83469d13d16877a5502cfc6142b3045fc2363ec",  # e4fd0cc DE
     }),
     "SYSTEM_AND_OPS.md": frozenset({
         "5f3e446e8b3b100f3509eae2aa746d03c09ca3195bc3244193a7d66575d971ea",  # 04c2689 EN

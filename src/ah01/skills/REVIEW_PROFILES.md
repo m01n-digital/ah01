@@ -21,8 +21,9 @@ Every task names a `REVIEW PROFILE:`; this preamble and the matching section app
 ## Profile: code
 - `git status`/`git diff`: complete, file boundaries kept, no debug leftovers or foreign changes.
 - Run the tests that fit the diff plus the base check for real and name them in the report.
-- Edge cases, error paths, backward compatibility as far as they occur in real use.
+- Edge cases, error paths, backward compatibility.
 - Scripts, hooks, CLI: real call, exit code, executable bits.
+- Before `STATUS: REVISION NEEDED`: can the finding occur in real use? Lab case/trade-off -> `NOTE`. Existing tests weakened or deleted?
 
 ## Profile: text
 - Read it all as a critical editor; check facts, dates and names against the sources.
@@ -37,7 +38,7 @@ Every task names a `REVIEW PROFILE:`; this preamble and the matching section app
 - Animation, 3D, look, game feel: user look first, hardening second (rule 1; feel as open review gap).
 
 ## Profile: app-build
-- The native target runtime from `brief.md` decides; no HTML or canvas rebuild as a substitute.
+- The native target runtime from `brief.md` decides; no HTML or canvas rebuild.
 - Real build, base check, only the check runs of the changed areas; filter check scripts to the changed view.
 - Sign off from real screenshots or recordings of the running app; blocked -> `QUESTION`.
 - Animation, 3D, look, game feel: user look first, hardening second (rule 1; feel as open review gap).

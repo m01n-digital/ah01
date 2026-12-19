@@ -170,9 +170,9 @@ STE100_RULE = {
 }
 # The worker's short form: pane replies and the summary stay short and clear, the SELF-CHECK stays complete.
 STE100_WORKER_RULE = {
-    "de": "7. STIL (ASD-STE100): Antworten im Pane und summary kurz und klar (kurze aktive Sätze, ein Gedanke pro "
+    "de": "7. Stil (ASD-STE100): Antworten im Pane und summary kurz und klar (kurze aktive Sätze, ein Gedanke pro "
           "Satz, keine Füllwörter); SELBST-CHECK bleibt vollständig mit Befehlen, Pfaden und Belegen.",
-    "en": "7. STYLE (ASD-STE100): pane replies and the summary short and clear (short active sentences, one idea "
+    "en": "7. Style (ASD-STE100): pane replies and the summary short and clear (short active sentences, one idea "
           "each, no filler); the SELF-CHECK stays complete with commands, paths and evidence.",
 }
 # Once, when the rule is switched off while a session runs: the rule it got earlier no longer holds.
@@ -485,17 +485,17 @@ def worker_card(name, task_file, result_file, lang=None, profile="", launcher=No
     cli = launcher or worker_launcher()
     if lang == "de":
         profile_line = (
-            f"3. PRÜFPROFIL ({profile}): Vorspann und Abschnitt „Profil: {profile}“ in {review_profiles_file(lang)}."
+            f"3. Prüfprofil ({profile}): Vorspann und Abschnitt „Profil: {profile}“ in {review_profiles_file(lang)}."
             if profile
-            else f"3. PRÜFPROFIL: Vorspann und passender Abschnitt in {review_profiles_file(lang)}."
+            else f"3. Prüfprofil: Vorspann und passender Abschnitt in {review_profiles_file(lang)}."
         )
         return "\n".join([
             f"[WORKER {name} | Auftrag: {task_file} | Bericht: {result_file}]",
             f"Du startest ohne den Chat des Dirigenten: Es zählen der Auftrag, {brief} daneben, die Belege "
             "und der echte Code oder Zustand. Eigene CLI-Sessions startest du mit AH01_ISOLATED=1.",
-            "1. Unklar, widersprüchlich, echtes Material fehlt (z. B. Projektbilder, Referenzen, Belege) oder ein echter "
-            "Lauf ist blockiert: nie raten, nie still aus fremden Branchen oder unpassenden Beispielen auffüllen, keine "
-            "gestellten Scheinläufe, Fake-Interaktionen oder No-Tools-Abkürzungen als Beleg. "
+            "1. Unklar, widersprüchlich, echtes Material fehlt (z. B. Bilder, Referenzen, Belege) oder ein Lauf ist "
+            "blockiert: nie raten, nie still aus fremden Branchen oder unpassenden Beispielen auffüllen, keine "
+            "gestellten Scheinläufe oder No-Tools-Abkürzungen als Beleg. "
             "Behaupte niemals ungeprüft, etwas sei „ungenutzt“, „tot“ oder „sicher“, verallgemeinere keine "
             "Teil-Messungen und nenne Messlücken offen. Drei Stufen: Risiko, offene Wahl oder Fehlendes -> sofort "
             f"`{cli} --ask`, RÜCKFRAGE oben in den Bericht und ins Pane; leicht Umkehrbares -> weiter mit erklärter "
@@ -503,28 +503,29 @@ def worker_card(name, task_file, result_file, lang=None, profile="", launcher=No
             "2. Zu groß oder ein anderer Agent nötig: Kernschritt erledigen, oben STATUS: AUFTEILUNG "
             "EMPFOHLEN mit den Teilpaketen.",
             profile_line,
-            "4. HOST-SCHUTZ: Niemals `rex server stop`, `rex server restart`, `ah01 --park` oder Kills gegen den "
-            "Host-Rex-Server oder fremde Sessions. Einen isolierten Demo-Rex-Server beendest du nur per `kill` auf "
+            "4. Host-Schutz: Niemals `rex server stop`, `rex server restart`, `ah01 --park` oder Kills gegen den "
+            "Host-Rex-Server oder fremde Sessions. Einen Demo-Rex-Server beendest du nur per `kill` auf "
             "seine eigene geprüfte Demo-PID, nie über `rex server stop`.",
-            "5. BILDER: Prüfe Bilder selbst mit deinem eigenen Bild-/Lese-Werkzeug und nenne die Pfade im Bericht "
+            "5. Bilder: Prüfe Bilder mit deinem eigenen Bild-/Lese-Werkzeug und nenne die Pfade im Bericht "
             "(die Galerie befüllt der Dirigent); `open`/`xdg-open` nur auf ausdrücklichen Wunsch des Nutzers.",
             f"6. Bericht: Auftrag mit `{cli} --ack` bestätigen. Zeile 1 laut Auftrag (Standard STATUS: FERTIG), "
             "darunter der Kopfblock zwischen `---` (summary, files, checks, gaps, assumptions, questions), am "
-            f"einfachsten per `{cli} --report`; schreibe Bericht und Antworten im Pane auf Deutsch.",
+            f"einfachsten per `{cli} --report`; schreibe Bericht und Antworten im Pane auf Deutsch. Überraschendes "
+            "(veraltete Doku, unerwartete Falle) kurz unter gaps oder assumptions nennen.",
             *style,
         ])
     profile_line = (
-        f'3. REVIEW PROFILE ({profile}): preamble and section "Profile: {profile}" in {review_profiles_file(lang)}.'
+        f'3. Review profile ({profile}): preamble and section "Profile: {profile}" in {review_profiles_file(lang)}.'
         if profile
-        else f"3. REVIEW PROFILE: preamble and matching section in {review_profiles_file(lang)}."
+        else f"3. Review profile: preamble and matching section in {review_profiles_file(lang)}."
     )
     return "\n".join([
         f"[WORKER {name} | Task: {task_file} | Report: {result_file}]",
         f"You start without the conductor's chat: what counts is the task, {brief} next to it, the evidence "
         "and the real code or state. Start CLI sessions of your own with AH01_ISOLATED=1.",
-        "1. Unclear, contradictory, real material is missing (e.g. project images, references, sources) or a real run "
-        "is blocked: never guess, never silently pad from unrelated industries or mismatched examples, never fake "
-        "demos, scripted interactions or no-tools shortcuts as evidence. "
+        "1. Unclear, contradictory, real material is missing (e.g. images, references, sources) or a run is "
+        "blocked: never guess, never silently pad from unrelated industries or mismatched examples, never fake "
+        "demos or no-tools shortcuts as evidence. "
         "Never claim something is \"unused\", \"dead\" or \"safe\" without real measured evidence, never "
         "over-generalize partial measurements and state measurement gaps openly. Three steps: risk, open choice or "
         f"missing input -> `{cli} --ask` at once. Put QUESTION at the top of the report and in the pane. Easily "
@@ -533,14 +534,15 @@ def worker_card(name, task_file, result_file, lang=None, profile="", launcher=No
         "2. Too large, or another agent is needed: finish the core step, then put STATUS: SPLIT RECOMMENDED "
         "with the parts at the top.",
         profile_line,
-        "4. HOST SAFETY: never run `rex server stop`, `rex server restart`, `ah01 --park` or kill commands against "
-        "the host Rex server or foreign sessions. Stop an isolated demo Rex server only via `kill` on its own "
+        "4. Host safety: never run `rex server stop`, `rex server restart`, `ah01 --park` or kill commands against "
+        "the host Rex server or foreign sessions. Stop a demo Rex server only via `kill` on its own "
         "verified demo PID, never via `rex server stop`.",
-        "5. IMAGES: inspect images yourself with your own image/read tool and list their paths in the report "
+        "5. Images: inspect images with your own image/read tool and list their paths in the report "
         "(the conductor fills the gallery); `open`/`xdg-open` only when the user explicitly asks.",
         f"6. Report: confirm the task with `{cli} --ack`. Line 1 as the task says (default STATUS: DONE), below it "
         "the head block between `---` (summary, files, checks, gaps, assumptions, questions), easiest with "
-        f"`{cli} --report`; write the report and pane replies in English.",
+        f"`{cli} --report`; write the report and pane replies in English. Note surprises "
+        "(stale docs, an unexpected trap) briefly under gaps or assumptions.",
         *style,
     ])
 
@@ -562,7 +564,11 @@ def reviewer_addendum(builder_task_hint, result_file, lang=None):
             "Navigations-, Design-, Bild- oder Inhalts-Unsinn ist immer STATUS: NACHBESSERUNG NÖTIG, auch wenn er im Auftrag stand)?",
             "   b) Sind alle Sicherheitsfragen (Server, Datenverlust, Zugriffe, Geheimnisse) geklärt?",
             "2. Keine theoretischen Scheinbefunde und keine Attrappen für Hilfsskripte; prüfe die tatsächlich "
-            "berührten Bereiche, ohne unberührte, bereits abgenommene Alt-Suiten aus Reflex zu wiederholen.",
+            "berührten Bereiche, ohne unberührte, bereits abgenommene Alt-Suiten aus Reflex zu wiederholen. Prüfe "
+            "jeden möglichen Mangel vor STATUS: NACHBESSERUNG NÖTIG am echten Code und realen Betrieb: Tritt er im "
+            "normalen Einsatz auf? Konstruierte Laborfälle, dokumentierte Design-Abwägungen und Stilfragen sind "
+            "höchstens ein kurzer HINWEIS unter STATUS: ABGENOMMEN, nie STATUS: NACHBESSERUNG NÖTIG. Prüfe auch, ob "
+            "bestehende Tests abgeschwächt oder gelöscht wurden, statt den Code zu reparieren.",
             "3. Bericht: Zeile 1 lautet exakt STATUS: ABGENOMMEN oder STATUS: NACHBESSERUNG NÖTIG, darunter Mängel "
             "und Belege. ABGENOMMEN nur, wenn der wörtliche Nutzerauftrag erfüllt ist. Nach einem Fix die offenen "
             "Mängel am neuen Stand erneut prüfen, nie ungeprüft abnehmen.",
@@ -578,7 +584,11 @@ def reviewer_addendum(builder_task_hint, result_file, lang=None):
         "image or content flaws always mean STATUS: REVISION NEEDED, even if the task asked for them)?",
         "   b) Are all safety questions (servers, data loss, access, secrets) settled?",
         "2. No theoretical findings and no mocks for helper scripts; check the areas the change really touches, "
-        "without repeating untouched, already approved suites by reflex.",
+        "without repeating untouched, already approved suites by reflex. Check every possible flaw against the "
+        "real code and real operation before STATUS: REVISION NEEDED: can it happen in normal use? Constructed "
+        "lab cases, documented design trade-offs and style questions are at most a short NOTE under STATUS: "
+        "APPROVED, never STATUS: REVISION NEEDED. Also check whether existing tests were weakened or deleted "
+        "instead of fixing the code.",
         "3. Report: line 1 reads exactly STATUS: APPROVED or STATUS: REVISION NEEDED, findings and evidence below. "
         "APPROVED only if the user's verbatim task is met. After a fix re-check the open findings on the new state; "
         "never approve unchecked.",

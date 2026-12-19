@@ -304,7 +304,7 @@ class MergePreview(GitCase):
         result = self.preview("api", "--json")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(json.loads(result.stdout), dict(clean=True, branch="ah01/api", base="HEAD",
-                         commits_ahead=1, conflicts=[], dirty_files=[]))
+                         commits_ahead=1, conflicts=[], dirty_files=[], test_changes=[]))
         self.commit_in(self.repo, "README.txt", "local\n")
         self.assertTrue(worktree.check_merge(self.bus, "api", base="HEAD~1")["clean"])
         self.write(os.path.join(tree, "pending file"), "still here")
@@ -321,7 +321,8 @@ class MergePreview(GitCase):
         conflict = self.preview("api", "--base", "main", "--json")
         self.assertEqual(conflict.returncode, 1, conflict.stderr)
         self.assertEqual(json.loads(conflict.stdout), dict(clean=False, branch="ah01/api", base="main",
-                         commits_ahead=1, conflicts=["README.txt"], dirty_files=["pending file", "untracked"]))
+                         commits_ahead=1, conflicts=["README.txt"], dirty_files=["pending file", "untracked"],
+                         test_changes=[]))
         dirty = self.preview("api", "--base", "HEAD~1")
         self.assertEqual(dirty.returncode, 1)
         self.assertIn("Uncommitted: pending file", dirty.stdout)

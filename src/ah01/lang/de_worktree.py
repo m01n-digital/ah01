@@ -152,6 +152,10 @@ MESSAGES = {
         "{branch} -> {base}: sauber {ok}, zusätzliche Commits {count}",
     "Uncommitted: {path}": "Nicht eingecheckt: {path}",
     "Conflict: {path}": "Konflikt: {path}",
+    "Test lines modified/deleted: {path} ({detail})": "Testzeilen geändert/gelöscht: {path} ({detail})",
+    "deleted": "gelöscht",
+    "binary": "binär",
+    "git diff failed: {error}": "git diff ist gescheitert: {error}",
     "yes": "ja",
     "no": "nein",
     "No worktrees noted in this run.": "In diesem Lauf sind keine Worktrees eingetragen.",
@@ -179,6 +183,7 @@ and stay after --close until they are removed.
                        the repository's HEAD does not contain), active_worker and safe_to_remove.
   check <NAME>         Test merging the worker branch into HEAD (or --base REF) with Git 2.38+.
                        Exit 1 for conflicts, uncommitted changes or errors. No checkout or index changes.
+                       Also lists test files whose existing lines the worker changed or deleted.
   remove <NAME...>     Removes worktree and branch. Refused while a live worker works in it, and
                        without --force also with uncommitted, untracked or ignored files or with
                        commits the repository's HEAD does not contain (also on a detached HEAD).
@@ -208,6 +213,7 @@ nach --close erhalten, bis sie entfernt werden.
                        der HEAD des Repositorys nicht enthält), active_worker und safe_to_remove.
   check <NAME>         Prüft den Merge des Worker-Branches in HEAD (oder --base REF) mit Git ab 2.38.
                        Exit 1 bei Konflikten, offenen Änderungen oder Fehlern. Index und Dateien bleiben erhalten.
+                       Meldet auch Testdateien, deren bestehende Zeilen der Worker geändert oder gelöscht hat.
   remove <NAME...>     Entfernt Worktree und Branch. Verweigert, solange ein lebender Worker darin
                        arbeitet, und ohne --force auch bei uncommitteten, ungetrackten oder ignorierten
                        Dateien oder bei Commits, die der HEAD des Repositorys nicht enthält (auch auf

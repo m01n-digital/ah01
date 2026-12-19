@@ -602,6 +602,104 @@ class Cli(GitCase):
         self.assertFalse(data["worktrees"][0]["safe_to_remove"])
 
 
+class TestChanges(GitCase):
+    """`--worktree check` lists test files whose existing lines the worker changed or deleted."""
+
+    def setUp(self):
+        super().setUp()
+        runs.write_manifest(self.bus, {"mode": "team"})
+        self.write(os.path.join(self.repo, "tests", "test_cart.py"), "def test_a():\n    assert 1\n")
+        self.write(os.path.join(self.repo, "web", "cart.spec.ts"), "it('a')\n")
+        self.write(os.path.join(self.repo, "src", "app.py"), "x = 1\n")
+        self.sh("add", ".")
+        self.sh("commit", "-q", "-m", "tests")
+        self.path = wt.create(self.bus, "builder", self.repo)["path"]
+
+    def check(self, lang=None, base=None):
+        args = ["builder"] + (["--base", base] if base else [])
+        out = io.StringIO()
+        i18n.set_language(lang)
+        try:
+            with mock.patch("sys.stdout", out):
+                code = wt._check_command(args, self.bus, "ah01", None)
+        finally:
+            i18n.set_language(None)
+        return code, out.getvalue().splitlines()
+
+    def test_detects_test_files_in_any_language(self):
+        for path in ("tests/x.py", "a/__tests__/b.js", "Spec/x.rb", "pkg/foo_test.go", "test_x.py",
+                     "web/a.test.tsx", "web/a.spec.ts", "lib/a_spec.rb", "TESTS/README.md"):
+            self.assertTrue(wt.is_test_path(path), path)
+        for path in ("src/app.py", "contest.py", "latest/x.py", "testing.py", "src/test", "attest_x.py"):
+            self.assertFalse(wt.is_test_path(path), path)
+
+    def test_new_test_files_and_appended_lines_are_no_warning(self):
+        self.write(os.path.join(self.path, "tests", "test_new.py"), "def test_b():\n    pass\n")
+        self.write(os.path.join(self.path, "tests", "test_cart.py"),
+                   "def test_a():\n    assert 1\n\ndef test_c():\n    assert 2\n")
+        self.sh("add", ".", cwd=self.path)
+        self.sh("commit", "-q", "-m", "more tests", cwd=self.path)
+        self.write(os.path.join(self.path, "web", "cart.spec.ts"), "it('a')\nit('b')\n")
+        self.write(os.path.join(self.path, "src", "app.py"), "x = 2\n")
+        result = wt.check_merge(self.bus, "builder")
+        self.assertEqual(result["test_changes"], [])
+
+    def test_committed_and_uncommitted_weakening_is_reported_without_blocking(self):
+        self.write(os.path.join(self.path, "tests", "test_cart.py"), "def test_a():\n    pass\n")
+        self.sh("commit", "-q", "-am", "weaken", cwd=self.path)
+        result = wt.check_merge(self.bus, "builder")
+        self.assertTrue(result["clean"])
+        self.assertEqual(result["test_changes"],
+                         [dict(path="tests/test_cart.py", status="modified", added=1, deleted=1)])
+        code, lines = self.check()
+        self.assertEqual(code, 0)
+        self.assertEqual(lines[1], "Test lines modified/deleted: tests/test_cart.py (-1/+1)")
+        # The same file again, uncommitted: counted once against the fork point, plus the other file.
+        self.write(os.path.join(self.path, "tests", "test_cart.py"), "")
+        self.write(os.path.join(self.path, "web", "cart.spec.ts"), "it.skip('a')\n")
+        result = wt.check_merge(self.bus, "builder")
+        self.assertFalse(result["clean"])
+        self.assertEqual(result["test_changes"],
+                         [dict(path="tests/test_cart.py", status="modified", added=0, deleted=2),
+                          dict(path="web/cart.spec.ts", status="modified", added=1, deleted=1)])
+        code, lines = self.check(lang="de")
+        self.assertEqual(code, 1)
+        self.assertEqual(lines[1:3], ["Testzeilen geändert/gelöscht: tests/test_cart.py (-2/+0)",
+                                      "Testzeilen geändert/gelöscht: web/cart.spec.ts (-1/+1)"])
+        self.assertTrue(lines[3].startswith("Nicht eingecheckt: "))
+
+    def test_deleted_and_binary_test_files(self):
+        self.write(os.path.join(self.repo, "tests", "data.bin"), "")
+        with open(os.path.join(self.repo, "tests", "data.bin"), "wb") as fh:
+            fh.write(b"\0\1\2")
+        self.sh("add", ".")
+        self.sh("commit", "-q", "-m", "binary")
+        self.sh("merge", "-q", "--ff-only", "main", cwd=self.path)
+        self.sh("rm", "-q", "tests/test_cart.py", cwd=self.path)
+        with open(os.path.join(self.path, "tests", "data.bin"), "wb") as fh:
+            fh.write(b"\0\3")
+        self.sh("commit", "-q", "-am", "drop", cwd=self.path)
+        result = wt.check_merge(self.bus, "builder")
+        self.assertEqual(result["test_changes"],
+                         [dict(path="tests/data.bin", status="modified", added=None, deleted=None),
+                          dict(path="tests/test_cart.py", status="deleted", added=0, deleted=2)])
+        _, lines = self.check()
+        self.assertEqual(lines[1:3], ["Test lines modified/deleted: tests/data.bin (binary)",
+                                      "Test lines modified/deleted: tests/test_cart.py (deleted)"])
+        os.remove(os.path.join(self.path, "web", "cart.spec.ts"))
+        self.assertIn(dict(path="web/cart.spec.ts", status="deleted", added=0, deleted=1),
+                      wt.check_merge(self.bus, "builder")["test_changes"])
+
+    def test_test_commits_on_the_base_after_the_fork_are_not_the_workers(self):
+        self.commit_in(self.path, "src/app.py", "x = 3\n")
+        self.write(os.path.join(self.repo, "tests", "test_cart.py"), "def test_a():\n    assert 0 == 0\n")
+        os.remove(os.path.join(self.repo, "web", "cart.spec.ts"))
+        self.sh("add", "-A")
+        self.sh("commit", "-q", "-m", "main moved on")
+        result = wt.check_merge(self.bus, "builder", base="main")
+        self.assertEqual((result["clean"], result["test_changes"]), (True, []))
+        self.assertEqual(self.check(base="main")[1][1:], [])
+
 # ---------------------------------------------------------------------------
 # Regression tests of the cross-model review of v0.2.12 (one per counter-check of the review)
 # ---------------------------------------------------------------------------

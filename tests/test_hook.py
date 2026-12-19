@@ -307,9 +307,9 @@ class ClientRoleTests(HookCase):
     def test_worker_card_forbids_stopping_the_host_rex_server(self):
         from ah01 import cards
         task, result = os.path.join(self.bus, "task-builder.md"), os.path.join(self.bus, "result-builder.md")
-        for lang, needs in (("en", ("HOST SAFETY", "`rex server stop`", "`rex server restart`", "`ah01 --park`",
+        for lang, needs in (("en", ("Host safety", "`rex server stop`", "`rex server restart`", "`ah01 --park`",
                                     "own verified demo PID", "never via `rex server stop`")),
-                            ("de", ("HOST-SCHUTZ", "`rex server stop`", "`rex server restart`", "`ah01 --park`",
+                            ("de", ("Host-Schutz", "`rex server stop`", "`rex server restart`", "`ah01 --park`",
                                     "eigene geprüfte Demo-PID", "nie über `rex server stop`"))):
             card = cards.worker_card("builder", task, result, lang)
             for phrase in needs:
@@ -320,10 +320,10 @@ class ClientRoleTests(HookCase):
         """The gallery ban is a code lock now (gallery.require_conductor_for_gallery): the card keeps one short
         image rule (own tool, paths in the report, no unasked viewer) and no longer repeats the --show ban."""
         task, result = os.path.join(self.bus, "task-builder.md"), os.path.join(self.bus, "result-builder.md")
-        for lang, needs in (("en", ("5. IMAGES:", "own image/read tool", "paths in the report",
+        for lang, needs in (("en", ("5. Images:", "own image/read tool", "paths in the report",
                                     "the conductor fills the gallery", "`open`/`xdg-open` only when the user explicitly asks",
                                     "6. Report:")),
-                            ("de", ("5. BILDER:", "eigenen Bild-/Lese-Werkzeug", "Pfade im Bericht",
+                            ("de", ("5. Bilder:", "eigenen Bild-/Lese-Werkzeug", "Pfade im Bericht",
                                     "die Galerie befüllt der Dirigent", "`open`/`xdg-open` nur auf ausdrücklichen Wunsch des Nutzers",
                                     "6. Bericht:"))):
             card = cards.worker_card("builder", task, result, lang)
@@ -547,19 +547,19 @@ class ClientRoleTests(HookCase):
                 if expected:
                     if lang == "de":
                         self.assertIn(
-                            f"3. PRÜFPROFIL ({expected}): Vorspann und Abschnitt „Profil: {expected}“ in {profiles_path}.",
+                            f"3. Prüfprofil ({expected}): Vorspann und Abschnitt „Profil: {expected}“ in {profiles_path}.",
                             from_hook,
                         )
                     else:
                         self.assertIn(
-                            f'3. REVIEW PROFILE ({expected}): preamble and section "Profile: {expected}" in {profiles_path}.',
+                            f'3. Review profile ({expected}): preamble and section "Profile: {expected}" in {profiles_path}.',
                             from_hook,
                         )
                 else:
                     if lang == "de":
-                        self.assertIn(f"3. PRÜFPROFIL: Vorspann und passender Abschnitt in {profiles_path}.", from_hook)
+                        self.assertIn(f"3. Prüfprofil: Vorspann und passender Abschnitt in {profiles_path}.", from_hook)
                     else:
-                        self.assertIn(f"3. REVIEW PROFILE: preamble and matching section in {profiles_path}.", from_hook)
+                        self.assertIn(f"3. Review profile: preamble and matching section in {profiles_path}.", from_hook)
 
     def german_bus(self):
         """An existing German-language run: only steckbrief.md and offen.md are there."""

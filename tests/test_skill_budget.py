@@ -350,7 +350,9 @@ class ReviewProfilesTest(unittest.TestCase):
     def test_profiles_keep_their_specific_safeguards(self):
         for name, needs in (
                 ("REVIEW_PROFILES.de.md", {
-                    "code": ("`git status`/`git diff`", "Die zum Diff passenden Tests plus Basis-Check"),
+                    "code": ("`git status`/`git diff`", "Die zum Diff passenden Tests plus Basis-Check",
+                             "Vor `STATUS: NACHBESSERUNG NÖTIG`: Befund real möglich?",
+                             "Laborfall/Abwägung -> `HINWEIS`", "Tests abgeschwächt oder gelöscht?"),
                     "text": ("Fakten, Daten, Namen gegen die Quellen", "samt `--install-skill`",
                              "`STATUS: NACHBESSERUNG NÖTIG`", "`RÜCKFRAGE`"),
                     "web-ui": ("`RÜCKFRAGE`", "sauberer Zuschnitt und sichtbare Details",
@@ -365,7 +367,9 @@ class ReviewProfilesTest(unittest.TestCase):
                                     "Bericht und Bus nur Eintragsname und Login-URL"),
                 }),
                 ("REVIEW_PROFILES.md", {
-                    "code": ("`git status`/`git diff`", "Run the tests that fit the diff plus the base check"),
+                    "code": ("`git status`/`git diff`", "Run the tests that fit the diff plus the base check",
+                             "Before `STATUS: REVISION NEEDED`: can the finding occur in real use?",
+                             "Lab case/trade-off -> `NOTE`", "Existing tests weakened or deleted?"),
                     "text": ("check facts, dates and names against the sources", "incl. `--install-skill`",
                              "`STATUS: REVISION NEEDED`", "`QUESTION`"),
                     "web-ui": ("`QUESTION`", "clean crop and visible detail",
