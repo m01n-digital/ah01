@@ -25,6 +25,7 @@ import termios
 import tempfile
 import threading
 import time
+import unicodedata
 import urllib.error
 import urllib.request
 
@@ -745,6 +746,65 @@ def _pi_context(entry, role, name, block_id, cache):
     return fresh if fresh.get("source") == "pi_session" else entry
 
 
+def model_fields(bus_dir, worker, cache=None):
+    """actual_model and model_mismatch of a worker for --list and --watch, or {}.
+
+    Only for a worker started with a model (workers.json: model, effort) of agy, claude or codex. The
+    running model comes from its context entry (.ctx, strictly bound to its block), where the hook and
+    the Claude status line store it; without one, when the transcript changed since the stamp the model was
+    stored with (a newer answer, maybe of another model), or for claude and codex without such a stamp,
+    from the end of that transcript (transcript_model_state). cache (dict) saves re-reading an unchanged file.
+    model_mismatch only for a proven difference (agents.model_matches, as in the hook), with expected_model
+    the name the worker should run on. Read only."""
+    expected, kind = worker.get("model"), worker.get("agent")
+    if not bus_dir or kind not in ("agy", "claude", "codex") or not _model_name(expected):
+        return {}
+    block = worker.get("block_id")
+    key = runs.ctx_key("worker", worker.get("name"), block)
+    entry = runs.read_ctx(bus_dir, key) if key and block else None
+    if not isinstance(entry, dict) or entry.get("block_id") != block or entry.get("agent") != kind:
+        return {}
+    stored = _model_name(entry.get("model"))
+    path = entry.get("rollout_path") or entry.get("transcript_path")
+    try:
+        st = os.stat(path) if isinstance(path, str) and path else None
+    except OSError:
+        st = None
+    # The stored model holds while the transcript is the one it was read at (runs.model_stamp: the stamp
+    # the hook stored with it, otherwise the one of the Claude status line). A transcript that changed
+    # since, or a claude or codex entry without any stamp (an older hook, no ah01 status line): a newer
+    # answer may come from another model (a /model switch), so it is read from the transcript (cached).
+    stamp = runs.model_stamp(entry)
+    if stamp is None:
+        stale = st is not None and kind in ("claude", "codex")
+    else:
+        stale = st is not None and stamp != (st.st_mtime_ns, st.st_size)
+    actual = stored
+    if (not stored or stale) and st is not None:
+        mark = ("model", st.st_size, st.st_mtime_ns)
+        if cache is not None and cache.get(("model", path), (None,))[0] == mark:
+            actual = cache[("model", path)][1]
+        else:
+            actual = session_model_state(entry, kind, bus_dir, strict=False)[0]
+            if cache is not None:
+                cache[("model", path)] = (mark, actual)
+        actual = actual or stored
+    if not actual:
+        return {}
+    # The name the worker was really started with (agent_flags): the one the hook compares as well.
+    expected = started_model(kind, expected, worker.get("effort"), agy_cached_models(bus_dir) if kind == "agy" else None)
+    if agents.model_matches(kind, expected, actual):
+        return {"actual_model": actual}
+    return {"actual_model": actual, "model_mismatch": True, "expected_model": expected}
+
+
+def with_model(bus_dir, workers, cache=None):
+    """Adds actual_model and, for a proven difference, model_mismatch and expected_model to each worker."""
+    for worker in workers:
+        worker.update(model_fields(bus_dir, worker, cache))
+    return workers
+
+
 def context_fields(bus_dir, worker, cache=None):
     """The context_* fields of a worker for --list, watch and label. Without a proven value: unknown."""
     entry = context_state(bus_dir, "worker", worker.get("name"), worker.get("block_id"), cache) if bus_dir else None
@@ -1315,7 +1375,7 @@ def cmd_quota():
 # ---------------------------------------------------------------------------
 
 EFFORTS = agents.EFFORTS
-AGY_EFFORTS = EFFORTS[:5]
+AGY_EFFORTS = agents.AGY_LEVELS
 AGY_FAMILIES = {
     "gemini-4-neon": ("low", "medium", "high", "xhigh"),
     "gemini-4-carbon": ("low", "medium", "high"),
@@ -1324,7 +1384,12 @@ AGY_FAMILIES = {
     "claude-opus-5-5": ("low", "medium", "high"),
     "claude-sonnet-5-5": ("low", "medium", "high"),
 }
-CLAUDE_ALIASES = ("fable", "opus", "sonnet", "haiku")
+# agy models without a level suffix that agy offers as they are (the models cache of a run lists them):
+# known without the cache as well, like AGY_FAMILIES.
+AGY_STANDALONE = ("gemini-pro-orchestrator-neon", "gemini-pro-orchestrator")
+# Internal helpers of the orchestrator that a transcript names but no one can select (gemini-flash-worker-agy).
+AGY_HELPER = re.compile(r"(?:^|-)worker(?:-|$)")
+CLAUDE_ALIASES = agents.CLAUDE_ALIASES
 MODELS_CACHE_TTL_S = 600
 AGY_MODELS_TIMEOUT_S = 4
 ANSI = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\r")
@@ -1507,13 +1572,183 @@ def agy_cached_models(bus_dir=None):
 
 def agy_model_slug(model, effort, models=None):
     """Appends the highest fitting level suffix to a known agy model family (from the models, otherwise
-    from the cache of the run, otherwise from AGY_FAMILIES)."""
-    suffixes = agy_families(models or agy_cached_models()).get(model)
+    from the cache of the run, otherwise from AGY_FAMILIES). A full name of a known family with an effort
+    of its own (gemini-4-neon-xhigh with --effort high) gets the level of that effort; without an effort
+    a full name stays as it is."""
+    families = agy_families(models or agy_cached_models())
+    suffixes = families.get(model)
+    if not suffixes and effort and isinstance(model, str):
+        family, _, level = model.rpartition("-")
+        if level in AGY_EFFORTS and families.get(family):
+            model, suffixes = family, families[family]
     if not suffixes or not effort:
         return model
     rank = EFFORTS.index(effort)
     fitting = [s for s in suffixes if EFFORTS.index(s) <= rank]
     return f"{model}-{fitting[-1] if fitting else suffixes[0]}"
+
+
+def started_model(kind, model, effort, models=None):
+    """The model name a client really starts with for --model and --effort, or "": the one place that
+    fixes it for the start (agent_flags) and for every comparison with the running model (hook, --list,
+    --watch). agy: the name agent_flags passes, agy_model_slug(model, effort): a family gets the highest
+    fitting level of the effort (gemini-4-carbon with xhigh runs as -high), and a full name with an effort
+    of its own gets the level of that effort (gemini-4-neon-high with --effort medium starts
+    gemini-4-neon-medium). Every other client: the name as given (the effort is no part of it)."""
+    model = model.strip() if isinstance(model, str) else ""
+    if not model:
+        return ""
+    if kind == "agy":
+        return agy_model_slug(model, _effort_name(effort), models)
+    return model
+
+
+AGY_TIERED = re.compile(r"-tiered(?=-|$)")
+
+
+def agy_helper(model):
+    """True for an internal helper of the agy orchestrator that a transcript names but no one can select
+    (gemini-flash-worker-agy): never the model a session runs on."""
+    return bool(isinstance(model, str) and AGY_HELPER.search(model.strip().lower()))
+
+
+def agy_selectable(model, models=None):
+    """The name agy takes as --model for a model its transcript reports, or None. The transcript also
+    names variants (gemini-4-hydrogen-tiered-high for gemini-4-hydrogen-high) and internal helpers of the
+    orchestrator (gemini-flash-worker-agy) that no one can select: a variant becomes its selectable name,
+    a helper is None. Checked against the models (the cache of the run), without them against the known
+    AGY_FAMILIES with their levels and the known AGY_STANDALONE models (gemini-pro-orchestrator-neon)."""
+    if not isinstance(model, str) or not model.strip() or agy_helper(model):
+        return None
+    names = [model.strip()]
+    if AGY_TIERED.sub("", names[0]) != names[0]:
+        names.append(AGY_TIERED.sub("", names[0]))
+    if models:
+        slugs = {entry.get("slug") if isinstance(entry, dict) else entry for entry in models}
+        return next((name for name in names if name in slugs), None)
+    families = agy_families()
+    for name in names:
+        family, _, level = name.rpartition("-")
+        if level in families.get(family, ()) or name in AGY_STANDALONE:
+            return name
+    return None
+
+
+def agy_full_slug(model):
+    """True for an agy model name that already carries its level (gemini-4-neon-xhigh)."""
+    return bool(isinstance(model, str) and agents.agy_level(model)[1])
+
+
+def conductor_settings(kind, model, effort, cfg=None):
+    """(model, effort) of a conductor (team and Solo): what was given or inherited, otherwise the
+    [conductor_models] and [conductor_efforts] of config.toml for this client. An agy model that already
+    ends in its level takes no effort from there. Workers never come here."""
+    if kind not in agents.CONDUCTOR_AGENTS:
+        return model, effort
+    cfg = config.load() if cfg is None else cfg
+    if not model:
+        model = cfg.conductor_model(kind) or None
+    if not effort and not (kind == "agy" and agy_full_slug(model)):
+        effort = normalize_effort(cfg.conductor_effort(kind) or None)
+    return model, effort
+
+
+def _model_name(value):
+    """A model name from a transcript: one word that is no placeholder (Claude's "<synthetic>"), or None."""
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    if (not text or len(text) > 200 or text[0] in "<-" or any(char.isspace() for char in text)
+            or any(unicodedata.category(char) in {"Cc", "Cf", "Cs", "Zl", "Zp"} for char in text)):
+        return None
+    return text
+
+
+def _effort_name(value):
+    text = value.strip().lower() if isinstance(value, str) else ""
+    return text if text in EFFORTS else None
+
+
+def _transcript_model(obj, agent):
+    """(model, effort) of one transcript line of the agent, or None when the line names no model."""
+    if agent == "agy":
+        if obj.get("type") == "PLANNER_RESPONSE" and _model_name(obj.get("model")):
+            return _model_name(obj.get("model")), None
+    elif agent == "claude":
+        message = obj.get("message") if isinstance(obj.get("message"), dict) else {}
+        if obj.get("type") == "assistant" and not obj.get("isSidechain"):
+            model = _model_name(message.get("model")) or _model_name(obj.get("model"))
+            if model:
+                return model, _effort_name(obj.get("effort"))
+    elif agent == "codex":
+        payload = obj.get("payload") if isinstance(obj.get("payload"), dict) else {}
+        if obj.get("type") == "turn_context" and _model_name(payload.get("model")):
+            return (_model_name(payload.get("model")),
+                    _effort_name(payload.get("effort")) or _effort_name(payload.get("reasoning_effort")))
+    return None
+
+
+def transcript_model_state(path, agent, models=None, strict=True):
+    """(model, effort) a session really ran last, read from the end of its transcript (the last
+    ROLLOUT_READ_LIMIT bytes, see lines_from_end): agy from the last
+    model answer (its name carries the level, effort stays None), claude from the last assistant message
+    of the main conversation (model and effort), codex from the last turn_context of the rollout file.
+    A model switched by hand during the session is what the transcript shows from then on. (None, None)
+    for a missing, unreadable or broken file and for a file without a model. Read only.
+
+    agy: an internal helper step of the orchestrator (agy_helper: gemini-flash-worker-agy) is skipped and
+    the search goes on backwards. The last model that is no helper is the answer, and the search never
+    goes further back than to it: a variant name becomes the selectable one (agy_selectable, against the
+    models or the cache of the run, without them the known families and standalone models). A name that is
+    not known as selectable gives (None, None) with strict (what a successor may pass on as --model: never
+    an older model from behind it), without strict the name itself (what a comparison with the expected
+    model needs: another model is a difference, even an unknown one). agy keeps the same steps in
+    transcript_full.jsonl next to transcript.jsonl: when one names no model, the other is read."""
+    paths = [path] if path else []
+    catalog = (models or agy_cached_models()) if agent == "agy" else None
+    if agent == "agy" and path:
+        folder, name = os.path.split(str(path))
+        other = {"transcript.jsonl": "transcript_full.jsonl", "transcript_full.jsonl": "transcript.jsonl"}.get(name)
+        if other:
+            paths.append(os.path.join(folder, other))
+    for candidate in paths:
+        try:
+            if not os.path.isfile(str(candidate)):
+                continue
+            for line in lines_from_end(str(candidate)):
+                if b'"model"' not in line:
+                    continue
+                try:
+                    obj = json.loads(line.decode("utf-8", errors="replace"))
+                except ValueError:
+                    continue
+                found = _transcript_model(obj, agent) if isinstance(obj, dict) else None
+                if found and agent == "agy":
+                    if agy_helper(found[0]):
+                        continue
+                    name = agy_selectable(found[0], catalog)
+                    if not name and not strict:
+                        name = found[0]
+                    return name, None
+                if found:
+                    return found
+        except OSError:
+            continue
+    return None, None
+
+
+def session_model_state(entry, agent, bus_dir=None, strict=True):
+    """(model, effort) a session ran last, from the transcript its context entry (.ctx) names, or
+    (None, None). Only an entry of this agent counts. A Codex entry without its rollout file finds it
+    through its session id. agy checks the names against the model cache of the run in bus_dir; strict as
+    in transcript_model_state."""
+    if not isinstance(entry, dict) or entry.get("agent") != agent:
+        return None, None
+    path = entry.get("rollout_path") or entry.get("transcript_path")
+    if not path and agent == "codex" and entry.get("session_id"):
+        path = codex_rollout_path(entry["session_id"])
+    models = agy_cached_models(bus_dir) if agent == "agy" and bus_dir else None
+    return transcript_model_state(path, agent, models, strict) if path else (None, None)
 
 
 def pi_model(model, cfg=None):
@@ -1580,7 +1815,7 @@ def agent_flags(kind, model=None, effort=None):
             flags += ["--effort", effort]
     else:
         if model:
-            flags += ["--model", agy_model_slug(model, effort)]
+            flags += ["--model", started_model(kind, model, effort)]
         if effort:
             flags += ["--effort", effective_effort(kind, effort, model)]
     return flags
@@ -2192,6 +2427,11 @@ def watch_hint(prog, outcome, kinds, free_slots=0, parked_count=0):
         hint = t("A worker ran into the usage or rate limit of its client: spare that client (check "
                  "`{prog} --quota`), hand the open task to another free client with `{prog} --spawn` and "
                  "close the stopped worker once its task is covered; then restart `{prog} --watch`.", prog=prog)
+    elif "model_mismatch" in kinds:
+        hint = t("A worker runs on another model than its start asked for (actual_model, expected_model): never "
+                 "accept its result silently; repeat a review or a demanding task on the requested model with a "
+                 "new worker (`{prog} --spawn <name> --model <model>`) or tell the user; then restart "
+                 "`{prog} --watch`.", prog=prog)
     elif "gallery_review" in kinds:
         hint = t("Gallery review completed by the user. Read `{prog} --gallery list --json` (or $BUS_DIR/gallery.json), "
                  "record preferences in decisions.md and apply them to the next step. "
@@ -2740,6 +2980,19 @@ def cmd_watch(adapter, prog, argv):
                     snapshot[block]["query_error"] = agent["query_error"]
                 if open_question:
                     snapshot[block]["open_question"] = open_question
+                # A worker on another model than its start asked for: in its entry on every watch, as a
+                # trigger once per pair of running and expected model (the mark stays in .watch-state.json
+                # until the worker runs on the expected model again).
+                models = model_fields(bus_dir, agent, context_cache)
+                snapshot[block].update(models)
+                if models.get("model_mismatch"):
+                    pair = f"{models['actual_model']}|{models['expected_model']}"
+                    if pair != memo.get("reported_model_mismatch"):
+                        trigger("model_mismatch", t("Model mismatch: {actual} instead of {expected}",
+                                                    actual=models["actual_model"], expected=models["expected_model"]))
+                        memo["reported_model_mismatch"] = pair
+                elif models:
+                    memo.pop("reported_model_mismatch", None)
         if triggers:
             # A worker that has just stopped (status event) and shows a rate limit message that is not
             # confirmed yet: the event waits for the one confirmation tick, so the watch returns the
@@ -2810,6 +3063,7 @@ def cmd_list(adapter):
                     "effective_effort": entry.get("effective_effort")}
                    for block, entry in reg.items() if isinstance(entry, dict)]
         with_context(bus_dir, workers)
+        with_model(bus_dir, workers)
         with_worktree(bus_dir, workers)
         print(json.dumps({"result": dict(out, agents=workers), "query_error": str(exc)}, ensure_ascii=False, indent=2))
         print(t("Error: rex session inspect failed: {error}", error=exc), file=sys.stderr)
@@ -2820,6 +3074,7 @@ def cmd_list(adapter):
     require_team(bus_dir)
     out = {"window_id": ctx.get("window_id"), "bus_dir": bus_dir, "host": adapter.NAME}
     with_context(bus_dir, workers)
+    with_model(bus_dir, workers)
     with_worktree(bus_dir, workers)
     print(json.dumps({"result": dict(out, agents=workers)}, ensure_ascii=False, indent=2))
     return 0
@@ -4770,6 +5025,50 @@ def predecessor(ctx, handover, entry):
             "handover_mtime_ns": st.st_mtime_ns, "context": entry}
 
 
+def successor_settings(kind, current_kind, model, effort, explicit_effort, env_agent, manifest_agent, manifest,
+                       entry, cfg=None, bus_dir=None):
+    """(model, effort, model source, effort source) of a successor. Explicit --model and --effort win.
+    Otherwise, for the same client as the current conductor, in this order:
+      1. "transcript": what the predecessor really ran last (session_model_state), a model switched by
+         hand during the session included,
+      2. "environment": AH01_MODEL and AH01_EFFORT, when AH01_AGENT names this client,
+      3. "manifest": model and effort of the run, when its agent is this client,
+    and for every client last
+      4. "config": [conductor_models] and [conductor_efforts].
+    An effort of 2. or 3. is skipped when that source names another model than the one the predecessor
+    ran: it belonged to that model. An agy model that already ends in its level (gemini-4-neon-xhigh)
+    takes no effort that was not given explicitly. A source is None when nothing was found."""
+    cfg = config.load() if cfg is None else cfg
+    model = model.strip() if isinstance(model, str) and model.strip() else None
+    model_source = "option" if model else None
+    effort_source = "option" if explicit_effort else None
+    live = (None, None)
+    sources = []
+    if kind == current_kind:
+        live = session_model_state(entry, kind, bus_dir)
+        sources.append(("transcript", live[0], live[1]))
+        if env_agent == kind:
+            sources.append(("environment", os.environ.get("AH01_MODEL"), os.environ.get("AH01_EFFORT")))
+        if manifest_agent == kind:
+            sources.append(("manifest", manifest.get("model"), manifest.get("effort")))
+    sources.append(("config", cfg.conductor_model(kind), cfg.conductor_effort(kind)))
+    for name, source_model, _ in sources:
+        if model is None and isinstance(source_model, str) and source_model.strip():
+            model, model_source = source_model.strip(), name
+    if explicit_effort or (kind == "agy" and agy_full_slug(model)):
+        return model, effort, model_source, effort_source
+    for name, source_model, source_effort in sources:
+        if effort is not None:
+            break
+        if name in ("environment", "manifest") and live[0] and isinstance(source_model, str) and \
+                source_model.strip() and not agents.model_matches(kind, source_model, live[0]):
+            continue
+        value = source_effort.strip().lower() if isinstance(source_effort, str) else ""
+        if value in EFFORTS:
+            effort, effort_source = value, name
+    return model, effort, model_source, effort_source
+
+
 def cmd_successor(adapter, prog, argv):
     """Opens the successor block with focus and starts the launcher there with --handover."""
     kind, handover, model, effort, i = None, "", None, None, 0
@@ -4819,20 +5118,13 @@ def cmd_successor(adapter, prog, argv):
     if kind is None:
         kind = _successor_kind(current_kind or config.default_conductor())
 
-    if kind == current_kind:
-        # An option belongs to the client identified by its own source.
-        sources = []
-        if env_agent == kind:
-            sources.append((os.environ.get("AH01_MODEL"), os.environ.get("AH01_EFFORT")))
-        if manifest_agent == kind:
-            sources.append((manifest.get("model"), manifest.get("effort")))
-        for source_model, source_effort in sources:
-            if model is None and isinstance(source_model, str) and source_model.strip():
-                model = source_model.strip()
-            if not explicit_effort and effort is None and isinstance(source_effort, str):
-                value = source_effort.strip().lower()
-                if value in EFFORTS:
-                    effort = value
+    # The context entry of the current conductor names its transcript: read before model and effort are
+    # fixed, also in a dry run (it only reads).
+    block = manifest.get("conductor_block_id") or ctx.get("block_id")
+    entry = runs.read_ctx(ctx["bus_dir"], runs.ctx_key("conductor", "", block)) if block else None
+    model, effort, model_source, effort_source = successor_settings(
+        kind, current_kind, model, effort, explicit_effort, env_agent, manifest_agent, manifest, entry,
+        bus_dir=ctx["bus_dir"])
 
     handover = handover or os.path.join(ctx["bus_dir"], protocol.HANDOVER_FILE)
     options = dict(kind=kind, handover_file=handover, launcher=launcher_path(), model=model,
@@ -4842,15 +5134,14 @@ def cmd_successor(adapter, prog, argv):
     else:
         if not dry_run():
             require_installed(kind)
-            block = manifest.get("conductor_block_id") or ctx.get("block_id")
             if block != ctx.get("block_id"):
                 raise HostError(t("Only the current conductor may start a successor."))
-            entry = runs.read_ctx(ctx["bus_dir"], runs.ctx_key("conductor", "", block))
             previous = predecessor(ctx, handover, entry)
             write_atomic(runtime(ctx["bus_dir"], "previous-conductor.json"), json.dumps(previous, ensure_ascii=False))
             write_handover_state(adapter, ctx, previous, handover)
         res = adapter.successor(ctx, **options)
-    out = dict(res, old_block_id=ctx.get("block_id"), agent=kind, handover_file=handover)
+    out = dict(res, old_block_id=ctx.get("block_id"), agent=kind, handover_file=handover, model=model,
+               effort=effort, model_source=model_source, effort_source=effort_source)
     if not dry_run():
         runs.record_activity(ctx["bus_dir"])
     print(json.dumps({"result": out}, ensure_ascii=False, indent=2))
@@ -5476,6 +5767,18 @@ def check_start_client(kind, dry):
         require_installed(kind)
 
 
+def solo_inherited_effort(opts, previous):
+    """The effort a Solo run that goes on takes over from its manifest, or None. The stored effort belongs
+    to the stored model: it is inherited only when no --model was given, or the same model without a
+    handover. A successor (--handover) with --model has already chosen: it passes --effort itself when
+    one belongs to that model, and an agy name that ends in its level (gemini-4-neon-xhigh) needs none,
+    so an old effort would shrink it (gemini-4-neon-medium)."""
+    model = opts.get("model")
+    if model and (opts.get("handover") or agents.model_key(model) != agents.model_key(previous.get("model"))):
+        return None
+    return normalize_effort(previous.get("effort"))
+
+
 def claim_solo(adapter, bus, ctx, kind, opts, dry=False):
     """Serialize competing starts before consuming park state or changing any bindings."""
     with runs.locked_run(bus) as locked:
@@ -5556,12 +5859,16 @@ def start(adapter, prog, opts):
                 kind = validate_agent(previous["agent"])
             if kind == previous.get("agent"):
                 opts = dict(opts, model=opts["model"] or previous.get("model"),
-                            effort=opts["effort"] or normalize_effort(previous.get("effort")))
+                            effort=opts["effort"] or solo_inherited_effort(opts, previous))
         elif (not opts.get("explicit_kind") and not opts["prompt"] and not dry and not opts.get("resume")
               and sys.stdin.isatty() and sys.stdout.isatty()):
             kind = choose_solo_client(cfg, kind)
     if not worker:
         require_conductor_agent(kind, 2 if solo else 1)
+        # A conductor without --model or --effort (and without one inherited from its Solo run) gets the
+        # [conductor_models] and [conductor_efforts] of its client: never the client's changing default.
+        model, effort = conductor_settings(kind, opts["model"], opts["effort"], cfg)
+        opts = dict(opts, model=model, effort=effort)
     if solo and not new:
         mode = claim_solo(adapter, bus_dir, ctx, kind, opts, dry)
         solo = mode == "solo"
@@ -5966,6 +6273,7 @@ Agent (default: default_conductor from config.toml, or the first installed of ag
   --agy | --claude | --codex   Antigravity, Claude Code or Codex
   --agent <NAME>, --kind <NAME>  the same, as an option with a value
   --model <NAME>               model for conductor, --spawn and --successor (list: {prog} --models)
+                               a conductor without it: [conductor_models] of config.toml
   --effort <LEVEL>             low, medium, high, xhigh, max or ultra. ultra means xhigh plus ultracode for
                                claude, max for agy and pi, and ultra for codex where the model offers it.
   Recommended conductors are agy and claude. Codex is a strong worker and reviewer (backend, shell,
@@ -6063,6 +6371,8 @@ Context handover:
   --successor                Opens the successor block with focus and starts {prog} --handover there in the
                              same run. By default it reads $BUS_DIR/handover.md and keeps the same conductor
                              client, model and effort. Use --agent, --model or --effort only for an explicit change.
+                             The model is the one the conductor really ran last (its transcript), a switch by
+                             hand included; otherwise $AH01_MODEL, the run, then [conductor_models].
                              Aliases: --nachfolger; for the file option --handoff.
                              A Solo handover stays Solo.
   --successor --team         Only from Solo, on explicit user request recorded in decisions.md.
@@ -6110,9 +6420,11 @@ Setup:
          [--quota-limit AGENT=PERCENT|none ...] [--session-limit AGENT=PERCENT|none ...]
          [--handover-threshold PERCENT] [--worker-rotation PERCENT] [--agy-window-tokens TOKENS]
          [--max-workers-in-window N] [--conductor-prefix TEXT] [--memory-vault PATH|none]
-         [--auto-update on|off] [--install-skill] [--install-hooks]
+         [--auto-update on|off] [--asd-ste100 on|off] [--install-skill] [--install-hooks]
                              Writes config.toml without asking anything. --quota-limit is the weekly
                              limit, --session-limit the limit of the rolling 5 hour window.
+                             --asd-ste100 switches the style rule after ASD-STE100 (short, active,
+                             clear answers) for conductor, Solo and workers from the next turn.
   --config [--json]          Shows the active configuration, including the editable [roles] list
                              (which agent is preferred for which kind of task).
   --update-agents [--agent agy|claude|codex|pi|all] [--check] [--dry-run] [--force] [--json]

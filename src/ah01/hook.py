@@ -73,6 +73,14 @@ Without a real measurement or a real denominator the status is "unknown". Nothin
 With a measured value the thresholds apply at UserPromptSubmit for Claude and Codex sessions as well,
 with the window of the session instead of the agy window.
 
+Model of a session: when [conductor_models] of config.toml names a model for the client, a conductor or
+Solo session whose transcript shows another model gets one warning per pair of models, first in the hook's
+answer (agy: the last model answer of the transcript scan, or the last one that is no helper of the
+orchestrator, claude/codex: core.transcript_model_state). A worker is checked the same way against the
+AH01_MODEL (and AH01_EFFORT) of its start. The expected name is always the one the start really passes to
+the client (core.started_model). Never a subagent or an isolated session. The compared running model goes into the context entry (model), where --list and
+--watch read it. It never blocks and never changes the transcript or the client's settings.
+
 Probe: AH01_HOOK_PROBE=1 (or a file probe.on in hook-state/) appends one line per agy call to
 <state>/hook-state/probe.log (conversationId, invocationNum, initialNumSteps, turn key, card yes/no).
 """
@@ -81,10 +89,11 @@ import json
 import os
 import re
 import shutil
+import stat
 import sys
 import time
 
-from . import cards, config, protocol, runs
+from . import agents, cards, config, protocol, runs
 
 # Window for the fallback with incomplete start data: a native subagent starts while its main session
 # (pane binding "seen") or a sibling subagent ("subagent_seen") is at work. Both stamps are renewed at
@@ -299,6 +308,106 @@ def context_notices(info, entry, state, cfg):
 
 
 # ---------------------------------------------------------------------------
+# Model of a session: conductor ([conductor_models] of config.toml) and worker (AH01_MODEL of its start)
+# ---------------------------------------------------------------------------
+
+def expected_model(info, kind, cfg):
+    """The model name a session should run on, or "": the name its start really passes to the client
+    (core.started_model, the same one agent_flags uses), so the hook, --list and --watch compare against
+    exactly what was started. A conductor or Solo session: [conductor_models] and [conductor_efforts] of
+    config.toml for its client (an agy name that ends in its level takes no effort from there, as at the
+    start, core.conductor_settings). A worker: the AH01_MODEL and AH01_EFFORT its start set (only while
+    AH01_AGENT names this client), so gemini-4-neon-high with --effort medium is gemini-4-neon-medium.
+    Without a model: nothing to compare."""
+    role = (info or {}).get("role")
+    if role in ("conductor", "solo"):
+        model, effort = cfg.conductor_model(kind), cfg.conductor_effort(kind)
+        if kind == "agy" and agents.agy_level(model)[1]:
+            effort = ""
+    elif role == "worker" and env("AH01_AGENT").lower() in ("", kind) and env("AH01_MODEL"):
+        model, effort = env("AH01_MODEL"), env("AH01_EFFORT").lower()
+    else:
+        return ""
+    if not model.strip():
+        return ""
+    core = core_module()
+    if core is None:
+        return model.strip()
+    models = core.agy_cached_models((info or {}).get("bus_dir")) if kind == "agy" else None
+    return core.started_model(kind, model, effort, models)
+
+
+def model_mismatch(info, kind, actual, state, cfg, path=""):
+    """(running model, warning) of a session against the model it should run on (expected_model): the
+    warning that it runs on another one, or "". Once per pair of running and expected model
+    (state["warned_model_mismatch"]); once the session runs on the expected model again, the mark is
+    cleared, so a later switch is reported anew. Without an expected model or without a model in the
+    transcript there is nothing to compare: ("", ""). Only reads: never blocks, never touches the
+    transcript or the client's settings. The running model is returned only when it was compared, so the
+    caller can store it in the context entry (--list and --watch show it).
+
+    agy names helper steps of its orchestrator and variants in the transcript as well: before a difference
+    counts, the running model is read from the transcript in path (core.transcript_model_state without
+    strict): the last model that is no helper, a variant as its selectable name, an unknown name as it
+    is (another model, never an older one from behind it). When there is none, nothing is reported and
+    the mark stays as it is."""
+    expected = expected_model(info, kind, cfg)
+    if not expected or not actual:
+        return "", ""
+
+    def matches(model):
+        return agents.model_matches(kind, expected, model)
+
+    if kind == "agy" and not matches(actual):
+        core = core_module()
+        models = core.agy_cached_models(info.get("bus_dir")) if core else None
+        actual = (core.transcript_model_state(path, "agy", models, strict=False)[0] if core and path else None) or ""
+        if not actual:
+            return "", ""
+    if matches(actual):
+        state.pop("warned_model_mismatch", None)
+        return actual, ""
+    key = f"{actual}|{expected}"
+    if state.get("warned_model_mismatch") == key:
+        return actual, ""
+    state["warned_model_mismatch"] = key
+    return actual, cards.model_mismatch_notice(actual, expected, info["role"], launcher_fields(info)[0])
+
+
+def model_stamp(entry):
+    """The transcript stamp the stored model of a context entry was read at, or None: the one the hook
+    stored with it (model_mtime_ns, model_size), otherwise the one of the status line measurement."""
+    return runs.model_stamp(entry)
+
+
+def client_transcript(payload, entry):
+    """The transcript a claude or codex session writes (hook payload, otherwise the file its context entry
+    names), or ""."""
+    return str(payload.get("transcript_path") or "") or (entry or {}).get("rollout_path") \
+        or (entry or {}).get("transcript_path") or ""
+
+
+def transcript_stamp(path):
+    """(mtime_ns, size) of the regular transcript file, or None (as statusline.transcript_stamp)."""
+    if not isinstance(path, str) or not os.path.isabs(path):
+        return None
+    try:
+        st = os.stat(path)
+    except (OSError, ValueError):
+        return None
+    return (st.st_mtime_ns, st.st_size) if stat.S_ISREG(st.st_mode) else None
+
+
+def client_model(client, payload, entry):
+    """The model a claude or codex session ran last, from its transcript (client_transcript), or ""."""
+    core = core_module()
+    path = client_transcript(payload, entry)
+    if core is None or not path:
+        return ""
+    return core.transcript_model_state(path, client)[0] or ""
+
+
+# ---------------------------------------------------------------------------
 # Transcript (agy)
 # ---------------------------------------------------------------------------
 
@@ -311,6 +420,7 @@ def scan_transcript(path):
         "user_inputs": 0,
         "finals": 0,       # finished model answers without a tool call = ended turns
         "first_step": None,
+        "last_model": "",  # the model of the last model answer: what the session runs on now
     }
     if not path or not os.path.isfile(str(path)):
         return info
@@ -339,6 +449,8 @@ def scan_transcript(path):
                 elif step_type == "USER_INPUT":
                     info["user_inputs"] += 1
                 elif step_type == "PLANNER_RESPONSE":
+                    if isinstance(obj.get("model"), str) and obj["model"].strip():
+                        info["last_model"] = obj["model"].strip()
                     total = (obj.get("input_tokens") or 0) + (obj.get("cache_read_tokens") or 0)
                     if total > 0:
                         info["last_tokens"] = total
@@ -457,13 +569,13 @@ def launcher_fields(info):
     return launcher_info()
 
 
-def conductor_card(info, first, get_ready):
+def conductor_card(info, first, get_ready, cfg=None):
     launcher = launcher_fields(info)[0]
     if info.get("role") == "solo":
         return cards.solo_card(info["bus_dir"], info["board_file"], first=first, get_ready=get_ready,
-                               launcher=launcher)
+                               launcher=launcher, cfg=cfg)
     return cards.conductor_card(info["bus_dir"], info["board_file"], cards.quota_line(info["bus_dir"], launcher),
-                                first, get_ready, launcher=launcher)
+                                first, get_ready, launcher=launcher, cfg=cfg)
 
 
 # Which task file counts, which role it states and how the worker's card is built is decided in
@@ -471,8 +583,24 @@ def conductor_card(info, first, get_ready):
 active_task_file = cards.active_task_file
 
 
-def build_worker_card(info, task_file):
-    return cards.task_worker_card(info["agent_name"], info["bus_dir"], task_file)
+def build_worker_card(info, task_file, cfg=None):
+    return cards.task_worker_card(info["agent_name"], info["bus_dir"], task_file, cfg=cfg)
+
+
+def style_switch(role, card, state, cfg):
+    """The style rule after ASD-STE100 (asd_ste100 in config.toml) switched while a session runs: config.toml
+    is read at every call, so the switch counts from the next turn on, without a restart. Once per switch:
+    switched off, every role gets STE100_OFF (the rule it got earlier is still in its context); switched
+    on, a worker without a new card this turn (its card does not come back every turn) gets the short
+    rule. A conductor and a Solo session carry the rule in their turn card or language reminder anyway.
+    state["asd_ste100"] holds the setting the session got last. Returns the line or ""."""
+    on = cards.ste100(cfg)
+    before = bool(state.get("asd_ste100", False))
+    if on or "asd_ste100" in state:   # with the rule never on, the session state stays as it was
+        state["asd_ste100"] = on
+    if before == on or (on and (card or role != "worker")):
+        return ""
+    return cards.ste100_notice(on, role)
 
 
 def handover_signal(info, user_input, state, fresh_session):
@@ -634,12 +762,17 @@ def run_agy(payload):
         else:
             info = cached
     role = (info or {}).get("role") or ""
+    running, model_warning = "", ""
     if role:
         runs.record_activity(info["bus_dir"])   # a model call of a session in the run: real work
+        # A session on another model than it should run on (see 7.), and the model it really runs on.
+        running, model_warning = model_mismatch(info, "agy", tx["last_model"], state, cfg,
+                                                str(payload.get("transcriptPath") or ""))
         # Context state for `--list` and the conductor's label. A brand-new start without a measurement
         # is "unknown".
         ctx_write(info, "agy", conv_id, used=last_tokens or None, limit=limit if last_tokens else None,
-                  source="agy_transcript", transcript_path=str(payload.get("transcriptPath") or ""))
+                  source="agy_transcript", transcript_path=str(payload.get("transcriptPath") or ""),
+                  model=running)
     # Self-healing: as long as this session has not received a card (for example call 0 was taken for a
     # subagent because of incomplete start data, or the task was not there yet), every call is due.
     card_due = first_in_turn or not state.get("skill_announced")
@@ -694,7 +827,7 @@ def run_agy(payload):
                 # The start-up line only in the very first card of the session, never in a later turn card
                 # (with agy, lastUserInput keeps the start prompt across wake-up turns).
                 startup = fresh_session and protocol.is_start_prompt(user_input) and not handover_file
-                card = conductor_card(info, first, startup)
+                card = conductor_card(info, first, startup, cfg)
                 if handover_file:
                     card += "\n" + handover_card(info, handover_file)
                     consume_handover(info, handover_file, h_sig, state)
@@ -704,9 +837,13 @@ def run_agy(payload):
                                          bound_file=cards.bound_task_file(info["bus_dir"], info["agent_name"]))
             t_sig = file_sig(task_file) if task_file else ""
             if task_file and (card_due or new_checkpoint or t_sig != state.get("task_mtime")):
-                card = build_worker_card(info, task_file)
+                card = build_worker_card(info, task_file, cfg)
             if task_file:
                 state["task_mtime"] = t_sig
+        if first_in_turn or card:
+            style = style_switch(role, card, state, cfg)
+            if style:
+                msgs.append(style)
         if card:
             msgs.append(card)
             emitted = True
@@ -733,6 +870,11 @@ def run_agy(payload):
                 }, ensure_ascii=False) + "\n")
         except Exception:
             pass
+
+    # 7. A conductor on another model than [conductor_models] names, a worker on another model than its
+    #    start asked for: first, so it cannot be overlooked.
+    if model_warning:
+        msgs.insert(0, model_warning)
 
     save_state(state_file, state)
     if msgs:
@@ -850,7 +992,7 @@ def run_client(payload, client="claude"):
                    and not state.get("get_ready_sent") and protocol.is_start_prompt(user_input)
                    and not handover_file and not state.get("handover_reported"))
         if fresh_session or handover_file or policy_changed:
-            card = conductor_card(info, True, startup)
+            card = conductor_card(info, True, startup, cfg)
             if handover_file:
                 card += "\n" + handover_card(info, handover_file)
                 consume_handover(info, handover_file, h_sig, state)
@@ -858,7 +1000,7 @@ def run_client(payload, client="claude"):
         elif startup:
             card = cards.solo_ready() if role == "solo" else cards.start_prompt_line()
         elif role == "solo" and event == "UserPromptSubmit":
-            card = conductor_card(info, False, False)
+            card = conductor_card(info, False, False, cfg)
         if startup:
             state["get_ready_sent"] = True
         if event == "UserPromptSubmit":
@@ -868,7 +1010,7 @@ def run_client(payload, client="claude"):
                                      bound_file=cards.bound_task_file(info["bus_dir"], info["agent_name"]))
         t_sig = file_sig(task_file) if task_file else ""
         if task_file and (fresh_session or t_sig != state.get("task_mtime")):
-            card = build_worker_card(info, task_file)
+            card = build_worker_card(info, task_file, cfg)
         if task_file:
             state["task_mtime"] = t_sig
 
@@ -879,10 +1021,29 @@ def run_client(payload, client="claude"):
     entry = (codex_state if client == "codex" else claude_state)(info, payload, session_id, isolated)
     msgs = context_notices(info, entry, state, cfg) if event == "UserPromptSubmit" else []
     if not isolated and role == "conductor" and event == "UserPromptSubmit" and not card:
-        msgs.insert(0, cards.language_reminder())
+        msgs.insert(0, cards.language_reminder(cfg=cfg))
+    style = "" if isolated else style_switch(role, card, state, cfg)
+    if style:
+        msgs.insert(0, style)
+    warning = ""
+    if not isolated and expected_model(info, client, cfg):
+        # The stamp of the transcript before it is read: an answer appended while reading makes the stamp
+        # older than the model, never the model older than the stamp.
+        stamp = transcript_stamp(client_transcript(payload, entry))
+        running, warning = model_mismatch(info, client, client_model(client, payload, entry), state, cfg)
+        if running and entry and (entry.get("model") != running or model_stamp(entry) != stamp):
+            # The model the session really runs on, for --list and --watch (the status line keeps it), with
+            # the transcript stamp it was read at: once the transcript changes (a newer answer, maybe after
+            # a /model switch), core.model_fields reads the model from the transcript again.
+            entry = dict(entry, model=running)
+            entry.pop("model_mtime_ns", None)
+            entry.pop("model_size", None)
+            if stamp is not None:
+                entry["model_mtime_ns"], entry["model_size"] = stamp
+            runs.write_ctx(info["bus_dir"], ctx_key(info), entry, record_activity=False)
     if card or state:
         save_state(state_file, state)
-    text = "\n\n".join(([card] if card else []) + msgs)
+    text = "\n\n".join(([warning] if warning else []) + ([card] if card else []) + msgs)
     if not text:
         return {}
     return {"hookSpecificOutput": {"hookEventName": event, "additionalContext": text}}

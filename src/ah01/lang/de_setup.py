@@ -12,6 +12,11 @@ MESSAGES = {
     "off, by hand with ah01 --update-agents (on: ah01 --init --auto-update on)":
         "aus, von Hand mit ah01 --update-agents (an: ah01 --init --auto-update on)",
     "--auto-update expects on or off.": "--auto-update erwartet on oder off.",
+    "--asd-ste100 expects on or off.": "--asd-ste100 erwartet on oder off.",
+    "  ASD-STE100 style:        {value}": "  ASD-STE100-Stil:         {value}",
+    "on, short and clear answers (off: ah01 --init --asd-ste100 off)":
+        "an, kurze und klare Antworten (aus: ah01 --init --asd-ste100 off)",
+    "off (on: ah01 --init --asd-ste100 on)": "aus (an: ah01 --init --asd-ste100 on)",
     # cli.py
     "unchanged": "unverändert",
     "created": "angelegt",
@@ -36,6 +41,8 @@ MESSAGES = {
     "  default conductor:       {value} ({mode})": "  Standard-Dirigent:       {value} ({mode})",
     "  quota limits (%):        {value}": "  Quota-Grenzen (%):       {value}",
     "  5h session limits (%):   {value}": "  5h-Grenzen (%):          {value}",
+    "  conductor models:        {value}": "  Dirigenten-Modelle:      {value}",
+    "  conductor efforts:       {value}": "  Dirigenten-Denkstufen:   {value}",
     "  handover threshold:      {value}%": "  Handover-Schwelle:       {value}%",
     "--agy-window-tokens expects a whole number of at least 1000, got {value!r}.":
         "--agy-window-tokens erwartet eine ganze Zahl ab 1000, erhalten: {value!r}.",

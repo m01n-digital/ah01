@@ -463,6 +463,7 @@ language = "en"                                # "en" or "de": CLI output, hook 
 enabled_agents = ["agy", "claude", "codex"]    # which agent CLIs ah01 may start ("pi": optional worker)
 default_conductor = "auto"                     # "auto" (agy, then claude, then codex) or one agent
 memory_vault = ""                              # shared memory folder, e.g. "~/Documents/ah01-Vault"; empty = off
+asd_ste100 = false                             # true: style rule after ASD-STE100 (see below)
 
 [quota_limits]                                 # weekly usage in percent above which an agent is spared
 claude = 70
@@ -508,11 +509,17 @@ check_interval_hours = 6                       # hours between two update checks
 timeout_seconds = 120                          # one update may take this long (15 to 600)
 ```
 
+### Style rule after ASD-STE100
+
+`asd_ste100 = true` (or `ah01 --init --asd-ste100 on`) adds a style rule after ASD-STE100 (Simplified Technical English) to the cards of conductor, Solo and workers: short active sentences, one idea per sentence, the same word for the same thing, no filler and no unasked paths, hashes or tech dumps, in natural prose, never telegraphic. A worker keeps its SELF-CHECK complete with commands, paths and evidence. It is off by default; then every card stays as it was. The hook reads `config.toml` at every call, so switching it (`ah01 --init --asd-ste100 off`) counts from the next turn on, also in running sessions, without a restart. `ah01 --config` shows the setting.
+
 ### Weekly and 5-hour limits
 
 `ah01 --quota` reports two windows per agent: the week (`weekly_percent` against `[quota_limits]`, with `weekly_reset_at`) and the rolling 5-hour window (`session_percent` against `[session_limits]`, with `session_reset_at`). As soon as one of them is at its limit, or the client itself reported a limit as reached, `allow_normal_use` turns `false` and `recommendation` names every window that triggers, each with its own local reset time where the client reports one, for example `SPARE (5h 94% >= 90%, resets 16:00)` or `SPARE (week 96% >= 85%, resets 2026-01-12 09:00)`. A limit of a workspace (credits or usage that no window ends) is named as `workspace limit reached`, without a reset time; `rate_limit_scope` says which kind of limit the client reported. The conductor then gives the package to another free agent and comes back after the reset. A plan without a 5-hour window, or a window that has already reset, never blocks: then the week decides alone. Both limits take a whole percentage from 1 to 100 or `"none"`; a `config.toml` from before `[session_limits]` existed simply gets the defaults.
 
 If a worker runs into a hard limit in the middle of a task anyway (the usual case for `agy`, which reports no usage), `ah01 --watch` recognises the client's own limit message on the stopped worker's screen and returns a `rate_limit` event, so the conductor can move the open package to another client.
+
+A worker started with `--model` that runs on another model anyway (the client switched it on its own) is caught as well. The model it should run on is the one its start really passed to the client (with agy, `--model gemini-4-neon-high --effort medium` starts `gemini-4-neon-medium`). The hook injects a warning into the worker's context with its next model call, asking it to report the mismatch at the top of its report; whether the client repeats it word for word is up to the client. For the conductor, `ah01 --list` and `ah01 --watch` show `actual_model`, `expected_model` and `model_mismatch: true` for that worker, and `ah01 --watch` returns a `model_mismatch` event once per pair of models, so no result of the wrong model is accepted silently.
 
 ### Editable `[roles]` and 3-tier model sizing
 

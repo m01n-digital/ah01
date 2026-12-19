@@ -241,6 +241,37 @@ class UpdateAgentsCliTest(NoSystemAgents):
         self.assertIn("Agenten-Updates:         aus, von Hand mit ah01 --update-agents", german.stdout)
 
 
+    def test_init_asd_ste100_and_config(self):
+        result = self.cli("--config")
+        self.assertIn("  ASD-STE100 style:        off (on: ah01 --init --asd-ste100 on)\n", result.stdout)
+        self.assertIs(json.loads(self.cli("--config", "--json").stdout)["asd_ste100"], False)
+        result = self.cli("--init", "--asd-ste100", "on")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("  ASD-STE100 style:        on, short and clear answers (off: ah01 --init --asd-ste100 off)",
+                      result.stdout)
+        config._cache.clear()
+        self.assertTrue(config.load().asd_ste100)
+        self.assertIs(json.loads(self.cli("--config", "--json").stdout)["asd_ste100"], True)
+        german = self.cli("--lang", "de", "--config")
+        self.assertIn("  ASD-STE100-Stil:         an, kurze und klare Antworten (aus: ah01 --init --asd-ste100 off)",
+                      german.stdout)
+        self.assertEqual(self.cli("--init", "--handover-threshold", "70").returncode, 0)
+        config._cache.clear()
+        self.assertTrue(config.load().asd_ste100, "an --init without the option keeps it")
+        self.assertEqual(self.cli("--init", "--asd-ste100=off").returncode, 0)
+        config._cache.clear()
+        self.assertFalse(config.load().asd_ste100)
+        german = self.cli("--lang", "de", "--config")
+        self.assertIn("  ASD-STE100-Stil:         aus (an: ah01 --init --asd-ste100 on)", german.stdout)
+        result = self.cli("--init", "--asd-ste100", "maybe")
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("--asd-ste100 expects on or off", result.stderr)
+        self.assertIn("--asd-ste100 erwartet on oder off",
+                      self.cli("--lang", "de", "--init", "--asd-ste100", "maybe").stderr)
+        for lang, words in (("en", "--asd-ste100 switches the style rule"), ("de", "--asd-ste100 schaltet die Stilregel")):
+            self.assertIn(words, self.cli("--lang", lang, "--help").stdout)
+
+
 class InitTest(NoSystemAgents):
     def test_full_wish_list_without_questions(self):
         for name in ("claude", "codex"):
@@ -2147,6 +2178,41 @@ class StatuslineTest(IsolatedCase):
         entry = runs.read_ctx(run_dir, runs.ctx_key("conductor", "", "block:7"))
         self.assertEqual((entry["agent"], entry["status"], entry["percent_used"], entry["session_id"]),
                          ("claude", "ok", 25.0, "abc-123"))
+
+    def test_the_model_the_hook_stored_stays_for_the_same_session_only(self):
+        run_dir = self.make_run()
+        env = {"AH01_WORKER": "w", "BUS_DIR": run_dir, "REX_BLOCK": "block:7"}
+        key = runs.ctx_key("worker", "w", "block:7")
+        statusline.store(self.PAYLOAD, env)
+        self.assertNotIn("model", runs.read_ctx(run_dir, key))
+        runs.write_ctx(run_dir, key, dict(runs.read_ctx(run_dir, key), model="claude-sonnet-5-5"))
+        statusline.store(self.PAYLOAD, env)
+        self.assertEqual(runs.read_ctx(run_dir, key)["model"], "claude-sonnet-5-5")
+        statusline.store(dict(self.PAYLOAD, session_id="new-session"), env)
+        self.assertNotIn("model", runs.read_ctx(run_dir, key))
+
+    def test_the_model_claude_names_counts_and_a_stored_one_only_for_an_unchanged_transcript(self):
+        # The case of the review: the hook stored Opus, a /model switch let Sonnet answer, and the status
+        # line kept writing the old Opus, so --list and --watch showed it.
+        run_dir = self.make_run()
+        transcript = self.write(os.path.join(self.tmp, "t.jsonl"), '{"type": "user"}\n')
+        env = {"AH01_WORKER": "w", "BUS_DIR": run_dir, "REX_BLOCK": "block:7"}
+        key = runs.ctx_key("worker", "w", "block:7")
+        payload = dict(self.PAYLOAD, transcript_path=transcript)
+        statusline.store(payload, env)
+        runs.write_ctx(run_dir, key, dict(runs.read_ctx(run_dir, key), model="claude-opus-5-5"))
+        statusline.store(payload, env)
+        self.assertEqual(runs.read_ctx(run_dir, key)["model"], "claude-opus-5-5", "unchanged transcript")
+        with open(transcript, "a", encoding="utf-8") as handle:
+            handle.write('{"type": "assistant", "message": {"model": "claude-sonnet-5-5"}}\n')
+        statusline.store(payload, env)
+        self.assertNotIn("model", runs.read_ctx(run_dir, key), "the transcript grew: the old model is dropped")
+        for model in ({"id": "claude-sonnet-5-5", "display_name": "Sonnet"}, "claude-sonnet-5-5"):
+            statusline.store(dict(payload, model=model), env)
+            self.assertEqual(runs.read_ctx(run_dir, key)["model"], "claude-sonnet-5-5")
+        for model in ({"display_name": "Opus"}, {"id": "<synthetic>"}, {"id": "two words"}, {"id": 5}, None):
+            with self.subTest(model=model):
+                self.assertEqual(statusline.model_id({"model": model}), "")
 
     def test_nothing_is_stored_without_a_role_or_when_isolated(self):
         run_dir = self.make_run()

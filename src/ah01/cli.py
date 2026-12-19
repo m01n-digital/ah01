@@ -21,7 +21,7 @@ INIT_USAGE = ("ah01 --init [--lang en|de] [--agents a,b,c] [--conductor auto|agy
               "[--quota-limit AGENT=PERCENT|none ...] [--session-limit AGENT=PERCENT|none ...] "
               "[--handover-threshold PERCENT] [--worker-rotation PERCENT] [--agy-window-tokens TOKENS] "
               "[--max-workers-in-window N] [--conductor-prefix TEXT] [--memory-vault PATH|none] [--auto-update on|off] "
-              "[--install-skill] [--install-hooks] [--json]")
+              "[--asd-ste100 on|off] [--install-skill] [--install-hooks] [--json]")
 
 
 class CliError(Exception):
@@ -148,7 +148,7 @@ def cmd_init(argv, lang=None):
     opts = _options(argv, flags=("--install-skill", "--install-hooks", "--wrap-statusline", "--json"),
                     valued=("--agents", "--conductor", "--handover-threshold", "--handoff-threshold",
                             "--worker-rotation", "--agy-window-tokens", "--max-workers-in-window", "--conductor-prefix",
-                            "--memory-vault", "--vault", "--auto-update"),
+                            "--memory-vault", "--vault", "--auto-update", "--asd-ste100"),
                     repeated=("--quota-limit", "--session-limit"), usage=INIT_USAGE)
     current = config.load()
     found = agents.installed_agents()
@@ -180,9 +180,15 @@ def cmd_init(argv, lang=None):
         if word not in ("on", "off", "true", "false", "yes", "no"):
             raise CliError(t("--auto-update expects on or off."))
         auto_update = word in ("on", "true", "yes")
+    asd = opts.get("--asd-ste100")
+    if asd is not None:
+        word = asd.strip().lower()
+        if word not in ("on", "off", "true", "false", "yes", "no"):
+            raise CliError(t("--asd-ste100 expects on or off."))
+        asd = word in ("on", "true", "yes")
     try:
         result = config.init(
-            auto_update=auto_update, agy_window_tokens=window, max_workers_in_window=workers, conductor_prefix=opts.get("--conductor-prefix"),
+            auto_update=auto_update, asd_ste100=asd, agy_window_tokens=window, max_workers_in_window=workers, conductor_prefix=opts.get("--conductor-prefix"),
             language=lang, enabled=enabled, conductor=opts.get("--conductor"),
             memory_vault=opts.get("--memory-vault", opts.get("--vault")),
             quota_limits=_limits(opts["--quota-limit"], "--quota-limit"),
@@ -267,10 +273,23 @@ def _updates_text(cfg):
     return t("off, by hand with ah01 --update-agents (on: ah01 --init --auto-update on)")
 
 
+def _asd_text(cfg):
+    if cfg.asd_ste100:
+        return t("on, short and clear answers (off: ah01 --init --asd-ste100 off)")
+    return t("off (on: ah01 --init --asd-ste100 on)")
+
+
 def _config_text(cfg, conductor):
+    from . import agents
+
     def shown(limit):
         return ", ".join(f"{kind} {limit(kind) if limit(kind) is not None else 'none'}"
                          for kind in cfg.enabled_agents)
+
+    def conducting(value):
+        """[conductor_models] or [conductor_efforts] of the enabled conductors: "-" = the client's own."""
+        return ", ".join(f"{kind} {value(kind) or '-'}" for kind in cfg.enabled_agents
+                         if kind in agents.CONDUCTOR_AGENTS) or "-"
 
     mode = "auto" if cfg.conductor == "auto" else "config"
     width = max(len(name) for name in cfg.roles) + 1
@@ -286,6 +305,8 @@ def _config_text(cfg, conductor):
         t("  default conductor:       {value} ({mode})", value=conductor, mode=mode),
         t("  quota limits (%):        {value}", value=shown(cfg.quota_limit)),
         t("  5h session limits (%):   {value}", value=shown(cfg.session_limit)),
+        t("  conductor models:        {value}", value=conducting(cfg.conductor_model)),
+        t("  conductor efforts:       {value}", value=conducting(cfg.conductor_effort)),
         t("  handover threshold:      {value}%", value=cfg.handover_percent),
         t("  worker rotation:         {value}%", value=cfg.worker_rotation_percent),
         t("  agy context window:      {value} tokens", value=cfg.agy_window_tokens),
@@ -296,6 +317,7 @@ def _config_text(cfg, conductor):
           value=" ".join(cfg.board_editor) or t("$VISUAL or $EDITOR, otherwise the system default")),
         t("  memory vault:            {value}", value=_memory_text(cfg)),
         t("  agent updates:           {value}", value=_updates_text(cfg)),
+        t("  ASD-STE100 style:        {value}", value=_asd_text(cfg)),
         *pi,
         t("  roles (preferred agent per kind of task, edit [roles] in config.toml):"),
         *(f"    {name + ':':<{width}} {value}" for name, value in cfg.roles.items()),

@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import sqlite3
 import sys
+import time
 import unittest
 from unittest import mock
 
@@ -871,6 +872,313 @@ class ActivityTests(HookCase):
         self.assertFalse(os.path.exists(os.path.join(self.tmp, "elsewhere")))
 
 
+class ModelMismatchTests(HookCase):
+    """[conductor_models]: a conductor on another model is warned once per pair; a worker against the
+    AH01_MODEL of its start, never against [conductor_models]; never a subagent or an isolated session, and
+    nothing is ever changed or blocked."""
+
+    HELIUM = "MODEL MISMATCH WARNING: This conductor is running on gemini-helium-medium instead of the configured "
+
+    def configure(self, models, efforts=""):
+        self.write(self.config_file, f"[conductor_models]\n{models}\n[conductor_efforts]\n{efforts}\n")
+        config._cache.clear()
+
+    def transcript(self, *models, name="transcript.jsonl"):
+        path = os.path.join(self.tmp, name)
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write(json.dumps({"type": "USER_INPUT", "content": "go"}) + "\n")
+            for model in models:
+                handle.write(json.dumps({"type": "PLANNER_RESPONSE", "model": model, "input_tokens": 1000}) + "\n")
+        return path
+
+    def agy(self, path, invocation=0, conv="conv-1", **extra):
+        payload = dict({"conversationId": conv, "rootConversationId": conv, "invocationNum": invocation,
+                        "initialNumSteps": 10 + invocation, "lastUserInput": "go", "transcriptPath": path}, **extra)
+        return message(hook.run_agy(payload))
+
+    def test_incident_warns_once_and_again_after_a_new_switch(self):
+        self.configure('agy = "gemini-4-neon-xhigh"')
+        self.conductor()
+        helium = self.transcript("gemini-4-neon-xhigh", "gemini-helium-medium")
+        with open(helium, "rb") as handle:
+            before = handle.read()
+        first = self.agy(helium)
+        self.assertTrue(first.startswith("[" + self.HELIUM + "gemini-4-neon-xhigh."), first)
+        self.assertIn('"[Model mismatch: gemini-helium-medium instead of gemini-4-neon-xhigh]"', first)
+        self.assertIn("ah01 --successor --model gemini-4-neon-xhigh", first)
+        self.assertIn("You are the conductor", first, "the card still comes")
+        self.assertNotIn(self.HELIUM, self.agy(helium, invocation=1), "no repeat within the turn")
+        self.assertNotIn(self.HELIUM, self.agy(helium, invocation=0, initialNumSteps=40), "nor in the next turn")
+        with open(helium, "rb") as handle:
+            self.assertEqual(handle.read(), before, "the transcript is never touched")
+        state = self.read_json(os.path.join(self.hook_state, "agy-conv-1.json"))
+        self.assertEqual(state["warned_model_mismatch"], "gemini-helium-medium|gemini-4-neon-xhigh")
+        back = self.transcript("gemini-helium-medium", "gemini-4-neon-xhigh")
+        self.assertNotIn("MODEL MISMATCH", self.agy(back, invocation=0, initialNumSteps=50))
+        self.assertNotIn("warned_model_mismatch", self.read_json(os.path.join(self.hook_state, "agy-conv-1.json")))
+        self.assertIn(self.HELIUM, self.agy(self.transcript("gemini-helium-medium"), invocation=0, initialNumSteps=60))
+
+    def test_no_false_alarm_for_family_level_and_case(self):
+        self.conductor()
+        for models, efforts, running in (
+                ('agy = "gemini-4-neon-xhigh"', "", "gemini-4-neon-xhigh"),
+                ('agy = "GEMINI-4-NEON-XHIGH"', "", "gemini-4-neon-xhigh"),
+                ('agy = "gemini-4-neon"', 'agy = "xhigh"', "gemini-4-neon-xhigh"),
+                ('agy = "gemini-4-neon"', 'agy = "ultra"', "gemini-4-neon-xhigh"),
+                ('agy = "gemini-4-neon"', "", "gemini-4-neon-high"),
+                ('agy = "gemini-4-carbon"', 'agy = "xhigh"', "gemini-4-carbon-high"),
+                ('claude = "opus"', "", "gemini-helium-medium")):       # nothing configured for agy
+            with self.subTest(models=models, efforts=efforts, running=running):
+                self.configure(models, efforts)
+                text = self.agy(self.transcript(running), conv=f"c-{hook.safe_name(models + efforts)}")
+                self.assertNotIn("MODEL MISMATCH", text)
+        self.configure('agy = "gemini-4-neon"', 'agy = "xhigh"')
+        text = self.agy(self.transcript("gemini-4-neon-high"), conv="level")
+        self.assertIn("running on gemini-4-neon-high instead of the configured gemini-4-neon-xhigh.", text)
+
+    def test_helper_steps_and_variants_of_agy_are_no_mismatch(self):
+        self.conductor()
+        self.configure('agy = "gemini-4-neon-xhigh"')
+        for number, models in enumerate((("gemini-4-neon-xhigh", "gemini-flash-worker-agy"),
+                                         ("gemini-helium-medium", "gemini-4-neon-xhigh", "gemini-flash-worker-agy"),
+                                         ("gemini-flash-worker-agy",))):
+            with self.subTest(models=models):
+                self.assertNotIn("MODEL MISMATCH", self.agy(self.transcript(*models), conv=f"helper-{number}"))
+        self.configure('agy = "gemini-4-hydrogen-high"')
+        self.assertNotIn("MODEL MISMATCH", self.agy(self.transcript("gemini-4-hydrogen-tiered-high"), conv="tiered"))
+        # A real other model behind the helper step is reported, with the selectable name.
+        text = self.agy(self.transcript("gemini-helium-medium", "gemini-flash-worker-agy"), conv="helium")
+        self.assertIn("running on gemini-helium-medium instead of the configured gemini-4-hydrogen-high.", text)
+
+    def test_the_last_model_that_is_no_helper_counts_with_and_without_the_model_cache(self):
+        # The case of the review: without models-cache.json the orchestrator was dropped and the search
+        # went back to the older gemini-4-neon-high: no warning although the session ran on another model.
+        self.conductor()
+        self.configure('agy = "gemini-4-neon-high"')
+        catalog = runs.runtime_path(self.bus, "models-cache.json")
+        for cached in (False, True):
+            if cached:
+                runs.write_atomic(catalog, json.dumps({"fetched_at": time.time(), "models": [
+                    {"slug": slug} for slug in ("gemini-4-neon-high", "gemini-pro-orchestrator-neon")]}))
+            for number, (models, running) in enumerate((
+                    (("gemini-4-neon-high", "gemini-pro-orchestrator-neon", "gemini-flash-worker-agy"),
+                     "gemini-pro-orchestrator-neon"),
+                    # An unknown model that is no helper is a difference as it is, never the older one.
+                    (("gemini-4-neon-high", "gemini-5-argon-high", "gemini-flash-worker-agy"), "gemini-5-argon-high"),
+                    (("gemini-4-neon-xhigh", "gemini-flash-worker-agy", "gemini-3.8-flash-tiered"),
+                     "gemini-3.8-flash-tiered"))):
+                with self.subTest(cached=cached, models=models):
+                    conv = f"orch-{cached}-{number}"
+                    text = self.agy(self.transcript(*models), conv=conv)
+                    self.assertEqual(text.count("MODEL MISMATCH"), 1, text)
+                    self.assertIn(f"running on {running} instead of the configured gemini-4-neon-high.", text)
+                    self.assertNotIn("MODEL MISMATCH", self.agy(self.transcript(*models), conv=conv, invocation=1))
+                    stored = runs.read_ctx(self.bus, runs.ctx_key("conductor", "", self.BLOCK)) or {}
+                    self.assertEqual(stored.get("model"), running)
+
+    def test_never_for_workers_subagents_isolated_sessions_or_without_a_transcript_model(self):
+        self.configure('agy = "gemini-4-neon-xhigh"')
+        helium = self.transcript("gemini-helium-medium")
+        self.worker()
+        self.assertNotIn("MODEL MISMATCH", self.agy(helium, conv="worker"))
+        self.conductor()
+        os.environ.pop("AH01_WORKER", None)
+        self.assertNotIn("MODEL MISMATCH", self.agy(helium, conv="child", parentConversationId="conv-1"))
+        with mock.patch.dict(os.environ, AH01_ISOLATED="1"):
+            self.assertNotIn("MODEL MISMATCH", self.agy(helium, conv="isolated"))
+        self.assertNotIn("MODEL MISMATCH", self.agy(self.transcript(name="fresh.jsonl"), conv="fresh"))
+        self.assertNotIn("MODEL MISMATCH", self.agy(os.path.join(self.tmp, "missing.jsonl"), conv="missing"))
+        self.assertIn(self.HELIUM, self.agy(helium, conv="main"))
+
+    def test_solo_and_german(self):
+        self.configure('agy = "gemini-4-neon-xhigh"')
+        os.environ.update(AH01_SOLO="1", BUS_DIR=self.bus, AH01_AGENT="agy", AH01_LANG="de")
+        text = self.agy(self.transcript("gemini-helium-medium"))
+        self.assertTrue(text.startswith("[ACHTUNG MODELL-ABWEICHUNG: Diese Solo-Sitzung läuft auf gemini-helium-medium "
+                                        "statt auf dem konfigurierten gemini-4-neon-xhigh."), text)
+        self.assertIn('"[Modell-Abweichung: gemini-helium-medium statt gemini-4-neon-xhigh]"', text)
+        self.assertTrue(cards.model_mismatch_notice("a", "b", lang="de").startswith(
+            "[ACHTUNG MODELL-ABWEICHUNG: Dieser Dirigent läuft auf a statt auf dem konfigurierten b."))
+
+    def claude_transcript(self, model, effort=None):
+        line = {"type": "assistant", "message": {"role": "assistant", "model": model, "content": []}}
+        if effort:
+            line["effort"] = effort
+        return self.write(os.path.join(self.tmp, ".claude", "projects", "p", "s1.jsonl"), json.dumps(line) + "\n")
+
+    def test_claude_conductor(self):
+        self.configure('claude = "claude-opus-5-5"')
+        self.conductor()
+        path = self.claude_transcript("claude-sonnet-5-5")
+        first = context(hook.run_client(self.prompt(transcript_path=path), "claude"))
+        self.assertTrue(first.startswith("[MODEL MISMATCH WARNING: This conductor is running on claude-sonnet-5-5 "
+                                         "instead of the configured claude-opus-5-5."), first)
+        self.assertIn("You are the conductor", first)
+        self.assertNotIn("MODEL MISMATCH", context(hook.run_client(self.prompt("next", transcript_path=path), "claude")))
+        for models, running in (('claude = "opus"', "claude-opus-5-5"), ('claude = "claude-opus-5-5[1m]"', "claude-opus-5-5"),
+                                ('claude = "claude-opus-5-5"', "claude-opus-5-5-20261101")):
+            with self.subTest(models=models, running=running):
+                self.configure(models)
+                path = self.claude_transcript(running)
+                self.assertNotIn("MODEL MISMATCH", context(hook.run_client(
+                    self.prompt("again", session="s-" + hook.safe_name(models + running), transcript_path=path),
+                    "claude")))
+        self.configure('claude = "opus"')
+        self.worker()
+        self.assertNotIn("MODEL MISMATCH", context(hook.run_client(
+            self.prompt(session="w1", transcript_path=self.claude_transcript("claude-haiku-5-5")), "claude")))
+
+    def test_codex_conductor(self):
+        self.configure('codex = "gpt-6.3-astra"')
+        self.conductor()
+        rollout = self.write(os.path.join(self.tmp, "rollout.jsonl"), json.dumps(
+            {"type": "turn_context", "payload": {"model": "gpt-5-mini", "effort": "low"}}) + "\n")
+        text = context(hook.run_client(self.prompt(transcript_path=rollout), "codex"))
+        self.assertTrue(text.startswith("[MODEL MISMATCH WARNING: This conductor is running on gpt-5-mini instead "
+                                        "of the configured gpt-6.3-astra."), text)
+
+    # -- Workers: AH01_MODEL and AH01_EFFORT of their start ---------------------------------------------
+
+    WORKER = "MODEL MISMATCH WARNING: This worker is running on "
+
+    def worker_ctx(self, name="builder"):
+        return runs.read_ctx(self.bus, runs.ctx_key("worker", name, self.BLOCK)) or {}
+
+    def test_agy_worker_incident_warns_once_and_stores_the_running_model(self):
+        # web-sky-review: started with --model gemini-4-neon-high --effort medium, which agy starts as
+        # gemini-4-neon-medium (agent_flags), and ran on gemini-helium-medium.
+        self.configure('agy = "gemini-4-neon-xhigh"')   # [conductor_models] never counts for a worker
+        self.worker()
+        os.environ.update(AH01_AGENT="agy", AH01_MODEL="gemini-4-neon-high", AH01_EFFORT="medium")
+        helium = self.transcript("gemini-4-neon-high", "gemini-flash-worker-agy", "gemini-helium-medium")
+        first = self.agy(helium)
+        self.assertTrue(first.startswith(
+            "[" + self.WORKER + "gemini-helium-medium instead of the requested gemini-4-neon-medium. Report the "
+            "mismatch at once at the top of your report (for a review or a demanding task as a QUESTION"), first)
+        self.assertIn("\n\n[WORKER builder | Task:", first, "the worker card still comes, after the warning")
+        self.assertNotIn("successor", first)
+        self.assertEqual(self.worker_ctx()["model"], "gemini-helium-medium")
+        self.assertNotIn("MODEL MISMATCH", self.agy(helium, invocation=1), "no repeat within the turn")
+        self.assertNotIn("MODEL MISMATCH", self.agy(helium, invocation=0, initialNumSteps=40), "nor in the next")
+        state = self.read_json(os.path.join(self.hook_state, "agy-conv-1.json"))
+        self.assertEqual(state["warned_model_mismatch"], "gemini-helium-medium|gemini-4-neon-medium")
+        back = self.transcript("gemini-helium-medium", "gemini-4-neon-medium", "gemini-flash-worker-agy")
+        self.assertNotIn("MODEL MISMATCH", self.agy(back, invocation=0, initialNumSteps=50))
+        self.assertNotIn("warned_model_mismatch", self.read_json(os.path.join(self.hook_state, "agy-conv-1.json")))
+        self.assertEqual(self.worker_ctx()["model"], "gemini-4-neon-medium", "the helper step is never stored")
+
+    def test_agy_worker_expects_the_model_its_start_really_passed(self):
+        # The case of the review: --model gemini-4-neon-high (or -xhigh) with --effort medium starts
+        # gemini-4-neon-medium. That run is no difference; gemini-4-neon-high and another family are one,
+        # reported exactly once.
+        self.worker()
+        for model in ("gemini-4-neon-high", "gemini-4-neon-xhigh"):
+            os.environ.update(AH01_AGENT="agy", AH01_MODEL=model, AH01_EFFORT="medium")
+            for running, warned in (("gemini-4-neon-medium", False), ("gemini-4-neon-high", True),
+                                    ("gemini-helium-medium", True)):
+                with self.subTest(model=model, running=running):
+                    conv = "start-" + hook.safe_name(model + running)
+                    text = self.agy(self.transcript(running), conv=conv)
+                    self.assertEqual(text.count("MODEL MISMATCH"), 1 if warned else 0, text)
+                    if warned:
+                        self.assertIn(self.WORKER + f"{running} instead of the requested gemini-4-neon-medium.", text)
+                    self.assertNotIn("MODEL MISMATCH", self.agy(self.transcript(running), conv=conv, invocation=1))
+                    self.assertEqual(self.worker_ctx()["model"], running)
+
+    def test_agy_worker_without_false_alarm_or_without_a_requested_model(self):
+        self.worker()
+        os.environ.update(AH01_AGENT="agy")
+        for model, effort, running in (("gemini-4-neon-high", "", "gemini-4-neon-high"),
+                                       ("GEMINI-4-NEON-HIGH", "medium", "gemini-4-neon-high"),
+                                       ("gemini-4-neon", "high", "gemini-4-neon-high"),
+                                       ("gemini-4-neon", "", "gemini-4-neon-xhigh"),
+                                       ("gemini-4-carbon", "xhigh", "gemini-4-carbon-high"),
+                                       ("gemini-4-hydrogen-high", "", "gemini-4-hydrogen-tiered-high"),
+                                       ("gemini-4-neon-high", "", "gemini-flash-worker-agy")):
+            with self.subTest(model=model, effort=effort, running=running):
+                os.environ.update(AH01_MODEL=model, AH01_EFFORT=effort)
+                conv = "c-" + hook.safe_name(model + effort + running)
+                self.assertNotIn("MODEL MISMATCH", self.agy(self.transcript(running), conv=conv))
+        os.environ.update(AH01_MODEL="gemini-4-neon", AH01_EFFORT="xhigh")
+        self.assertIn(self.WORKER + "gemini-4-neon-high instead of the requested gemini-4-neon-xhigh.",
+                      self.agy(self.transcript("gemini-4-neon-high"), conv="level"))
+        helium = self.transcript("gemini-helium-medium")
+        os.environ.pop("AH01_MODEL")
+        self.assertNotIn("MODEL MISMATCH", self.agy(helium, conv="no-model"))
+        self.assertNotIn("model", self.worker_ctx(), "nothing compared, nothing stored")
+        os.environ.update(AH01_MODEL="gemini-4-neon-high", AH01_AGENT="claude")
+        self.assertNotIn("MODEL MISMATCH", self.agy(helium, conv="other-client"))
+
+    def test_never_for_a_subagent_or_an_isolated_session_of_a_worker(self):
+        self.worker()
+        os.environ.update(AH01_AGENT="agy", AH01_MODEL="gemini-4-neon-high")
+        helium = self.transcript("gemini-helium-medium")
+        self.assertIn(self.WORKER, self.agy(helium, conv="main"))
+        self.assertNotIn("MODEL MISMATCH", self.agy(helium, conv="child", parentConversationId="main"))
+        with mock.patch.dict(os.environ, AH01_ISOLATED="1"):
+            self.assertNotIn("MODEL MISMATCH", self.agy(helium, conv="isolated"))
+            self.assertNotIn("MODEL MISMATCH", context(hook.run_client(
+                self.prompt(session="iso", transcript_path=self.claude_transcript("claude-haiku-5-5")), "claude")))
+        with mock.patch.dict(os.environ, AH01_AGENT="claude", AH01_MODEL="claude-opus-5-5"):
+            self.assertEqual(hook.run_client(dict(self.prompt(session="sub"), agent_id="a1", agent_type="Explore"),
+                                             "claude"), {})
+
+    def test_worker_in_german(self):
+        self.worker()
+        os.environ.update(AH01_AGENT="agy", AH01_MODEL="gemini-4-neon-high", AH01_LANG="de")
+        text = self.agy(self.transcript("gemini-helium-medium"))
+        self.assertTrue(text.startswith(
+            "[ACHTUNG MODELL-ABWEICHUNG: Dieser Worker läuft auf gemini-helium-medium statt auf dem angeforderten "
+            "gemini-4-neon-high. Melde die Abweichung sofort ganz oben im Bericht (bei Review oder anspruchsvoller "
+            "Aufgabe als RÜCKFRAGE, nicht still abnehmen lassen).]"), text)
+
+    def test_claude_worker(self):
+        self.worker()
+        os.environ.update(AH01_AGENT="claude", AH01_MODEL="claude-opus-5-5", AH01_EFFORT="high")
+        path = self.claude_transcript("claude-sonnet-5-5")
+        first = context(hook.run_client(self.prompt(transcript_path=path), "claude"))
+        self.assertTrue(first.startswith(
+            "[" + self.WORKER + "claude-sonnet-5-5 instead of the requested claude-opus-5-5."), first)
+        self.assertIn("\n\n[WORKER builder | Task:", first)
+        self.assertEqual(self.worker_ctx()["model"], "claude-sonnet-5-5")
+        self.assertNotIn("MODEL MISMATCH", context(hook.run_client(self.prompt("next", transcript_path=path), "claude")))
+        path = self.claude_transcript("claude-opus-5-5[1m]")
+        self.assertNotIn("MODEL MISMATCH", context(hook.run_client(self.prompt("again", transcript_path=path), "claude")))
+        self.assertEqual(self.worker_ctx()["model"], "claude-opus-5-5[1m]")
+        self.assertNotIn("warned_model_mismatch", self.read_json(os.path.join(self.hook_state, "claude-s1.json")))
+
+    def test_the_stored_model_names_the_transcript_stamp_it_was_read_at(self):
+        # Finding 4: without an ah01 status line the hook alone stores the model; with the stamp of the
+        # transcript it read, so --list and --watch see that a later answer (a /model switch) is newer.
+        self.worker()
+        os.environ.update(AH01_AGENT="claude", AH01_MODEL="opus", AH01_EFFORT="high")
+        path = self.claude_transcript("claude-opus-5-5")
+        hook.run_client(self.prompt(transcript_path=path), "claude")
+        entry = self.worker_ctx()
+        st = os.stat(path)
+        self.assertEqual((entry["model"], entry["model_mtime_ns"], entry["model_size"]),
+                         ("claude-opus-5-5", st.st_mtime_ns, st.st_size))
+        self.assertEqual(runs.model_stamp(entry), (st.st_mtime_ns, st.st_size))
+        self.assertNotIn("transcript_mtime_ns", entry, "the status line measurement stays its own")
+        with open(path, "a", encoding="utf-8") as handle:
+            handle.write("\n")
+        hook.run_client(self.prompt("next", transcript_path=path), "claude")
+        self.assertEqual(self.worker_ctx()["model_size"], os.stat(path).st_size, "the stamp follows the file")
+        self.assertIsNone(runs.model_stamp({"model": "x"}))
+        self.assertIsNone(runs.model_stamp({"model_mtime_ns": True, "model_size": 3}))
+        self.assertEqual(runs.model_stamp({"transcript_mtime_ns": 5, "transcript_size": 6}), (5, 6))
+
+    def test_codex_worker(self):
+        self.worker()
+        os.environ.update(AH01_AGENT="codex", AH01_MODEL="gpt-6.3-astra")
+        rollout = self.write(os.path.join(self.tmp, "rollout.jsonl"), json.dumps(
+            {"type": "turn_context", "payload": {"model": "gpt-5-mini", "effort": "low"}}) + "\n")
+        text = context(hook.run_client(self.prompt(transcript_path=rollout), "codex"))
+        self.assertTrue(text.startswith("[" + self.WORKER + "gpt-5-mini instead of the requested gpt-6.3-astra."),
+                        text)
+        self.assertEqual(self.worker_ctx()["model"], "gpt-5-mini")
+
+
 class AgyTests(HookCase):
     def test_solo_agy_handover_at_80_once(self):
         os.environ.update(AH01_SOLO="1", BUS_DIR=self.bus, AH01_AGENT="agy")
@@ -1152,3 +1460,116 @@ class MainTests(HookCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Ste100LiveTests(HookCase):
+    """asd_ste100 is read at every hook call: switched in config.toml (or by `ah01 --init --asd-ste100`), it
+    counts from the next turn on in conductor, Solo and worker sessions, without a restart. Off it was never
+    on: nothing changes, not even the session state."""
+
+    RULE = cards.STE100_RULE
+    OFF = cards.STE100_OFF
+
+    def switch(self, on):
+        self.write(self.config_file, f"asd_ste100 = {'true' if on else 'false'}\n")
+        config._cache.clear()
+
+    def claude(self, text, client="claude", event="UserPromptSubmit"):
+        return context(hook.run_client(self.prompt(text, event=event), client))
+
+    def test_claude_and_codex_conductor(self):
+        for client in ("claude", "codex"):
+            for lang in ("en", "de"):
+                with self.subTest(client=client, lang=lang):
+                    os.environ["AH01_LANG"] = lang
+                    self.conductor()
+                    session = f"{client}-{lang}"
+                    self.switch(True)
+                    start = context(hook.run_client(self.prompt("go", session=session, event="SessionStart"), client))
+                    self.assertIn("\n" + self.RULE[lang] + "\n", start)
+                    turn = context(hook.run_client(self.prompt("next", session=session), client))
+                    self.assertIn(cards.language_reminder(lang, cfg=config.load()), turn)
+                    self.assertIn(self.RULE[lang], turn)
+                    self.switch(False)
+                    off = context(hook.run_client(self.prompt("again", session=session), client))
+                    self.assertNotIn(self.RULE[lang], off)
+                    self.assertIn(self.OFF[lang], off)
+                    self.assertIn(cards.language_reminder(lang), off)
+                    later = context(hook.run_client(self.prompt("more", session=session), client))
+                    self.assertNotIn("ASD-STE100", later, "the off notice comes once")
+                    self.switch(True)
+                    self.assertIn(self.RULE[lang], context(hook.run_client(self.prompt("on", session=session), client)))
+
+    def test_claude_solo(self):
+        os.environ.update(AH01_SOLO="1", BUS_DIR=self.bus, AH01_AGENT="claude")
+        self.switch(True)
+        self.assertIn(self.RULE["en"], self.claude("go", event="SessionStart"))
+        self.assertIn(self.RULE["en"], self.claude("next"))
+        self.switch(False)
+        off = self.claude("again")
+        self.assertIn("[AH01 Solo |", off)
+        self.assertNotIn(self.RULE["en"], off)
+        self.assertIn(self.OFF["en"], off)
+        self.assertNotIn("ASD-STE100", self.claude("more"))
+
+    def test_claude_worker(self):
+        self.worker()
+        first = self.claude("go")
+        self.assertIn("[WORKER builder |", first)
+        self.assertNotIn("ASD-STE100", first)
+        self.switch(True)
+        on = self.claude("next")
+        self.assertEqual(on, cards.ste100_notice(True, "worker"), "the short rule once, without the whole card")
+        self.assertNotIn("ASD-STE100", self.claude("more"))
+        self.switch(False)
+        self.assertEqual(self.claude("again"), self.OFF["en"])
+        self.assertEqual(self.claude("quiet"), "")
+        self.switch(True)
+        self.write(os.path.join(self.bus, "task-builder.md"), "# Build it again\nROLE: builder\n")
+        card = self.claude("new task")
+        self.assertIn("[WORKER builder |", card)
+        self.assertEqual(card.count("ASD-STE100"), 1, "the new card carries the rule, no extra notice")
+        self.assertTrue(card.endswith(cards.STE100_WORKER_RULE["en"]))
+
+    def test_agy_conductor_and_worker(self):
+        self.conductor()
+        os.environ["AH01_AGENT"] = "agy"
+        self.switch(True)
+        self.assertIn(self.RULE["en"], message(hook.run_agy(AgyTests.call(invocation=0))))
+        self.assertIn(self.RULE["en"], message(hook.run_agy(AgyTests.call(invocation=0, initialNumSteps=30))))
+        self.switch(False)
+        off = message(hook.run_agy(AgyTests.call(invocation=0, initialNumSteps=50)))
+        self.assertIn("Conductor, English.", off)
+        self.assertNotIn(self.RULE["en"], off)
+        self.assertIn(self.OFF["en"], off)
+        self.assertNotIn("ASD-STE100", message(hook.run_agy(AgyTests.call(invocation=0, initialNumSteps=70))))
+
+        # agy gets the worker card with every turn: it carries the setting of that turn itself.
+        self.worker()
+        self.assertNotIn("ASD-STE100", message(hook.run_agy(AgyTests.call(conv="w", invocation=0))))
+        self.switch(True)
+        on = message(hook.run_agy(AgyTests.call(conv="w", invocation=0, initialNumSteps=40)))
+        self.assertTrue(on.startswith("[WORKER builder |"), on)
+        self.assertTrue(on.endswith(cards.STE100_WORKER_RULE["en"]))
+        self.assertEqual(on.count("ASD-STE100"), 1)
+        self.assertEqual(message(hook.run_agy(AgyTests.call(conv="w", invocation=1, initialNumSteps=40))), "",
+                         "nothing again within the turn")
+        self.switch(False)
+        off = message(hook.run_agy(AgyTests.call(conv="w", invocation=0, initialNumSteps=60)))
+        self.assertTrue(off.startswith(self.OFF["en"] + "\n\n[WORKER builder |"), off)
+        self.assertEqual(off.count("ASD-STE100"), 1)
+
+    def test_off_never_touches_the_session_state(self):
+        self.worker()
+        self.claude("go")
+        self.claude("next")
+        state = self.read_json(os.path.join(self.hook_state, "claude-s1.json"))
+        self.assertNotIn("asd_ste100", state)
+
+    def test_an_isolated_session_never_gets_it(self):
+        self.worker()
+        os.environ["AH01_ISOLATED"] = "1"
+        self.switch(True)
+        self.claude("go")
+        self.switch(False)
+        self.assertNotIn("ASD-STE100", self.claude("next"))

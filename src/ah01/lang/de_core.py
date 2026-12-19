@@ -81,6 +81,16 @@ MESSAGES = {
         "Bericht nicht geschrieben, result-{name}.md bleibt unverändert: {errors}",
     "Report not written: {error}":
         "Bericht nicht geschrieben: {error}",
+    "A worker runs on another model than its start asked for (actual_model, expected_model): never "
+    "accept its result silently; repeat a review or a demanding task on the requested model with a "
+    "new worker (`{prog} --spawn <name> --model <model>`) or tell the user; then restart "
+    "`{prog} --watch`.":
+        "Ein Worker läuft auf einem anderen Modell als beim Start angefordert (actual_model, expected_model): "
+        "sein Ergebnis nie still abnehmen; ein Review oder eine anspruchsvolle Aufgabe mit einem neuen Worker "
+        "auf dem angeforderten Modell wiederholen (`{prog} --spawn <name> --model <model>`) oder dem Nutzer "
+        "sagen; danach `{prog} --watch` neu starten.",
+    "Model mismatch: {actual} instead of {expected}":
+        "Modell-Abweichung: {actual} statt {expected}",
     "Report of {name}: {status}":
         "Bericht von {name}: {status}",
     "Report written: {file} ({line}).":
@@ -506,6 +516,7 @@ Agent (default: default_conductor from config.toml, or the first installed of ag
   --agy | --claude | --codex   Antigravity, Claude Code or Codex
   --agent <NAME>, --kind <NAME>  the same, as an option with a value
   --model <NAME>               model for conductor, --spawn and --successor (list: {prog} --models)
+                               a conductor without it: [conductor_models] of config.toml
   --effort <LEVEL>             low, medium, high, xhigh, max or ultra. ultra means xhigh plus ultracode for
                                claude, max for agy and pi, and ultra for codex where the model offers it.
   Recommended conductors are agy and claude. Codex is a strong worker and reviewer (backend, shell,
@@ -603,6 +614,8 @@ Context handover:
   --successor                Opens the successor block with focus and starts {prog} --handover there in the
                              same run. By default it reads $BUS_DIR/handover.md and keeps the same conductor
                              client, model and effort. Use --agent, --model or --effort only for an explicit change.
+                             The model is the one the conductor really ran last (its transcript), a switch by
+                             hand included; otherwise $AH01_MODEL, the run, then [conductor_models].
                              Aliases: --nachfolger; for the file option --handoff.
                              A Solo handover stays Solo.
   --successor --team         Only from Solo, on explicit user request recorded in decisions.md.
@@ -650,9 +663,11 @@ Setup:
          [--quota-limit AGENT=PERCENT|none ...] [--session-limit AGENT=PERCENT|none ...]
          [--handover-threshold PERCENT] [--worker-rotation PERCENT] [--agy-window-tokens TOKENS]
          [--max-workers-in-window N] [--conductor-prefix TEXT] [--memory-vault PATH|none]
-         [--auto-update on|off] [--install-skill] [--install-hooks]
+         [--auto-update on|off] [--asd-ste100 on|off] [--install-skill] [--install-hooks]
                              Writes config.toml without asking anything. --quota-limit is the weekly
                              limit, --session-limit the limit of the rolling 5 hour window.
+                             --asd-ste100 switches the style rule after ASD-STE100 (short, active,
+                             clear answers) for conductor, Solo and workers from the next turn.
   --config [--json]          Shows the active configuration, including the editable [roles] list
                              (which agent is preferred for which kind of task).
   --update-agents [--agent agy|claude|codex|pi|all] [--check] [--dry-run] [--force] [--json]
@@ -738,6 +753,7 @@ Agent (Standard: default_conductor aus config.toml, sonst der erste installierte
   --agy | --claude | --codex   Antigravity, Claude Code oder Codex
   --agent <NAME>, --kind <NAME>  dasselbe als Option mit Wert
   --model <NAME>               Modell für Dirigent, --spawn und --successor (Liste: {prog} --models)
+                               ein Dirigent ohne --model: [conductor_models] der config.toml
   --effort <STUFE>             low, medium, high, xhigh, max oder ultra. ultra heißt bei claude xhigh plus
                                ultracode, bei agy und pi max und bei codex ultra, wenn das Modell es anbietet.
   Empfohlene Dirigenten sind agy und claude. Codex ist ein starker Worker und Reviewer (Backend, Shell,
@@ -839,6 +855,8 @@ Kontext-Handover:
                              selben Lauf. Standardmäßig liest er $BUS_DIR/handover.md und übernimmt Dirigenten-Client,
                              Modell und Denkstufe. Nutze --agent, --model oder --effort nur für einen
                              ausdrücklichen Wechsel.
+                             Das Modell ist das zuletzt wirklich gelaufene (aus dem Transkript), auch nach einem
+                             Wechsel von Hand; sonst $AH01_MODEL, der Lauf, dann [conductor_models].
                              Aliase: --nachfolger; für die Datei-Option --handoff.
                              Eine Solo-Übergabe bleibt Solo.
   --successor --team         Nur aus Solo auf ausdrücklichen, in decisions.md vermerkten Nutzerwunsch.
@@ -889,9 +907,11 @@ Einrichtung:
          [--quota-limit AGENT=PROZENT|none ...] [--session-limit AGENT=PROZENT|none ...]
          [--handover-threshold PROZENT] [--worker-rotation PROZENT] [--agy-window-tokens TOKENS]
          [--max-workers-in-window N] [--conductor-prefix TEXT] [--memory-vault PFAD|none]
-         [--auto-update on|off] [--install-skill] [--install-hooks]
+         [--auto-update on|off] [--asd-ste100 on|off] [--install-skill] [--install-hooks]
                              Schreibt die config.toml ohne Rückfragen. --quota-limit ist die
                              Wochengrenze, --session-limit die Grenze des rollierenden 5-Stunden-Fensters.
+                             --asd-ste100 schaltet die Stilregel nach ASD-STE100 (kurze, aktive, klare
+                             Antworten) für Dirigent, Solo und Worker ab dem nächsten Turn.
   --config [--json]          Zeigt die aktive Konfiguration, einschließlich der editierbaren
                              [roles]-Liste (welcher Agent für welche Aufgabenart bevorzugt wird).
   --update-agents [--agent agy|claude|codex|pi|all] [--check] [--dry-run] [--force] [--json]

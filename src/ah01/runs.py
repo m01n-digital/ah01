@@ -347,6 +347,20 @@ def read_ctx(bus_dir, key):
     return data if isinstance(data, dict) else None
 
 
+def model_stamp(entry):
+    """The transcript stamp (mtime_ns, size) the stored model of a context entry was read at, or None: the
+    one the hook stored with the model (model_mtime_ns, model_size), otherwise the one of the status line
+    measurement (transcript_mtime_ns, transcript_size). None means: no proof the model is still current."""
+    if not isinstance(entry, dict):
+        return None
+    for names in (("model_mtime_ns", "model_size"), ("transcript_mtime_ns", "transcript_size")):
+        mtime, size = entry.get(names[0]), entry.get(names[1])
+        if (isinstance(mtime, int) and not isinstance(mtime, bool) and isinstance(size, int)
+                and not isinstance(size, bool)):
+            return (mtime, size)
+    return None
+
+
 def write_ctx(bus_dir, key, entry, record_activity=True):
     """Writes the context state atomically. False in a dry run, without a bus directory and for
     archived runs. record_activity=False keeps the write from counting as work in the run: a status line

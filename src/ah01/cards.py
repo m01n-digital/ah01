@@ -159,10 +159,54 @@ def quota_line(bus_dir, launcher="ah01", cfg=None, lang=None, agent=None):
 # Role cards
 # ---------------------------------------------------------------------------
 
-def language_reminder(lang=None):
-    if _lang(lang) == "de":
-        return "[AH01 | Sprache: Antworte dem Nutzer auf Deutsch.]"
-    return "[AH01 | Language: Reply to the user in English.]"
+# The optional style rule after ASD-STE100 (Simplified Technical English), switched by asd_ste100 in
+# config.toml: clear, natural prose, never a telegraphic style. Off by default; when off, no card changes.
+STE100_RULE = {
+    "de": "Stil (ASD-STE100): kurze Sätze (max. ca. 20 Wörter), ein Gedanke pro Satz, aktiv statt Passiv, immer "
+          "dasselbe Wort für dieselbe Sache, null Füllwörter, keine ungefragten Pfade, Hashes oder Technik-Dumps; "
+          "normales Deutsch, kein Telegrammstil.",
+    "en": "Style (ASD-STE100): short sentences (max ~20 words), one idea per sentence, active voice, same word for "
+          "the same thing, zero filler, no unasked paths, hashes or tech dumps; natural prose, not telegraphic.",
+}
+# The worker's short form: pane replies and the summary stay short and clear, the SELF-CHECK stays complete.
+STE100_WORKER_RULE = {
+    "de": "7. STIL (ASD-STE100): Antworten im Pane und summary kurz und klar (kurze aktive Sätze, ein Gedanke pro "
+          "Satz, keine Füllwörter); SELBST-CHECK bleibt vollständig mit Befehlen, Pfaden und Belegen.",
+    "en": "7. STYLE (ASD-STE100): pane replies and the summary short and clear (short active sentences, one idea "
+          "each, no filler); the SELF-CHECK stays complete with commands, paths and evidence.",
+}
+# Once, when the rule is switched off while a session runs: the rule it got earlier no longer holds.
+STE100_OFF = {
+    "de": "[AH01 | Stilregel ASD-STE100 ist aus: ab jetzt wieder der normale Antwortstil.]",
+    "en": "[AH01 | Style rule ASD-STE100 is off: back to the normal reply style from now on.]",
+}
+
+
+def ste100(cfg=None):
+    """True if the style rule after ASD-STE100 is on (asd_ste100 in config.toml)."""
+    cfg = config.load() if cfg is None else cfg
+    return bool(getattr(cfg, "asd_ste100", False))
+
+
+def ste100_notice(on, role, lang=None):
+    """The line a running session gets once when asd_ste100 was switched: the rule (a worker its short
+    form) when it is on, STE100_OFF when it is off."""
+    lang = _lang(lang)
+    if not on:
+        return STE100_OFF[lang]
+    if role == "worker":
+        return f"[AH01 | {STE100_WORKER_RULE[lang].split(' ', 1)[1]}]"
+    return f"[AH01 | {STE100_RULE[lang]}]"
+
+
+def language_reminder(lang=None, cfg=None):
+    """The reminder of every follow-up turn of a claude or codex conductor; with asd_ste100 on it carries
+    the style rule as well."""
+    lang = _lang(lang)
+    rule = f" {STE100_RULE[lang]}" if ste100(cfg) else ""
+    if lang == "de":
+        return f"[AH01 | Sprache: Antworte dem Nutzer auf Deutsch.{rule}]"
+    return f"[AH01 | Language: Reply to the user in English.{rule}]"
 
 
 def start_prompt_line(lang=None):
@@ -321,6 +365,8 @@ def conductor_card(bus_dir, board_file, quota, first, get_ready=False, launcher=
             "self-contained `Bottom line:` at the bottom (1-2 status sentences + URL, open decisions numbered, "
             "advice only with evidence).",
         ]
+    if ste100(cfg):
+        lines.insert(3, STE100_RULE[lang])
     vault = config.memory_vault_path(cfg)
     if vault:
         lines.append(memory_line(vault, launcher, lang))
@@ -348,6 +394,8 @@ def conductor_turn_card(bus_dir, board_file, quota, launcher="ah01", cfg=None, l
                   "never guess, name gaps; review proportionately, no review circus; "
                   f"images `{launcher} --show`, never `open` unasked; long: `Bottom line:` last.")
         memory = f" Vault ({launcher} --memory): index/search first, compile knowledge and ideas." if vault else ""
+    if ste100(cfg):
+        anchor += " " + STE100_RULE[lang]
     return header + "\n" + anchor + memory
 
 
@@ -408,11 +456,13 @@ def worker_launcher(env=None):
     return os.path.basename(env.get("AH01_EXECUTABLE") or "") or "ah01"
 
 
-def worker_card(name, task_file, result_file, lang=None, profile="", launcher=None):
+def worker_card(name, task_file, result_file, lang=None, profile="", launcher=None, cfg=None):
     """Card of a worker. Rules the code enforces (no --show or gallery changes, no --park from a worker) are
     not repeated as prose: the card keeps the three steps for anything unclear, the evidence duty, host
-    safety, the image paths in the report and the report head."""
+    safety, the image paths in the report and the report head. With asd_ste100 on, the short style rule
+    (STE100_WORKER_RULE) follows as point 7."""
     lang = _lang(lang)
+    style = [STE100_WORKER_RULE[lang]] if ste100(cfg) else []
     brief = brief_name(os.path.dirname(task_file))
     profile = (profile or "").strip().lower()
     cli = launcher or worker_launcher()
@@ -444,6 +494,7 @@ def worker_card(name, task_file, result_file, lang=None, profile="", launcher=No
             f"6. Bericht: Auftrag mit `{cli} --ack` bestätigen. Zeile 1 laut Auftrag (Standard STATUS: FERTIG), "
             "darunter der Kopfblock zwischen `---` (summary, files, checks, gaps, assumptions, questions), am "
             f"einfachsten per `{cli} --report`; schreibe Bericht und Antworten im Pane auf Deutsch.",
+            *style,
         ])
     profile_line = (
         f'3. REVIEW PROFILE ({profile}): preamble and section "Profile: {profile}" in {review_profiles_file(lang)}.'
@@ -473,6 +524,7 @@ def worker_card(name, task_file, result_file, lang=None, profile="", launcher=No
         f"6. Report: confirm the task with `{cli} --ack`. Line 1 as the task says (default STATUS: DONE), below it "
         "the head block between `---` (summary, files, checks, gaps, assumptions, questions), easiest with "
         f"`{cli} --report`; write the report and pane replies in English.",
+        *style,
     ])
 
 
@@ -683,12 +735,13 @@ def builder_task_hint(task_file, bus_dir, name, lang=None):
     return "task-<builder>.md bzw. handover.md" if _lang(lang) == "de" else "task-<builder>.md or handover.md"
 
 
-def task_worker_card(name, bus_dir, task_file, lang=None, launcher=None):
+def task_worker_card(name, bus_dir, task_file, lang=None, launcher=None, cfg=None):
     """The complete card of a worker for its task: the worker card, and for a reviewer the review
     addendum with both acceptance markers. The one place where a worker's card is put together, used
     by the hook and by the card the launcher delivers itself (initial_card)."""
     result_file = os.path.join(bus_dir, f"result-{name}.md")
-    card = worker_card(name, task_file, result_file, lang, profile=task_review_profile(task_file), launcher=launcher)
+    card = worker_card(name, task_file, result_file, lang, profile=task_review_profile(task_file), launcher=launcher,
+                       cfg=cfg)
     if is_reviewer(name, task_role(task_file)):
         card += "\n" + reviewer_addendum(builder_task_hint(task_file, bus_dir, name, lang), result_file, lang)
     return card
@@ -723,6 +776,8 @@ def solo_turn_card(bus_dir, board_file, quota=None, launcher="ah01", cfg=None, l
     else:
         anchor = "Solo, English. Work directly, native helpers only. Maintain the board. Check the target, label self-checks and gaps."
         wiki = f" Wiki: {launcher} --memory index/search, maintain knowledge."
+    if ste100(cfg):
+        anchor += " " + STE100_RULE[lang]
     return header + "\n" + anchor + (wiki if config.memory_vault_path(cfg) else "")
 
 
@@ -762,7 +817,8 @@ def solo_card(bus_dir, board_file, quota=None, first=True, get_ready=False, laun
             f"are separate, handle building, {launcher} --show and target checks yourself. No unrequested external "
             "viewers. For long answers or crises put Bottom line: last.")
     vault = config.memory_vault_path(cfg)
-    return "\n".join(filter(None, (header, body, memory_line(vault, launcher, lang) if vault else "",
+    return "\n".join(filter(None, (header, body, STE100_RULE[lang] if ste100(cfg) else "",
+                                   memory_line(vault, launcher, lang) if vault else "",
                                    solo_ready(lang) if get_ready else "")))
 
 
@@ -811,7 +867,8 @@ def initial_card(role, name, bus_dir, launcher="ah01", handover_file="", cfg=Non
     if role == "worker":
         task_file = (active_task_file(bus_dir, name, bound_file=bound_task_file(bus_dir, name))
                      or os.path.join(bus_dir, f"task-{name}.md"))
-        return task_worker_card(name, bus_dir, task_file, lang, launcher=os.path.basename(launcher or "") or None)
+        return task_worker_card(name, bus_dir, task_file, lang, launcher=os.path.basename(launcher or "") or None,
+                                cfg=cfg)
     board = protocol.bus_file(bus_dir, protocol.BOARD_FILE)
     if role == "solo":
         card = solo_card(bus_dir, board, get_ready=get_ready and not handover_file, launcher=launcher, cfg=cfg, lang=lang)
@@ -852,6 +909,32 @@ def compaction_notice(n, lang=None):
             f"first line of your answer: \"[Context compacted (#{n}): a fresh pane is recommended for full "
             "precision]\". Treat earlier details as not loaded: re-read brief, task and evidence as needed; "
             "name no event and no id without fresh evidence.]")
+
+
+def model_mismatch_notice(actual, expected, role="conductor", launcher="ah01", lang=None):
+    """The warning, sent once per pair, that a conductor or Solo session runs on another model than
+    [conductor_models] of config.toml names (a successor would keep the running model, so the way back is
+    named as well), or that a worker runs on another model than its start asked for."""
+    if role == "worker":
+        if _lang(lang) == "de":
+            return (f"[ACHTUNG MODELL-ABWEICHUNG: Dieser Worker läuft auf {actual} statt auf dem angeforderten "
+                    f"{expected}. Melde die Abweichung sofort ganz oben im Bericht (bei Review oder "
+                    "anspruchsvoller Aufgabe als RÜCKFRAGE, nicht still abnehmen lassen).]")
+        return (f"[MODEL MISMATCH WARNING: This worker is running on {actual} instead of the requested {expected}. "
+                "Report the mismatch at once at the top of your report (for a review or a demanding task as a "
+                "QUESTION, never to be accepted silently).]")
+    back = f"{launcher} --successor --model {expected}"
+    if _lang(lang) == "de":
+        who = "Diese Solo-Sitzung" if role == "solo" else "Dieser Dirigent"
+        return (f"[ACHTUNG MODELL-ABWEICHUNG: {who} läuft auf {actual} statt auf dem konfigurierten {expected}. "
+                f"Setze ganz oben vor deine Antwort: \"[Modell-Abweichung: {actual} statt {expected}]\" und bitte "
+                f"den Nutzer, das Modell zurückzustellen. Ein Nachfolger übernähme sonst {actual}; nur `{back}` "
+                "stellt es zurück.]")
+    who = "This Solo session" if role == "solo" else "This conductor"
+    return (f"[MODEL MISMATCH WARNING: {who} is running on {actual} instead of the configured {expected}. "
+            f"Put this at the very top of your answer: \"[Model mismatch: {actual} instead of {expected}]\" and "
+            f"ask the user to switch the model back. A successor would otherwise keep {actual}; only `{back}` "
+            "restores it.]")
 
 
 def warn_90_notice(k, pct, limit_k=None, lang=None):

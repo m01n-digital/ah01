@@ -2828,6 +2828,264 @@ class SuccessorSettings(CoreCase):
                          ("codex", "new-model", "low"))
 
 
+class ConductorModelLock(CoreCase):
+    """The model of a conductor never slips unseen: a successor takes over what its predecessor really ran
+    (its transcript), a fresh conductor without --model gets [conductor_models], a worker never does."""
+
+    def setUp(self):
+        super().setUp()
+        self.configure('default_conductor = "agy"\n')
+        # The incident: a conductor started normally, with neither AH01_MODEL nor a model in the run.
+        _, self.bus = self.make_run(agent="agy", model=None, effort=None)
+        self.adapter = FakeAdapter(self.bus)
+        os.environ["AH01_DRY_RUN"] = "1"
+        self.transcript = os.path.join(self.tmp, "brain", "conv", "transcript.jsonl")
+
+    def bind(self, agent, path, block="block:conductor", **extra):
+        """The context entry the hook writes for the conductor's block (a dry run writes none itself)."""
+        key = "rollout_path" if agent == "codex" else "transcript_path"
+        entry = runs.ctx_entry(agent, "conductor", "", block, "s1", **{key: path}, **extra)
+        runs.write_atomic(runs.ctx_path(self.bus, runs.ctx_key("conductor", "", block)), json.dumps(entry))
+
+    def lines(self, path, *objs, tail=""):
+        self.write(path, "".join(json.dumps(obj) + "\n" for obj in objs) + tail)
+        return path
+
+    @staticmethod
+    def agy_step(model, tokens=1000):
+        return {"type": "PLANNER_RESPONSE", "model": model, "input_tokens": tokens, "content": "ok"}
+
+    def successor(self, *args):
+        code, out, err = self.run_json(core.cmd_successor, self.adapter, "ah01", list(args))
+        self.assertEqual(code, 0, err)
+        sent = self.adapter.successors[-1]
+        self.assertEqual((out["result"]["model"], out["result"]["effort"]), (sent["model"], sent["effort"]))
+        self.sources = (out["result"]["model_source"], out["result"]["effort_source"])
+        return sent["kind"], sent["model"], sent["effort"]
+
+    def test_incident_successor_reads_the_agy_model_from_the_transcript(self):
+        self.assertEqual(self.successor(), ("agy", None, None), "nothing known: the client's own default")
+        self.bind("agy", self.lines(self.transcript, {"type": "USER_INPUT", "content": "go"},
+                                    self.agy_step("gemini-4-neon-xhigh"), {"type": "GENERIC", "content": "x"}))
+        before = sorted(os.listdir(self.bus))
+        self.assertEqual(self.successor(), ("agy", "gemini-4-neon-xhigh", None))
+        self.assertEqual(self.sources, ("transcript", None))
+        self.assertEqual(sorted(os.listdir(self.bus)), before, "the dry run only reads")
+        self.assertFalse(os.path.exists(core.runtime(self.bus, "previous-conductor.json")))
+        # The successor's own start then passes it on explicitly.
+        argv = core.build_agent_argv("agy", "go", model="gemini-4-neon-xhigh")
+        self.assertEqual(argv[1:3], ["--model", "gemini-4-neon-xhigh"])
+
+    def test_manual_switch_during_the_session_is_what_is_kept(self):
+        os.environ.update(AH01_AGENT="agy", AH01_MODEL="gemini-helium", AH01_EFFORT="medium")
+        runs.update_manifest(self.bus, model="gemini-helium", effort="medium")
+        self.bind("agy", self.lines(self.transcript, self.agy_step("gemini-helium-medium"),
+                                    self.agy_step("gemini-helium-medium"), {"type": "USER_INPUT", "content": "/model"},
+                                    self.agy_step("gemini-4-neon-xhigh"), tail='{"type": "PLANNER_RESP'))
+        # The full name carries the level: no stale AH01_EFFORT or manifest effort is put on top of it.
+        self.assertEqual(self.successor(), ("agy", "gemini-4-neon-xhigh", None))
+        self.assertEqual(self.sources, ("transcript", None))
+        # agy keeps the same steps in transcript_full.jsonl: a transcript.jsonl without a model reads it.
+        full = os.path.join(os.path.dirname(self.transcript), "transcript_full.jsonl")
+        self.lines(full, self.agy_step("gemini-4-neon-high"))
+        self.lines(self.transcript, {"type": "USER_INPUT", "content": "go"})
+        self.assertEqual(self.successor(), ("agy", "gemini-4-neon-high", None))
+        # An explicit --effort is applied to the full name: the level of the name follows it.
+        self.assertEqual(self.successor("--effort", "high"), ("agy", "gemini-4-neon-high", "high"))
+        self.assertEqual(core.build_agent_argv("agy", "go", model="gemini-4-neon-xhigh", effort="high")[1:5],
+                         ["--model", "gemini-4-neon-high", "--effort", "high"])
+        # An explicit --model always wins over the transcript. The effort of AH01_EFFORT and of the run
+        # belonged to the Helium start, not to the model the predecessor ran last: it is not carried on.
+        self.assertEqual(self.successor("--model", "gemini-4-carbon"), ("agy", "gemini-4-carbon", None))
+        self.assertEqual(self.sources, ("option", None))
+
+    def test_only_a_model_agy_offers_is_handed_over(self):
+        # The orchestrator delegates steps to a helper (gemini-flash-worker-agy) that no one can select, and
+        # the transcript names variants (-tiered-) of the selectable models.
+        self.bind("agy", self.lines(self.transcript, self.agy_step("gemini-4-neon-xhigh"),
+                                    self.agy_step("gemini-pro-orchestrator-neon"),
+                                    self.agy_step("gemini-flash-worker-agy")))
+        # Without the model cache of the run the known families and standalone models count: the
+        # orchestrator is one, never the older gemini-4-neon-xhigh behind it.
+        self.assertEqual(self.successor(), ("agy", "gemini-pro-orchestrator-neon", None))
+        self.assertEqual(self.sources, ("transcript", None))
+        runs.write_atomic(runs.runtime_path(self.bus, "models-cache.json"), json.dumps(
+            {"fetched_at": time.time(), "models": [{"slug": slug} for slug in (
+                "gemini-4-neon-xhigh", "gemini-4-hydrogen-high", "gemini-pro-orchestrator-neon")]}))
+        self.assertEqual(self.successor(), ("agy", "gemini-pro-orchestrator-neon", None))
+        self.lines(self.transcript, self.agy_step("gemini-4-neon-xhigh"), self.agy_step("gemini-4-hydrogen-tiered-high"))
+        self.assertEqual(self.successor(), ("agy", "gemini-4-hydrogen-high", None))
+        self.assertEqual(core.agy_selectable("gemini-4-hydrogen-tiered-high"), "gemini-4-hydrogen-high")
+        for name in ("gemini-flash-worker-agy", "gemini-3.8-flash-tiered", "", None):
+            self.assertIsNone(core.agy_selectable(name), name)
+
+    def test_without_the_model_cache_the_orchestrators_count_and_nothing_older_is_handed_over(self):
+        # The case of the review: without models-cache.json the orchestrators were dropped and the search
+        # went back to the older gemini-4-neon-high, reported as the model that ran last.
+        orchestrated = (self.agy_step("gemini-4-neon-high"), self.agy_step("gemini-pro-orchestrator-neon"),
+                        self.agy_step("gemini-flash-worker-agy"))
+        catalog = runs.runtime_path(self.bus, "models-cache.json")
+        for cached in (False, True):
+            with self.subTest(cached=cached):
+                if cached:
+                    runs.write_atomic(catalog, json.dumps({"fetched_at": time.time(), "models": [
+                        {"slug": slug} for slug in ("gemini-4-neon-high", "gemini-pro-orchestrator-neon",
+                                                    "gemini-pro-orchestrator")]}))
+                path = self.lines(self.transcript, *orchestrated)
+                self.bind("agy", path)
+                self.assertEqual(core.transcript_model_state(path, "agy", core.agy_cached_models(self.bus)),
+                                 ("gemini-pro-orchestrator-neon", None))
+                self.assertEqual(self.successor(), ("agy", "gemini-pro-orchestrator-neon", None))
+                entry = runs.read_ctx(self.bus, runs.ctx_key("conductor", "", "block:conductor"))
+                self.assertEqual(core.session_model_state(entry, "agy", self.bus)[0], "gemini-pro-orchestrator-neon")
+                self.lines(self.transcript, self.agy_step("gemini-4-neon-high"), self.agy_step("gemini-pro-orchestrator"))
+                self.assertEqual(self.successor(), ("agy", "gemini-pro-orchestrator", None))
+                # An unknown model that is no helper is the end of the search: never the older one behind
+                # it. A successor passes no unknown name; the comparison of the hook sees it as it is.
+                path = self.lines(self.transcript, self.agy_step("gemini-4-neon-high"), self.agy_step("gemini-5-argon-high"),
+                                  self.agy_step("gemini-flash-worker-agy"))
+                models = core.agy_cached_models(self.bus)
+                self.assertEqual(core.transcript_model_state(path, "agy", models), (None, None))
+                self.assertEqual(core.transcript_model_state(path, "agy", models, strict=False),
+                                 ("gemini-5-argon-high", None))
+                kind, model, _ = self.successor()
+                self.assertNotEqual(model, "gemini-4-neon-high")
+                self.assertNotEqual(self.sources[0], "transcript")
+                # The same steps in transcript_full.jsonl are not read past it either.
+                self.lines(os.path.join(os.path.dirname(self.transcript), "transcript_full.jsonl"),
+                           self.agy_step("gemini-4-neon-high"))
+                self.assertEqual(core.transcript_model_state(path, "agy", models), (None, None))
+                os.unlink(os.path.join(os.path.dirname(self.transcript), "transcript_full.jsonl"))
+        self.assertTrue(core.agy_helper("gemini-flash-worker-agy"))
+        for name in ("gemini-pro-orchestrator-neon", "gemini-4-neon-xhigh", "gemini-5-argon-high", None):
+            self.assertFalse(core.agy_helper(name), name)
+        self.assertEqual(core.agy_selectable("gemini-pro-orchestrator"), "gemini-pro-orchestrator")
+
+    def test_missing_broken_or_foreign_transcript_falls_back(self):
+        os.environ.update(AH01_AGENT="agy", AH01_MODEL="gemini-4-neon", AH01_EFFORT="xhigh")
+        for path in (os.path.join(self.tmp, "missing.jsonl"),
+                     self.lines(self.transcript, tail="not json\n{\"type\": \"PLANNER_RESPONSE\", \"model\": 5}\n"),
+                     self.tmp):
+            with self.subTest(path=path):
+                self.bind("agy", path)
+                self.assertEqual(self.successor(), ("agy", "gemini-4-neon", "xhigh"))
+                self.assertEqual(self.sources, ("environment", "environment"))
+        # An entry of another client or of another block is not this conductor's transcript.
+        self.lines(self.transcript, self.agy_step("gemini-helium-medium"))
+        self.bind("claude", self.transcript)
+        self.assertEqual(self.successor(), ("agy", "gemini-4-neon", "xhigh"))
+        self.bind("agy", self.transcript, block="block:other")
+        self.assertEqual(self.successor(), ("agy", "gemini-4-neon", "xhigh"))
+
+    def test_claude_transcript_model_and_effort(self):
+        runs.update_manifest(self.bus, agent="claude", model="fable", effort="high")
+        os.environ["AH01_AGENT"] = "claude"
+        path = os.path.join(self.tmp, "claude.jsonl")
+        assistant = {"type": "assistant", "effort": "xhigh",
+                     "message": {"role": "assistant", "model": "claude-opus-5-5", "content": []}}
+        self.bind("claude", self.lines(
+            path, assistant, {"type": "user", "message": {"role": "user", "content": "go"}},
+            {"type": "assistant", "isSidechain": True, "message": {"role": "assistant", "model": "claude-haiku-5-5"}},
+            {"type": "assistant", "message": {"role": "assistant", "model": "<synthetic>"}}))
+        self.assertEqual(self.successor(), ("claude", "claude-opus-5-5", "xhigh"))
+        self.assertEqual(self.sources, ("transcript", "transcript"))
+        # Without an effort in the transcript, the effort of the run belonged to another model (fable).
+        del assistant["effort"]
+        self.lines(path, assistant)
+        self.assertEqual(self.successor(), ("claude", "claude-opus-5-5", None))
+        # ... and is taken where the run names the same model (opus is an alias of it).
+        runs.update_manifest(self.bus, model="opus")
+        self.assertEqual(self.successor(), ("claude", "claude-opus-5-5", "high"))
+        self.assertEqual(self.sources, ("transcript", "manifest"))
+
+    def test_codex_rollout_model_and_effort(self):
+        runs.update_manifest(self.bus, agent="codex", model="gpt-old", effort="low")
+        os.environ.update(AH01_AGENT="codex", AH01_MODEL="gpt-old", AH01_EFFORT="low")
+        path = os.path.join(self.tmp, "rollout.jsonl")
+        self.bind("codex", self.lines(
+            path, {"type": "turn_context", "payload": {"model": "gpt-old", "effort": "low"}},
+            {"type": "turn_context", "payload": {"model": "gpt-6.3-astra", "effort": "XHIGH"}},
+            {"type": "event_msg", "payload": {"type": "token_count", "model": "ignored"}}))
+        self.assertEqual(self.successor(), ("codex", "gpt-6.3-astra", "xhigh"))
+        self.lines(path, {"type": "turn_context", "payload": {"model": "gpt-6.3-astra", "reasoning_effort": "high"}})
+        self.assertEqual(self.successor(), ("codex", "gpt-6.3-astra", "high"))
+        self.lines(path, {"type": "turn_context", "payload": {"model": "gpt-6.3-astra", "effort": "none"}})
+        self.assertEqual(self.successor(), ("codex", "gpt-6.3-astra", None),
+                         "the effort of AH01_EFFORT and the run belonged to gpt-old")
+
+    def test_config_fills_in_and_a_client_switch_takes_the_config_of_the_target(self):
+        self.configure('default_conductor = "agy"\n[conductor_models]\nagy = "gemini-4-neon-xhigh"\n'
+                       'claude = "opus"\n[conductor_efforts]\nagy = "high"\nclaude = "max"\n')
+        self.assertEqual(self.successor(), ("agy", "gemini-4-neon-xhigh", None))
+        self.assertEqual(self.sources, ("config", None), "a full agy name takes no configured effort")
+        os.environ.update(AH01_AGENT="claude", AH01_MODEL="fable", AH01_EFFORT="low")
+        self.assertEqual(self.successor("--agy"), ("agy", "gemini-4-neon-xhigh", None))
+        self.assertEqual(self.sources, ("config", None))
+        self.assertEqual(self.successor("--agy", "--model", "gemini-4-neon"), ("agy", "gemini-4-neon", "high"))
+        os.environ.update(AH01_AGENT="agy")
+        os.environ.pop("AH01_MODEL"), os.environ.pop("AH01_EFFORT")
+        self.assertEqual(self.successor("--claude"), ("claude", "opus", "max"))
+        self.assertEqual(self.sources, ("config", "config"))
+        # The transcript of the predecessor beats the configuration.
+        self.bind("agy", self.lines(self.transcript, self.agy_step("gemini-helium-medium")))
+        self.assertEqual(self.successor(), ("agy", "gemini-helium-medium", None))
+
+
+class ConductorModelStart(CoreCase):
+    def setUp(self):
+        super().setUp()
+        os.environ["AH01_DRY_RUN"] = "1"
+        self.project = os.path.join(self.tmp, "work", "demo-project")
+        os.makedirs(os.path.join(self.project, ".git"))
+        os.chdir(self.project)
+        self.adapter = FakeAdapter()
+        self.configure('[conductor_models]\nagy = "gemini-4-neon-xhigh"\nclaude = "opus"\ncodex = "gpt-6.3-astra"\n'
+                       '[conductor_efforts]\nclaude = "xhigh"\ncodex = "high"\nagy = "low"\n')
+
+    def plan(self, *argv):
+        kind, opts = core.parse_start(list(argv), "ah01")
+        with mock.patch.dict(os.environ):
+            os.environ.pop("BUS_DIR", None)
+            code, out, err = self.run_json(core.start, self.adapter, "ah01", opts)
+        self.assertEqual(code, 0, err)
+        return out
+
+    def test_fresh_conductors_get_the_configured_model(self):
+        for args, model, effort, flags in (
+                (["--agy"], "gemini-4-neon-xhigh", None, ["--model", "gemini-4-neon-xhigh"]),
+                (["--claude"], "opus", "xhigh", ["--model", "opus", "--effort", "xhigh"]),
+                (["--codex"], "gpt-6.3-astra", "high", ["--no-daemon", "-m", "gpt-6.3-astra"]),
+                (["--solo", "--agy", "go"], "gemini-4-neon-xhigh", None, ["--model", "gemini-4-neon-xhigh"])):
+            with self.subTest(args=args):
+                out = self.plan(*args)
+                self.assertEqual((out["model"], out["effort"]), (model, effort))
+                self.assertEqual(out["agent_argv"][1:1 + len(flags)], flags)
+
+    def test_explicit_options_win(self):
+        out = self.plan("--agy", "--model", "gemini-4-carbon")
+        self.assertEqual((out["model"], out["effort"]), ("gemini-4-carbon", "low"))
+        self.assertEqual(out["agent_argv"][1:5], ["--model", "gemini-4-carbon-low", "--effort", "low"])
+        out = self.plan("--claude", "--model", "sonnet", "--effort", "medium")
+        self.assertEqual((out["model"], out["effort"]), ("sonnet", "medium"))
+        out = self.plan("--agy", "--effort", "high")
+        self.assertEqual(out["agent_argv"][1:5], ["--model", "gemini-4-neon-high", "--effort", "high"])
+
+    def test_workers_never_get_the_conductor_model(self):
+        bus = os.path.join(self.tmp, "bus")
+        for kind in ("agy", "claude", "codex"):
+            with self.subTest(kind=kind):
+                out = self.plan("--worker", "scout", "--kind", kind, "--bus", bus, "--", "▶ go")
+                self.assertEqual((out["worker_mode"], out["model"], out["effort"]), (True, None, None))
+                self.assertNotIn("--model", out["agent_argv"])
+                self.assertNotIn("-m", out["agent_argv"])
+
+    def test_without_configuration_nothing_changes(self):
+        self.configure("")
+        out = self.plan("--agy")
+        self.assertEqual((out["model"], out["effort"]), (None, None))
+        self.assertNotIn("--model", out["agent_argv"])
+
+
 class Close(CoreCase):
     def setUp(self):
         super().setUp()
@@ -3357,6 +3615,28 @@ class SoloHandover(CoreCase):
                 core.cmd_successor(self.old, "ah01", [])
             self.assertEqual(runs.read_manifest(self.bus), before)
             self.assertEqual(core.load_state(self.previous), saved)
+
+    def test_solo_successor_keeps_the_model_its_predecessor_ran_last(self):
+        os.environ["AH01_DRY_RUN"] = "1"
+        self.write(self.decisions, "Switch to a team")
+        self.configure('default_conductor = "claude"\n[board]\nauto_open = false\n[quota]\nfetch_claude_usage = false\n'
+                       '[conductor_models]\nclaude = "opus"\ncodex = "gpt-configured"\n')
+        with open(self.transcript, "a", encoding="utf-8") as handle:   # switched by hand during the session
+            handle.write(json.dumps({"type": "turn_context", "payload": {"model": "gpt-6.3-astra", "effort": "xhigh"}})
+                         + "\n")
+
+        def successor(*args):
+            self.assertEqual(self.invoke(self.old, "--successor", *args)[0], 0)
+            sent = self.old.successors[-1]
+            return sent["kind"], sent["model"], sent["effort"]
+
+        self.assertEqual(successor(), ("codex", "gpt-6.3-astra", "xhigh"))
+        self.assertEqual(successor("--team", "--codex"), ("codex", "gpt-6.3-astra", "xhigh"))
+        # Codex Solo to a team goes to another client: its [conductor_models] applies.
+        self.assertEqual(successor("--team"), ("claude", "opus", None))
+        # The effort the predecessor really ran stays with an explicit model of the same client.
+        self.assertEqual(successor("--model", "gpt-x"), ("codex", "gpt-x", "xhigh"))
+        self.assertFalse(os.path.exists(self.previous), "a dry run writes nothing")
 
 
 class Solo(CoreCase):
@@ -4807,6 +5087,275 @@ class PiReports(PiCase):
         os.unlink(os.path.join(self.agent_dir, "models.json"))
         pi = core.models_report()["pi"]
         self.assertEqual((pi["models"], pi["source"].startswith("models.json ")), ([], True))
+
+
+class WorkerModelWatch(CoreCase):
+    """A worker started with a model that runs on another one: --list and --watch show actual_model and
+    model_mismatch, --watch triggers model_mismatch once per pair (kept in .watch-state.json)."""
+
+    def setUp(self):
+        super().setUp()
+        os.environ["AH01_WATCH_INTERVAL"] = "0.05"
+        _, self.bus = self.make_run()
+        self.adapter = FakeAdapter(self.bus, [worker("review", agent="agy", status="working",
+                                                     model="gemini-4-neon-high", effort="medium")])
+
+    def ctx(self, name="review", agent="agy", block=None, model=None, path=None):
+        block = block or f"block:{name}"
+        entry = runs.ctx_entry(agent, "worker", name, block, "s1", source="agy_transcript",
+                               transcript_path=path, model=model)
+        self.assertTrue(runs.write_ctx(self.bus, runs.ctx_key("worker", name, block), entry))
+
+    def transcript(self, *models):
+        lines = [json.dumps({"type": "PLANNER_RESPONSE", "model": m, "input_tokens": 10}) for m in models]
+        return self.write(os.path.join(self.tmp, "transcript.jsonl"), "\n".join(lines) + "\n")
+
+    def watch(self, timeout="0.2"):
+        return self.run_json(core.cmd_watch, self.adapter, "ah01", ["--timeout", timeout])
+
+    def test_list_shows_the_running_model_and_a_proven_mismatch_only(self):
+        self.adapter.workers.append(worker("plain"))                         # no model: no new field
+        self.adapter.workers.append(worker("other", agent="claude", model="opus"))   # no context entry yet
+        self.ctx(model="gemini-helium-medium")
+        code, out, _ = self.run_json(core.cmd_list, self.adapter)
+        self.assertEqual(code, 0)
+        review, plain, other = out["result"]["agents"]
+        self.assertEqual((review["model"], review["actual_model"], review["model_mismatch"], review["expected_model"]),
+                         ("gemini-4-neon-high", "gemini-helium-medium", True, "gemini-4-neon-medium"))
+        for agent in (plain, other):
+            self.assertFalse({"actual_model", "model_mismatch", "expected_model"} & set(agent), agent)
+        # --model gemini-4-neon-high --effort medium starts gemini-4-neon-medium (agent_flags): that is
+        # the expected model, and the name of the option alone is a difference.
+        self.ctx(model="gemini-4-neon-medium")
+        review = self.run_json(core.cmd_list, self.adapter)[1]["result"]["agents"][0]
+        self.assertEqual(review["actual_model"], "gemini-4-neon-medium")
+        self.assertNotIn("model_mismatch", review)
+        self.ctx(model="gemini-4-neon-high")
+        review = self.run_json(core.cmd_list, self.adapter)[1]["result"]["agents"][0]
+        self.assertEqual((review["model_mismatch"], review["expected_model"]), (True, "gemini-4-neon-medium"))
+
+    def test_list_reads_the_transcript_when_the_entry_names_no_model(self):
+        self.ctx(path=self.transcript("gemini-helium-medium", "gemini-flash-worker-agy"))
+        review = self.run_json(core.cmd_list, self.adapter)[1]["result"]["agents"][0]
+        self.assertEqual((review["actual_model"], review["model_mismatch"]), ("gemini-helium-medium", True))
+        self.ctx(path=self.transcript("gemini-flash-worker-agy"))
+        self.assertNotIn("actual_model", self.run_json(core.cmd_list, self.adapter)[1]["result"]["agents"][0])
+        # A foreign block of the same name never counts.
+        self.ctx(block="block:old", model="gemini-helium-medium")
+        os.unlink(runs.ctx_path(self.bus, runs.ctx_key("worker", "review", "block:review")))
+        self.assertNotIn("actual_model", self.run_json(core.cmd_list, self.adapter)[1]["result"]["agents"][0])
+
+    def test_the_expected_model_is_the_one_the_start_really_passes(self):
+        # The case of the review: --model gemini-4-neon-high --effort medium starts gemini-4-neon-medium
+        # (agent_flags), so that is what --list and --watch expect; gemini-4-neon-high and another family
+        # are a difference.
+        for model in ("gemini-4-neon-high", "gemini-4-neon-xhigh"):
+            self.assertEqual(core.started_model("agy", model, "medium"), "gemini-4-neon-medium")
+            self.assertEqual(core.agent_flags("agy", model, "medium"), ["--model", "gemini-4-neon-medium", "--effort", "medium"])
+        self.assertEqual(core.started_model("agy", "gemini-4-neon-xhigh", None), "gemini-4-neon-xhigh")
+        self.assertEqual(core.started_model("agy", "gemini-4-carbon", "xhigh"), "gemini-4-carbon-high")
+        self.assertEqual(core.started_model("claude", "opus", "high"), "opus")
+        self.assertEqual(core.started_model("agy", "", "high"), "")
+        for model in ("gemini-4-neon-high", "gemini-4-neon-xhigh"):
+            self.adapter.workers = [worker("review", agent="agy", status="working", model=model, effort="medium")]
+            for running, mismatch in (("gemini-4-neon-medium", False), ("gemini-4-neon-high", True),
+                                      ("gemini-helium-medium", True)):
+                with self.subTest(model=model, running=running):
+                    self.ctx(model=running)
+                    review = self.run_json(core.cmd_list, self.adapter)[1]["result"]["agents"][0]
+                    self.assertEqual(review.get("model_mismatch", False), mismatch)
+                    if mismatch:
+                        self.assertEqual(review["expected_model"], "gemini-4-neon-medium")
+                    os.environ["AH01_LANG"] = "en"
+                    try:
+                        os.unlink(core.runtime(self.bus, ".watch-state.json"))
+                    except OSError:
+                        pass
+                    code, out, _ = self.watch()
+                    found = [trig for trig in out["triggers"] if trig["type"] == "model_mismatch"]
+                    self.assertEqual(len(found), 1 if mismatch else 0, out["triggers"])
+                    if mismatch:
+                        self.assertEqual(found[0]["detail"],
+                                         f"Model mismatch: {running} instead of gemini-4-neon-medium")
+                        self.assertEqual(self.watch()[1]["triggers"], [], "exactly once")
+
+    def test_a_claude_model_switch_in_the_same_session_is_seen_at_once(self):
+        # The case of the review: the hook stored Opus; after a /model switch Sonnet answered and the status
+        # line ran, but --list and --watch kept showing claude-opus-5-5 without a warning.
+        from ah01 import statusline
+        path = os.path.join(self.tmp, "claude.jsonl")
+        env = {"AH01_WORKER": "review", "BUS_DIR": self.bus, "REX_BLOCK": "block:review"}
+        key = runs.ctx_key("worker", "review", "block:review")
+        base = {"session_id": "s1", "transcript_path": path,
+                "context_window": {"context_window_size": 200000, "current_usage": {"input_tokens": 1000}}}
+        self.adapter.workers = [worker("review", agent="claude", status="working", model="opus", effort="high")]
+
+        def answer(model):
+            with open(path, "a", encoding="utf-8") as handle:
+                handle.write(json.dumps({"type": "assistant", "message": {"role": "assistant", "model": model}}) + "\n")
+
+        for case in ("status line with model.id", "status line without model", "no status line call"):
+            with self.subTest(case=case):
+                self.write(path, json.dumps({"type": "user", "message": {"content": "go"}}) + "\n")
+                answer("claude-opus-5-5")
+                statusline.store(base, env)
+                # What the hook does at UserPromptSubmit: the compared model into the context entry.
+                runs.write_ctx(self.bus, key, dict(runs.read_ctx(self.bus, key), model="claude-opus-5-5"))
+                review = self.run_json(core.cmd_list, self.adapter)[1]["result"]["agents"][0]
+                self.assertEqual(review["actual_model"], "claude-opus-5-5")
+                self.assertNotIn("model_mismatch", review)
+                answer("claude-sonnet-5-5")
+                if case == "status line with model.id":
+                    statusline.store(dict(base, model={"id": "claude-sonnet-5-5", "display_name": "Sonnet"}), env)
+                elif case == "status line without model":
+                    statusline.store(base, env)
+                review = self.run_json(core.cmd_list, self.adapter)[1]["result"]["agents"][0]
+                self.assertEqual((review["actual_model"], review.get("model_mismatch"), review.get("expected_model")),
+                                 ("claude-sonnet-5-5", True, "opus"))
+                try:
+                    os.unlink(core.runtime(self.bus, ".watch-state.json"))
+                except OSError:
+                    pass
+                found = [trig for trig in self.watch()[1]["triggers"] if trig["type"] == "model_mismatch"]
+                self.assertEqual([trig["detail"] for trig in found], ["Model mismatch: claude-sonnet-5-5 instead of opus"])
+                os.unlink(path)
+                os.unlink(runs.ctx_path(self.bus, key))
+
+    def hook_only_claude_worker(self):
+        """Finding 4 of the review: a Claude worker (should run opus) without any ah01 status line. The real
+        hook stores Opus at UserPromptSubmit and --list shows it. Returns answer(model), which appends an
+        answer of that model to the same transcript file."""
+        from ah01 import hook
+        path = os.path.join(self.tmp, "claude.jsonl")
+        self.adapter.workers = [worker("review", agent="claude", status="working", model="opus", effort="high")]
+        os.environ.update(AH01_WORKER="review", BUS_DIR=self.bus, REX_BLOCK="block:review", AH01_AGENT="claude",
+                          AH01_MODEL="opus", AH01_EFFORT="high", AH01_LANG="en")
+        os.environ.pop("AH01_CONDUCTOR", None)
+        os.environ.pop("AH01_ISOLATED", None)
+
+        def answer(model):
+            with open(path, "a", encoding="utf-8") as handle:
+                handle.write(json.dumps({"type": "assistant", "message": {"role": "assistant", "model": model}}) + "\n")
+            self.assertEqual(core.transcript_model_state(path, "claude")[0], model)
+
+        self.write(path, json.dumps({"type": "user", "message": {"content": "go"}}) + "\n")
+        answer("claude-opus-5-5")
+        out = hook.run_client({"hook_event_name": "UserPromptSubmit", "session_id": "s1", "prompt": "go",
+                               "transcript_path": path}, "claude")
+        self.assertNotIn("MODEL MISMATCH", json.dumps(out))
+        entry = runs.read_ctx(self.bus, runs.ctx_key("worker", "review", "block:review"))
+        self.assertEqual(entry["model"], "claude-opus-5-5", "the real hook stored Opus")
+        self.assertNotIn("transcript_mtime_ns", entry, "no status line ever ran")
+        review = self.run_json(core.cmd_list, self.adapter)[1]["result"]["agents"][0]
+        self.assertEqual(review["actual_model"], "claude-opus-5-5")
+        self.assertNotIn("model_mismatch", review)
+        return answer
+
+    def test_a_claude_switch_without_status_line_is_seen_by_list_and_watch(self):
+        self.hook_only_claude_worker()("claude-sonnet-5-5")
+        review = self.run_json(core.cmd_list, self.adapter)[1]["result"]["agents"][0]
+        self.assertEqual((review["actual_model"], review.get("model_mismatch"), review.get("expected_model")),
+                         ("claude-sonnet-5-5", True, "opus"))
+        code, out, _ = self.watch()
+        self.assertEqual((code, out["outcome"]), (0, "event"))
+        found = [trig for trig in out["triggers"] if trig["type"] == "model_mismatch"]
+        self.assertEqual([trig["detail"] for trig in found], ["Model mismatch: claude-sonnet-5-5 instead of opus"])
+        entry, = out["workers"]
+        self.assertEqual((entry["actual_model"], entry["model_mismatch"]), ("claude-sonnet-5-5", True))
+
+    def test_a_claude_switch_without_status_line_is_reported_with_the_finished_report(self):
+        # The flow of the review: watch runs on Opus without an event; while it runs, Sonnet answers and the
+        # worker finishes with a new report (no status line call in between). That watch reports done/new
+        # and the mismatch together.
+        answer = self.hook_only_claude_worker()
+        code, out, _ = self.watch()
+        self.assertEqual((code, out["triggers"]), (124, []))
+        self.assertEqual(out["workers"][0]["actual_model"], "claude-opus-5-5")
+
+        def finish(call):
+            if call == 2:   # after the first tick of this watch run (still Opus, no event)
+                answer("claude-sonnet-5-5")
+                self.adapter.workers[0]["agent_status"] = "done"
+                self.adapter.workers[0]["state_change_seq"] = 2
+                self.write(os.path.join(self.bus, "result-review.md"), "STATUS: DONE\n\nok\n")
+
+        self.adapter.on_observe, self.adapter.observed = finish, 0
+        code, out, _ = self.watch("3")
+        self.assertEqual((code, out["outcome"]), (0, "event"))
+        self.assertEqual({trig["type"] for trig in out["triggers"]}, {"status", "model_mismatch"})
+        found = [trig for trig in out["triggers"] if trig["type"] == "model_mismatch"]
+        self.assertEqual([trig["detail"] for trig in found], ["Model mismatch: claude-sonnet-5-5 instead of opus"])
+        self.assertIn("never accept its result silently", out["hint"])
+        entry, = out["workers"]
+        self.assertEqual((entry["status"], entry["result"]["state"]), ("done", "new"))
+        self.assertEqual((entry["actual_model"], entry["model_mismatch"], entry["expected_model"]),
+                         ("claude-sonnet-5-5", True, "opus"))
+
+    def test_no_false_alarm_for_family_effort_case_and_claude_aliases(self):
+        for agent, model, effort, running in (("agy", "gemini-4-neon", "high", "gemini-4-neon-high"),
+                                              ("agy", "GEMINI-4-NEON-HIGH", "", "gemini-4-neon-high"),
+                                              ("agy", "gemini-4-carbon", "xhigh", "gemini-4-carbon-high"),
+                                              ("claude", "opus", "high", "claude-opus-5-5[1m]"),
+                                              ("claude", "claude-opus-5-5", "", "claude-opus-5-5-20261101")):
+            with self.subTest(model=model, running=running):
+                self.adapter.workers = [worker("review", agent=agent, model=model, effort=effort or None)]
+                self.ctx(agent=agent, model=running)
+                review = self.run_json(core.cmd_list, self.adapter)[1]["result"]["agents"][0]
+                self.assertEqual(review["actual_model"], running)
+                self.assertNotIn("model_mismatch", review)
+        self.adapter.workers = [worker("review", agent="agy", model="gemini-4-neon", effort="xhigh")]
+        self.ctx(model="gemini-4-neon-high")
+        review = self.run_json(core.cmd_list, self.adapter)[1]["result"]["agents"][0]
+        self.assertEqual((review["model_mismatch"], review["expected_model"]), (True, "gemini-4-neon-xhigh"))
+
+    def test_watch_triggers_once_per_pair_and_again_after_a_new_switch(self):
+        self.ctx(model="gemini-helium-medium")
+        code, out, _ = self.watch()
+        self.assertEqual((code, out["outcome"]), (0, "event"))
+        trigger, = out["triggers"]
+        self.assertEqual((trigger["type"], trigger["name"], trigger["detail"]),
+                         ("model_mismatch", "review", "Model mismatch: gemini-helium-medium instead of gemini-4-neon-medium"))
+        entry, = out["workers"]
+        self.assertEqual((entry["actual_model"], entry["model_mismatch"]), ("gemini-helium-medium", True))
+        self.assertIn("never accept its result silently", out["hint"])
+        state = core.load_state(core.runtime(self.bus, ".watch-state.json"))
+        self.assertEqual(state["block:review"]["reported_model_mismatch"], "gemini-helium-medium|gemini-4-neon-medium")
+        code, out, _ = self.watch()
+        self.assertEqual((code, out["outcome"], out["triggers"]), (124, "timeout", []), "no repeat")
+        self.assertEqual(out["workers"][0]["model_mismatch"], True, "the entry still shows it")
+        self.ctx(model="gemini-4-neon-medium")
+        code, out, _ = self.watch()
+        self.assertEqual(code, 124)
+        self.assertNotIn("model_mismatch", out["workers"][0])
+        self.assertNotIn("reported_model_mismatch", core.load_state(core.runtime(self.bus, ".watch-state.json"))["block:review"])
+        self.ctx(model="gemini-helium-medium")
+        self.assertEqual(self.watch()[1]["triggers"][0]["type"], "model_mismatch")
+
+    def test_finished_worker_shows_the_mismatch_next_to_its_new_report(self):
+        self.ctx(model="gemini-helium-medium")
+        self.assertEqual(self.watch()[0], 0)
+
+        def finish(call):
+            if call == 2:
+                self.adapter.workers[0]["agent_status"] = "done"
+                self.adapter.workers[0]["state_change_seq"] = 2
+                self.write(os.path.join(self.bus, "result-review.md"), "STATUS: DONE\n\nok\n")
+
+        self.adapter.on_observe, self.adapter.observed = finish, 0
+        code, out, _ = self.watch("3")
+        self.assertEqual(code, 0)
+        self.assertNotIn("model_mismatch", {trig["type"] for trig in out["triggers"]})
+        entry, = out["workers"]
+        self.assertEqual((entry["status"], entry["result"]["state"]), ("done", "new"))
+        self.assertEqual((entry["actual_model"], entry["model_mismatch"], entry["expected_model"]),
+                         ("gemini-helium-medium", True, "gemini-4-neon-medium"))
+
+    def test_german_trigger(self):
+        os.environ["AH01_LANG"] = "de"
+        self.ctx(model="gemini-helium-medium")
+        out = self.watch()[1]
+        self.assertEqual(out["triggers"][0]["detail"], "Modell-Abweichung: gemini-helium-medium statt gemini-4-neon-medium")
+        self.assertIn("nie still abnehmen", out["hint"])
 
 
 class PiWatch(CoreCase):

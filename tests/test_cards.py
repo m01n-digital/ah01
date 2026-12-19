@@ -902,3 +902,82 @@ class RestWithinOldBudgetTest(IsolatedCase):
                                                 cfg=cfg, lang=lang)
                     budget = OLD_TURN_CARD_WITH_MEMORY_MAX if vault_path else OLD_TURN_CARD_MAX
                     self.assertLessEqual(len(card) - len(cards.TURN_GOAL[lang]) - 1, budget)
+
+
+class Ste100CardsTest(IsolatedCase):
+    """asd_ste100: off (the default), every card stays as it was; on, the style rule after ASD-STE100 is in
+    the conductor's start and turn card, the Solo start and turn card, the language reminder and, as a short
+    point 7, in the worker card. Removing exactly that rule from a card with it on gives the card with it off."""
+
+    RULE = cards.STE100_RULE
+    WORKER_RULE = cards.STE100_WORKER_RULE
+
+    def variants(self, lang, cfg):
+        os.environ["AH01_AGENT"] = "claude"
+        board = os.path.join(BUS, "board.md")
+        task = os.path.join(BUS, "task-builder.md")
+        return {
+            "conductor start": start_card(lang, cfg),
+            "conductor turn": turn_card(lang, cfg),
+            "solo start": cards.solo_card(BUS, board, QUOTA, cfg=cfg, lang=lang),
+            "solo turn": cards.solo_turn_card(BUS, board, QUOTA, cfg=cfg, lang=lang),
+            "reminder": cards.language_reminder(lang, cfg=cfg),
+            "worker": cards.worker_card("builder", task, os.path.join(BUS, "result-builder.md"), lang, cfg=cfg),
+        }
+
+    def test_the_wording_of_the_rule(self):
+        self.assertEqual(self.RULE["de"], "Stil (ASD-STE100): kurze Sätze (max. ca. 20 Wörter), ein Gedanke pro Satz, "
+                         "aktiv statt Passiv, immer dasselbe Wort für dieselbe Sache, null Füllwörter, keine ungefragten "
+                         "Pfade, Hashes oder Technik-Dumps; normales Deutsch, kein Telegrammstil.")
+        self.assertEqual(self.RULE["en"], "Style (ASD-STE100): short sentences (max ~20 words), one idea per sentence, "
+                         "active voice, same word for the same thing, zero filler, no unasked paths, hashes or tech "
+                         "dumps; natural prose, not telegraphic.")
+        self.assertIn("SELBST-CHECK bleibt vollständig mit Befehlen, Pfaden und Belegen", self.WORKER_RULE["de"])
+        self.assertIn("SELF-CHECK stays complete with commands, paths and evidence", self.WORKER_RULE["en"])
+
+    def test_off_by_default_and_unchanged(self):
+        self.assertFalse(config.Config(path="").asd_ste100)
+        for lang in ("de", "en"):
+            default = self.variants(lang, config.Config(path=""))
+            off = self.variants(lang, config.Config(path="", asd_ste100=False))
+            self.assertEqual(default, off)
+            for name, text in off.items():
+                with self.subTest(lang=lang, card=name):
+                    self.assertNotIn("ASD-STE100", text)
+            self.assertEqual(off["reminder"], "[AH01 | Sprache: Antworte dem Nutzer auf Deutsch.]" if lang == "de"
+                             else "[AH01 | Language: Reply to the user in English.]")
+
+    def test_on_in_every_conductor_solo_and_worker_card(self):
+        for lang in ("de", "en"):
+            off = self.variants(lang, config.Config(path=""))
+            on = self.variants(lang, config.Config(path="", asd_ste100=True))
+            for name, text in on.items():
+                with self.subTest(lang=lang, card=name):
+                    rule = self.WORKER_RULE[lang] if name == "worker" else self.RULE[lang]
+                    self.assertEqual(text.count(rule), 1, text)
+                    # Exactly the rule was added: without it the card is the one with the rule off.
+                    sep = "\n" if name in ("conductor start", "solo start", "worker") else " "
+                    self.assertEqual(text.replace(sep + rule, "", 1), off[name])
+            self.assertEqual(on["conductor start"].splitlines()[3], self.RULE[lang], "right after the reply rule")
+            self.assertTrue(on["worker"].endswith("\n" + self.WORKER_RULE[lang]))
+            self.assertEqual(len(on["conductor turn"].splitlines()), 2)
+            self.assertEqual(len(on["solo turn"].splitlines()), 2)
+
+    def test_the_launcher_card_follows_the_setting(self):
+        self.write(os.path.join(self.tmp, "task-builder.md"), "# Build\nROLE: builder\n")
+        for on in (False, True):
+            cfg = config.Config(path="", asd_ste100=on)
+            for role in ("conductor", "solo", "worker"):
+                with self.subTest(on=on, role=role):
+                    card = cards.initial_card(role, "builder", self.tmp, cfg=cfg, lang="en")
+                    self.assertEqual("ASD-STE100" in card, on)
+
+    def test_the_notice_of_a_switch(self):
+        self.assertEqual(cards.ste100_notice(False, "worker", "de"),
+                         "[AH01 | Stilregel ASD-STE100 ist aus: ab jetzt wieder der normale Antwortstil.]")
+        self.assertEqual(cards.ste100_notice(False, "conductor", "en"),
+                         "[AH01 | Style rule ASD-STE100 is off: back to the normal reply style from now on.]")
+        self.assertEqual(cards.ste100_notice(True, "conductor", "en"), f"[AH01 | {self.RULE['en']}]")
+        worker = cards.ste100_notice(True, "worker", "de")
+        self.assertTrue(worker.startswith("[AH01 | STIL (ASD-STE100): "), worker)
+        self.assertIn("SELBST-CHECK bleibt vollständig", worker)

@@ -10,7 +10,7 @@ label and the handover threshold of the hook read it from there.
                                             passes its output and exit code through
 
 Only identity and numbers are stored: session id, transcript path with its size and change time, block,
-used, limit, percent. A call counts as work in the run only when the session, the numbers or the
+used, limit, percent, and the id of the model Claude names (model.id). A call counts as work in the run only when the session, the numbers or the
 transcript changed since the last one (see shows_progress).
 `used` is input + cache creation + cache read tokens of context_window.current_usage, `limit` is
 context_window.context_window_size. If Claude names used_percentage, that value counts. Without a
@@ -78,14 +78,38 @@ def store(data, env):
     used, limit, percent = measurement(data)
     session_id = data.get("session_id")
     session_id = session_id.strip() if isinstance(session_id, str) else ""
+    prev = runs.read_ctx(bus_dir, key)
     entry = runs.ctx_entry("claude", session_role, name, block_id, session_id, used=used, limit=limit,
                            percent=percent, source="claude_statusline",
                            transcript_path=str(data.get("transcript_path") or ""))
     stamp = transcript_stamp(entry.get("transcript_path"))
     if stamp is not None:
         entry["transcript_mtime_ns"], entry["transcript_size"] = stamp
-    prev = runs.read_ctx(bus_dir, key)
+    # The model the session runs on (--list and --watch show it): the one Claude names in this very call
+    # first. Otherwise the one the hook found in the transcript of this very session stays, but only while
+    # the transcript is unchanged since: a newer answer may come from another model (a /model switch), and
+    # without a stored model core.model_fields reads it from the transcript itself.
+    model = model_id(data)
+    if model:
+        entry["model"] = model
+    elif (isinstance(prev, dict) and session_id and prev.get("session_id") == session_id
+            and prev.get("block_id") == block_id and isinstance(prev.get("model"), str) and prev["model"]
+            and runs.model_stamp(prev) == stamp):
+        entry["model"] = prev["model"]
     return entry if runs.write_ctx(bus_dir, key, entry, record_activity=shows_progress(prev, entry)) else None
+
+
+def model_id(data):
+    """The id of the model Claude names in the status line JSON (model.id, or model as a plain string),
+    or "": one word of at most 200 characters without control characters, not a placeholder."""
+    model = data.get("model") if isinstance(data, dict) else None
+    if isinstance(model, dict):
+        model = model.get("id")
+    text = model.strip() if isinstance(model, str) else ""
+    if (not text or len(text) > 200 or text[0] in "<-"
+            or any(char.isspace() or not char.isprintable() for char in text)):
+        return ""
+    return text
 
 
 def transcript_stamp(path):

@@ -26,6 +26,9 @@ CONDUCTOR_PREFERENCE = CONDUCTOR_AGENTS
 RECOMMENDED_CONDUCTORS = ("agy", "claude")
 # The effort levels ah01 accepts for every agent (`--effort`). Each client gets what it can do.
 EFFORTS = ("low", "medium", "high", "xhigh", "max", "ultra")
+# The levels an agy model name can end in (gemini-4-neon-xhigh), and Claude Code's model aliases.
+AGY_LEVELS = EFFORTS[:5]
+CLAUDE_ALIASES = ("fable", "opus", "sonnet", "haiku")
 
 _CANDIDATES = {
     "agy": ("~/.local/bin/agy", "~/.antigravity/bin/agy", "/opt/homebrew/bin/agy", "/usr/local/bin/agy"),
@@ -87,3 +90,50 @@ def listed_agents(enabled):
     """The agents a report or the config file shows: the default ones always, an optional one (pi) only
     while it is enabled. So nothing changes for anyone who never enabled pi."""
     return tuple(kind for kind in VALID_AGENTS if kind in DEFAULT_ENABLED_AGENTS or kind in enabled)
+
+
+# ---------------------------------------------------------------------------
+# Model names: is a session on the model it should be on?
+# ---------------------------------------------------------------------------
+
+def model_key(model):
+    """A model name for comparison: trimmed, lower case, without a context suffix such as "[1m]"."""
+    text = model.strip().lower() if isinstance(model, str) else ""
+    return re.sub(r"\[[^\]]*\]$", "", text).strip()
+
+
+def agy_level(model):
+    """(family, level) of an agy model name that ends in a level (gemini-4-neon-xhigh -> gemini-4-neon,
+    xhigh), otherwise (model, "")."""
+    family, _, level = model_key(model).rpartition("-")
+    return (family, level) if family and level in AGY_LEVELS else (model_key(model), "")
+
+
+def model_matches(kind, expected, actual, effort=None, slug=None):
+    """Whether a session that reports the model `actual` runs on the configured `expected` (with the
+    configured `effort`). Nothing to compare (either side empty) counts as a match: only a proven
+    difference is one.
+
+    agy: the same family and, where a level is asked for (in the name or as effort), that level. A
+    family the client clamps (gemini-4-carbon with xhigh runs as -high) is checked with slug(model,
+    effort), core.agy_model_slug, which only the caller loads. claude: the same name, a dated variant of
+    it, or an alias (opus) of the running model. codex: the same name."""
+    want, got = model_key(expected), model_key(actual)
+    if not want or not got or want == got:
+        return True
+    if kind == "agy":
+        (want_family, want_level), (got_family, got_level) = agy_level(want), agy_level(got)
+        if want_family != got_family:
+            return False
+        level = want_level or (effort or "").strip().lower()
+        if not level or level == got_level:
+            return True
+        if want_level or slug is None:
+            return False
+        try:
+            return model_key(slug(want_family, level)) == got
+        except Exception:
+            return False
+    if kind == "claude":
+        return got.startswith(want + "-") or (want in CLAUDE_ALIASES and want in got.split("-"))
+    return False

@@ -1,5 +1,7 @@
 """config.toml: which agents are used, who conducts, weekly and 5 hour quota limits, roles, context
-thresholds, language, agent CLI updates ([updates]), and the optional Pi worker ([pi]).
+thresholds, language, the fixed model and effort of a conductor per client ([conductor_models],
+[conductor_efforts]), the optional style rule after ASD-STE100 (asd_ste100), agent CLI updates
+([updates]), and the optional Pi worker ([pi]).
 
 Location: $AH01_CONFIG, otherwise $XDG_CONFIG_HOME/ah01/config.toml, otherwise ~/.config/ah01/config.toml.
 A missing file means defaults. A broken file never stops ah01: the defaults apply and the problem is
@@ -75,6 +77,12 @@ _PREVIOUS_DEFAULT_ROLES = {
         },
     ),
 }
+# [conductor_models] and [conductor_efforts]: the model and effort a conductor (team and Solo) starts with
+# when no --model or --effort is given and none is inherited, per client. "" = the client's own default.
+# Workers (--spawn) never use them. They keep a conductor from slipping onto a smaller model unseen, for
+# example after the default model of the client was changed in another chat.
+DEFAULT_CONDUCTOR_MODELS = {kind: "" for kind in agents.CONDUCTOR_AGENTS}
+DEFAULT_CONDUCTOR_EFFORTS = {kind: "" for kind in agents.CONDUCTOR_AGENTS}
 DEFAULT_HANDOVER_PERCENT = 80
 DEFAULT_WORKER_ROTATION_PERCENT = 75
 DEFAULT_AGY_WINDOW_TOKENS = 512000
@@ -121,6 +129,8 @@ class Config:
     quota_limits: dict = field(default_factory=lambda: dict(DEFAULT_QUOTA_LIMITS))
     session_limits: dict = field(default_factory=lambda: dict(DEFAULT_SESSION_LIMITS))
     roles: dict = field(default_factory=default_roles)  # role name -> preferred agent(s)
+    conductor_models: dict = field(default_factory=lambda: dict(DEFAULT_CONDUCTOR_MODELS))
+    conductor_efforts: dict = field(default_factory=lambda: dict(DEFAULT_CONDUCTOR_EFFORTS))
     handover_percent: int = DEFAULT_HANDOVER_PERCENT
     worker_rotation_percent: int = DEFAULT_WORKER_ROTATION_PERCENT
     agy_window_tokens: int = DEFAULT_AGY_WINDOW_TOKENS
@@ -142,6 +152,7 @@ class Config:
     update_check_interval_hours: int = DEFAULT_UPDATE_CHECK_INTERVAL_HOURS  # [updates] 1..168
     update_timeout_seconds: int = DEFAULT_UPDATE_TIMEOUT_SECONDS            # [updates] 15..600
     updates_configured: bool = False           # the file has an [updates] table
+    asd_ste100: bool = False                   # style rule after ASD-STE100 in conductor, Solo and worker cards
 
     def is_enabled(self, kind):
         return kind in self.enabled_agents
@@ -153,6 +164,16 @@ class Config:
     def session_limit(self, kind):
         """Limit of the rolling 5 hour window in percent above which an agent should be spared, or None."""
         return self.session_limits.get(kind)
+
+    def conductor_model(self, kind):
+        """The configured model of a conductor of this client ([conductor_models]), or "" for the client's own."""
+        value = (self.conductor_models or {}).get(kind)
+        return value if isinstance(value, str) else ""
+
+    def conductor_effort(self, kind):
+        """The configured effort of a conductor of this client ([conductor_efforts]), or "" for the client's own."""
+        value = (self.conductor_efforts or {}).get(kind)
+        return value if isinstance(value, str) else ""
 
     def shows_pi(self):
         """Pi appears in the file, in --config and in reports only once it is enabled or configured."""
@@ -183,6 +204,8 @@ class Config:
                "quota_limits": {kind: self.quota_limits.get(kind) for kind in listed},
                "session_limits": {kind: self.session_limits.get(kind) for kind in listed},
                "roles": dict(self.roles),
+               "conductor_models": {kind: self.conductor_model(kind) for kind in agents.CONDUCTOR_AGENTS},
+               "conductor_efforts": {kind: self.conductor_effort(kind) for kind in agents.CONDUCTOR_AGENTS},
                "conductor_prefix": self.conductor_prefix,
                "max_workers_in_window": self.max_workers_in_window,
                "handover_percent": self.handover_percent,
@@ -190,6 +213,7 @@ class Config:
                "agy_window_tokens": self.agy_window_tokens, "fetch_claude_usage": self.fetch_claude_usage,
                "board_auto_open": self.board_auto_open, "board_editor_command": list(self.board_editor),
                "board_viewer_command": list(self.board_viewer), "memory_vault": self.memory_vault,
+               "asd_ste100": self.asd_ste100,
                "updates": self.update_settings(), "warnings": list(self.warnings)}
         if self.shows_pi():
             out["pi"] = self.pi_settings()
@@ -251,12 +275,40 @@ def _mini_key(text):
     return text
 
 
+def _mini_path(text):
+    """The parts of a key, which may be dotted (conductor_models.agy, a."b.c"): split at every dot outside
+    of quotes, each part bare or quoted. ValueError for an empty bare part (a..b), as in tomllib."""
+    dots = [index for index, char in _bare(text) if char == "."]
+    parts = [text[a + 1:b] for a, b in zip([-1] + dots, dots + [len(text)])]
+    if any(not part.strip() for part in parts):
+        raise ValueError(f"invalid key {text.strip()!r}")
+    return tuple(_mini_key(part) for part in parts)
+
+
 def _mini_pair(text):
-    """key = value, split at the first equals sign outside of quotes. None without one."""
+    """(key path, value text) of key = value, split at the first equals sign outside of quotes, the key
+    split at its dots (_mini_path). None without an equals sign."""
     for index, char in _bare(text):
         if char == "=":
-            return _mini_key(text[:index]), text[index + 1:]
+            return _mini_path(text[:index]), text[index + 1:]
     return None
+
+
+def _mini_dotted(target, path, value, frozen=lambda depth: False):
+    """Sets value at the key path below the table target, creating the tables a dotted key names, as
+    tomllib does: an existing key at the end is an error, and so is a part on the way that holds no table
+    or that frozen(depth) names (a table of its own [header], an inline table). Returns the paths, relative
+    to target, of the tables made or extended on the way."""
+    made = []
+    for depth, part in enumerate(path[:-1], 1):
+        if frozen(depth) or not isinstance(target.setdefault(part, {}), dict):
+            raise ValueError(f"the key {'.'.join(path)!r} redefines {'.'.join(path[:depth])!r}")
+        target = target[part]
+        made.append(path[:depth])
+    if path[-1] in target:
+        raise ValueError(f"duplicate key {'.'.join(path)!r}")
+    target[path[-1]] = value
+    return made
 
 
 def _mini_value(text):
@@ -270,14 +322,14 @@ def _mini_value(text):
     if text[0] == "[" and text[-1] == "]":
         return [_mini_value(part) for part in _mini_split(text[1:-1])]
     if text[0] == "{" and text[-1] == "}":
-        table = {}
+        table, dotted = {}, set()   # dotted: the tables a dotted key made here, which more may extend
         for part in _mini_split(text[1:-1]):
             pair = _mini_pair(part)
             if pair is None:
                 raise ValueError(f"expected key = value in {part!r}")
-            if pair[0] in table:
-                raise ValueError(f"duplicate key {pair[0]!r}")
-            table[pair[0]] = _mini_value(pair[1])
+            path = pair[0]
+            dotted.update(_mini_dotted(table, path, _mini_value(pair[1]),
+                                       lambda depth: path[:depth] not in dotted and _has(table, path[:depth])))
         return table
     if text in ("true", "false"):
         return text == "true"
@@ -285,6 +337,15 @@ def _mini_value(text):
         return int(text.replace("_", ""))
     except ValueError:
         return float(text)
+
+
+def _has(table, path):
+    """True if the nested key path exists in table."""
+    for part in path:
+        if not isinstance(table, dict) or part not in table:
+            return False
+        table = table[part]
+    return True
 
 
 def _mini_split(text):
@@ -310,15 +371,18 @@ def _strip_comment(line):
 
 
 def parse_minimal_toml(text):
-    """The subset of TOML that config.toml uses: tables, strings, integers, booleans, arrays and inline
-    tables. Used on Python 3.10, which has no tomllib.
+    """The subset of TOML that config.toml uses: tables, strings, integers, booleans, arrays, inline
+    tables and dotted keys (`conductor_models.agy = "gemini-4-neon-xhigh"`, also inside a table or an
+    inline table). Used on Python 3.10, which has no tomllib; it reads such a file to the same data.
 
-    A key that is set twice in one table, a [table] that is opened twice and a [table] that opens an
-    inline table again (`limits = {a = 1}` followed by `[limits]`) are errors, as in tomllib: a file
-    with such a line is rejected on every Python version, and never read with the last of the two
-    values or with both tables merged."""
+    A key that is set twice in one table, a [table] that is opened twice, a [table] that opens an
+    inline table again (`limits = {a = 1}` followed by `[limits]`) or a table a dotted key made
+    (`a.b = 1` followed by `[a]`), and a dotted key that runs into a value, an inline table or a
+    [table] of its own are errors, as in tomllib: a file with such a line is rejected on every Python
+    version, and never read with the last of the two values or with both tables merged."""
     data, table, pending, declared = {}, None, "", set()
     current, sealed = (), set()  # path of the open table; paths of inline tables, which are complete
+    dotted = set()               # paths of the tables dotted keys made: no [table] may open them again
 
     def seal(path, value):
         if isinstance(value, dict):
@@ -336,13 +400,16 @@ def parse_minimal_toml(text):
         if plain.count("[") + plain.count("{") > plain.count("]") + plain.count("}"):
             pending = line  # array or inline table continues on the next line
             continue
-        pair = _mini_pair(line)
+        try:
+            pair = _mini_pair(line)
+        except ValueError as exc:
+            raise ValueError(f"line {number}: {exc}")
         if line.startswith("[") and line.endswith("]") and pair is None:
             table, name = data, line[1:-1]
             dots = [index for index, char in _bare(name) if char == "."]  # a dot in a quoted name is no level
             path = tuple(_mini_key(name[a + 1:b]) for a, b in zip([-1] + dots, dots + [len(name)]))
             if not name.startswith("["):  # [[array of tables]] may repeat, config.toml has none
-                if path in declared:
+                if path in declared or path in dotted:
                     raise ValueError(f"line {number}: the table {line} is defined twice")
                 declared.add(path)
             for depth, part in enumerate(path, 1):
@@ -356,13 +423,14 @@ def parse_minimal_toml(text):
         if pair is None:
             raise ValueError(f"line {number}: expected key = value")
         target = data if table is None else table
-        if pair[0] in target:
-            raise ValueError(f"line {number}: duplicate key {pair[0]!r}")
+        path = pair[0]
         try:
-            target[pair[0]] = _mini_value(pair[1])
+            value = _mini_value(pair[1])
+            made = _mini_dotted(target, path, value, lambda depth: current + path[:depth] in declared | sealed)
         except ValueError as exc:
             raise ValueError(f"line {number}: {exc}")
-        seal(current + (pair[0],), target[pair[0]])
+        dotted.update(current + part for part in made)
+        seal(current + path, value)
     if pending:
         raise ValueError("unclosed bracket at the end of the file")
     return data
@@ -609,6 +677,36 @@ def _pi(data, warnings):
     return found
 
 
+def _conductor_settings(data, warnings):
+    """[conductor_models] and [conductor_efforts]: {agent: model} and {agent: effort} of the agents that
+    conduct. A missing table or key means "" (the client's own default). A model is one word without
+    spaces or control characters that does not start with "-"; an effort is one of agents.EFFORTS. Any
+    other value, and a key that is no conductor, is reported and ignored."""
+    models, efforts = dict(DEFAULT_CONDUCTOR_MODELS), dict(DEFAULT_CONDUCTOR_EFFORTS)
+    for name, target in (("conductor_models", models), ("conductor_efforts", efforts)):
+        for key, value in _table(data, name, warnings).items():
+            kind = key.strip().lower() if isinstance(key, str) else ""
+            if kind not in agents.CONDUCTOR_AGENTS:
+                warnings.append(f"{name}.{key} is no conductor ({', '.join(agents.CONDUCTOR_AGENTS)}), ignored.")
+                continue
+            if value is None or value == "":
+                continue
+            if name == "conductor_models":
+                text = _pi_text(value)
+                if not text:
+                    warnings.append(f"{name}.{kind} = {value!r} is not a model name, using the client's own.")
+                    continue
+                target[kind] = text
+            else:
+                effort = _word(value, "")
+                if effort not in agents.EFFORTS:
+                    warnings.append(f"{name}.{kind} = {value!r} is unknown ({', '.join(agents.EFFORTS)}), "
+                                    "using the client's own.")
+                    continue
+                target[kind] = effort
+    return {"conductor_models": models, "conductor_efforts": efforts}
+
+
 def _whole(value, default, low, high, name, warnings):
     """A whole number from low to high, otherwise the default (reported unless the value is missing)."""
     if type(value) is int and low <= value <= high:
@@ -692,6 +790,7 @@ def from_data(data, path, exists=True):
                       for kind in agents.VALID_AGENTS}
 
     roles = _roles(data.get("roles"), warnings, language)
+    conducting = _conductor_settings(data, warnings)
 
     layout = _table(data, "layout", warnings)
     raw_prefix = layout.get("conductor_prefix", DEFAULT_CONDUCTOR_PREFIX)
@@ -737,6 +836,11 @@ def from_data(data, path, exists=True):
         vault = ""
     vault = "" if vault.strip().lower() in _NO_LIMIT else vault.strip()
 
+    asd = data.get("asd_ste100", False)
+    if not isinstance(asd, bool):
+        warnings.append(f"asd_ste100 = {asd!r} is not true or false, using false.")
+        asd = False
+
     pi = _pi(data, warnings)
     updates = _updates(data, warnings)
 
@@ -746,7 +850,7 @@ def from_data(data, path, exists=True):
                   worker_rotation_percent=rotation, agy_window_tokens=window, fetch_claude_usage=fetch,
                   board_auto_open=auto_open, board_editor=editor, board_viewer=viewer,
                   conductor_prefix=prefix, warnings=tuple(warnings), max_workers_in_window=workers,
-                  memory_vault=vault, **pi, **updates)
+                  memory_vault=vault, asd_ste100=asd, **conducting, **pi, **updates)
 
 
 _cache = {}
@@ -899,6 +1003,12 @@ def render(cfg):
         "# Create it with `ah01 --memory init PATH`, for example ~/Documents/ah01-Vault.",
         f"memory_vault = {_toml_string(cfg.memory_vault)}",
         "",
+        "# Style rule after ASD-STE100 (Simplified Technical English) for conductor, Solo and workers: short",
+        "# active sentences, one idea each, the same word for the same thing, no filler and no unasked paths,",
+        "# hashes or technical dumps. Natural prose, never telegraphic. false = off. Takes effect at the next",
+        "# turn, also in running sessions; switch it with `ah01 --init --asd-ste100 on|off`.",
+        f"asd_ste100 = {'true' if cfg.asd_ste100 else 'false'}",
+        "",
         "# Weekly usage in percent above which an agent is spared for workers. \"none\" = no limit.",
         "[quota_limits]",
         *table(cfg.quota_limits),
@@ -907,6 +1017,19 @@ def render(cfg):
         "# resets. \"none\" = no limit. Antigravity reports no such value.",
         "[session_limits]",
         *table(cfg.session_limits),
+        "",
+        "# Model of a conductor (team and Solo) per client when it starts without --model. Empty = the",
+        "# client's own default. A --model at the start, a Solo run that goes on and a successor, which takes",
+        "# over the model its predecessor really ran last, come first. Workers (--spawn) never use it.",
+        '# For agy a full name with its level, e.g. agy = "gemini-4-neon-xhigh". A conductor whose session',
+        "# runs on another model than the one named here is warned once (agy, claude).",
+        "[conductor_models]",
+        *(f"{kind} = {_toml_string(cfg.conductor_model(kind))}" for kind in agents.CONDUCTOR_AGENTS),
+        "",
+        "# Effort of a conductor per client when it starts without --effort: low, medium, high, xhigh, max,",
+        "# ultra. Empty = the client's own. With agy a model name that already ends in its level needs none.",
+        "[conductor_efforts]",
+        *(f"{kind} = {_toml_string(cfg.conductor_effort(kind))}" for kind in agents.CONDUCTOR_AGENTS),
         "",
         "# Which agent is preferred for which kind of task. This list is yours: change the entries, remove",
         "# them or add roles of your own (for example docs or mobile). A value is free text or a list of",
@@ -955,7 +1078,7 @@ def render(cfg):
 
 def init(env=None, language=None, enabled=None, conductor=None, quota_limits=None, handover=None,
          rotation=None, session_limits=None, max_workers_in_window=None, conductor_prefix=None,
-         agy_window_tokens=None, memory_vault=None, auto_update=None):
+         agy_window_tokens=None, memory_vault=None, auto_update=None, asd_ste100=None):
     """Creates or updates config.toml without asking anything.
 
     Values that are not passed keep what the existing file says (or the default). The [roles] list is
@@ -1023,6 +1146,8 @@ def init(env=None, language=None, enabled=None, conductor=None, quota_limits=Non
                            value=max_workers_in_window))
     if auto_update is not None and not isinstance(auto_update, bool):
         raise ValueError(t("--auto-update expects on or off."))
+    if asd_ste100 is not None and not isinstance(asd_ste100, bool):
+        raise ValueError(t("--asd-ste100 expects on or off."))
     roles = current.roles
     if not current.exists or (language != current.language and _is_default_roles(roles, current.language)):
         roles = default_roles(language)
@@ -1034,6 +1159,7 @@ def init(env=None, language=None, enabled=None, conductor=None, quota_limits=Non
                  conductor_prefix=prefix,
                  max_workers_in_window=max_workers_in_window,
                  quota_limits=limits, session_limits=session, roles=roles,
+                 conductor_models=dict(current.conductor_models), conductor_efforts=dict(current.conductor_efforts),
                  handover_percent=current.handover_percent if handover is None else int(handover),
                  worker_rotation_percent=current.worker_rotation_percent if rotation is None else int(rotation),
                  agy_window_tokens=agy_window_tokens, fetch_claude_usage=current.fetch_claude_usage,
@@ -1047,7 +1173,8 @@ def init(env=None, language=None, enabled=None, conductor=None, quota_limits=Non
                  auto_update=current.auto_update if auto_update is None else auto_update,
                  update_check_interval_hours=current.update_check_interval_hours,
                  update_timeout_seconds=current.update_timeout_seconds,
-                 updates_configured=current.updates_configured)
+                 updates_configured=current.updates_configured,
+                 asd_ste100=current.asd_ste100 if asd_ste100 is None else asd_ste100)
     data = render(new).encode("utf-8")
     old = None
     if os.path.lexists(path):

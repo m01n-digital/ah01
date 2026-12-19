@@ -796,7 +796,9 @@ if __name__ == "__main__":
 
 class PiConfigTest(IsolatedCase):
     """Pi is optional: off by default, never a conductor, and invisible in the file until it is used."""
-    DEFAULT_SHA256 = "e50bc6d07ef72c9ba18f2819217d3bc18fdbcc8b8f2bfa5e2199564602f880fa"   # render() of v0.2.15
+    # render() of v0.2.15 plus the commented [conductor_models] and [conductor_efforts] tables and the
+    # commented asd_ste100 = false
+    DEFAULT_SHA256 = "facaf2db0ec27d4be97e63a638f2a01737dd666affae9efe2a72e17186a61195"
 
     def parsers(self):
         return BrokenFileTest.parsers(self)
@@ -1078,3 +1080,200 @@ class PiExtraArgsTest(unittest.TestCase):
         self.assertIn("entry 2", cfg.warnings[0])
         self.assertNotIn("FAKE-SECRET-MARKER", " ".join(cfg.warnings))
         self.assertNotIn("FAKE-SECRET-MARKER", json.dumps(cfg.as_dict()))
+
+
+class ConductorModelsConfigTest(IsolatedCase):
+    """[conductor_models] and [conductor_efforts]: the fixed model and effort of a conductor per client."""
+
+    TEXT = ('[conductor_models]\nagy = "gemini-4-neon-xhigh"\nclaude = ""\ncodex = "gpt-6.3-astra"\n'
+            '[conductor_efforts]\nagy = ""\nclaude = "XHIGH"\ncodex = "high"\n')
+
+    def parsers(self):
+        return BrokenFileTest.parsers(self)
+
+    def load_with(self, switch, text):
+        return BrokenFileTest.load_with(self, switch, text)
+
+    def test_defaults_are_the_clients_own(self):
+        cfg = config.load()
+        self.assertEqual((cfg.conductor_models, cfg.conductor_efforts),
+                         ({"agy": "", "claude": "", "codex": ""}, {"agy": "", "claude": "", "codex": ""}))
+        self.assertEqual((cfg.conductor_model("agy"), cfg.conductor_effort("claude"), cfg.conductor_model("pi")),
+                         ("", "", ""))
+        self.assertEqual(cfg.as_dict()["conductor_models"], {"agy": "", "claude": "", "codex": ""})
+
+    def test_values_with_both_parsers_and_round_trip(self):
+        for name, switch in self.parsers():
+            with self.subTest(parser=name):
+                cfg = self.load_with(switch, self.TEXT)
+                self.assertEqual(cfg.warnings, ())
+                self.assertEqual(cfg.conductor_models, {"agy": "gemini-4-neon-xhigh", "claude": "",
+                                                        "codex": "gpt-6.3-astra"})
+                self.assertEqual(cfg.conductor_efforts, {"agy": "", "claude": "xhigh", "codex": "high"})
+                again = self.load_with(switch, config.render(cfg))
+                self.assertEqual((again.conductor_models, again.conductor_efforts, again.warnings),
+                                 (cfg.conductor_models, cfg.conductor_efforts, ()))
+                self.assertIn('\n[conductor_models]\nagy = "gemini-4-neon-xhigh"\nclaude = ""\n'
+                              'codex = "gpt-6.3-astra"\n', config.render(again))
+
+    def test_bad_values_are_reported_and_ignored(self):
+        for text, warning in (
+                ('[conductor_efforts]\nagy = "turbo"\n', "conductor_efforts.agy = 'turbo' is unknown"),
+                ('[conductor_efforts]\nclaude = 3\n', "conductor_efforts.claude = 3 is unknown"),
+                ('[conductor_models]\nagy = "gemini 4"\n', "conductor_models.agy = 'gemini 4' is not a model name"),
+                ('[conductor_models]\ncodex = "--yolo"\n', "conductor_models.codex = '--yolo' is not a model name"),
+                ('[conductor_models]\ncodex = true\n', "conductor_models.codex = True is not a model name"),
+                ('[conductor_models]\npi = "ollama/qwen"\n', "conductor_models.pi is no conductor"),
+                ("conductor_models = 5\n", "conductor_models = 5 is not a table")):
+            for name, switch in self.parsers():
+                with self.subTest(text=text, parser=name):
+                    cfg = self.load_with(switch, text)
+                    self.assertEqual(len(cfg.warnings), 1, cfg.warnings)
+                    self.assertIn(warning, cfg.warnings[0])
+                    self.assertEqual((cfg.conductor_models, cfg.conductor_efforts),
+                                     ({"agy": "", "claude": "", "codex": ""}, {"agy": "", "claude": "", "codex": ""}))
+
+    def test_config_command_shows_the_values(self):
+        self.write(self.config_file, self.TEXT)
+        data = json.loads(self.cli("--config", "--json").stdout)
+        self.assertEqual(data["conductor_models"], {"agy": "gemini-4-neon-xhigh", "claude": "", "codex": "gpt-6.3-astra"})
+        self.assertEqual(data["conductor_efforts"], {"agy": "", "claude": "xhigh", "codex": "high"})
+        text = self.cli("--config").stdout
+        self.assertIn("  conductor models:        agy gemini-4-neon-xhigh, claude -, codex gpt-6.3-astra\n", text)
+        self.assertIn("  conductor efforts:       agy -, claude xhigh, codex high\n", text)
+        german = self.cli("--config", env={"AH01_LANG": "de"}).stdout
+        self.assertIn("  Dirigenten-Modelle:      agy gemini-4-neon-xhigh, claude -, codex gpt-6.3-astra\n", german)
+        self.assertIn("  Dirigenten-Denkstufen:   agy -, claude xhigh, codex high\n", german)
+
+    def test_init_writes_the_commented_tables_and_keeps_the_values(self):
+        for language in ("en", "de"):
+            with self.subTest(language=language):
+                if os.path.exists(self.config_file):
+                    os.unlink(self.config_file)
+                config._cache.clear()
+                config.init(language=language)
+                with open(self.config_file, encoding="utf-8") as handle:
+                    text = handle.read()
+                self.assertIn('[conductor_models]\nagy = ""\nclaude = ""\ncodex = ""\n', text)
+                self.assertIn('[conductor_efforts]\nagy = ""\nclaude = ""\ncodex = ""\n', text)
+                self.assertIn('# For agy a full name with its level, e.g. agy = "gemini-4-neon-xhigh".', text)
+                self.assertIn("Workers (--spawn) never use it.", text)
+        self.write(self.config_file, self.TEXT)
+        config._cache.clear()
+        kept = config.init(handover=70)["config"]
+        self.assertEqual((kept.conductor_model("agy"), kept.conductor_effort("claude"), kept.handover_percent),
+                         ("gemini-4-neon-xhigh", "xhigh", 70))
+
+    DOTTED = ('enabled_agents = ["agy", "claude", "codex"]\n'
+              'conductor_models.agy = "gemini-4-neon-xhigh"\nconductor_efforts.claude = "high"\n')
+
+    def test_dotted_keys_read_the_same_with_both_parsers_and_init_keeps_them(self):
+        # The case of the review: tomllib read the two dotted lines, the built-in parser of Python 3.10
+        # ignored them without a word, and init() wrote the tables back empty.
+        for name, switch in self.parsers():
+            with self.subTest(parser=name):
+                cfg = self.load_with(switch, self.DOTTED)
+                self.assertEqual(cfg.warnings, ())
+                self.assertEqual((cfg.conductor_models, cfg.conductor_efforts),
+                                 ({"agy": "gemini-4-neon-xhigh", "claude": "", "codex": ""},
+                                  {"agy": "", "claude": "high", "codex": ""}))
+                with switch:
+                    kept = config.init(handover=71)["config"]
+                    self.assertEqual((kept.conductor_model("agy"), kept.conductor_effort("claude"),
+                                      kept.handover_percent), ("gemini-4-neon-xhigh", "high", 71))
+                    with open(self.config_file, encoding="utf-8") as handle:
+                        written = handle.read()
+                    self.assertIn('[conductor_models]\nagy = "gemini-4-neon-xhigh"\n', written)
+                    self.assertIn('[conductor_efforts]\nagy = ""\nclaude = "high"\n', written)
+                    config._cache.clear()
+                    again = config.load()
+                    self.assertEqual((again.conductor_model("agy"), again.conductor_effort("claude"),
+                                      again.handover_percent, again.warnings), ("gemini-4-neon-xhigh", "high", 71, ()))
+
+    def test_the_built_in_parser_reads_dotted_keys_as_tomllib_does(self):
+        same = {
+            'conductor_models.agy = "gemini-4-neon-xhigh"\nconductor_efforts.claude = "high"\n':
+                {"conductor_models": {"agy": "gemini-4-neon-xhigh"}, "conductor_efforts": {"claude": "high"}},
+            '[conductor_models]\nagy = "x"\n[conductor_efforts]\nclaude = "high"\n':
+                {"conductor_models": {"agy": "x"}, "conductor_efforts": {"claude": "high"}},
+            'a . b = 1\na."b.c" = 2\n"d.e" = 3\na.\'f.g\'.h = 4\n': {"a": {"b": 1, "b.c": 2, "f.g": {"h": 4}}, "d.e": 3},
+            'a.b = "x.y = z" # c.d = 1\n': {"a": {"b": "x.y = z"}},
+            '[a]\nb.c = 1\nb.d = 2\n': {"a": {"b": {"c": 1, "d": 2}}},
+            'a.b = 1\n[a.c]\nd = 2\n': {"a": {"b": 1, "c": {"d": 2}}},
+            '[a.b.c]\nx = 1\n[a]\nb.y = 2\n': {"a": {"b": {"c": {"x": 1}, "y": 2}}},
+            'x = {a.b = 1, a.c = 2, d = 3}\n': {"x": {"a": {"b": 1, "c": 2}, "d": 3}},
+        }
+        for text, data in same.items():
+            with self.subTest(text=text):
+                self.assertEqual(config.parse_minimal_toml(text), data)
+                if config._toml is not None:
+                    self.assertEqual(config._toml.loads(text), data)
+        for text in ('a.b = 1\na.b = 2\n', 'a = 1\na.b = 2\n', 'a = {b = 1}\na.c = 2\n', 'a.b = 1\n[a]\nc = 2\n',
+                     '[a]\nb.c = 1\n[a.b]\nd = 2\n', '[a.b]\nc = 1\n[a]\nb.d = 2\n', 'a..b = 1\n',
+                     'conductor_models.agy = "x"\n[conductor_models]\nclaude = "y"\n',
+                     'x = {a = {b = 1}, a.c = 2}\n', 'x = {a.b = 1, a = 2}\n'):
+            with self.subTest(text=text):
+                with self.assertRaisesRegex(ValueError, r"^line \d+: "):
+                    config.parse_minimal_toml(text)
+                if config._toml is not None:
+                    with self.assertRaises(ValueError):
+                        config._toml.loads(text)
+
+
+class AsdSte100ConfigTest(IsolatedCase):
+    """asd_ste100: the style rule after ASD-STE100, off by default, read alike by tomllib and the parser of
+    Python 3.10, kept by every init() that does not name it."""
+
+    def parsers(self):
+        return BrokenFileTest.parsers(self)
+
+    def load_with(self, switch, text):
+        return BrokenFileTest.load_with(self, switch, text)
+
+    def test_default_is_off(self):
+        cfg = config.load()
+        self.assertFalse(cfg.asd_ste100)
+        self.assertIs(cfg.as_dict()["asd_ste100"], False)
+        self.assertIn("\nasd_ste100 = false\n", config.render(cfg))
+
+    def test_both_parsers_read_it_alike(self):
+        for text, value in (("asd_ste100 = true\n", True), ("asd_ste100 = false\n", False),
+                            ('language = "de"\nasd_ste100 = true\n[context]\nhandover_percent = 70\n', True)):
+            for name, switch in self.parsers():
+                with self.subTest(text=text, parser=name):
+                    cfg = self.load_with(switch, text)
+                    self.assertEqual((cfg.asd_ste100, cfg.warnings), (value, ()))
+                    again = self.load_with(switch, config.render(cfg))
+                    self.assertEqual((again.asd_ste100, again.warnings), (value, ()))
+
+    def test_a_value_that_is_no_boolean_warns_and_is_off(self):
+        for text in ('asd_ste100 = "on"\n', "asd_ste100 = 1\n", "asd_ste100 = []\n"):
+            for name, switch in self.parsers():
+                with self.subTest(text=text, parser=name):
+                    cfg = self.load_with(switch, text)
+                    self.assertFalse(cfg.asd_ste100)
+                    self.assertEqual(len(cfg.warnings), 1, cfg.warnings)
+                    self.assertIn("is not true or false, using false.", cfg.warnings[0])
+                    self.assertTrue(cfg.warnings[0].startswith("asd_ste100 = "))
+
+    def test_init_sets_keeps_and_upgrades(self):
+        self.write(self.config_file, 'language = "de"\n[context]\nhandover_percent = 71\n')   # an older file
+        config._cache.clear()
+        result = config.init()
+        self.assertFalse(result["config"].asd_ste100)
+        with open(self.config_file, encoding="utf-8") as handle:
+            text = handle.read()
+        self.assertIn("\nasd_ste100 = false\n", text)
+        self.assertIn("ASD-STE100", text.split("asd_ste100 = false")[0].rsplit("\n\n", 1)[1], "with its comment")
+        self.assertEqual((result["config"].language, result["config"].handover_percent), ("de", 71))
+        self.assertTrue(config.init(asd_ste100=True)["config"].asd_ste100)
+        self.assertTrue(config.init(handover=72)["config"].asd_ste100, "a call that does not name it keeps it")
+        config._cache.clear()
+        for name, switch in self.parsers():
+            with self.subTest(parser=name), switch:
+                config._cache.clear()
+                cfg = config.load()
+                self.assertEqual((cfg.asd_ste100, cfg.handover_percent, cfg.warnings), (True, 72, ()))
+        self.assertFalse(config.init(asd_ste100=False)["config"].asd_ste100)
+        with self.assertRaises(ValueError):
+            config.init(asd_ste100="on")

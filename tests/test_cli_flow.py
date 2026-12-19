@@ -544,5 +544,122 @@ class WorkerVerbTest(FlowCase):
         self.assertFalse(os.path.exists(os.path.join(self.state, "park")))
 
 
+class ConductorModelLockTest(FlowCase):
+    """The incident through the real command line: a conductor that ran gemini-4-neon-xhigh, started
+    without --model, must never hand over to a successor on the client's changing default model."""
+
+    def setUp(self):
+        super().setUp()
+        self.fake_bin("agy")
+        self.write(self.config_file, 'enabled_agents = ["agy", "claude", "codex"]\n[quota]\nfetch_claude_usage = false\n')
+
+    def bind_transcript(self, bus, agent, *objs):
+        path = self.write(os.path.join(self.tmp, f"{agent}-transcript.jsonl"),
+                          "".join(json.dumps(obj) + "\n" for obj in objs))
+        entry = runs.ctx_entry(agent, "conductor", "", CONDUCTOR, "s1", transcript_path=path)
+        runs.write_atomic(runs.ctx_path(bus, runs.ctx_key("conductor", "", CONDUCTOR)), json.dumps(entry))
+        return path
+
+    def successor_command(self, *args, **env):
+        result = self.cli("--successor", *args, env=self.rex_env(AH01_DRY_RUN="1", **env))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        plan = json.loads(result.stdout)["result"]
+        return plan, plan["host_argv"][plan["host_argv"].index("--") + 1:]
+
+    def test_successor_passes_the_model_the_agy_predecessor_really_ran(self):
+        bus = self.make_run()
+        self.write(os.path.join(bus, "handover.md"), "# handover\n")
+        runs.update_manifest(bus, agent="agy", model=None, effort=None)
+        self.bind_transcript(bus, "agy", {"type": "USER_INPUT", "content": "go"},
+                             {"type": "PLANNER_RESPONSE", "model": "gemini-helium-medium"},
+                             {"type": "PLANNER_RESPONSE", "model": "gemini-4-neon-xhigh"})
+        plan, command = self.successor_command(AH01_AGENT="agy", AH01_EFFORT="medium")
+        self.assertEqual(command[1:5], ["--agent", "agy", "--model", "gemini-4-neon-xhigh"])
+        self.assertNotIn("--effort", command, "the full agy name carries the level, no stale effort on top")
+        self.assertEqual((plan["model"], plan["model_source"]), ("gemini-4-neon-xhigh", "transcript"))
+        self.assertFalse(os.path.exists(runs.runtime_path(bus, "previous-conductor.json")))
+
+    def test_solo_handover_keeps_xhigh_through_both_stages_up_to_the_client_command(self):
+        # The case of the review: a Solo run started with gemini-helium and effort medium, switched by hand
+        # to gemini-4-neon-xhigh. --successor plans --model gemini-4-neon-xhigh without --effort; the start
+        # of the successor (the planned launcher command, with its handover permission) used to put the
+        # old medium back on top and start gemini-4-neon-medium.
+        target = "block:new"
+        for team in (False, True):
+            with self.subTest(team=team):
+                bus = self.make_run()
+                handover = self.write(os.path.join(bus, "handover.md"), "# handover\n")
+                self.write(os.path.join(bus, "decisions.md"), "Switch to a team\n")
+                manifest = runs.update_manifest(bus, mode="solo", agent="agy", model="gemini-helium",
+                                                effort="medium", conductor_block_id=CONDUCTOR)
+                self.bind_transcript(bus, "agy", {"type": "USER_INPUT", "content": "go"},
+                                     {"type": "PLANNER_RESPONSE", "model": "gemini-helium-medium"},
+                                     {"type": "USER_INPUT", "content": "more"},
+                                     {"type": "PLANNER_RESPONSE", "model": "gemini-4-neon-xhigh"})
+                plan, command = self.successor_command(*(["--team"] if team else []), AH01_SOLO="1",
+                                                       AH01_AGENT="agy", AH01_MODEL="gemini-helium",
+                                                       AH01_EFFORT="medium")
+                self.assertEqual(command[command.index("--model") + 1], "gemini-4-neon-xhigh")
+                self.assertNotIn("--effort", command)
+                self.assertEqual(("--solo" in command), not team)
+                # Stage 2: the successor block runs exactly the planned launcher command.
+                runs.write_atomic(runs.runtime_path(bus, "previous-conductor.json"), json.dumps({
+                    "conductor_block_id": CONDUCTOR, "session_id": SESSION, "handover_file": handover,
+                    "source_mode": "solo", "target_mode": "team" if team else "solo", "target_agent": "agy",
+                    "conductor_pid": manifest.get("conductor_pid"), "target_block_id": target}))
+                self.set_whoami(target)
+                result = self.cli(*command[1:], env=self.rex_env(AH01_DRY_RUN="1", REX_BLOCK=target))
+                self.set_whoami(CONDUCTOR)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                start = json.loads(result.stdout)
+                argv = start["agent_argv"]
+                self.assertEqual(argv[argv.index("--model") + 1], "gemini-4-neon-xhigh")
+                self.assertNotIn("--effort", argv)
+                self.assertNotIn("gemini-4-neon-medium", argv)
+                self.assertEqual((start["model"], start["effort"]), ("gemini-4-neon-xhigh", None))
+                self.assertEqual(start["mode"], "team" if team else "solo")
+
+    def test_successor_of_a_claude_conductor_and_a_switch_to_agy(self):
+        bus = self.make_run()
+        self.write(os.path.join(bus, "handover.md"), "# handover\n")
+        self.bind_transcript(bus, "claude", {"type": "assistant", "effort": "high",
+                                             "message": {"role": "assistant", "model": "claude-opus-5-5"}})
+        _, command = self.successor_command()
+        self.assertEqual(command[1:7], ["--agent", "claude", "--model", "claude-opus-5-5", "--effort", "high"])
+        self.write(self.config_file, 'enabled_agents = ["agy", "claude", "codex"]\n[quota]\nfetch_claude_usage = false\n'
+                                     '[conductor_models]\nagy = "gemini-4-neon-xhigh"\n')
+        _, command = self.successor_command("--agy")
+        self.assertEqual(command[1:5], ["--agent", "agy", "--model", "gemini-4-neon-xhigh"])
+        self.assertNotIn("--effort", command)
+
+    def test_fresh_conductor_gets_the_configured_model_and_a_worker_does_not(self):
+        self.write(self.config_file, 'enabled_agents = ["agy", "claude", "codex"]\n[quota]\nfetch_claude_usage = false\n'
+                                     '[conductor_models]\nagy = "gemini-4-neon-xhigh"\nclaude = "opus"\n'
+                                     '[conductor_efforts]\nclaude = "xhigh"\n')
+        for args, flags in ((["--agy"], ["--model", "gemini-4-neon-xhigh"]),
+                            (["--claude"], ["--model", "opus", "--effort", "xhigh"]),
+                            (["--solo", "--claude", "go"], ["--model", "opus", "--effort", "xhigh"]),
+                            (["--claude", "--model", "sonnet"], ["--model", "sonnet", "--effort", "xhigh"])):
+            with self.subTest(args=args):
+                result = self.cli(*args, env=self.rex_env(AH01_DRY_RUN="1"))
+                self.assertEqual(result.returncode, 0, result.stderr)
+                plan = json.loads(result.stdout)
+                self.assertEqual(plan["agent_argv"][1:1 + len(flags)], flags)
+        bus = self.make_run()
+        self.write(os.path.join(bus, "task-scout.md"), "# Look around\nROLE: scout\n")
+        for kind in ("agy", "claude"):
+            with self.subTest(worker=kind):
+                result = self.cli("--worker", "scout", "--kind", kind, "--bus", bus, "--", "▶ go",
+                                  env=self.rex_env(AH01_DRY_RUN="1", REX_BLOCK=WORKER))
+                self.assertEqual(result.returncode, 0, result.stderr)
+                plan = json.loads(result.stdout)
+                self.assertEqual((plan["worker_mode"], plan["model"], plan["effort"]), (True, None, None))
+                self.assertNotIn("--model", plan["agent_argv"])
+        spawn = self.cli("--spawn", "scout", "--kind", "claude", "--prompt", "▶ go", env=self.rex_env(AH01_DRY_RUN="1"))
+        self.assertEqual(spawn.returncode, 0, spawn.stderr)
+        argv = json.loads(spawn.stdout)["result"]["worker"]["host_argv"]
+        self.assertNotIn("--model", argv[argv.index("--") + 1:])
+
+
 if __name__ == "__main__":
     unittest.main()
