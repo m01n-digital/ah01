@@ -18,23 +18,28 @@ from ah01 import cards, config, runs
 MAIN_JOB_MAX = 370              # characters of the main job line, with brief.md and board.md
 TURN_GOAL_MAX = 190             # characters of the goal sentence in the turn anchor
 OLD_START_CARD_MAX, OLD_TURN_CARD_MAX, OLD_TURN_CARD_WITH_MEMORY_MAX = 2420, 600, 710
-START_CARD_MAX = OLD_START_CARD_MAX + MAIN_JOB_MAX + 1          # without the memory line and the handover addendum
-TURN_CARD_MAX = OLD_TURN_CARD_MAX + TURN_GOAL_MAX + 1           # without the memory note
-TURN_CARD_WITH_MEMORY_MAX = OLD_TURN_CARD_WITH_MEMORY_MAX + TURN_GOAL_MAX + 1
+# "Options only on a real open choice" in the reply rule and "one clear path: just yes/no" in the bottom line
+# came later still and have tight budgets of their own as well (cards.REPLY_CHOICE, cards.ONE_PATH).
+REPLY_CHOICE_MAX = 65           # characters of the options clause, in the start card and the turn anchor
+ONE_PATH_MAX = 40               # characters of the one-path clause of the bottom line, start card only
+START_CARD_MAX = OLD_START_CARD_MAX + MAIN_JOB_MAX + 1 + REPLY_CHOICE_MAX + ONE_PATH_MAX  # without memory/handover
+TURN_CARD_MAX = OLD_TURN_CARD_MAX + TURN_GOAL_MAX + 1 + REPLY_CHOICE_MAX                  # without the memory note
+TURN_CARD_WITH_MEMORY_MAX = OLD_TURN_CARD_WITH_MEMORY_MAX + TURN_GOAL_MAX + 1 + REPLY_CHOICE_MAX
 # The reply rule, word for word: brief without filler and without an unasked tech dump, checked inside,
 # every concrete name and consequence plus the next step or options, no style announcements.
 REPLY_RULE = {
     "de": "Knapp, kein Gelaber, kein ungefragter Technik-Dump: intern prüfen; alle Namen, Folgen, "
-          "nächsten Schritt/Optionen nennen, keine Stilansagen.",
+          "nächsten Schritt nennen (Optionen nur bei echter offener Wahl, nie Schein-Alternativen), keine Stilansagen.",
     "en": "Brief, no filler, no unasked tech dump: check internally; give all names, consequences, "
-          "next step/options; no style remarks.",
+          "next step (options only on a real open choice, never fake alternatives); no style remarks.",
 }
 # The duties inside the rule, each checked on the rendered start card and turn anchor.
 REPLY_DUTIES = {
     "de": ("Knapp, kein Gelaber", "kein ungefragter Technik-Dump", "intern prüfen", "alle Namen, Folgen",
-           "nächsten Schritt/Optionen nennen", "keine Stilansagen"),
+           "nächsten Schritt nennen", "Optionen nur bei echter offener Wahl", "nie Schein-Alternativen",
+           "keine Stilansagen"),
     "en": ("Brief, no filler", "no unasked tech dump", "check internally", "give all names, consequences",
-           "next step/options", "no style remarks"),
+           "next step", "options only on a real open choice", "never fake alternatives", "no style remarks"),
 }
 OLD_BREVITY = {"de": ("Knapp, direkt, klare Optionen.", "Knapp, kein Gelaber."),
                "en": ("Brief, direct, clear options.", "Brief, no filler.")}
@@ -57,6 +62,11 @@ def start_card(lang, cfg=None, **options):
 def turn_card(lang, cfg=None):
     return cards.conductor_card(BUS, os.path.join(BUS, "board.md"), QUOTA, False,
                                 cfg=cfg or config.Config(path=""), lang=lang)
+
+
+def later_clauses(lang, start=False):
+    """Length of the clauses with budgets of their own that a card carries (see REPLY_CHOICE_MAX)."""
+    return len(cards.REPLY_CHOICE[lang]) + (len(cards.ONE_PATH[lang]) if start else 0)
 
 
 def measured(card, lang):
@@ -257,8 +267,21 @@ FOUR_AGENTS = ("agy", "claude", "codex", "pi")
 THREE_AGENTS = ("agy", "claude", "codex")
 # The slimmed cards before Pi (skill diet, 174c75d) with the Track 1 gate of v0.3.0 in rule 5 of the start card,
 # the main job above the role line, "Modellwahl"/"Model choice" in rule 4 and the goal at the front of the turn
-# anchor (MainJobTest): card_digest of every case of CardsWithoutMemoryTest.
+# anchor (MainJobTest), options only on a real open choice and one clear path as yes/no (OnePathNoFakeOptionsTest):
+# card_digest of every case of CardsWithoutMemoryTest.
 CARD_SHA256_WITHOUT_PI = {
+    ("en", "default"): "b5cccfc14205f9e9ffd8a81479ed5928905ab58e86248038f715778a72451ba8",
+    ("en", "three"): "b5cccfc14205f9e9ffd8a81479ed5928905ab58e86248038f715778a72451ba8",
+    ("en", "two"): "2f92e129a5848afe4f5e1db0d777e0e4567b50d6f9b10bde3250ccce167927a9",
+    ("en", "pi table only"): "b5cccfc14205f9e9ffd8a81479ed5928905ab58e86248038f715778a72451ba8",
+    ("de", "default"): "a42d54a6023f077e0bd89e466746f6a14bbd479e5db6740b91d223d9cd59a250",
+    ("de", "three"): "a42d54a6023f077e0bd89e466746f6a14bbd479e5db6740b91d223d9cd59a250",
+    ("de", "two"): "a3d322f68fa3de3384d53803c5ccd28dd4e83a801dc1254080f0e89401ae0f83",
+    ("de", "pi table only"): "a42d54a6023f077e0bd89e466746f6a14bbd479e5db6740b91d223d9cd59a250",
+}
+# The same cards before the options clause and the one-path clause (OnePathNoFakeOptionsTest): only
+# these two clauses changed.
+CARD_SHA256_BEFORE_ONE_PATH = {
     ("en", "default"): "dff011f5c4d319125c5e868a58c6a257ae4bcfd16324305e8111a94010bd8895",
     ("en", "three"): "dff011f5c4d319125c5e868a58c6a257ae4bcfd16324305e8111a94010bd8895",
     ("en", "two"): "3839559006924cda16444a233b4ba47b9e26c7e9a09587a1e74b44e3ffa168aa",
@@ -738,8 +761,9 @@ class ProportionalityBrakeTest(IsolatedCase):
         """Without the main job and the turn goal, which came later on purpose (MainJobTest)."""
         for lang, (start, turn) in self.V0215.items():
             with self.subTest(lang=lang):
-                self.assertLess(measured(start_card(lang), lang) - len(start_card(lang).splitlines()[1]) - 1, start)
-                self.assertLess(len(turn_card(lang)) - len(cards.TURN_GOAL[lang]) - 1, turn)
+                self.assertLess(measured(start_card(lang), lang) - len(start_card(lang).splitlines()[1]) - 1
+                                - later_clauses(lang, start=True), start)
+                self.assertLess(len(turn_card(lang)) - len(cards.TURN_GOAL[lang]) - 1 - later_clauses(lang), turn)
 
 
 class TrackOneGateTest(IsolatedCase):
@@ -908,7 +932,8 @@ class RestWithinOldBudgetTest(IsolatedCase):
                     card = cards.conductor_card(bus, os.path.join(bus, "board.md"), quota, True, get_ready=True,
                                                 launcher=launcher, cfg=config.Config(path="", enabled_agents=agents),
                                                 lang=lang)
-                    self.assertLessEqual(measured(card, lang) - len(card.splitlines()[1]) - 1, OLD_START_CARD_MAX)
+                    self.assertLessEqual(measured(card, lang) - len(card.splitlines()[1]) - 1
+                                         - later_clauses(lang, start=True), OLD_START_CARD_MAX)
             for bus, launcher, vault_path in turns:
                 with self.subTest(lang=lang, agents=len(agents), card="turn", bus=len(bus), launcher=launcher,
                                   vault=bool(vault_path)):
@@ -916,7 +941,7 @@ class RestWithinOldBudgetTest(IsolatedCase):
                     card = cards.conductor_card(bus, os.path.join(bus, "board.md"), quota, False, launcher=launcher,
                                                 cfg=cfg, lang=lang)
                     budget = OLD_TURN_CARD_WITH_MEMORY_MAX if vault_path else OLD_TURN_CARD_MAX
-                    self.assertLessEqual(len(card) - len(cards.TURN_GOAL[lang]) - 1, budget)
+                    self.assertLessEqual(len(card) - len(cards.TURN_GOAL[lang]) - 1 - later_clauses(lang), budget)
 
 
 class Ste100CardsTest(IsolatedCase):
@@ -996,3 +1021,86 @@ class Ste100CardsTest(IsolatedCase):
         worker = cards.ste100_notice(True, "worker", "de")
         self.assertTrue(worker.startswith("[AH01 | Stil (ASD-STE100): "), worker)
         self.assertIn("SELBST-CHECK bleibt vollständig", worker)
+
+
+class TaskCheckCmd(IsolatedCase):
+    """The optional check gate line of a task head: CHECK_CMD / CHECK COMMAND / PRÜFBEFEHL."""
+
+    def head(self, text):
+        return cards.task_check_cmd(self.write(os.path.join(self.tmp, "task-x.md"), text))
+
+    def test_german_and_english_keys(self):
+        self.assertEqual(self.head("# T\nROLLE: builder\nPRÜFBEFEHL:  make test  \n"), "make test")
+        self.assertEqual(self.head("# T\nprüfbefehl: pytest -q\n"), "pytest -q")
+        self.assertEqual(self.head("# T\nCHECK_CMD: npm test -- --ci\n"), "npm test -- --ci")
+        self.assertEqual(self.head("# T\ncheck command: ./run.sh 'a b'\n"), "./run.sh 'a b'")
+        self.assertEqual(self.head("# T\n**CHECK CMD:** `make check`\n"), "make check")
+        self.assertEqual(self.head("- PRÜFBEFEHL: a && b || c\n"), "a && b || c")
+
+    def test_missing_line_file_or_value_means_no_gate(self):
+        self.assertEqual(self.head("# T\nROLE: builder\nREVIEW PROFILE: code\n"), "")
+        self.assertEqual(self.head("# T\nCHECK_CMD:   \n"), "")
+        self.assertEqual(self.head("\n" * 15 + "CHECK_CMD: make\n"), "", "only the first 15 lines count")
+        self.assertEqual(self.head("# T\nSee CHECK_CMD: make in the text\n"), "")
+        self.assertEqual(cards.task_check_cmd(os.path.join(self.tmp, "missing.md")), "")
+        self.assertEqual(cards.task_check_cmd(""), "")
+
+    def test_code_quotes_and_body_never_count(self):
+        real = "CHECK_CMD: exit 7\n"
+        self.assertEqual(self.head("# T\n```text\nCHECK_CMD: touch x\n```\n" + real), "exit 7")
+        self.assertEqual(self.head("# T\n~~~\nCHECK_CMD: touch x\n~~~\n" + real), "exit 7")
+        self.assertEqual(self.head("# T\n````\n```\nCHECK_CMD: touch x\n```\n````\n" + real), "exit 7")
+        self.assertEqual(self.head("# T\n```\nCHECK_CMD: touch x\n~~~\n" + real), "", "an open fence hides all")
+        self.assertEqual(self.head("# T\n> CHECK_CMD: touch x\n"), "")
+        self.assertEqual(self.head("# T\n> CHECK_CMD: touch x\n" + real), "exit 7")
+        self.assertEqual(self.head("# T\n    CHECK_CMD: touch x\n" + real), "exit 7")
+        self.assertEqual(self.head("# T\n\tCHECK_CMD: touch x\n"), "")
+        self.assertEqual(self.head("# T\n## 1. Ziel\nCHECK_CMD: touch x\n"), "")
+        self.assertEqual(self.head("# T\n" + real + "## 1. Ziel\nCHECK_CMD: touch x\n"), "exit 7")
+        self.assertEqual(self.head("# T\n#hashtag\n" + real), "exit 7")
+
+    def test_inner_backticks_stay(self):
+        self.assertEqual(self.head("CHECK_CMD: echo `date` done\n"), "echo `date` done")
+
+
+class OnePathNoFakeOptionsTest(IsolatedCase):
+    """Options only on a real open choice, never fake alternatives; one clear path is a plain yes/no. Both
+    clauses sit once in the start card, the options clause also in the turn anchor, within their own budgets."""
+
+    def test_clauses_are_in_the_cards_within_their_budgets(self):
+        for lang in ("de", "en"):
+            with self.subTest(lang=lang):
+                self.assertLessEqual(len(cards.REPLY_CHOICE[lang]), REPLY_CHOICE_MAX)
+                self.assertLessEqual(len(cards.ONE_PATH[lang]), ONE_PATH_MAX)
+                start, turn = start_card(lang), turn_card(lang)
+                self.assertEqual(start.count(cards.REPLY_CHOICE[lang]), 1)
+                self.assertEqual(turn.count(cards.REPLY_CHOICE[lang]), 1)
+                self.assertEqual(start.count(cards.ONE_PATH[lang]), 1)
+                self.assertNotIn(cards.ONE_PATH[lang], turn)
+                bottom = [line for line in start.splitlines() if line.startswith("6. ")][0]
+                numbered = "offene Entscheidungen nummeriert" if lang == "de" else "open decisions numbered"
+                self.assertIn(numbered + cards.ONE_PATH[lang], bottom)
+                self.assertNotRegex(cards.REPLY_CHOICE[lang] + cards.ONE_PATH[lang], "[–—]")
+
+    def test_the_old_options_duty_is_gone(self):
+        for lang, old in (("de", "nächsten Schritt/Optionen"), ("en", "next step/options")):
+            with self.subTest(lang=lang):
+                self.assertNotIn(old, start_card(lang) + turn_card(lang))
+
+    def test_nothing_else_changed_on_the_cards(self):
+        """Mapped back to the old wording, every snapshot card is byte for byte the one before both clauses."""
+        old_rule = {"de": "nächsten Schritt/Optionen nennen", "en": "next step/options"}
+        new_rule = {"de": "nächsten Schritt nennen" + cards.REPLY_CHOICE["de"],
+                    "en": "next step" + cards.REPLY_CHOICE["en"]}
+        for lang in ("en", "de"):
+            quota = QuotaWarningTest.warned_quota(self, lang)
+
+            def back(*args, **kwargs):
+                card, lang = cards.conductor_card(*args, **kwargs), kwargs["lang"]
+                return card.replace(new_rule[lang], old_rule[lang]).replace(cards.ONE_PATH[lang], "")
+
+            old = types.SimpleNamespace(quota_line=cards.quota_line, conductor_card=back)
+            for label, cfg in three_agent_configs().items():
+                with self.subTest(lang=lang, cfg=label):
+                    self.assertEqual(card_digest(old, self.tmp, lang, cfg, quota),
+                                     CARD_SHA256_BEFORE_ONE_PATH[lang, label])

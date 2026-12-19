@@ -242,12 +242,20 @@ def _gallery_status(summary, lang):
 # The reply rule of the start card and of every turn anchor, one sentence per language so both stay
 # the same: brief without filler and without an unasked tech dump, checked inside, but every concrete
 # name, consequence and the next step or the options named, and no announcements about the style.
+# Options only on a real open choice: no menu of fake alternatives when one proven path is clear. It has a
+# small budget of its own on top of the cards (REPLY_CHOICE, ONE_PATH), like MAIN_JOB and TURN_GOAL.
+REPLY_CHOICE = {
+    "de": " (Optionen nur bei echter offener Wahl, nie Schein-Alternativen)",
+    "en": " (options only on a real open choice, never fake alternatives)",
+}
 REPLY_RULE = {
     "de": "Knapp, kein Gelaber, kein ungefragter Technik-Dump: intern prüfen; alle Namen, Folgen, "
-          "nächsten Schritt/Optionen nennen, keine Stilansagen.",
+          f"nächsten Schritt nennen{REPLY_CHOICE['de']}, keine Stilansagen.",
     "en": "Brief, no filler, no unasked tech dump: check internally; give all names, consequences, "
-          "next step/options; no style remarks.",
+          f"next step{REPLY_CHOICE['en']}; no style remarks.",
 }
+# The same for the open decisions of the bottom line of the start card: one clear path needs just a yes or no.
+ONE_PATH = {"de": " (bei einem klaren Weg nur ein Ja/Nein)", "en": " (for one clear path just yes/no)"}
 
 
 # The conductor's main job, first line of the start card under the header: pass on the user's current task
@@ -335,8 +343,8 @@ def conductor_card(bus_dir, board_file, quota, first, get_ready=False, launcher=
             "+ Zieltest (Patch+Beleg selbst prüfen; Ausschlüsse Fall 3); SELBST-CHECK: am Ziel, sonst Spur 2. Live "
             f"erst nach Zielprüfung (nie localhost). Bilder nur `{launcher} --show`, `open`/`xdg-open` nur auf Zuruf.",
             f"6. Nach dem Batch `{launcher} --watch`, auch bei Timeout Geparktes/freie Plätze prüfen. Lang/Krise: "
-            "eigenständiges `Fazit:` unten (1-2 Sätze Stand + URL, offene Entscheidungen nummeriert, Vorschlag nur "
-            "belegt).",
+            "eigenständiges `Fazit:` unten (1-2 Sätze Stand + URL, offene Entscheidungen nummeriert"
+            f"{ONE_PATH['de']}, Vorschlag nur belegt).",
         ]
     else:
         lines = [
@@ -362,8 +370,8 @@ def conductor_card(bus_dir, board_file, quota, first, get_ready=False, launcher=
             "test (you check patch+proof; per branch 3); SELF-CHECK: on target, else Track 2. Live only after target "
             f"check (no localhost). Images only `{launcher} --show`, `open`/`xdg-open` only when asked.",
             f"6. Run `{launcher} --watch` after the batch, check parked items/free slots even on timeout. Long/incident: "
-            "self-contained `Bottom line:` at the bottom (1-2 status sentences + URL, open decisions numbered, "
-            "advice only with evidence).",
+            "self-contained `Bottom line:` at the bottom (1-2 status sentences + URL, open decisions numbered"
+            f"{ONE_PATH['en']}, advice only with evidence).",
         ]
     if ste100(cfg):
         lines.insert(3, STE100_RULE[lang])
@@ -728,6 +736,41 @@ def task_review_profile(task_file):
         m = protocol.PROFILE_LINE.match(line)
         if m:
             return m.group(1).lower()
+    return ""
+
+
+_FENCE = re.compile(r" {0,3}(`{3,}|~{3,})")
+_SECTION = re.compile(r" {0,3}#{2,}(?:[ \t]|$)")
+
+
+def task_check_cmd(task_file):
+    """The check command the head of a task file states (CHECK_CMD: / CHECK COMMAND: / PRÜFBEFEHL:),
+    stripped, or "". Only plain head lines before the first `##` section count: a line in fenced code
+    (``` or ~~~), in a block quote or indented as code is an example and is never run, nor does it hide a
+    real check line below it. A command wrapped in one pair of backticks (Markdown code) loses that pair,
+    so the shell never runs it as a command substitution."""
+    fence = ""
+    for line in read_head(task_file, 15) if task_file else ():
+        opener = _FENCE.match(line)
+        if fence:
+            # A fence closes with the same character, at least as long, and nothing after it.
+            if opener and opener.group(1)[0] == fence[0] and len(opener.group(1)) >= len(fence) \
+                    and not line[opener.end():].strip():
+                fence = ""
+            continue
+        if opener:
+            fence = opener.group(1)
+            continue
+        if _SECTION.match(line):
+            break
+        if line.lstrip().startswith(">") or len(line.expandtabs(4)) - len(line.expandtabs(4).lstrip()) >= 4:
+            continue
+        m = protocol.CHECK_LINE.match(line)
+        if m:
+            cmd = m.group(1).strip()
+            if len(cmd) > 2 and cmd[0] == cmd[-1] == "`" and "`" not in cmd[1:-1]:
+                cmd = cmd[1:-1].strip()
+            return cmd
     return ""
 
 

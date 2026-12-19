@@ -54,6 +54,15 @@ PROFILE_LINE = re.compile(
     r"^[\s>*_-]*[*_`]*(?:REVIEW\s+PROFILE|PRÜFPROFIL)[*_`]*\s*:[\s*_`]*(" + "|".join(REVIEW_PROFILES) + r")(?![A-Za-z0-9_-])",
     re.IGNORECASE,
 )
+# Optional check gate of a task file: CHECK_CMD / CHECK COMMAND (German: PRÜFBEFEHL), the shell command
+# that `--report --status done` runs before it writes STATUS: DONE. The command is taken as written. Never
+# from a block quote (no `>`) or an indented code line (4 spaces or a tab): such a line is an example, not
+# the task's own gate. Fenced code and the body after the first `##` heading are left out by the reader
+# (cards.task_check_cmd).
+CHECK_LINE = re.compile(
+    r"^(?! {0,3}\t| {4})[ \t*_-]*[*_`]*(?:CHECK[_ ]CMD|CHECK\s+COMMAND|PRÜFBEFEHL)[*_`]*\s*:(?:\*{1,2}|__(?=\s))?(.*)$",
+    re.IGNORECASE,
+)
 
 # The prompt the launcher sends to a fresh conductor and to a successor. The hook recognises both
 # languages, whatever language is configured when the session started.

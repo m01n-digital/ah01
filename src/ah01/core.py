@@ -3957,13 +3957,15 @@ def report_body(opts):
     return opts.get("--body") or ""
 
 
-def build_report(bus_dir, name, status, opts, body, task, profile):
+def build_report(bus_dir, name, status, opts, body, task, profile, extra_checks=()):
     """The text of result-<name>.md in the canonical format, checked like an acceptance: status on line one,
     the head, a summary, checks for a code profile, no secret, at most 1 MiB. UsageError (exit 2) otherwise;
     nothing is written here."""
     from .memory_model import find_secret
     try:
         checks = [parse_check(value) for value in opts.get("--check") or []]
+        checks += [check for check in extra_checks if not any(
+            given["cmd"] == check["cmd"] and given["exit"] == check["exit"] for given in checks)]
         text = protocol.format_report(status, lang=report_lang(), task=task, summary=opts.get("--summary") or "",
                                       files=opts.get("--file") or [], checks=checks, gaps=opts.get("--gap") or [],
                                       assumptions=opts.get("--assumption") or [],
@@ -3992,6 +3994,151 @@ def own_binding(bus_dir, name):
 def own_profile(bus_dir, name, binding):
     task_file = cards.active_task_file(bus_dir, name, bound_file=binding.get("task_file", ""))
     return cards.task_review_profile(task_file) if task_file else ""
+
+
+# Optional check gate of --report --status done: the CHECK_CMD / PRÜFBEFEHL line of the bound task file.
+CHECK_GATE_MAX_TRIES = 3
+CHECK_GATE_TIMEOUT_S = 120
+CHECK_GATE_OUTPUT_LIMIT = 1500
+CHECK_GATE_FILE = "check-gate.json"
+
+
+def own_check_cmd(bus_dir, name, binding):
+    """The check command of the worker's bound task file (directly in the bus), or "". Without a binding the
+    file task-<name>.md counts. Never a value of the worker's command line."""
+    bound_file = (binding or {}).get("task_file") or f"task-{name}.md"
+    return cards.task_check_cmd(cards._bound_task_file(bus_dir, bound_file))
+
+
+def gate_check(cmd):
+    """The entry under checks that a passed check gate adds to the report."""
+    return {"cmd": cmd, "exit": 0, "note": t("check gate passed")}
+
+
+def check_gate_key(task, cmd):
+    """The counter key: the canonical task reference (demo@01 and demo@1 share one counter) and the
+    command's hash."""
+    try:
+        task_name, rev = protocol.parse_task_ref(task)
+        task = task_name if rev is None else f"{task_name}@{rev}"
+    except ValueError:
+        pass
+    return {"task": task, "cmd_sha256": hashlib.sha256(cmd.encode("utf-8")).hexdigest()}
+
+
+PEM_BEGIN = re.compile(r"BEGIN [A-Z0-9 ]*PRIVATE KEY")
+PEM_END = re.compile(r"END [A-Z0-9 ]*PRIVATE KEY")
+
+
+def redact_pem_blocks(lines):
+    """lines with every private key block (from its BEGIN line to its END line, or to the end of the lines
+    when the END is missing or cut off) replaced by one HANDOVER_REDACTED line. The body lines of a key are
+    plain Base64 that no line check would catch."""
+    out, inside = [], False
+    for line in lines:
+        begin = None if inside else PEM_BEGIN.search(line)
+        if begin:
+            out.append(HANDOVER_REDACTED)
+            # BEGIN and END on one line: the block ends here.
+            inside = not PEM_END.search(line, begin.end())
+        elif inside:
+            inside = not PEM_END.search(line)
+        else:
+            out.append(line)
+    return out
+
+
+def check_gate_output(stdout, stderr):
+    """The end of the command's output, at most CHECK_GATE_OUTPUT_LIMIT characters. Whole private key blocks
+    and then every whole line that looks like a secret are replaced first (redact_pem_blocks,
+    redact_secrets), so the cut never leaves part of a secret behind."""
+    text = "\n".join(part.rstrip("\n") for part in (stdout or "", stderr or "") if part and part.strip())
+    lines, _ = redact_secrets(redact_pem_blocks(text.split("\n")))
+    text = "\n".join(lines).strip()
+    return "…" + text[-CHECK_GATE_OUTPUT_LIMIT:] if len(text) > CHECK_GATE_OUTPUT_LIMIT else text
+
+
+def run_check_gate(cmd):
+    """Runs the check command with /bin/sh in the current directory, without the run lock, at most
+    CHECK_GATE_TIMEOUT_S seconds. {"exit_code", "timed_out", "output"}; a timeout kills the whole process
+    group and counts as a failure (exit_code None)."""
+    try:
+        proc = subprocess.Popen(["/bin/sh", "-c", cmd], cwd=os.getcwd(), stdin=subprocess.DEVNULL,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, errors="replace",
+                                start_new_session=True)
+    except OSError as exc:
+        return {"exit_code": None, "timed_out": False, "output": check_gate_output("", str(exc))}
+    timed_out = False
+    try:
+        try:
+            stdout, stderr = proc.communicate(timeout=CHECK_GATE_TIMEOUT_S)
+        except subprocess.TimeoutExpired:
+            timed_out = True
+            with contextlib.suppress(OSError):
+                os.killpg(proc.pid, signal.SIGKILL)
+            try:
+                stdout, stderr = proc.communicate(timeout=5)
+            except subprocess.TimeoutExpired:
+                stdout, stderr = "", ""
+    finally:
+        if proc.poll() is None:
+            with contextlib.suppress(OSError):
+                os.killpg(proc.pid, signal.SIGKILL)
+            with contextlib.suppress(Exception):
+                proc.wait(timeout=5)
+    return {"exit_code": None if timed_out else proc.returncode, "timed_out": timed_out,
+            "output": check_gate_output(stdout, stderr)}
+
+
+def check_gate_attempt(bus_dir, name, task, cmd, passed):
+    """Under the run lock: the attempt counter of <name> in .runtime/check-gate.json. A pass removes the
+    entry and yields 0; a failure counts up (from 1 again when task or command changed) and yields the count."""
+    path = runtime(bus_dir, CHECK_GATE_FILE)
+    state = load_state(path)
+    entry = state.get(name) if isinstance(state.get(name), dict) else {}
+    key = check_gate_key(task, cmd)
+    same = all(entry.get(field) == value for field, value in key.items())
+    attempts = entry.get("attempts") if same and type(entry.get("attempts")) is int else 0
+    if passed:
+        if name in state:
+            state.pop(name)
+            with contextlib.suppress(OSError):
+                write_atomic(path, json.dumps(state, ensure_ascii=False, indent=2))
+        return 0
+    attempts = max(0, attempts) + 1
+    state[name] = dict(key, attempts=attempts, updated_at=time.time())
+    try:
+        write_atomic(path, json.dumps(state, ensure_ascii=False, indent=2))
+    except OSError as exc:
+        print(t("Warning: {file} not written: {error}", file=path, error=exc), file=sys.stderr)
+    return attempts
+
+
+def check_gate_failed(prog, opts, cmd, result, attempt):
+    """Exit 2 of a failed check gate: no report, no event; the redacted output and, from the last attempt
+    on, the way out (--ask or --status question)."""
+    exhausted = attempt >= CHECK_GATE_MAX_TRIES
+    shown_cmd, _ = redact_secrets(cmd)
+    code = t("timeout after {seconds} s", seconds=CHECK_GATE_TIMEOUT_S) if result["timed_out"] else \
+        str(result["exit_code"])
+    out = {"ok": False, "gate_failed": True, "gate_exhausted": exhausted, "attempt": attempt,
+           "max_attempts": CHECK_GATE_MAX_TRIES, "cmd": shown_cmd, "exit_code": result["exit_code"],
+           "timed_out": result["timed_out"], "output": result["output"], "written": False}
+    lines = [t("Check gate failed (attempt {attempt}/{max_attempts}, exit {code}): {cmd}. Nothing was written.",
+               attempt=attempt, max_attempts=CHECK_GATE_MAX_TRIES, code=code, cmd=shown_cmd)]
+    if result["output"]:
+        lines.append(result["output"])
+    if exhausted:
+        out["hint"] = t("Stop the loop: the check failed {max_attempts} times. Report the blocker with {prog} --ask "
+                        "or {prog} --report --status question.", max_attempts=CHECK_GATE_MAX_TRIES, prog=prog)
+    else:
+        out["hint"] = t("Fix the error and call {prog} --report again.", prog=prog)
+    lines.append(out["hint"])
+    if opts.get("--json"):
+        emit(True, out, "")
+    else:
+        print("\n".join(lines), file=sys.stderr)
+    return 2
 
 
 def checked_profile(value):
@@ -4049,6 +4196,11 @@ def cmd_report(prog, argv):
                 "[--profile P] [--json]", prog=prog)
     if argv[:1] in (["--help"], ["-h"]):
         print(usage)
+        print(t("Check gate: when the head of the bound task file has a line CHECK_CMD: <command> (German "
+                "PRÜFBEFEHL:), --status done first runs that command in the current directory (at most {seconds} "
+                "s). Only exit 0 writes the report, with the command under checks; after {max_attempts} failed "
+                "attempts report the blocker with --ask or --status question.", seconds=CHECK_GATE_TIMEOUT_S,
+                max_attempts=CHECK_GATE_MAX_TRIES))
         return 0
     opts, words = parse_options(argv, usage, flags=("--json", "--stdin"),
                                 valued=("--status", "--name", "--task", "--summary", "--body", "--body-file",
@@ -4065,6 +4217,18 @@ def cmd_report(prog, argv):
     profile = checked_profile(opts.get("--profile"))
     body = report_body(opts)
     path = os.path.join(bus_dir, f"result-{name}.md")
+    # Check gate (only --status done): checked and run before the run lock, so --watch, --spawn and
+    # --verdict never wait for a slow check. An invalid report fails before the check starts.
+    gate_cmd, gate_task, gate = "", "", None
+    if status == "done":
+        early = own_binding(bus_dir, name)
+        gate_task = checked_task_ref(opts.get("--task"), early) or early.get("task") or ""
+        gate_cmd = own_check_cmd(bus_dir, name, early)
+        if gate_cmd:
+            build_report(bus_dir, name, status, opts, body, gate_task, profile or own_profile(bus_dir, name, early),
+                         extra_checks=(gate_check(gate_cmd),))
+            if not dry_run():
+                gate = run_check_gate(gate_cmd)
     # The run lock that --verdict holds while it reads this report and decides on a fix: a report (above
     # all a question) lands either completely before that decision or after it, never in between. The
     # bound version is read again under the lock, so an older --task never replaces the current report.
@@ -4072,12 +4236,28 @@ def cmd_report(prog, argv):
         binding = own_binding(bus_dir, name)
         task = checked_task_ref(opts.get("--task"), binding) or binding.get("task") or ""
         profile = profile or own_profile(bus_dir, name, binding)
-        text, parsed = build_report(bus_dir, name, status, opts, body, task, profile)
+        extra = ()
+        if status == "done":
+            moved = bool(gate_cmd) and not (task == gate_task or same_task_ref(task, gate_task))
+            if moved or own_check_cmd(bus_dir, name, binding) != gate_cmd:
+                raise UsageError(t("The task or its check command changed while the check gate ran ({task}). "
+                                   "Nothing was written: read the task again and report anew.",
+                                   task=task or "-"), 2)
+            if gate is not None and gate["exit_code"] != 0:
+                attempt = check_gate_attempt(bus_dir, name, task, gate_cmd, passed=False)
+                return check_gate_failed(prog, opts, gate_cmd, gate, attempt)
+            if gate_cmd:
+                # Passed, or in a dry run the check a real run must pass first.
+                extra = (gate_check(gate_cmd),)
+        text, parsed = build_report(bus_dir, name, status, opts, body, task, profile, extra_checks=extra)
         out = {"ok": True, "file": path, "status": status, "task": task, "first_line": parsed["first_line"]}
+        if gate_cmd:
+            out.update(check_gate=redact_secrets(gate_cmd)[0], check_gate_ran=gate is not None)
         if dry_run():
             out.update(ok=True, dry_run=True)
             emit(opts.get("--json"), out, t("Dry run: {file} would be written ({line}).", file=path,
-                                             line=parsed["first_line"]))
+                                             line=parsed["first_line"]) + ("\n" + t(
+                "Dry run: the check gate would first run {cmd}.", cmd=out["check_gate"]) if gate_cmd else ""))
             return 0
         header = parsed["header"]
         written = False
@@ -4100,6 +4280,8 @@ def cmd_report(prog, argv):
             print(t("Warning: journal event {kind} not written: {error}", kind="report", error=exc),
                   file=sys.stderr)
             return 1
+        if gate is not None:
+            check_gate_attempt(bus_dir, name, task, gate_cmd, passed=True)
     out["seq"] = event["seq"]
     emit(opts.get("--json"), out, t("Report written: {file} ({line}).", file=path, line=parsed["first_line"]))
     return 0

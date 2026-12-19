@@ -1286,3 +1286,337 @@ class OnlyTheBoundVersionIsWritten(JournalCase):
         self.assertTrue(core.result_delivered(self.bus, "builder", core.result_info(self.bus, "builder")))
         os.utime(path, (time.time() - 3600, time.time() - 3600))
         self.assertFalse(core.result_delivered(self.bus, "builder", core.result_info(self.bus, "builder")))
+
+
+class CheckGate(JournalCase):
+    """The optional check gate of --report --status done: CHECK_CMD / PRÜFBEFEHL in the bound task file."""
+
+    def setUp(self):
+        super().setUp()
+        self.marker = os.path.join(self.tmp, "gate-runs.txt")
+        self.state_file = runs.runtime_path(self.bus, core.CHECK_GATE_FILE)
+
+    def bind(self, cmd, key="CHECK_CMD", file="task-builder.md", profile="code"):
+        self.task("builder", f"# Build\nROLE: builder\nREVIEW PROFILE: {profile}\n{key}: {cmd}\n", file=file)
+        core.bind_task(self.bus, "builder", file, "test")
+
+    def counting(self, exit_code):
+        """A shell command that appends one line to the marker file per run and exits with exit_code."""
+        return f"echo run >> '{self.marker}'; echo 'make: *** [test] Error'; exit {exit_code}"
+
+    def runs_seen(self):
+        if not os.path.exists(self.marker):
+            return 0
+        with open(self.marker, encoding="utf-8") as handle:
+            return len(handle.read().splitlines())
+
+    def done(self, *extra):
+        return self.main_json("--report", "--summary", "Built", *extra, "--json", worker_name="builder")
+
+    def gate_state(self):
+        return core.load_state(self.state_file)
+
+    def assert_nothing_written(self):
+        self.assertFalse(os.path.exists(self.result_path("builder")))
+        self.assertEqual(self.journal("report"), [])
+
+    def test_without_a_check_line_report_is_unchanged(self):
+        self.task("builder", "# T\nROLE: builder\nREVIEW PROFILE: code\n")
+        core.bind_task(self.bus, "builder", "task-builder.md", "test")
+        code, out, err = self.done("--check", "make::0")
+        self.assertEqual(code, 0, err)
+        self.assertNotIn("check_gate", out)
+        self.assertEqual(protocol.read_report(self.result_path("builder"))["header"]["checks"],
+                         [{"cmd": "make", "exit": 0, "note": ""}])
+        self.assertFalse(os.path.exists(self.state_file))
+
+    def test_a_missing_task_file_means_no_gate(self):
+        self.bind(self.counting(1))
+        os.unlink(os.path.join(self.bus, "task-builder.md"))
+        code, _, err = self.done("--check", "make::0")
+        self.assertEqual((code, self.runs_seen()), (0, 0), err)
+
+    def test_a_passing_check_writes_the_report_with_the_verified_check(self):
+        self.bind(self.counting(0))
+        self.write(self.state_file, json.dumps({"builder": dict(core.check_gate_key("builder@1", "old"), attempts=2),
+                                                "other": {"task": "other@1", "attempts": 1}}))
+        code, out, err = self.done()
+        self.assertEqual(code, 0, err)
+        self.assertEqual((out["check_gate"], out["check_gate_ran"], self.runs_seen()), (self.counting(0), True, 1))
+        parsed = protocol.read_report(self.result_path("builder"))
+        self.assertEqual(parsed["first_line"], "STATUS: DONE")
+        self.assertEqual(parsed["header"]["checks"], [{"cmd": self.counting(0), "exit": 0, "note": "check gate passed"}])
+        self.assertEqual(protocol.validate_report_header(parsed, profile="code", strict=True), [])
+        report, = self.journal("report")
+        self.assertEqual(report["data"]["checks"], 1)
+        self.assertEqual(self.gate_state(), {"other": {"task": "other@1", "attempts": 1}})
+
+    def test_the_same_check_given_by_the_worker_is_not_doubled(self):
+        self.bind("true")
+        code, _, err = self.done("--check", "true::0::ran it", "--check", "make lint::0")
+        self.assertEqual(code, 0, err)
+        checks = protocol.read_report(self.result_path("builder"))["header"]["checks"]
+        self.assertEqual([c["cmd"] for c in checks], ["true", "make lint"])
+        self.assertEqual(self.journal("report")[0]["data"]["checks"], 2)
+
+    def test_three_failures_then_a_question_goes_through(self):
+        self.bind(self.counting(3))
+        for attempt in (1, 2, 3):
+            with self.subTest(attempt=attempt):
+                code, out, err = self.done("--check", "make::0")
+                self.assertEqual(code, 2, err)
+                self.assertEqual((out["ok"], out["gate_failed"], out["gate_exhausted"], out["attempt"],
+                                  out["max_attempts"], out["exit_code"], out["timed_out"]),
+                                 (False, True, attempt == 3, attempt, 3, 3, False))
+                self.assertIn("Error", out["output"])
+                self.assert_nothing_written()
+                self.assertEqual(self.gate_state()["builder"]["attempts"], attempt)
+        self.assertIn("--ask", out["hint"])
+        self.assertIn("--status question", out["hint"])
+        code, _, err = self.main("--report", "--summary", "x", "--check", "make::0", worker_name="builder")
+        self.assertEqual(code, 2)
+        self.assertIn("attempt 4/3", err)
+        self.assertIn("--status question", err)
+        code, out, err = self.main_json("--report", "--status", "question", "--summary", "Blocked",
+                                        "--question", "Release?", "--json", worker_name="builder")
+        self.assertEqual((code, out["status"]), (0, "question"), err)
+        self.assertNotIn("check_gate", out)
+        self.assertEqual(self.runs_seen(), 4, "a question never runs the check")
+        self.assertEqual(protocol.read_report(self.result_path("builder"))["status_key"], "question")
+
+    def test_other_statuses_never_run_the_gate(self):
+        self.bind(self.counting(1))
+        for status in ("question", "split", "revision", "approved"):
+            with self.subTest(status=status):
+                code, _, err = self.main("--report", "--status", status, "--summary", "x", "--check", "make::0",
+                                         "--question", "q?", worker_name="builder")
+                self.assertEqual(code, 0, err)
+        self.assertEqual(self.runs_seen(), 0)
+        self.assertFalse(os.path.exists(self.state_file))
+
+    def test_a_new_task_version_or_command_starts_the_count_again(self):
+        self.bind(self.counting(1))
+        self.assertEqual([self.done("--check", "m::0")[1]["attempt"] for _ in range(2)], [1, 2])
+        self.bind(self.counting(1), file="task-builder-2.md")                  # builder@2
+        self.assertEqual(self.done("--check", "m::0")[1]["attempt"], 1)
+        self.bind(self.counting(1) + " ", file="task-builder-2.md")             # same text after strip
+        self.assertEqual(self.done("--check", "m::0")[1]["attempt"], 2)
+        self.bind(self.counting(4), file="task-builder-2.md", key="PRÜFBEFEHL")  # builder@3, new command
+        code, out, _ = self.done("--check", "m::0")
+        self.assertEqual((code, out["attempt"], out["exit_code"]), (2, 1, 4))
+
+    def test_a_timeout_is_a_failure(self):
+        self.bind("sleep 30")
+        started = time.monotonic()
+        with mock.patch.object(core, "CHECK_GATE_TIMEOUT_S", 0.5):
+            code, out, err = self.done("--check", "m::0")
+        self.assertLess(time.monotonic() - started, 10)
+        self.assertEqual((code, out["timed_out"], out["exit_code"], out["attempt"]), (2, True, None, 1), err)
+        self.assert_nothing_written()
+
+    def test_a_timeout_kills_the_whole_process_group(self):
+        late = os.path.join(self.tmp, "late.txt")
+        self.bind(f"(sleep 1; touch '{late}') & sleep 30")
+        with mock.patch.object(core, "CHECK_GATE_TIMEOUT_S", 0.3):
+            self.assertEqual(self.done("--check", "m::0")[0], 2)
+        time.sleep(1.5)
+        self.assertFalse(os.path.exists(late), "no child of the check outlives the gate")
+
+    def test_secrets_of_the_output_are_redacted(self):
+        secret = "ghp_" + "a" * 36
+        leak = self.write(os.path.join(self.tmp, "leak.txt"), f"token {secret}\n")
+        self.bind(f"echo 'all fine'; cat '{leak}' >&2; exit 1")
+        code, out, err = self.main("--report", "--summary", "x", "--check", "m::0", "--json", worker_name="builder")
+        self.assertEqual(code, 2)
+        self.assertNotIn(secret, out + err)
+        data = json.loads(out)
+        self.assertIn("all fine", data["output"])
+        self.assertIn(core.HANDOVER_REDACTED, data["output"])
+        code, out, err = self.main("--report", "--summary", "x", "--check", "m::0", worker_name="builder")
+        self.assertNotIn(secret, out + err)
+        self.assertIn("all fine", err)
+
+    def test_long_output_is_cut_to_its_end(self):
+        self.bind("i=0; while [ $i -lt 400 ]; do echo line-$i; i=$((i+1)); done; exit 1")
+        _, out, _ = self.done("--check", "m::0")
+        self.assertLessEqual(len(out["output"]), core.CHECK_GATE_OUTPUT_LIMIT + 1)
+        self.assertIn("line-399", out["output"])
+        self.assertNotIn("line-0\n", out["output"])
+
+    def test_a_secret_at_the_cut_is_redacted_whole(self):
+        secret = "ghp_" + "c" * 36
+        leak = self.write(os.path.join(self.tmp, "leak.txt"), f"x token {secret} " + "y" * 1490 + "\n")
+        self.bind(f"cat '{leak}'; exit 1")
+        _, out, _ = self.done("--check", "m::0")
+        self.assertNotIn("c" * 20, out["output"])
+        self.assertIn("redacted", out["output"])
+
+    def test_dry_run_never_runs_the_check(self):
+        self.bind(self.counting(0))
+        os.environ["AH01_DRY_RUN"] = "1"
+        code, out, err = self.done()
+        self.assertEqual((code, out["dry_run"], out["check_gate"], out["check_gate_ran"]),
+                         (0, True, self.counting(0), False), err)
+        code, text, _ = self.main("--report", "--summary", "x", worker_name="builder")
+        self.assertIn("check gate would first run", text)
+        self.assertEqual(self.runs_seen(), 0)
+        self.assertFalse(os.path.exists(self.state_file))
+        self.assert_nothing_written()
+
+    def test_an_invalid_report_fails_before_the_check_runs(self):
+        self.bind(self.counting(0))
+        for argv in (("--check", "m::0"), ("--summary", "x", "--body", "key ghp_" + "b" * 36),
+                     ("--summary", "x", "--task", "builder@7")):
+            with self.subTest(argv=argv):
+                code, _, err = self.main("--report", *argv, worker_name="builder")
+                self.assertEqual(code, 2, err)
+        self.assertEqual(self.runs_seen(), 0)
+
+    def test_the_worker_cannot_replace_the_command(self):
+        self.bind(self.counting(1))
+        self.write(os.path.join(self.bus, "task-builder-zz.md"), "# mine\nROLE: builder\nCHECK_CMD: true\n")
+        code, out, _ = self.done("--check", "true::0", "--profile", "text")
+        self.assertEqual((code, out["gate_failed"], self.runs_seen()), (2, True, 1))
+        code, _, err = self.main("--report", "--summary", "x", "--check-cmd", "true", worker_name="builder")
+        self.assertEqual(code, 2)
+        self.assertIn("Unknown option --check-cmd", err)
+
+    def test_the_check_runs_outside_the_run_lock(self):
+        probe = ("import fcntl, os, sys\nfd = os.open(sys.argv[1], os.O_RDONLY)\n"
+                 "fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)\n")
+        script = self.write(os.path.join(self.tmp, "probe.py"), probe)
+        self.bind(f"'{sys.executable}' -I '{script}' '{self.bus}'")
+        code, out, err = self.done()
+        self.assertEqual((code, out.get("check_gate_ran")), (0, True), err)
+
+    def test_a_changed_command_during_the_check_writes_nothing(self):
+        task = os.path.join(self.bus, "task-builder.md")
+        self.bind(f"printf '# Build\\nROLE: builder\\nCHECK_CMD: true\\n' > '{task}'")
+        code, _, err = self.main("--report", "--summary", "x", "--check", "m::0", worker_name="builder")
+        self.assertEqual(code, 2)
+        self.assertIn("changed while the check gate ran", err)
+        self.assert_nothing_written()
+        self.assertFalse(os.path.exists(self.state_file))
+
+    def test_a_new_binding_during_the_check_writes_nothing(self):
+        self.bind("true")
+        real = core.run_check_gate
+
+        def rebind(cmd):
+            result = real(cmd)
+            self.bind("true", file="task-builder-2.md")
+            return result
+
+        with mock.patch.object(core, "run_check_gate", rebind):
+            code, _, err = self.main("--report", "--summary", "x", "--check", "m::0", worker_name="builder")
+        self.assertEqual(code, 2)
+        self.assertIn("changed while the check gate ran (builder@2)", err)
+        self.assert_nothing_written()
+
+    def test_german_messages(self):
+        os.environ["AH01_LANG"] = "de"
+        self.bind(self.counting(1), key="PRÜFBEFEHL")
+        code, _, err = self.main("--report", "--summary", "x", "--check", "m::0", worker_name="builder")
+        self.assertEqual(code, 2)
+        self.assertIn("Prüf-Gate fehlgeschlagen (Versuch 1/3, Exit 1)", err)
+        self.assertIn("Behebe den Fehler", err)
+        for _ in range(2):
+            code, _, err = self.main("--report", "--summary", "x", "--check", "m::0", worker_name="builder")
+        self.assertIn("Melde die Blockade mit ah01 --ask oder ah01 --report --status question", err)
+        self.bind("true", key="PRÜFBEFEHL", file="task-builder-2.md")
+        self.assertEqual(self.main("--report", "--summary", "x", worker_name="builder")[0], 0)
+        with open(self.result_path("builder"), encoding="utf-8") as handle:
+            text = handle.read()
+        self.assertTrue(text.startswith("STATUS: FERTIG\n"))
+        self.assertIn("Prüf-Gate bestanden", text)
+
+    def test_help_names_the_gate(self):
+        code, out, _ = self.main("--report", "--help")
+        self.assertEqual(code, 0)
+        self.assertIn("CHECK_CMD:", out)
+        self.assertIn("PRÜFBEFEHL:", out)
+
+    def bind_text(self, text, file="task-builder.md"):
+        self.task("builder", text, file=file)
+        core.bind_task(self.bus, "builder", file, "test")
+
+    def test_an_example_in_fenced_code_never_runs_and_never_hides_the_gate(self):
+        example = os.path.join(self.tmp, "example-ran")
+        for fence in ("```", "~~~"):
+            with self.subTest(fence=fence):
+                self.bind_text(f"# Build\nROLE: builder\n{fence}text\nCHECK_CMD: touch '{example}'\n{fence}\n"
+                               "CHECK_CMD: exit 7\n")
+                code, out, err = self.done("--check", "m::0")
+                self.assertEqual((code, out.get("gate_failed"), out.get("exit_code")), (2, True, 7), err)
+                self.assertFalse(os.path.exists(example), "the example in the code block ran")
+                self.assert_nothing_written()
+
+    def test_an_example_in_an_unclosed_fence_or_indented_code_never_runs(self):
+        example = os.path.join(self.tmp, "example-ran")
+        for text in (f"# Build\nROLE: builder\n```\nCHECK_CMD: touch '{example}'\n",
+                     f"# Build\nROLE: builder\n    CHECK_CMD: touch '{example}'\n",
+                     f"# Build\nROLE: builder\n\tCHECK_CMD: touch '{example}'\n"):
+            with self.subTest(text=text):
+                self.bind_text(text)
+                code, out, err = self.done("--check", "m::0")
+                self.assertEqual(code, 0, err)
+                self.assertNotIn("check_gate", out)
+                self.assertFalse(os.path.exists(example))
+
+    def test_an_example_in_a_block_quote_never_runs(self):
+        example = os.path.join(self.tmp, "example-ran")
+        self.bind_text(f"# Build\nROLE: builder\n> CHECK_CMD: touch '{example}'\n")
+        code, out, err = self.done("--check", "m::0")
+        self.assertEqual(code, 0, err)
+        self.assertNotIn("check_gate", out)
+        self.assertFalse(os.path.exists(example), "the quoted example ran")
+        os.unlink(self.result_path("builder"))
+        self.bind_text(f"# Build\nROLE: builder\n> **CHECK_CMD:** touch '{example}'\nCHECK_CMD: exit 7\n",
+                       file="task-builder-2.md")
+        code, out, err = self.done("--check", "m::0")
+        self.assertEqual((code, out.get("exit_code")), (2, 7), err)
+        self.assertFalse(os.path.exists(example), "the quoted example ran")
+
+    def test_a_check_line_after_the_first_section_is_ignored(self):
+        example = os.path.join(self.tmp, "example-ran")
+        self.bind_text(f"# Build\nROLE: builder\n\n## 1. Ziel\nCHECK_CMD: touch '{example}'\n")
+        code, out, err = self.done("--check", "m::0")
+        self.assertEqual(code, 0, err)
+        self.assertNotIn("check_gate", out)
+        self.assertFalse(os.path.exists(example))
+
+    PEM_BODY = ("TESTMARKERAAAAbase64lineONEqwertzuiop0123456789abcdefABCDEF==",
+                "TESTMARKERBBBBbase64lineTWOasdfghjkl9876543210ZYXWVUzyxwvu+/",
+                "TESTMARKERCCCCbase64lineTHREEyxcvbnm5647382910QWERTYqwerty==")
+
+    def assert_pem_hidden(self, fixture_text):
+        fixture = self.write(os.path.join(self.tmp, "pem.txt"), fixture_text)
+        self.bind(f"echo 'before key'; cat '{fixture}' >&2; exit 1")
+        code, out, err = self.main("--report", "--summary", "x", "--check", "m::0", "--json", worker_name="builder")
+        self.assertEqual(code, 2, err)
+        data = json.loads(out)
+        code, text_out, text_err = self.main("--report", "--summary", "x", "--check", "m::0", worker_name="builder")
+        self.assertEqual(code, 2)
+        for stream in (out, err, data["output"], text_out, text_err):
+            self.assertNotIn("TESTMARKER", stream)
+        self.assertIn("before key", data["output"])
+        self.assertIn(core.HANDOVER_REDACTED, data["output"])
+        self.assertIn("before key", text_err)
+        return data["output"]
+
+    def test_a_whole_private_key_block_is_redacted(self):
+        output = self.assert_pem_hidden("-----BEGIN PRIVATE KEY-----\n" + "\n".join(self.PEM_BODY) +
+                                        "\n-----END PRIVATE KEY-----\nafter key\n")
+        self.assertIn("after key", output, "the lines after the block stay")
+
+    def test_a_cut_private_key_block_is_redacted_to_the_end(self):
+        self.assert_pem_hidden("-----BEGIN OPENSSH PRIVATE KEY-----\n" + "\n".join(self.PEM_BODY) + "\n")
+
+    def test_task_refs_with_leading_zeros_share_one_counter(self):
+        self.bind("exit 7")
+        attempts = [self.done("--task", ref, "--check", "m::0")[1]["attempt"]
+                    for ref in ("builder@1", "builder@1", "builder@01", "builder@1")]
+        self.assertEqual(attempts, [1, 2, 3, 4])
+        self.assertEqual(core.check_gate_key("demo@01", "x"), core.check_gate_key("demo@1", "x"))
+        self.assertEqual(core.check_gate_key("demo", "x")["task"], "demo")
+        self.assertEqual(core.check_gate_key("not a ref", "x")["task"], "not a ref")

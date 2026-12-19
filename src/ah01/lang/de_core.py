@@ -37,6 +37,33 @@ MESSAGES = {
         "Trockenlauf: Die Frage würde festgehalten.",
     "Dry run: {file} would be written ({line}).":
         "Trockenlauf: {file} würde geschrieben ({line}).",
+    "Dry run: the check gate would first run {cmd}.":
+        "Trockenlauf: Das Prüf-Gate würde zuerst {cmd} ausführen.",
+    "Check gate: when the head of the bound task file has a line CHECK_CMD: <command> (German PRÜFBEFEHL:), "
+    "--status done first runs that command in the current directory (at most {seconds} s). Only exit 0 writes "
+    "the report, with the command under checks; after {max_attempts} failed attempts report the blocker with "
+    "--ask or --status question.":
+        "Prüf-Gate: Steht im Kopf der gebundenen Aufgabendatei eine Zeile PRÜFBEFEHL: <befehl> (englisch "
+        "CHECK_CMD:), führt --status done diesen Befehl zuerst im aktuellen Ordner aus (höchstens {seconds} s). "
+        "Nur Exit 0 schreibt den Bericht, mit dem Befehl unter checks; nach {max_attempts} Fehlversuchen meldest "
+        "du die Blockade mit --ask oder --status question.",
+    "timeout after {seconds} s":
+        "Zeitgrenze nach {seconds} s",
+    "Check gate failed (attempt {attempt}/{max_attempts}, exit {code}): {cmd}. Nothing was written.":
+        "Prüf-Gate fehlgeschlagen (Versuch {attempt}/{max_attempts}, Exit {code}): {cmd}. Nichts wurde "
+        "geschrieben.",
+    "Fix the error and call {prog} --report again.":
+        "Behebe den Fehler und rufe {prog} --report erneut auf.",
+    "Stop the loop: the check failed {max_attempts} times. Report the blocker with {prog} --ask or {prog} "
+    "--report --status question.":
+        "Beende die Schleife: Der Prüfbefehl ist {max_attempts}-mal fehlgeschlagen. Melde die Blockade mit "
+        "{prog} --ask oder {prog} --report --status question.",
+    "The task or its check command changed while the check gate ran ({task}). Nothing was written: read the "
+    "task again and report anew.":
+        "Die Aufgabe oder ihr Prüfbefehl hat sich während des Prüf-Gates geändert ({task}). Nichts wurde "
+        "geschrieben: Lies die Aufgabe neu und berichte erneut.",
+    "check gate passed":
+        "Prüf-Gate bestanden",
     "Invalid worker name(s): {names}":
         "Ungültige Worker-Namen: {names}",
     "Journal up to #{seq}.":

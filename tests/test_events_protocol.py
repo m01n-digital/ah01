@@ -22,6 +22,18 @@ class Reports(IsolatedCase):
         self.assertTrue(p.PROFILE_LINE.match("PRÜFPROFIL: research"))
         self.assertFalse(p.PROFILE_LINE.match("REVIEW PROFILE: research-1"))
 
+    def test_check_command_line(self):
+        for line, cmd in (("PRÜFBEFEHL: make test", "make test"), ("CHECK_CMD: pytest -q", "pytest -q"),
+                          ("- **Check Command:** npm test", "npm test"), ("check cmd:x", "x"),
+                          ("   CHECK_CMD: make", "make")):
+            with self.subTest(line=line):
+                self.assertEqual(p.CHECK_LINE.match(line).group(1).strip(), cmd)
+        for line in ("CHECKCMD: make", "PRÜFPROFIL: code", "the CHECK_CMD: make", "CHECK_CMDS: make",
+                     "> **Check Command:** npm test", "> CHECK_CMD: touch x", "- > CHECK_CMD: x",
+                     "    CHECK_CMD: make", "\tCHECK_CMD: make", "  \tCHECK_CMD: make"):
+            with self.subTest(line=line):
+                self.assertIsNone(p.CHECK_LINE.match(line))
+
     def test_legacy_markers_and_body(self):
         for key, forms in p.STATUS_MARKERS.items():
             for first in forms:
