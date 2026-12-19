@@ -34,6 +34,13 @@ Turn deduplication:
   <state>/hook-state/pane-<block>.json, even without a role (solo session): `ah01 --park` takes the
   conversation id from there. Never for an isolated session.
 
+Old conductor after a handover:
+  As long as previous-conductor.json names an old conductor block that is still open (not the own block,
+  for Solo only its split target, same Rex session), a conductor or Solo session gets one reminder line
+  (cards.old_conductor_open_notice) in every turn after the handover turn: claude/codex with every
+  UserPromptSubmit, agy with the first model call of a turn. A plain file read, never a Rex call.
+  `ah01 --close` and, for a block already gone, `--handover-check` and `--watch` remove the record.
+
 Isolation:
   Codex memory consolidation and identified subagents receive no hook output and write no state.
   AH01_ISOLATED=1 (a fresh CLI session a worker started for itself): agy gets only the 75/90 percent
@@ -661,6 +668,21 @@ def handover_card(info, path):
     return addendum(path, info["bus_dir"], info["board_file"], launcher_fields(info)[0])
 
 
+def old_conductor_notice(info):
+    """The one-line reminder for a conductor or Solo session whose old conductor block is still open after
+    a handover (previous-conductor.json names it and it is neither the own block nor another split target),
+    else "". A plain file read, never a Rex call: --close, --handover-check and --watch clear the record."""
+    if not info or info.get("role") not in ("conductor", "solo") or env("AH01_ISOLATED") == "1":
+        return ""
+    try:
+        previous = runs.open_previous_conductor(info["bus_dir"], block_env() or None, env("REX_SESSION") or None)
+    except Exception:
+        return ""
+    if not previous:
+        return ""
+    return cards.old_conductor_open_notice(previous["conductor_block_id"], launcher_fields(info)[0])
+
+
 def skill_sig():
     """Signature of the handbook and of the SYSTEM_AND_OPS guide in the active language: a change to
     either brings the full start card back into a running conductor session (policy_changed)."""
@@ -811,8 +833,10 @@ def run_agy(payload):
         state["warn_level"] = WARN_LOW
         msgs.append(cards.warn_75_notice(k_tokens, pct, limit_k))
 
-    # 6. Role card, deduplicated per turn.
+    # 6. Role card, deduplicated per turn. A successor whose old conductor block is still open gets a
+    #    one-line reminder in every later turn (not in the handover turn, whose card names --close).
     emitted = False
+    old_notice = ""
     if role:
         card = ""
         if role in ("conductor", "solo"):
@@ -831,7 +855,10 @@ def run_agy(payload):
                 if handover_file:
                     card += "\n" + handover_card(info, handover_file)
                     consume_handover(info, handover_file, h_sig, state)
+                    state["handover_turn_key"] = turn_key   # the handover card already names --close
                 state["skill_sig"] = current_skill
+            if first_in_turn and not handover_file and state.get("handover_turn_key") != turn_key:
+                old_notice = old_conductor_notice(info)
         else:
             task_file = active_task_file(info["bus_dir"], info["agent_name"],
                                          bound_file=cards.bound_task_file(info["bus_dir"], info["agent_name"]))
@@ -849,6 +876,8 @@ def run_agy(payload):
             emitted = True
             state["skill_announced"] = True
             state["card_checkpoint"] = tx["checkpoints"]
+        if old_notice:
+            msgs.append(old_notice)
     if not isolated:
         # Never store in the subagent's early exit: a main session classified wrongly there would not get
         # its first card with the next call of the same turn.
@@ -980,10 +1009,18 @@ def run_client(payload, client="claude"):
     fresh_session = event == "SessionStart" or not state.get("session_started")
 
     card = ""
+    old_notice = ""
     if isolated:
         pass  # only the short context notices, no role card in an isolated session
     elif role in ("conductor", "solo"):
         handover_file, h_sig = handover_signal(info, user_input, state, fresh_session)
+        # The turn of the handover card (SessionStart plus the handover prompt that follows it) gets no
+        # reminder of the old block: the card names --close itself. Every later prompt gets it while the
+        # old block is still open.
+        handover_turn = bool(handover_file) or (state.pop("handover_turn", False)
+                                                and protocol.is_handover_prompt(user_input))
+        if event == "UserPromptSubmit" and not handover_turn:
+            old_notice = old_conductor_notice(info)
         current_skill = delivery_sig(info)
         policy_changed = bool(state.get("skill_sig")) and state.get("skill_sig") != current_skill
         # Existing sessions from older versions have already received their first card.
@@ -996,6 +1033,7 @@ def run_client(payload, client="claude"):
             if handover_file:
                 card += "\n" + handover_card(info, handover_file)
                 consume_handover(info, handover_file, h_sig, state)
+                state["handover_turn"] = event == "SessionStart"   # its prompt still belongs to this turn
             state["skill_sig"] = current_skill
         elif startup:
             card = cards.solo_ready() if role == "solo" else cards.start_prompt_line()
@@ -1022,6 +1060,8 @@ def run_client(payload, client="claude"):
     msgs = context_notices(info, entry, state, cfg) if event == "UserPromptSubmit" else []
     if not isolated and role == "conductor" and event == "UserPromptSubmit" and not card:
         msgs.insert(0, cards.language_reminder(cfg=cfg))
+    if old_notice:
+        msgs.append(old_notice)
     style = "" if isolated else style_switch(role, card, state, cfg)
     if style:
         msgs.insert(0, style)

@@ -12,6 +12,7 @@ import signal
 import sqlite3
 import stat
 import tempfile
+import threading
 import time
 import unittest
 from unittest import mock
@@ -47,6 +48,9 @@ class FakeAdapter:
         self.on_list = None      # called with the context of a list_workers() call
         self.busy = None         # an exception prompt() raises unless forced (input field holds text)
         self.forced = []         # the force flag of every sent prompt
+        self.gone = set()        # blocks Rex proves are gone (block_gone)
+        self.gone_error = None   # an exception block_gone raises (a Rex hiccup)
+        self.gone_checks = 0
 
     def no_context(self):
         return "No active Rex session found."
@@ -119,7 +123,15 @@ class FakeAdapter:
         return None
 
     def handover_state(self, ctx, block_id):
+        if block_id in self.gone:
+            raise core.HostError(f"block {block_id} not found")
         return dict(self.handover)
+
+    def block_gone(self, own_block, old_block):
+        self.gone_checks += 1
+        if self.gone_error is not None:
+            raise self.gone_error
+        return old_block in self.gone
 
     def spawn(self, ctx, **kwargs):
         self.spawned.append(kwargs)
@@ -2361,7 +2373,9 @@ class Acceptance(CoreCase):
         self.assertIn("Usage: ah01 --read", err.getvalue())
 
 
-class Handover(CoreCase):
+class HandoverSetup(CoreCase):
+    """A run whose previous conductor block:old handed over to block:new."""
+
     def setUp(self):
         super().setUp()
         _, self.bus = self.make_run()
@@ -2391,6 +2405,8 @@ class Handover(CoreCase):
     def iso(self, offset):
         return time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(self.handover_time + offset)) + ".000Z"
 
+
+class Handover(HandoverSetup):
     def test_ready_when_idle_and_late_message_answered(self):
         self.lines(self.user("before the handover", self.iso(-50)), self.final(),
                    self.user("one more thing", self.iso(20)), self.final())
@@ -2767,6 +2783,544 @@ class Handover(CoreCase):
         other = FakeAdapter(self.bus, block="block:someone-else")
         with self.assertRaises(core.HostError):
             core.cmd_successor(other, "ah01", ["--agent", "claude", "--handoff", handover])
+
+
+class HandoverClose(HandoverSetup):
+    """The record of the previous conductor (previous-conductor.json) ends with its block: a successful
+    --close removes it, and --close, --handover-check and --watch remove it once Rex proves the block is
+    gone. A Rex hiccup and a dry run keep it."""
+
+    def record(self):
+        return core.runtime(self.bus, "previous-conductor.json")
+
+    def test_successful_close_clears_the_record(self):
+        self.lines(self.final())
+        code, out, _ = self.run_json(core.cmd_close, self.adapter, "ah01", ["block:old"])
+        self.assertEqual((code, out["closed"], out["already_closed"]), (0, ["block:old"], []))
+        self.assertFalse(os.path.exists(self.record()))
+
+    def test_failed_close_keeps_the_record(self):
+        self.lines(self.final())
+        with mock.patch.object(self.adapter, "close", side_effect=core.HostError("rex down")):
+            code, out, _ = self.run_json(core.cmd_close, self.adapter, "ah01", ["block:old"])
+        self.assertEqual((code, out["closed"]), (1, []))
+        self.assertTrue(os.path.exists(self.record()))
+
+    def test_close_of_a_block_closed_by_hand_is_already_closed_and_clears_the_record(self):
+        self.adapter.gone.add("block:old")
+        code, out, err = self.run_json(core.cmd_close, self.adapter, "ah01", ["block:old"])
+        self.assertEqual((code, out["ok"], out["closed"], out["already_closed"], out["failed"]),
+                         (0, True, [], ["block:old"], []), err)
+        self.assertEqual(self.adapter.closed, [])
+        self.assertFalse(os.path.exists(self.record()))
+
+    def test_handover_check_clears_the_record_of_a_gone_block(self):
+        self.adapter.gone.add("block:old")
+        code, out, _ = self.run_json(core.cmd_handover_check, self.adapter, "ah01", ["--json"])
+        self.assertEqual((code, out["already_closed"], out["ready_to_close"], out["working"]), (0, True, False, None))
+        self.assertEqual(out["errors"][0], "The previous conductor block no longer exists: nothing left to close")
+        self.assertEqual(out["errors"][1:], ["Session file not readable: " + out["errors"][1].split(": ", 1)[1]],
+                         "an unread transcript stays visible: late messages could not be checked")
+        self.assertFalse(out["old_block_open"])
+        self.assertFalse(os.path.exists(self.record()))
+        text = io.StringIO()
+        with contextlib.redirect_stdout(text):
+            self.assertEqual(core.cmd_handover_check(self.adapter, "ah01", []), 1, "nothing stored any more")
+
+    def test_rex_hiccup_dry_run_and_live_block_keep_the_record(self):
+        self.lines(self.final())
+        self.adapter.gone.add("block:old")
+        self.adapter.gone_error = core.HostError("rex server busy")
+        out = core.handover_check(self.adapter, self.adapter.context())
+        self.assertEqual((out["already_closed"], out["ready_to_close"]), (False, False))
+        self.assertTrue(os.path.exists(self.record()))
+        self.adapter.gone_error = None
+        os.environ["AH01_DRY_RUN"] = "1"
+        out = core.handover_check(self.adapter, self.adapter.context())
+        self.assertTrue(out["already_closed"])
+        self.assertTrue(os.path.exists(self.record()), "a dry run removes nothing")
+        code, out, _ = self.run_json(core.cmd_close, self.adapter, "ah01", ["block:old"])
+        self.assertEqual((code, out["already_closed"]), (0, ["block:old"]))
+        self.assertTrue(os.path.exists(self.record()))
+        del os.environ["AH01_DRY_RUN"]
+        self.adapter.gone.clear()
+        self.adapter.handover = {"status": "unknown", "pending_input": [], "error": "composer not recognised"}
+        out = core.handover_check(self.adapter, self.adapter.context())
+        self.assertEqual((out["already_closed"], out["errors"]), (False, ["composer not recognised"]))
+        self.assertTrue(os.path.exists(self.record()))
+        checks = self.adapter.gone_checks
+        self.adapter.handover = {"status": "idle", "pending_input": [], "working_visible": False}
+        self.assertTrue(core.handover_check(self.adapter, self.adapter.context())["ready_to_close"])
+        self.assertEqual(self.adapter.gone_checks, checks, "a block that answers needs no extra Rex query")
+
+    def successor(self, **extra):
+        return dict({"block_id": "block:new", "session_id": "session:1", "worker": False}, **extra)
+
+    def test_record_of_a_newer_handover_is_never_removed_for_an_old_block(self):
+        self.assertFalse(runs.clear_previous_conductor(self.bus, "block:older", self.successor()))
+        self.assertTrue(os.path.exists(self.record()))
+        newer = dict(self.previous, handover_mtime=self.handover_time + 50)
+        self.assertFalse(runs.clear_previous_conductor(self.bus, "block:old", self.successor(), expected=newer),
+                         "a record that is not the handover the decision was made on stays")
+        self.assertTrue(os.path.exists(self.record()))
+        self.assertTrue(runs.clear_previous_conductor(self.bus, "block:old", self.successor(),
+                                                      expected=self.previous))
+        self.assertFalse(runs.clear_previous_conductor(self.bus, "block:old", self.successor()))
+
+    def test_cleanup_and_a_concurrent_new_handover_never_lose_the_new_record(self):
+        # Finding 1: an older cleanup has read and matched block:old when the current conductor writes the
+        # next handover (cmd_successor, team). The writer waits for the run lock, the cleanup removes only
+        # the old record, the new one stays.
+        self.fake_bin("claude")
+        runs.update_manifest(self.bus, conductor_block_id="block:new")
+        self.write(os.path.join(self.bus, "handover.md"), "# handover\n")
+        matched, go_on, result = threading.Event(), threading.Event(), {}
+        real_read = runs.read_previous_conductor
+
+        def read_then_pause(bus_dir):
+            record = real_read(bus_dir)
+            matched.set()
+            go_on.wait(10)
+            return record
+
+        def cleanup():
+            result["cleared"] = runs.clear_previous_conductor(self.bus, "block:old", self.successor(),
+                                                              expected=self.previous)
+
+        def successor():
+            result["successor"] = core.cmd_successor(self.adapter, "ah01", ["--agent", "claude"])
+
+        out = io.StringIO()
+        with mock.patch.object(runs, "read_previous_conductor", side_effect=read_then_pause), \
+                contextlib.redirect_stdout(out):
+            first = threading.Thread(target=cleanup)
+            first.start()
+            self.assertTrue(matched.wait(10))
+            second = threading.Thread(target=successor)
+            second.start()
+            second.join(0.4)
+            self.assertTrue(second.is_alive(), "the writer waits for the run lock of the cleanup")
+            self.assertTrue(os.path.exists(self.record()))
+            go_on.set()
+            first.join(10)
+            second.join(10)
+        self.assertEqual((result["cleared"], result["successor"]), (True, 0))
+        stored = core.load_state(self.record())
+        self.assertEqual(stored["conductor_block_id"], "block:new", "the newer handover survives")
+        # The same race the other way round: the writer holds the lock first, the cleanup then sees the
+        # newer record and leaves it alone.
+        self.assertFalse(runs.clear_previous_conductor(self.bus, "block:old", self.successor()))
+        self.assertEqual(core.load_state(self.record())["conductor_block_id"], "block:new")
+
+    def test_without_the_run_lock_nothing_is_removed(self):
+        self.adapter.gone.add("block:old")
+        with mock.patch.object(runs, "PREVIOUS_LOCK_TIMEOUT_S", 0.1), runs.locked_run(self.bus) as locked:
+            self.assertTrue(locked)
+            started = time.monotonic()
+            self.assertFalse(runs.clear_previous_conductor(self.bus, "block:old", self.successor()))
+            self.assertLess(time.monotonic() - started, 2.0, "a short timeout, no endless wait")
+            code, out, _ = self.run_json(core.cmd_handover_check, self.adapter, "ah01", ["--json"])
+            self.assertEqual((code, out["already_closed"]), (0, True))
+            self.assertTrue(os.path.exists(self.record()))
+        self.assertTrue(runs.clear_previous_conductor(self.bus, "block:old", self.successor()))
+
+    def test_only_the_successor_may_clear_a_team_record(self):
+        manifest = runs.read_manifest(self.bus)
+        for caller, reason in ((self.successor(worker=True), "worker"),
+                               (self.successor(block_id="block:old"), "own block"),
+                               (self.successor(block_id=None), "own block"),
+                               (self.successor(session_id="session:2"), "other session"),
+                               (self.successor(session_id=None), "other session")):
+            self.assertEqual(runs.previous_conductor_denial(self.previous, manifest, caller), reason)
+            self.assertFalse(runs.clear_previous_conductor(self.bus, "block:old", caller))
+            self.assertTrue(os.path.exists(self.record()))
+        self.assertIsNone(runs.previous_conductor_denial(self.previous, manifest, self.successor()))
+        self.adapter.gone.add("block:old")
+        for adapter, env in ((FakeAdapter(self.bus, session="session:2", block="block:x"), {}),
+                             (FakeAdapter(self.bus, block="block:x"), {"AH01_WORKER": "builder"})):
+            adapter.gone.add("block:old")
+            with mock.patch.dict(os.environ, env):
+                code, out, _ = self.run_json(core.cmd_handover_check, adapter, "ah01", ["--json"])
+            self.assertEqual((code, out["already_closed"]), (0, True))
+            self.assertTrue(os.path.exists(self.record()))
+
+    def late_case(self, answered):
+        self.lines(self.user("before", self.iso(-50)), self.final(), self.user("also fix the footer", self.iso(20)),
+                   *([self.final()] if answered else []))
+        self.adapter.gone.add("block:old")
+
+    def test_handover_check_of_a_block_closed_by_hand_keeps_the_late_messages(self):
+        # Finding 2: the window is gone, the late user instruction is not.
+        for answered in (False, True):
+            with self.subTest(answered=answered):
+                self.write(self.record(), json.dumps(self.previous))
+                self.late_case(answered)
+                out = core.handover_check(self.adapter, self.adapter.context())
+                self.assertEqual((out["already_closed"], out["ready_to_close"], out["needs_takeover"]),
+                                 (True, False, True))
+                self.assertEqual([(m["text"], m["answered"]) for m in out["late_messages"]],
+                                 [("also fix the footer", answered)])
+                self.assertEqual(out["last_exchange"]["question"], "also fix the footer")
+                for term in ("already closed", "late_messages", "decisions.md"):
+                    self.assertIn(term, out["takeover_note"])
+                self.assertTrue(os.path.exists(self.record()), "the check alone removes nothing")
+                code, out, _ = self.run_json(core.cmd_handover_check, self.adapter, "ah01", ["--json"])
+                self.assertEqual((code, out["already_closed"], out["needs_takeover"]), (0, True, True))
+                self.assertEqual(out["late_messages"][0]["text"], "also fix the footer")
+                self.assertFalse(os.path.exists(self.record()), "delivered: now the record goes")
+
+    def test_close_of_a_block_closed_by_hand_with_late_messages_keeps_them_for_the_successor(self):
+        for answered in (False, True):
+            with self.subTest(answered=answered):
+                self.write(self.record(), json.dumps(self.previous))
+                self.late_case(answered)
+                code, out, err = self.run_json(core.cmd_close, self.adapter, "ah01", ["block:old"])
+                self.assertEqual((code, out["already_closed"], out["closed"], out["failed"]),
+                                 (0, ["block:old"], [], []), err)
+                takeover, = out["handover_takeover"]
+                self.assertEqual(takeover["late_messages"][0]["text"], "also fix the footer")
+                self.assertIn("ah01 --handover-check --json", takeover["hint"])
+                self.assertEqual(self.adapter.closed, [])
+                stored = core.load_state(self.record())
+                self.assertTrue(stored["closed_at"], "marked closed, still there for --handover-check")
+                self.assertIsNone(runs.open_previous_conductor(self.bus, "block:new", "session:1"),
+                                  "nothing reminds of the closed window any more")
+                code, out, _ = self.run_json(core.cmd_handover_check, self.adapter, "ah01", ["--json"])
+                self.assertEqual((code, out["late_messages"][0]["text"]), (0, "also fix the footer"))
+                self.assertFalse(os.path.exists(self.record()))
+
+    def test_team_successor_without_the_run_lock_stops_before_anything_changes(self):
+        # Rest finding 1: the run lock cannot be opened (no read right on the run directory, the runtime
+        # directory stays writable). The team writer must neither swap the record unlocked nor start a
+        # successor: --successor ends with HostError.
+        if os.geteuid() == 0:
+            self.skipTest("root ignores directory rights")
+        self.fake_bin("claude")
+        runs.update_manifest(self.bus, conductor_block_id="block:new")
+        self.write(os.path.join(self.bus, "handover.md"), "# handover\n")
+        before = self.read_record()
+        state = os.path.join(self.bus, protocol.HANDOVER_STATE_FILE)
+        mode = os.stat(self.bus).st_mode
+        os.chmod(self.bus, 0o300)
+        try:
+            with runs.locked_run(self.bus) as locked:
+                self.assertFalse(locked, "the run lock cannot be opened")
+            with self.assertRaises(core.HostError) as caught, contextlib.redirect_stdout(io.StringIO()):
+                core.cmd_successor(self.adapter, "ah01", ["--agent", "claude"])
+        finally:
+            os.chmod(self.bus, mode)
+        self.assertIn("run lock", str(caught.exception))
+        self.assertEqual(self.adapter.successors, [], "no successor started")
+        self.assertEqual(self.read_record(), before, "the record stays untouched")
+        self.assertFalse(os.path.exists(state), "no handover state written")
+        with mock.patch.object(runs, "locked_run", side_effect=lambda *a, **k: contextlib.nullcontext(False)):
+            self.assertFalse(runs.write_previous_conductor(self.bus, {"conductor_block_id": "block:new"}))
+        self.assertEqual(self.read_record(), before)
+        self.assertTrue(runs.write_previous_conductor(self.bus, dict(self.previous)), "with the lock it writes")
+
+    def read_record(self):
+        with open(self.record(), encoding="utf-8") as handle:
+            return handle.read()
+
+    def unreadable(self):
+        """The stored transcript cannot be read for a while (no read right)."""
+        if os.geteuid() == 0:
+            self.skipTest("root ignores file rights")
+        os.chmod(self.transcript, 0)
+        self.addCleanup(lambda: os.path.exists(self.transcript) and os.chmod(self.transcript, 0o600))
+
+    def readable(self):
+        os.chmod(self.transcript, 0o600)
+
+    def two_late_messages(self):
+        self.lines(self.user("before", self.iso(-50)), self.final(), self.user("also fix the footer", self.iso(20)),
+                   self.final(), self.user("and the header", self.iso(40)))
+        self.adapter.gone.add("block:old")
+
+    def assert_delivered_then_cleared(self):
+        code, out, _ = self.run_json(core.cmd_handover_check, self.adapter, "ah01", ["--json"])
+        self.assertEqual((code, out["already_closed"], out["needs_takeover"], out["transcript_unread"]),
+                         (0, True, True, False))
+        self.assertEqual([(m["text"], m["answered"]) for m in out["late_messages"]],
+                         [("also fix the footer", True), ("and the header", False)])
+        self.assertEqual(out["last_exchange"], {"question": "and the header", "answer": "", "answered": False})
+        self.assertFalse(out["ready_to_close"], "never a close trigger for a closed window")
+        self.assertFalse(os.path.exists(self.record()), "delivered completely: now the record goes")
+
+    def assert_kept_marked(self, out, code):
+        self.assertEqual((code, out["already_closed"], out["transcript_unread"], out["ready_to_close"]),
+                         (1, True, True, False))
+        self.assertTrue(any(e.startswith("Session file not readable") for e in out["errors"]), out["errors"])
+        self.assertIn("--handover-check again later", out["takeover_note"])
+        stored = core.load_state(self.record())
+        self.assertEqual(stored["conductor_block_id"], "block:old", "a read error never removes the record")
+        self.assertTrue(stored["closed_at"], "marked closed: nothing reminds of the window")
+        self.assertIsNone(runs.open_previous_conductor(self.bus, "block:new", "session:1"))
+
+    def test_first_direct_check_with_an_unreadable_transcript_keeps_the_record(self):
+        # Rest finding 2, direct first call: --handover-check while the transcript is unreadable.
+        self.two_late_messages()
+        self.unreadable()
+        code, out, _ = self.run_json(core.cmd_handover_check, self.adapter, "ah01", ["--json"])
+        self.assert_kept_marked(out, code)
+        self.assertEqual((out["late_messages"], out["needs_takeover"]), ([], False))
+        code, out, _ = self.run_json(core.cmd_handover_check, self.adapter, "ah01", ["--json"])
+        self.assert_kept_marked(out, code)   # still unreadable: still kept, closed_at stays
+        self.readable()
+        self.assert_delivered_then_cleared()
+
+    def test_close_with_an_unreadable_transcript_keeps_the_record(self):
+        self.two_late_messages()
+        self.unreadable()
+        code, out, err = self.run_json(core.cmd_close, self.adapter, "ah01", ["block:old"])
+        self.assertEqual((code, out["already_closed"], out["closed"], out["failed"]), (0, ["block:old"], [], []), err)
+        takeover, = out["handover_takeover"]
+        self.assertEqual(takeover["late_messages"], [])
+        self.assertIn("ah01 --handover-check --json", takeover["hint"])
+        self.assertIn("--handover-check again later", takeover["takeover_note"])
+        self.assertEqual(self.adapter.closed, [])
+        self.assertTrue(core.load_state(self.record())["closed_at"])
+        code, out, _ = self.run_json(core.cmd_handover_check, self.adapter, "ah01", ["--json"])
+        self.assert_kept_marked(out, code)
+        self.readable()
+        self.assert_delivered_then_cleared()
+
+    def test_invalid_lines_another_session_and_a_vanished_reported_file_keep_the_record(self):
+        # An incomplete scan (invalid line), a block that now belongs to another session and a stored file
+        # that vanished after late messages were already reported (closed_at) are no proof that nothing
+        # waits: the record stays.
+        self.adapter.gone.add("block:old")
+        self.write(self.transcript, "{broken\n")
+        code, out, _ = self.run_json(core.cmd_handover_check, self.adapter, "ah01", ["--json"])
+        self.assertEqual((code, out["transcript_unread"]), (1, True))
+        self.assertTrue(os.path.exists(self.record()))
+        runs.write_ctx(self.bus, runs.ctx_key("conductor", "", "block:old"),
+                       dict(self.previous["context"], session_id="sess-other"))
+        self.lines(self.final())
+        code, out, _ = self.run_json(core.cmd_handover_check, self.adapter, "ah01", ["--json"])
+        self.assertEqual((code, out["transcript_unread"]), (1, True))
+        self.assertTrue(os.path.exists(self.record()))
+        runs.write_ctx(self.bus, runs.ctx_key("conductor", "", "block:old"), self.previous["context"])
+        os.unlink(self.transcript)
+        code, out, _ = self.run_json(core.cmd_handover_check, self.adapter, "ah01", ["--json"])
+        self.assertEqual((code, out["transcript_unread"]), (1, True), "reported before: the file may come back")
+        self.assertTrue(core.load_state(self.record())["closed_at"])
+
+    def test_old_record_without_transcript_or_handover_time_is_still_cleared(self):
+        # The old case without a stored transcript stays as before: nothing to deliver, the record goes.
+        for record in (dict(self.previous, context={}), {k: v for k, v in self.previous.items()
+                                                         if k != "handover_mtime"}):
+            with self.subTest(keys=sorted(record)):
+                runs.write_ctx(self.bus, runs.ctx_key("conductor", "", "block:old"),
+                               dict(self.previous["context"], transcript_path=None)
+                               if not record.get("context") else self.previous["context"])
+                self.write(self.record(), json.dumps(record))
+                self.adapter.gone.add("block:old")
+                code, out, _ = self.run_json(core.cmd_handover_check, self.adapter, "ah01", ["--json"])
+                self.assertEqual((code, out["already_closed"], out["transcript_unread"]), (0, True, False))
+                self.assertIn("Session file or handover time is missing", out["errors"])
+                self.assertFalse(os.path.exists(self.record()))
+
+    def test_own_block_is_never_taken_for_gone(self):
+        own = FakeAdapter(self.bus, block="block:old")
+        own.gone.add("block:old")
+        self.assertFalse(core.predecessor_gone(own, own.context(), "block:old"))
+        self.assertFalse(core.predecessor_gone(object(), self.adapter.context(), "block:old"))
+
+
+class HandoverWatch(HandoverSetup):
+    """--watch keeps an eye on the old conductor block of a handover, with or without running workers."""
+
+    def setUp(self):
+        super().setUp()
+        os.environ["AH01_WATCH_INTERVAL"] = "0.05"
+        self.lines(self.final())
+        self.calls = 0
+
+    def turns_idle_after(self, polls):
+        """handover_state answers working for the first `polls` queries, then idle."""
+        def state(ctx, block_id):
+            self.calls += 1
+            if block_id in self.adapter.gone:
+                raise core.HostError("block not found")
+            status = "working" if self.calls <= polls else "idle"
+            return {"status": status, "pending_input": [], "working_visible": status == "working"}
+        self.adapter.handover_state = state
+
+    def watch(self, timeout="3"):
+        return self.run_json(core.cmd_watch, self.adapter, "ah01", ["--timeout", timeout])
+
+    def handover_triggers(self, out):
+        return [trig for trig in out["triggers"] if trig["type"] == "handover_ready_to_close"]
+
+    def test_case_a_working_predecessor_wakes_the_watch_once_it_is_ready(self):
+        self.adapter.workers = [worker("builder")]           # a worker keeps working, as in the real case
+        self.turns_idle_after(1)
+        code, out, _ = self.watch()
+        self.assertEqual((code, out["outcome"]), (0, "event"))
+        self.assertGreaterEqual(self.calls, 2, "working in the first poll, ready in a later one")
+        trig, = self.handover_triggers(out)
+        self.assertEqual((trig["block_id"], trig["name"]), ("block:old", "previous-conductor"))
+        self.assertIn("`ah01 --close block:old`", trig["detail"])
+        self.assertTrue(out["hint"].startswith("The previous conductor block block:old is ready to close"))
+        self.assertIn("`ah01 --close block:old`", out["hint"])
+        self.assertIn("ah01 --watch", out["hint"])
+        self.assertEqual(out["old_conductor_open"], "block:old")
+        saved = core.load_state(core.runtime(self.bus, ".watch-state.json"))
+        self.assertEqual(saved["reported_handover_close"], "block:old")
+        # The next watch does not wake again for the same block (no loop), but still names it.
+        code, out, _ = self.watch("0.3")
+        self.assertEqual((code, out["outcome"], out["triggers"]), (124, "timeout", []))
+        self.assertEqual(out["old_conductor_open"], "block:old")
+        self.assertIn("`ah01 --close block:old`", out["hint"])
+        # Closed: the record is gone, the watch is as before.
+        self.assertEqual(self.run_json(core.cmd_close, self.adapter, "ah01", ["block:old"])[0], 0)
+        code, out, _ = self.watch("0.2")
+        self.assertEqual(code, 124)
+        self.assertNotIn("old_conductor_open", out)
+        self.assertNotIn("--close", out["hint"])
+
+    def test_case_a_without_workers_the_watch_waits_for_the_predecessor(self):
+        self.adapter.workers = []
+        self.turns_idle_after(2)
+        code, out, _ = self.watch()
+        self.assertEqual((code, out["outcome"]), (0, "event"))
+        self.assertEqual(len(self.handover_triggers(out)), 1)
+        self.assertNotIn("running workers", out["hint"])
+        self.assertIn("`ah01 --close block:old`", out["hint"])
+        code, out, _ = self.watch("0.3")
+        self.assertEqual((code, out["outcome"]), (124, "timeout"), "still open: it waits instead of no_workers")
+        self.assertEqual(out["old_conductor_open"], "block:old")
+        self.adapter.gone.add("block:old")                 # now closed by hand
+        code, out, _ = self.watch("0.3")
+        self.assertEqual((code, out["outcome"]), (2, "no_workers"))
+        self.assertFalse(os.path.exists(core.runtime(self.bus, "previous-conductor.json")))
+
+    def test_same_poll_as_a_finished_worker_keeps_the_close_hint_first(self):
+        self.adapter.workers = [worker("builder", status="done")]
+        code, out, _ = self.watch()
+        self.assertEqual(code, 0)
+        self.assertEqual({trig["type"] for trig in out["triggers"]}, {"status", "handover_ready_to_close"})
+        self.assertTrue(out["hint"].startswith("The previous conductor block block:old is ready to close"))
+        self.assertIn("Read result-<name>.md", out["hint"])
+
+    def test_case_b_closed_by_hand_is_cleared_silently(self):
+        self.adapter.workers = [worker("builder")]
+        self.adapter.gone.add("block:old")
+        code, out, _ = self.watch("0.2")
+        self.assertEqual((code, out["outcome"], out["triggers"]), (124, "timeout", []))
+        self.assertNotIn("old_conductor_open", out)
+        self.assertFalse(os.path.exists(core.runtime(self.bus, "previous-conductor.json")))
+        self.assertEqual(self.adapter.gone_checks, 1, "a cleared record is not looked at again")
+
+    def test_rex_hiccup_keeps_the_record_and_never_fires(self):
+        # Display note: with the state query and the block list both failing, the block is neither proven
+        # open nor closed: no old_conductor_open, no trigger, no cleanup, but the watch keeps looking.
+        for workers in ([worker("builder")], []):
+            with self.subTest(workers=bool(workers)):
+                self.adapter.workers = workers
+                self.adapter.gone.add("block:old")
+                self.adapter.gone_error = core.HostError("busy")
+                checks = self.adapter.gone_checks
+                code, out, _ = self.watch("0.4")
+                self.assertEqual((code, out["outcome"], out["triggers"]), (124, "timeout", []))
+                self.assertNotIn("old_conductor_open", out)
+                self.assertIn("block:old is unclear", out["hint"])
+                self.assertNotIn("is still open", out["hint"])
+                self.assertGreater(self.adapter.gone_checks - checks, 1, "looked at again, not given up")
+                self.assertTrue(os.path.exists(core.runtime(self.bus, "previous-conductor.json")))
+
+    def test_closed_by_hand_with_late_messages_wakes_once_and_keeps_them(self):
+        # Finding 2 in --watch: no close trigger, but one wake-up that names --handover-check; the record
+        # stays (closed_at) until --handover-check has delivered the late messages.
+        record = core.runtime(self.bus, "previous-conductor.json")
+        for answered, workers in ((False, []), (True, [worker("builder")])):
+            with self.subTest(answered=answered, workers=bool(workers)):
+                self.write(record, json.dumps(self.previous))
+                core.save_state(core.runtime(self.bus, ".watch-state.json"), {})
+                self.lines(self.final(), self.user("use the blue logo", self.iso(30)),
+                           *([self.final()] if answered else []))
+                self.adapter.workers = workers
+                self.adapter.gone.add("block:old")
+                code, out, _ = self.watch()
+                self.assertEqual((code, out["outcome"]), (0, "event"))
+                self.assertEqual([trig["type"] for trig in out["triggers"]], ["handover_late_messages"])
+                self.assertEqual(self.handover_triggers(out), [], "no close trigger for a closed window")
+                self.assertIn("ah01 --handover-check --json", out["triggers"][0]["detail"])
+                self.assertTrue(out["hint"].startswith("The previous conductor block block:old is already closed"))
+                self.assertNotIn("old_conductor_open", out)
+                self.assertTrue(core.load_state(record)["closed_at"])
+                code, out, _ = self.watch("0.2")
+                self.assertEqual(out["triggers"], [], "reported once")
+                self.assertEqual(code, 124 if workers else 2)
+                code, check, _ = self.run_json(core.cmd_handover_check, self.adapter, "ah01", ["--json"])
+                self.assertEqual((code, check["needs_takeover"]), (0, True))
+                self.assertEqual([(m["text"], m["answered"]) for m in check["late_messages"]],
+                                 [("use the blue logo", answered)])
+                self.assertFalse(os.path.exists(record))
+                self.adapter.gone.clear()
+
+    def test_a_read_error_after_the_late_wake_up_keeps_the_record_until_delivery(self):
+        # Rest finding 2: watch reports handover_late_messages and marks closed_at; the direct check then
+        # cannot read the transcript for a moment. The record stays, the read error is visible; once the file
+        # is readable again the next check delivers both late messages and only then clears the record.
+        if os.geteuid() == 0:
+            self.skipTest("root ignores file rights")
+        record = core.runtime(self.bus, "previous-conductor.json")
+        self.lines(self.final(), self.user("use the blue logo", self.iso(20)), self.final(),
+                   self.user("and a bigger font", self.iso(40)))
+        self.adapter.workers = [worker("builder")]
+        self.adapter.gone.add("block:old")
+        code, out, _ = self.watch()
+        self.assertEqual([trig["type"] for trig in out["triggers"]], ["handover_late_messages"])
+        self.assertTrue(core.load_state(record)["closed_at"])
+        os.chmod(self.transcript, 0)
+        try:
+            code, check, _ = self.run_json(core.cmd_handover_check, self.adapter, "ah01", ["--json"])
+            self.assertEqual((code, check["transcript_unread"], check["late_messages"]), (1, True, []))
+            self.assertTrue(any(e.startswith("Session file not readable") for e in check["errors"]))
+            self.assertTrue(os.path.exists(record), "a read error never removes the record")
+            code, out, _ = self.watch("0.2")
+            self.assertEqual((code, out["triggers"]), (124, []), "no new wake-up, no close trigger")
+        finally:
+            os.chmod(self.transcript, 0o600)
+        code, check, _ = self.run_json(core.cmd_handover_check, self.adapter, "ah01", ["--json"])
+        self.assertEqual((code, check["needs_takeover"], check["transcript_unread"], check["ready_to_close"]),
+                         (0, True, False, False))
+        self.assertEqual([(m["text"], m["answered"]) for m in check["late_messages"]],
+                         [("use the blue logo", True), ("and a bigger font", False)])
+        self.assertEqual(check["last_exchange"]["question"], "and a bigger font")
+        self.assertFalse(os.path.exists(record))
+
+    def test_a_read_error_in_the_watch_marks_but_never_wakes(self):
+        # The watch itself meets the read error first: the record is marked closed (no reminder of the
+        # window), but neither a misleading handover_late_messages nor a close trigger fires.
+        if os.geteuid() == 0:
+            self.skipTest("root ignores file rights")
+        record = core.runtime(self.bus, "previous-conductor.json")
+        self.lines(self.final(), self.user("use the blue logo", self.iso(20)))
+        self.adapter.workers = [worker("builder")]
+        self.adapter.gone.add("block:old")
+        os.chmod(self.transcript, 0)
+        try:
+            code, out, _ = self.watch("0.3")
+            self.assertEqual((code, out["outcome"], out["triggers"]), (124, "timeout", []))
+            self.assertNotIn("old_conductor_open", out)
+            self.assertTrue(core.load_state(record)["closed_at"], "kept and marked closed")
+        finally:
+            os.chmod(self.transcript, 0o600)
+        code, check, _ = self.run_json(core.cmd_handover_check, self.adapter, "ah01", ["--json"])
+        self.assertEqual((code, check["needs_takeover"], [m["text"] for m in check["late_messages"]]),
+                         (0, True, ["use the blue logo"]))
+        self.assertFalse(os.path.exists(record))
+
+    def test_a_worker_never_looks_at_the_predecessor(self):
+        os.environ["AH01_WORKER"] = "builder"
+        self.adapter.workers = [worker("builder")]
+        with mock.patch.object(core, "handover_check", side_effect=AssertionError("checked")):
+            code, out, _ = self.watch("0.2")
+        self.assertEqual(code, 124)
+        self.assertNotIn("old_conductor_open", out)
 
 
 class SuccessorSettings(CoreCase):
@@ -3537,6 +4091,37 @@ class SoloHandover(CoreCase):
         self.assertTrue(check["late_messages"][0]["answered"])
         self.assertEqual(self.invoke(self.next, "--close", old)[0], 0)
         self.assertEqual(self.next.closed, [old])
+
+    def test_foreign_checks_never_take_the_solo_record_before_the_claim(self):
+        # Finding 3: after --successor and before block:next has claimed the run, no other caller may
+        # remove the record, even though the old block is reported gone. The real Solo start of block:next
+        # then succeeds, and only after the claim does block:next clear its predecessor closed by hand.
+        self.assertEqual(self.invoke(self.old, "--successor")[0], 0)
+        record = core.load_state(self.previous)
+        self.assertEqual(record["target_block_id"], "block:next")
+        callers = ((FakeAdapter(self.bus, block="block:x", session="s2"), {}),        # another Rex session
+                   (FakeAdapter(self.bus, block="block:x"), {"AH01_WORKER": "builder"}),   # a worker
+                   (FakeAdapter(self.bus, block="block:other"), {}),                   # another block, same session
+                   (FakeAdapter(self.bus, block="block:next"), {}))                    # the target, not yet claimed
+        for adapter, env in callers:
+            adapter.gone.add("block:conductor")
+            with self.subTest(block=adapter.ctx["block_id"], session=adapter.ctx["session_id"], env=env), \
+                    mock.patch.dict(os.environ, env):
+                code, out, err = self.invoke(adapter, "--handover-check", "--json")
+                if out is not None:
+                    self.assertTrue(out["already_closed"], err)
+                self.assertEqual(core.load_state(self.previous), record, "the Solo record stays untouched")
+        self.assertEqual(runs.read_manifest(self.bus)["conductor_block_id"], "block:conductor")
+        # The owner PID is alive and a Rex check would be inconclusive: only the record lets block:next in.
+        self.next.gone_error = core.HostError("rex busy")
+        payload = self.launch("--solo", "--agent", "codex")
+        self.assertIn("[HANDOVER ACTIVE]", payload["prompt"])
+        self.assertEqual(runs.read_manifest(self.bus)["conductor_block_id"], "block:next")
+        self.next.gone_error = None
+        self.next.gone.add("block:conductor")
+        code, out, _ = self.invoke(self.next, "--handover-check", "--json")
+        self.assertEqual((code, out["already_closed"], out["needs_takeover"]), (0, True, False))
+        self.assertFalse(os.path.exists(self.previous), "after the claim the successor clears it")
 
     def test_team_handover_keeps_run_and_uses_team_card(self):
         work = runs.work_dir(self.bus)

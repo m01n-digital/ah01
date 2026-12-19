@@ -2416,6 +2416,24 @@ def save_state(path, state):
         pass
 
 
+HANDOVER_TRIGGER = "handover_ready_to_close"
+HANDOVER_LATE_TRIGGER = "handover_late_messages"   # old block closed by hand, late user input still waits
+HANDOVER_WATCH_S = 5.0   # --watch looks at an open previous conductor at most this often (scaled like captures)
+
+
+def handover_watch_hint(prog, block, ready):
+    """The line of the watch hint about an old conductor block that is still open (ready: True), whose
+    state Rex could not tell (ready: None) or that is open and not yet ready (ready: False)."""
+    if ready is None:
+        return t("The state of the previous conductor block {block} is unclear (Rex did not answer): check "
+                 "it with `{prog} --handover-check --json`.", prog=prog, block=block)
+    if ready:
+        return t("The previous conductor block {block} is ready to close: take over late_messages and "
+                 "pending_input, then close it now with `{prog} --close {block}`.", prog=prog, block=block)
+    return t("The previous conductor block {block} is still open: close it with `{prog} --close {block}` as soon "
+             "as `{prog} --handover-check --json` reports ready_to_close: true.", prog=prog, block=block)
+
+
 def watch_hint(prog, outcome, kinds, free_slots=0, parked_count=0):
     """Hint to the conductor for what the watch returned."""
     if "question" in kinds:
@@ -2728,6 +2746,59 @@ def cmd_watch(adapter, prog, argv):
 
     gallery_path = protocol.bus_file(bus_dir, protocol.GALLERY_FILE) if bus_dir else None
     gallery_summary = None
+    # The previous conductor of a handover (previous-conductor.json), only for the successor that may
+    # settle it (runs.previous_conductor_denial), never for a worker:
+    #   - a block already gone without late user messages is cleared silently,
+    #   - a block already gone with late user messages (answered or not) is marked closed and wakes the
+    #     conductor once (handover_late_messages): --handover-check delivers them, the record stays,
+    #   - a block provably open (Rex answered) that turns ready to close wakes the conductor once per block
+    #     (reported_handover_close in .watch-state.json), with or without running workers,
+    #   - a block whose state Rex cannot tell is looked at again later: no trigger, no cleanup, no
+    #     old_conductor_open.
+    handover_every = max(interval, HANDOVER_WATCH_S * min(1.0, interval / 1.5))
+    predecessor = {"open": None, "unclear": None,
+                   "next": 0.0 if bus_dir and not (os.environ.get("AH01_WORKER") or "").strip() else float("inf")}
+
+    def check_predecessor(now, triggers):
+        if now < predecessor["next"]:
+            return
+        previous = runs.open_previous_conductor(bus_dir, ctx.get("block_id"), ctx.get("session_id"))
+        if previous and runs.previous_conductor_denial(previous, runs.read_manifest(bus_dir),
+                                                       handover_caller(ctx)):
+            previous = None   # not this caller's predecessor (yet): it neither reminds nor cleans up
+        block = previous.get("conductor_block_id") if previous else None
+        predecessor["open"] = predecessor["unclear"] = None
+        if not block:
+            predecessor["next"] = float("inf")   # only the conductor itself writes a new record
+            state.pop("reported_handover_close", None)
+            return
+        predecessor["next"] = now + handover_every
+        check = handover_check(adapter, ctx, previous)
+        if check.get("already_closed"):
+            settled = settle_closed_predecessor(ctx, previous, check)
+            if settled is None:
+                return   # the run lock was busy or the record changed meanwhile: look again later
+            predecessor["next"] = float("inf")
+            state.pop("reported_handover_close", None)
+            # A transcript read error alone (transcript_unread, no late message read) wakes nobody: the
+            # record stays marked closed for the next --handover-check.
+            if (settled == "marked" and check.get("needs_takeover")
+                    and state.get("reported_handover_late") != block):
+                state["reported_handover_late"] = block
+                triggers.append({"block_id": block, "name": "previous-conductor", "type": HANDOVER_LATE_TRIGGER,
+                                 "detail": t("Previous conductor {block} was closed by hand, but user messages "
+                                             "arrived after the handover: take them over with "
+                                             "`{prog} --handover-check --json`.", block=block, prog=prog)})
+            return
+        if not check.get("old_block_open"):
+            predecessor["unclear"] = block   # Rex did not answer: neither open nor closed is proven
+            return
+        predecessor["open"] = block
+        if check.get("ready_to_close") and state.get("reported_handover_close") != block:
+            state["reported_handover_close"] = block
+            triggers.append({"block_id": block, "name": "previous-conductor", "type": HANDOVER_TRIGGER,
+                             "detail": t("Previous conductor {block} has stopped without open input: close it "
+                                         "now with `{prog} --close {block}`.", block=block, prog=prog)})
 
     def finish(outcome, triggers, code):
         if watched or triggers:
@@ -2766,13 +2837,39 @@ def cmd_watch(adapter, prog, argv):
         free_slots = max(0, cfg.max_workers_in_window - active_in_window)
         parked_total, parked_items = (protocol.parked_board_summary(protocol.bus_file(bus_dir, protocol.BOARD_FILE))
                                       if bus_dir else (0, []))
+        kinds = {trig["type"] for trig in triggers}
         out = {
             "outcome": outcome, "elapsed_s": round(time.time() - start, 1), "interval_s": interval,
             "timeout_s": timeout, "bus_dir": bus_dir, "triggers": triggers, "workers": report,
             "free_slots": free_slots, "parked_board_count": parked_total, "parked_board_items": parked_items,
-            "hint": watch_hint(prog, outcome, {trig["type"] for trig in triggers},
+            "hint": watch_hint(prog, outcome, kinds - {HANDOVER_TRIGGER, HANDOVER_LATE_TRIGGER},
                                free_slots=free_slots, parked_count=parked_total),
         }
+        if HANDOVER_LATE_TRIGGER in kinds:
+            # First, like the close hint: late user instructions of a window closed by hand.
+            block = next(trig["block_id"] for trig in triggers if trig["type"] == HANDOVER_LATE_TRIGGER)
+            line = t("The previous conductor block {block} is already closed, but user messages arrived after "
+                     "the handover: run `{prog} --handover-check --json` and take them over.", block=block, prog=prog)
+            if kinds == {HANDOVER_LATE_TRIGGER}:
+                out["hint"] = line + (t(" Then restart `{prog} --watch` for the running workers.", prog=prog)
+                                      if watched else "")
+            else:
+                out["hint"] = line + " " + out["hint"]
+        if HANDOVER_TRIGGER in kinds:
+            # First, so it stays visible when a worker finishes in the same poll.
+            block = next(trig["block_id"] for trig in triggers if trig["type"] == HANDOVER_TRIGGER)
+            line = handover_watch_hint(prog, block, True)
+            if kinds == {HANDOVER_TRIGGER}:
+                out["hint"] = line + (t(" Then restart `{prog} --watch` for the running workers.", prog=prog)
+                                      if watched else "")
+            else:
+                out["hint"] = line + " " + out["hint"]
+        elif predecessor["open"]:
+            out["hint"] += " " + handover_watch_hint(prog, predecessor["open"], False)
+        elif predecessor["unclear"]:
+            out["hint"] += " " + handover_watch_hint(prog, predecessor["unclear"], None)
+        if predecessor["open"]:
+            out["old_conductor_open"] = predecessor["open"]
         if gallery_summary and gallery_summary["completed"]:
             out["gallery_review"] = gallery_summary
         if journal_open["open_questions"]:
@@ -2812,10 +2909,18 @@ def cmd_watch(adapter, prog, argv):
                     detail = t("Gallery review complete: {up} ▲, {down} ▼, {neutral} neutral, {notes} note(s)",
                                **gallery_summary)
                     triggers.append({"block_id": "", "name": "gallery", "type": "gallery_review", "detail": detail})
+        check_predecessor(now, triggers)
         if not watched:
             if triggers:
                 finish("event", triggers, 0)
-            finish("no_workers", [], 2)
+            if not (predecessor["open"] or predecessor["unclear"]):
+                finish("no_workers", [], 2)
+            # No worker, but the old conductor block is still open (or Rex could not tell): wait for it to
+            # turn ready to close or to be proven closed.
+            if time.time() >= deadline:
+                finish("timeout", [], 124)
+            time.sleep(max(0.0, min(interval, deadline - time.time())))
+            continue
         unconfirmed = set()  # blocks whose rate limit message was seen for the first time in this tick
         if not first_poll:
             try:
@@ -4669,27 +4774,60 @@ def write_handover_state(adapter, ctx, previous, handover):
     return path
 
 
+def predecessor_gone(adapter, ctx, block):
+    """True only when Rex proves that the old conductor block no longer exists (closed by hand or by an
+    earlier --close). A failed or unclear query, the own block and a host without the check give False:
+    a short Rex hiccup never counts as closed."""
+    own = ctx.get("block_id")
+    check = getattr(adapter, "block_gone", None)
+    if not check or not own or not block or block == own:
+        return False
+    try:
+        return check(own, block) is True
+    except HostError:
+        return False
+
+
+def handover_caller(ctx):
+    """Who asks to clean up the predecessor record (runs.previous_conductor_denial decides)."""
+    return {"block_id": ctx.get("block_id"), "session_id": ctx.get("session_id"),
+            "worker": bool((os.environ.get("AH01_WORKER") or "").strip())}
+
+
 def handover_check(adapter, ctx, previous=None):
     """Whether the previous conductor may be closed: it has stopped working, has no unsent input in its
-    composer, and every user message that arrived after the handover file was written got an answer."""
+    composer, and every user message that arrived after the handover file was written got an answer.
+
+    old_block_open is true only when Rex answered for the old block (it provably still exists). When the
+    check finds an error (the block does not answer, an old record without transcript) and Rex proves the
+    block is gone, the answer says already_closed: true. The late messages and the last exchange read from
+    the transcript stay in the answer (needs_takeover, takeover_note): a window closed by hand never loses
+    a late user instruction. The check itself removes nothing; the callers settle the record
+    (settle_closed_predecessor, cmd_handover_check after delivering the answer). A failed Rex query keeps
+    everything."""
     bus = ctx.get("bus_dir")
     previous = previous or (load_state(runtime(bus, "previous-conductor.json")) if bus else {})
     block = previous.get("conductor_block_id")
     out = {"old_block_id": block, "working": None, "pending_input": [], "late_messages": [],
-           "last_exchange": None, "ready_to_close": False, "errors": [], "needs_takeover": False, "takeover_note": "",
+           "last_exchange": None, "ready_to_close": False, "already_closed": False, "old_block_open": False,
+           "errors": [], "needs_takeover": False, "takeover_note": "", "transcript_unread": False,
            "journal": journal_snapshot(bus)}
     if not block:
         out["errors"].append(t("No stored predecessor for this run"))
         return out
     old_ctx = dict(ctx, session_id=previous.get("session_id") or ctx.get("session_id"))
+    block_errors = []   # errors of the block query; the transcript errors follow in out["errors"]
     try:
         state = adapter.handover_state(old_ctx, block)
         out["working"] = state.get("status") == "working" or bool(state.get("working_visible"))
         out["pending_input"] = state.get("pending_input") or []
         if state.get("error") or state.get("status") not in ("idle", "done", "working"):
-            out["errors"].append(state.get("error") or t("Predecessor is not safely idle or done"))
+            block_errors.append(state.get("error") or t("Predecessor is not safely idle or done"))
+        else:
+            out["old_block_open"] = True
     except (HostError, AttributeError) as exc:
-        out["errors"].append(str(exc))
+        block_errors.append(str(exc))
+    out["errors"].extend(block_errors)
     key = runs.ctx_key("conductor", "", block)
     entry = runs.read_ctx(bus, key) or previous.get("context") or {}
     if entry.get("block_id") != block:
@@ -4699,6 +4837,7 @@ def handover_check(adapter, ctx, previous=None):
         out["errors"].append(t("The predecessor block now belongs to a different session"))
     path = entry.get("rollout_path") or entry.get("transcript_path")
     since = _number(previous.get("handover_mtime"))
+    file_gone = False   # the stored session file no longer exists: there is nothing left to deliver
     if not path or since is None:
         out["errors"].append(t("Session file or handover time is missing"))
     else:
@@ -4708,7 +4847,34 @@ def handover_check(adapter, ctx, previous=None):
             if entry.get("agent") not in VALID_AGENTS:
                 out["errors"].append(t("Unknown transcript format"))
         except (OSError, UnicodeError) as exc:
+            # A missing file counts like an old record without transcript, unless late messages of this
+            # record were already reported (closed_at): then it may come back and stays a read error.
+            file_gone = isinstance(exc, FileNotFoundError) and not previous.get("closed_at")
             out["errors"].append(t("Session file not readable: {error}", error=exc))
+    if out["errors"] and predecessor_gone(adapter, ctx, block):
+        # Only a check that found something wrong asks Rex: an old record (no transcript, no handover time)
+        # of a block closed long ago counts just like a block that stopped answering. Closed is only the
+        # window: late_messages and last_exchange from the transcript stay for the successor.
+        transcript_errors = out["errors"][len(block_errors):]
+        out.update(working=None, pending_input=[], already_closed=True, old_block_open=False,
+                   errors=[t("The previous conductor block no longer exists: nothing left to close")]
+                   + transcript_errors)
+        # A stored transcript that could not be read completely (read error, invalid lines, unknown format,
+        # another session) is no proof that nothing waits: the record stays for a later check.
+        out["transcript_unread"] = bool(path and since is not None
+                                        and len(transcript_errors) > (1 if file_gone else 0))
+        out["needs_takeover"] = bool(out["late_messages"])
+        notes = []
+        if out["needs_takeover"]:
+            notes.append(t("The previous conductor block is already closed: take over all input "
+                           "received after handover.md was written: late_messages (including "
+                           "answered messages). Record new user decisions in decisions.md."))
+        if out["transcript_unread"]:
+            notes.append(t("The session file of the previous conductor could not be read completely: "
+                           "late messages may be missing. Run --handover-check again later; the "
+                           "record stays until then."))
+        out["takeover_note"] = " ".join(notes)
+        return out
     out["needs_takeover"] = bool(out["late_messages"] or out["pending_input"])
     if out["needs_takeover"]:
         out["takeover_note"] = t("Before closing, take over all input received after handover.md was written: "
@@ -4719,21 +4885,52 @@ def handover_check(adapter, ctx, previous=None):
     return out
 
 
+def settle_closed_predecessor(ctx, previous, check):
+    """After a check that found the old block closed by hand (already_closed): without late messages the
+    record is removed; with late messages it is only marked closed (closed_at), so nothing reminds of the
+    window any more while --handover-check still delivers them. Under the run lock and only for the
+    successor (runs.previous_conductor_denial). A stored transcript that could not be read completely
+    (transcript_unread) only marks the record too: it stays until a check delivers the whole answer.
+    "cleared", "marked" or None when nothing changed."""
+    if not check.get("already_closed"):
+        return None
+    bus, block, caller = ctx.get("bus_dir"), previous.get("conductor_block_id"), handover_caller(ctx)
+    if check.get("needs_takeover") or check.get("transcript_unread"):
+        return "marked" if runs.mark_previous_conductor_closed(bus, block, caller, expected=previous) else None
+    return "cleared" if runs.clear_previous_conductor(bus, block, caller, expected=previous) else None
+
+
 def cmd_handover_check(adapter, prog, argv):
     if argv not in ([], ["--json"]):
         raise UsageError(t("Usage: {prog} --handover-check [--json]", prog=prog), 2)
-    out = handover_check(adapter, adapter.context(fresh=True))  # the predecessor is read from the run first
+    ctx = adapter.context(fresh=True)
+    bus = ctx.get("bus_dir")
+    previous = load_state(runtime(bus, "previous-conductor.json")) if bus else {}
+    out = handover_check(adapter, ctx, previous)  # the predecessor is read from the run first
     if "--json" in argv:
         print(json.dumps(out, ensure_ascii=False, indent=2))
     else:
         print("ready_to_close: %s | working: %s" % (str(out["ready_to_close"]).lower(), out["working"]))
+        if out["already_closed"]:
+            print("already_closed: true")
         print("needs_takeover: " + str(out["needs_takeover"]).lower())
         if out["takeover_note"]:
             print("takeover_note: " + out["takeover_note"])
         for key in ("pending_input", "late_messages", "last_exchange", "errors"):
             if out[key] is not None:
                 print("%s: %s" % (key, json.dumps(out[key], ensure_ascii=False)))
-    return 0 if out["ready_to_close"] else 1
+    if out["already_closed"]:
+        sys.stdout.flush()
+        if out["transcript_unread"]:
+            # Not delivered: the transcript could not be read completely. The record stays (marked closed,
+            # nothing reminds of the window) for the next check.
+            settle_closed_predecessor(ctx, previous, out)
+            return 1
+        # Delivered: the late messages are in this answer, the record of the closed block can go.
+        runs.clear_previous_conductor(bus, previous.get("conductor_block_id"), handover_caller(ctx),
+                                      expected=previous)
+    # A block that is already gone blocks nothing: there is nothing left to wait for or to close.
+    return 0 if out["ready_to_close"] or out["already_closed"] else 1
 
 
 def cmd_close(adapter, prog, argv):
@@ -4761,7 +4958,7 @@ def cmd_close(adapter, prog, argv):
                  or ctx.get("block_id") != manifest.get("conductor_block_id") or argv[0] == ctx.get("block_id")):
         raise UsageError(t("Error: AH01 Solo can only close its previous block."))
     reg = {} if solo else registry_load(bus_dir)
-    closed, already, failed = [], [], []
+    closed, already, failed, takeover = [], [], [], []
     for target in argv:
         if previous.get("conductor_block_id") and target == previous.get("conductor_block_id"):
             if target == ctx.get("block_id") or (previous.get("session_id") and
@@ -4777,6 +4974,18 @@ def cmd_close(adapter, prog, argv):
                 failed.append({"target": target, "error": reason})
                 continue
             check = handover_check(adapter, ctx, previous)
+            if check.get("already_closed"):
+                already.append(target)   # closed by hand: no error
+                if (settle_closed_predecessor(ctx, previous, check) != "cleared"
+                        and (check["needs_takeover"] or check["transcript_unread"])):
+                    # Late user input waits for the successor: the record stays (marked closed) until
+                    # --handover-check delivers it.
+                    takeover.append({"target": target, "late_messages": check["late_messages"],
+                                     "last_exchange": check["last_exchange"],
+                                     "takeover_note": check["takeover_note"],
+                                     "hint": t("Run `{prog} --handover-check --json` and take over the late "
+                                               "messages.", prog=prog)})
+                continue
             if (solo or previous.get("source_mode") == "solo" or not force) and not check["ready_to_close"]:
                 failed.append({"target": target, "error": t("handover still open; run --handover-check"),
                                "handover_check": check})
@@ -4787,6 +4996,8 @@ def cmd_close(adapter, prog, argv):
             try:
                 adapter.close(ctx, target)
                 closed.append(target)
+                # Nothing reminds of a closed block; a newer handover written meanwhile stays.
+                runs.clear_previous_conductor(bus_dir, target, handover_caller(ctx), expected=previous)
             except HostError as exc:
                 failed.append({"target": target, "error": str(exc)})
             continue
@@ -4826,7 +5037,7 @@ def cmd_close(adapter, prog, argv):
         except HostError as exc:
             failed.append({"target": target, "block_id": block, "error": str(exc)})
     if solo:
-        return close_result(bus_dir, closed, already, failed)
+        return close_result(bus_dir, closed, already, failed, takeover=takeover)
     gone = set(closed) | set(already)
     for block in [b for b in closed + already if b in gone]:
         name = (reg.get(block) or {}).get("name") or (find_worker(block, workers) or {}).get("name") or ""
@@ -4846,13 +5057,15 @@ def cmd_close(adapter, prog, argv):
     for item in trees:
         if item.get("status") in ("refused", "failed"):
             failed.append({"target": item["name"], "error": t("worktree kept: {reason}", reason=item["reason"])})
-    return close_result(bus_dir, closed, already, failed, trees)
+    return close_result(bus_dir, closed, already, failed, trees, takeover)
 
 
-def close_result(bus_dir, closed, already, failed, trees=None):
+def close_result(bus_dir, closed, already, failed, trees=None, takeover=None):
     for item in failed:
         print(t("Error: --close {target}: {error}", target=item["target"], error=item["error"]), file=sys.stderr)
     out = {"ok": not failed, "closed": closed, "already_closed": already, "failed": failed}
+    if takeover:
+        out["handover_takeover"] = takeover
     if trees:
         out["worktrees"] = trees
     if closed:
@@ -5137,7 +5350,10 @@ def cmd_successor(adapter, prog, argv):
             if block != ctx.get("block_id"):
                 raise HostError(t("Only the current conductor may start a successor."))
             previous = predecessor(ctx, handover, entry)
-            write_atomic(runtime(ctx["bus_dir"], "previous-conductor.json"), json.dumps(previous, ensure_ascii=False))
+            if not runs.write_previous_conductor(ctx["bus_dir"], previous):   # under the run lock, see runs.py
+                # Without the run lock no record is swapped and no successor starts.
+                raise HostError(t("The run lock could not be taken: the handover was not recorded and no "
+                                  "successor was started."))
             write_handover_state(adapter, ctx, previous, handover)
         res = adapter.successor(ctx, **options)
     out = dict(res, old_block_id=ctx.get("block_id"), agent=kind, handover_file=handover, model=model,

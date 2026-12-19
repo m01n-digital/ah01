@@ -698,6 +698,140 @@ class HandoverTests(HookCase):
         self.assertNotIn("[HANDOVER ACTIVE]", context(hook.run_client(self.prompt(), "claude")))
 
 
+class OldConductorReminderTests(HookCase):
+    """After a handover the successor is reminded in every later turn, in one line, as long as
+    previous-conductor.json names an old conductor block that is still open. Never in the handover turn
+    itself, never for a worker, a subagent or an isolated session, and gone once the record is cleared."""
+    OLD = "block:old"
+
+    def setUp(self):
+        super().setUp()
+        self.notice = cards.old_conductor_open_notice(self.OLD, "ah01")
+        self.handover = self.write(os.path.join(self.bus, "handover.md"), "# Handover\n")
+
+    def previous(self, **extra):
+        record = dict({"conductor_block_id": self.OLD, "session_id": "session:1",
+                       "handover_file": self.handover, "handover_mtime": time.time()}, **extra)
+        runs.write_atomic(runs.runtime_path(self.bus, runs.PREVIOUS_CONDUCTOR_FILE), json.dumps(record))
+
+    def signal(self):
+        self.write(runs.runtime_path(self.bus, "active-handover.txt"), self.handover + "\n")
+
+    def successor(self):
+        """The caller that may settle the record: the new conductor block of the same Rex session."""
+        return {"block_id": self.BLOCK, "session_id": "session:1", "worker": False}
+
+    def test_notice_is_one_clear_line_in_both_languages(self):
+        for lang in ("de", "en"):
+            notice = cards.old_conductor_open_notice("block:x", "ah01-test", lang)
+            self.assertEqual(len(notice.splitlines()), 1)
+            for part in ("block:x", "`ah01-test --close block:x`", "ah01-test --handover-check --json",
+                         "ready_to_close: true"):
+                self.assertIn(part, notice)
+            self.assertLessEqual(len(notice), 260)
+
+    def test_claude_team_turn_one_without_and_turn_two_with_the_reminder(self):
+        self.conductor()
+        self.previous()
+        self.signal()
+        start = context(hook.run_client({"hook_event_name": "SessionStart", "session_id": "s1"}, "claude"))
+        self.assertIn("[HANDOVER ACTIVE]", start)
+        self.assertIn("ah01 --close <old_block_id>", start)
+        self.assertNotIn(self.notice, start)
+        first = context(hook.run_client(self.prompt(protocol.HANDOVER_PROMPTS["en"]), "claude"))
+        self.assertNotIn(self.notice, first, "turn one already has the handover card")
+        second = context(hook.run_client(self.prompt("next"), "claude"))
+        self.assertEqual(second, cards.language_reminder("en") + "\n\n" + self.notice)
+        self.assertIn(self.notice, context(hook.run_client(self.prompt("and on"), "claude")))
+        self.assertTrue(runs.clear_previous_conductor(self.bus, self.OLD, self.successor()))
+        self.assertEqual(context(hook.run_client(self.prompt("closed"), "claude")), cards.language_reminder("en"))
+
+    def test_codex_team_reminder_after_the_handover_prompt(self):
+        self.conductor()
+        self.previous()
+        self.signal()
+        first = context(hook.run_client(self.prompt(protocol.HANDOVER_PROMPTS["de"]), "codex"))
+        self.assertIn("[HANDOVER ACTIVE]", first)
+        self.assertNotIn(self.notice, first)
+        self.assertIn(self.notice, context(hook.run_client(self.prompt("next"), "codex")))
+        os.unlink(runs.runtime_path(self.bus, runs.PREVIOUS_CONDUCTOR_FILE))
+        self.assertNotIn(self.notice, context(hook.run_client(self.prompt("then"), "codex")))
+
+    def test_solo_reminder_only_for_its_split_target(self):
+        os.environ.update(AH01_SOLO="1", BUS_DIR=self.bus, AH01_AGENT="claude")
+        self.previous(source_mode="solo", target_mode="solo", target_block_id=self.BLOCK)
+        self.signal()
+        self.assertNotIn(self.notice, context(hook.run_client(self.prompt(protocol.HANDOVER_PROMPTS["en"]),
+                                                              "claude")))
+        self.assertIn(self.notice, context(hook.run_client(self.prompt("next"), "claude")))
+        self.previous(source_mode="solo", target_mode="solo", target_block_id="block:someone-else")
+        self.assertNotIn(self.notice, context(hook.run_client(self.prompt("again"), "claude")))
+        self.previous(source_mode="solo", target_mode="solo", target_block_id=self.BLOCK, closed=True)
+        self.assertNotIn(self.notice, context(hook.run_client(self.prompt("closed"), "claude")))
+
+    def test_legacy_record_without_target_reminds_until_it_is_cleared(self):
+        self.conductor()
+        self.previous()
+        hook.run_client(self.prompt("first"), "claude")
+        self.assertIn(self.notice, context(hook.run_client(self.prompt("second"), "claude")))
+        self.assertTrue(runs.clear_previous_conductor(self.bus, self.OLD, self.successor()))
+        self.assertNotIn(self.notice, context(hook.run_client(self.prompt("third"), "claude")))
+
+    def test_record_marked_closed_for_late_messages_no_longer_reminds(self):
+        # The old window was closed by hand while late user messages still wait: --watch or --close mark
+        # the record closed (closed_at) for --handover-check, and the hook stops naming the window.
+        self.conductor()
+        self.previous()
+        hook.run_client(self.prompt("first"), "claude")
+        self.assertIn(self.notice, context(hook.run_client(self.prompt("second"), "claude")))
+        self.assertTrue(runs.mark_previous_conductor_closed(self.bus, self.OLD, self.successor()))
+        self.assertTrue(runs.read_previous_conductor(self.bus)["closed_at"])
+        self.assertNotIn(self.notice, context(hook.run_client(self.prompt("third"), "claude")))
+
+    def test_never_for_the_old_block_another_session_workers_subagents_or_isolated_sessions(self):
+        self.conductor()
+        self.previous(conductor_block_id=self.BLOCK)        # the old conductor itself
+        hook.run_client(self.prompt("first"), "claude")
+        self.assertNotIn("Old conductor window", context(hook.run_client(self.prompt("second"), "claude")))
+        self.previous(session_id="session:other")
+        self.assertNotIn(self.notice, context(hook.run_client(self.prompt("third"), "claude")))
+        self.previous()
+        self.assertEqual(context(hook.run_client(self.prompt("sub", agent_id="a1"), "claude")), "")
+        self.worker()
+        for prompt in ("w1", "w2"):
+            self.assertNotIn(self.notice, context(hook.run_client(self.prompt(prompt, session="w"), "claude")))
+        os.environ["AH01_ISOLATED"] = "1"
+        self.assertNotIn(self.notice, context(hook.run_client(self.prompt("iso", session="iso"), "claude")))
+        self.assertEqual(hook.old_conductor_notice({"role": "conductor", "bus_dir": self.bus}), "")
+
+    def test_agy_reminder_on_later_turns_only(self):
+        self.conductor()
+        self.previous()
+        self.signal()
+
+        def call(invocation, steps, text=protocol.HANDOVER_PROMPTS["en"]):
+            return message(hook.run_agy({"conversationId": "c1", "rootConversationId": "c1",
+                                         "invocationNum": invocation, "initialNumSteps": steps,
+                                         "lastUserInput": text}))
+
+        first = call(0, 10)
+        self.assertIn("[HANDOVER ACTIVE]", first)
+        self.assertNotIn(self.notice, first)
+        self.assertNotIn(self.notice, call(1, 11))
+        wake = call(0, 20)   # a wake-up turn keeps the handover prompt in lastUserInput
+        self.assertIn(self.notice, wake)
+        self.assertNotIn(self.notice, call(1, 21), "once per turn, not per model call")
+        self.assertTrue(runs.clear_previous_conductor(self.bus, self.OLD, self.successor()))
+        self.assertNotIn(self.notice, call(0, 30, "next"))
+        os.environ.update(AH01_WORKER="builder")
+        os.environ.pop("AH01_CONDUCTOR")
+        self.previous()
+        self.write(os.path.join(self.bus, "task-builder.md"), "# Build\nROLE: builder\n")
+        self.assertNotIn(self.notice, message(hook.run_agy({"conversationId": "w1", "rootConversationId": "w1",
+                                                            "invocationNum": 0, "initialNumSteps": 1,
+                                                            "lastUserInput": "go"})))
+
+
 class ThresholdTests(HookCase):
     def test_solo_claude_and_codex_handover_at_80_once(self):
         os.environ.update(AH01_SOLO="1", BUS_DIR=self.bus)

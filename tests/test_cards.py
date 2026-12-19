@@ -630,6 +630,21 @@ class HandoverRealityCheckTest(IsolatedCase):
                 addendum = cards.handover_addendum("handover.md", BUS, os.path.join(BUS, "board.md"), lang=lang)
                 self.assertEqual(addendum.count(sentence), 1)
 
+    def test_handover_addendum_names_the_close_command_without_the_visible_answer_trap(self):
+        traps = {"de": ("erst danach", "sichtbarer Antwort", "nach sichtbarer"),
+                 "en": ("Only then close", "visible answer", "has a visible answer")}
+        needs = {"de": ("ready_to_close: true", "sofort noch in diesem Zug", "handover_ready_to_close"),
+                 "en": ("ready_to_close: true", "at once in this same turn", "handover_ready_to_close")}
+        for lang in ("de", "en"):
+            with self.subTest(lang=lang):
+                addendum = cards.handover_addendum("handover.md", BUS, os.path.join(BUS, "board.md"),
+                                                   launcher="ah01-test", lang=lang)
+                for part in ("`ah01-test --close <old_block_id>`", "`ah01-test --handover-check --json`",
+                             "`ah01-test --watch`", *needs[lang]):
+                    self.assertIn(part, addendum)
+                for trap in traps[lang]:
+                    self.assertNotIn(trap, addendum)
+
     def test_everyday_cards_stay_free_of_the_premise_check(self):
         for lang, sentence in self.SENTENCES.items():
             with self.subTest(lang=lang):

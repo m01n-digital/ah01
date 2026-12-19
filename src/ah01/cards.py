@@ -431,8 +431,11 @@ def handover_addendum(handover_file, bus_dir, board_file, launcher="ah01", lang=
                 "Schalte niemals ein ungesehenes Design-, UI- oder Inhalts-Paket allein auf ein bloßes "
                 "Technik-ABGENOMMEN hin live: sichte zuerst echte Screenshots/Seiten selbst oder prüfe eine "
                 f"ausdrückliche Nutzer-Freigabe in {protocol.DECISIONS_FILE}. "
-                f"Halte neue Vorgaben in {protocol.DECISIONS_FILE} fest. Schließe den alten "
-                "Block erst danach bei ready_to_close: true, nach Turn-Ende (idle/done) und sichtbarer Antwort.")
+                f"Halte neue Vorgaben in {protocol.DECISIONS_FILE} fest. Alten Block schließen: Meldet "
+                f"`{launcher} --handover-check --json` ready_to_close: true (Vorgänger idle/done, keine offene "
+                f"Eingabe), schließe ihn sofort noch in diesem Zug mit `{launcher} --close <old_block_id>`. "
+                f"Steht er noch auf working, starte `{launcher} --watch`: Es weckt dich mit "
+                "handover_ready_to_close. Schließe ihn dann sofort.")
     return (f"[HANDOVER ACTIVE]: Read {handover_file} now, plus {protocol.DECISIONS_FILE} (if present), "
             f"{brief} and {board} in the bus. Check `{launcher} --list` and `{launcher} --handover-check --json`. "
             "Read old result-*.md, task-*.md and images only when needed for a specific question. "
@@ -445,8 +448,22 @@ def handover_addendum(handover_file, bus_dir, board_file, launcher="ah01", lang=
             "Start independent parked tasks in parallel as soon as slots are free. "
             "Never ship an unseen design, UI or content package live on a tech-only APPROVED verdict: "
             "inspect real screenshots/pages yourself first or verify explicit user approval in "
-            f"{protocol.DECISIONS_FILE}. Record new instructions in {protocol.DECISIONS_FILE}. Only then close the "
-            "old block at ready_to_close: true, after its turn ends (idle/done) and the user has a visible answer.")
+            f"{protocol.DECISIONS_FILE}. Record new instructions in {protocol.DECISIONS_FILE}. Close the old block: "
+            f"when `{launcher} --handover-check --json` reports ready_to_close: true (predecessor idle/done, no "
+            f"open input), close it at once in this same turn with `{launcher} --close <old_block_id>`. "
+            f"If it is still working, start `{launcher} --watch`: it wakes you with handover_ready_to_close. "
+            "Then close it at once.")
+
+
+def old_conductor_open_notice(old_block_id, launcher="ah01", lang=None):
+    """One line for every later turn of a successor while the old conductor block is still open."""
+    if _lang(lang) == "de":
+        return (f"Altes Dirigenten-Fenster {old_block_id} ist noch offen. Bei ready_to_close: true in "
+                f"`{launcher} --handover-check --json` sofort `{launcher} --close {old_block_id}` ausführen "
+                "(ist es schon zu, räumt der Check auf).")
+    return (f"Old conductor window {old_block_id} is still open. At ready_to_close: true in "
+            f"`{launcher} --handover-check --json` run `{launcher} --close {old_block_id}` now "
+            "(if it is already closed, the check clears it).")
 
 
 def worker_launcher(env=None):

@@ -192,6 +192,118 @@ def runtime_path(bus_dir, name):
     return os.path.join(bus_dir, RUNTIME, name)
 
 
+# The previous conductor of a handover (written by --successor). It stays until its block is closed and
+# its late user input is delivered: a successful --close removes it; once Rex proves the block is gone,
+# --close and --watch remove it when no late message is left, else they only mark it closed (closed_at:
+# nothing reminds of the window any more) and --handover-check delivers the late messages and removes it.
+# Every write and every removal runs under the run lock (locked_run), so a cleanup never removes a newer
+# handover that was written meanwhile. Without the file nothing reminds the successor of an old window.
+PREVIOUS_CONDUCTOR_FILE = "previous-conductor.json"
+PREVIOUS_LOCK_TIMEOUT_S = 2.0   # a cleanup that does not get the run lock in time changes nothing
+# What makes a record the same handover: a newer handover always has a newer handover time.
+_HANDOVER_IDENTITY = ("conductor_block_id", "session_id", "handover_file", "handover_mtime", "handover_mtime_ns")
+
+
+def read_previous_conductor(bus_dir):
+    """The stored predecessor record of the run, {} when there is none. A plain file read."""
+    if not bus_dir:
+        return {}
+    return _read_json(runtime_path(bus_dir, PREVIOUS_CONDUCTOR_FILE)) or {}
+
+
+def write_previous_conductor(bus_dir, record):
+    """Writes the predecessor record under the run lock (waits for it like every writer of the run): a
+    cleanup that is still running finishes first and never removes this record afterwards. A caller that
+    already holds the run lock (the Solo split) writes the file itself. False when the run lock could not
+    be opened: then nothing is written (never an unlocked swap), and the caller stops the handover."""
+    with locked_run(bus_dir) as locked:
+        if not locked:
+            return False
+        write_atomic(runtime_path(bus_dir, PREVIOUS_CONDUCTOR_FILE), json.dumps(record, ensure_ascii=False))
+        return True
+
+
+def open_previous_conductor(bus_dir, own_block=None, session_id=None):
+    """The predecessor record when it names an old conductor block this session still has to close, else
+    None. Not open: no block id, a record marked closed, the own block (the old conductor itself), another
+    split target (Solo: target_block_id) or another Rex session. A plain file read, no Rex call."""
+    previous = read_previous_conductor(bus_dir)
+    block = previous.get("conductor_block_id")
+    if not isinstance(block, str) or not block.strip() or previous.get("closed") or previous.get("closed_at"):
+        return None
+    if own_block and block == own_block:
+        return None
+    target = previous.get("target_block_id")
+    if own_block and isinstance(target, str) and target and target != own_block:
+        return None
+    stored_session = previous.get("session_id")
+    if session_id and isinstance(stored_session, str) and stored_session and stored_session != session_id:
+        return None
+    return previous
+
+
+def previous_conductor_denial(previous, manifest, caller):
+    """Why `caller` ({"block_id", "session_id", "worker"}) may not clean up the predecessor record, or None.
+
+    Allowed only for the successor: never a worker, never the old block itself or a caller without a
+    block, never another Rex session. A Solo record (source_mode solo or a split target) is kept until its
+    target has taken over the run (the manifest names it as conductor) and the caller is that target: the
+    Solo start (claim_solo) needs the record to take over."""
+    caller = caller or {}
+    block = previous.get("conductor_block_id")
+    own = caller.get("block_id")
+    if caller.get("worker"):
+        return "worker"
+    if not own or own == block:
+        return "own block"
+    stored_session = previous.get("session_id")
+    if stored_session and stored_session != caller.get("session_id"):
+        return "other session"
+    target = previous.get("target_block_id")
+    if previous.get("source_mode") == "solo" or target:
+        if not target or (manifest or {}).get("conductor_block_id") != target or own != target:
+            return "solo target has not taken over"
+    return None
+
+
+def _settle_previous_conductor(bus_dir, block, caller, expected, change):
+    """Runs `change(path, record)` under the run lock when the record still names `block` (and is the same
+    handover as `expected`) and `caller` may clean it up. True when it ran. Without the lock, in a dry run,
+    for a newer handover or a caller without the right nothing happens."""
+    if not bus_dir or not block or dry_run():
+        return False
+    with locked_run(bus_dir, timeout=PREVIOUS_LOCK_TIMEOUT_S) as locked:
+        if not locked:
+            return False
+        previous = read_previous_conductor(bus_dir)
+        if previous.get("conductor_block_id") != block:
+            return False
+        if expected is not None and any(previous.get(key) != expected.get(key) for key in _HANDOVER_IDENTITY):
+            return False
+        if previous_conductor_denial(previous, read_manifest(bus_dir), caller):
+            return False
+        try:
+            change(runtime_path(bus_dir, PREVIOUS_CONDUCTOR_FILE), previous)
+            return True
+        except OSError:
+            return False
+
+
+def clear_previous_conductor(bus_dir, block, caller, expected=None):
+    """Removes the predecessor record once its block is closed, see _settle_previous_conductor. True when
+    a record was removed."""
+    return _settle_previous_conductor(bus_dir, block, caller, expected, lambda path, _: os.unlink(path))
+
+
+def mark_previous_conductor_closed(bus_dir, block, caller, expected=None):
+    """Marks the record of a block closed by hand (closed_at) while late user messages still wait for the
+    successor: the hook and --watch no longer remind of the window, --handover-check still delivers them."""
+    def mark(path, previous):
+        previous.setdefault("closed_at", iso(time.time()))
+        write_atomic(path, json.dumps(previous, ensure_ascii=False))
+    return _settle_previous_conductor(bus_dir, block, caller, expected, mark)
+
+
 def iso(ts):
     return datetime.datetime.fromtimestamp(ts).astimezone().isoformat(timespec="seconds")
 
@@ -735,14 +847,28 @@ def write_manifest(run_dir, manifest):
 
 
 @contextlib.contextmanager
-def locked_run(run_dir):
+def locked_run(run_dir, timeout=None):
+    """Exclusive lock on the run directory. Without `timeout` it waits as long as it takes; with `timeout`
+    (seconds) it yields False when the lock was not free in time, and the caller then changes nothing."""
     try:
         lock = os.open(run_dir, os.O_RDONLY | os.O_DIRECTORY)
     except OSError:
         yield False
         return
     try:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+        if timeout is None:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+        else:
+            deadline = time.monotonic() + max(0.0, timeout)
+            while True:
+                try:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except OSError as exc:
+                    if exc.errno not in (errno.EWOULDBLOCK, errno.EAGAIN) or time.monotonic() >= deadline:
+                        yield False
+                        return
+                time.sleep(0.02)
         yield True
     finally:
         os.close(lock)

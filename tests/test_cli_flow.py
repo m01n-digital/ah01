@@ -23,6 +23,7 @@ case "$*" in
   *"block call"*"program_status"*) cat "$FAKE_REX_DIR/program_status.json" ;;
   *"block call"*"process"*) cat "$FAKE_REX_DIR/process.json" ;;
   *"capture"*) cat "$FAKE_REX_DIR/capture.txt" ;;
+  *"block ls"*) cat "$FAKE_REX_DIR/blocks.txt" ;;
   *"ls"*) echo '{"sessions": [{"session_id": "session:s1"}]}' ;;
   *) echo "fake rex: unexpected call: $*" >&2; exit 64 ;;
 esac
@@ -389,6 +390,43 @@ class WorkerVerbTest(FlowCase):
         event = json.loads(watch.stdout)
         self.assertEqual(event["outcome"], "event")
         self.assertEqual([(tr["name"], tr["type"]) for tr in event["triggers"]], [("builder", "question")])
+
+    def test_old_handover_record_of_a_closed_block_is_cleared_by_one_command(self):
+        # A run from before the fix: previous-conductor.json still names a conductor block the user closed
+        # long ago. One --handover-check, --close or --watch clears it without an error; a Rex that does
+        # not answer the block list keeps it.
+        bus = self.make_run()
+        record = runs.runtime_path(bus, runs.PREVIOUS_CONDUCTOR_FILE)
+        old = "block:0ld"
+
+        def legacy():
+            runs.write_atomic(record, json.dumps({"conductor_block_id": old, "session_id": SESSION,
+                                                  "handover_file": os.path.join(bus, "handover.md")}))
+
+        legacy()
+        kept = self.cli("--handover-check", "--json", env=self.rex_env())   # no block list: a Rex hiccup
+        self.assertEqual(kept.returncode, 1, kept.stderr)
+        self.assertFalse(json.loads(kept.stdout)["already_closed"])
+        self.assertTrue(os.path.exists(record))
+        self.write(os.path.join(self.fake, "blocks.txt"), CONDUCTOR + "\n" + WORKER + "\n")
+        check = self.cli("--handover-check", "--json", env=self.rex_env())
+        self.assertEqual(check.returncode, 0, check.stdout)
+        self.assertTrue(json.loads(check.stdout)["already_closed"])
+        self.assertFalse(os.path.exists(record))
+        legacy()
+        close = self.cli("--close", old, env=self.rex_env())
+        self.assertEqual(close.returncode, 0, close.stderr)
+        self.assertEqual(json.loads(close.stdout)["already_closed"], [old])
+        self.assertFalse(any("block close" in call for call in self.calls()))
+        self.assertFalse(os.path.exists(record))
+        legacy()
+        watch = self.cli("--watch", "--timeout", "1", env=self.rex_env(AH01_WATCH_INTERVAL="0.05",
+                                                                       AH01_WATCH_DIRECT="1"))
+        self.assertEqual(watch.returncode, 2, watch.stderr)
+        out = json.loads(watch.stdout)
+        self.assertEqual((out["outcome"], out["triggers"]), ("no_workers", []))
+        self.assertNotIn("old_conductor_open", out)
+        self.assertFalse(os.path.exists(record))
 
     def test_close_never_touches_the_conductor(self):
         self.make_run()

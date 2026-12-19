@@ -353,12 +353,50 @@ MESSAGES = {
         "Übernimm vor dem Schließen alle Eingaben seit dem Schreiben von handover.md: late_messages "
         "(auch bereits beantwortete Nachrichten) und pending_input. Halte neue Nutzervorgaben in decisions.md fest.",
     "No stored predecessor for this run": "Für diesen Lauf ist kein Vorgänger gespeichert",
+    "The previous conductor block no longer exists: nothing left to close":
+        "Der alte Dirigenten-Block existiert nicht mehr: Es gibt nichts mehr zu schließen",
+    "The previous conductor block {block} is ready to close: take over late_messages and pending_input, then "
+    "close it now with `{prog} --close {block}`.":
+        "Der alte Dirigenten-Block {block} ist bereit zum Schließen: Übernimm late_messages und pending_input "
+        "und schließe ihn jetzt mit `{prog} --close {block}`.",
+    "The previous conductor block {block} is still open: close it with `{prog} --close {block}` as soon as "
+    "`{prog} --handover-check --json` reports ready_to_close: true.":
+        "Der alte Dirigenten-Block {block} ist noch offen: Schließe ihn mit `{prog} --close {block}`, sobald "
+        "`{prog} --handover-check --json` ready_to_close: true meldet.",
+    " Then restart `{prog} --watch` for the running workers.":
+        " Starte danach `{prog} --watch` für die laufenden Worker neu.",
+    "Previous conductor {block} has stopped without open input: close it now with `{prog} --close {block}`.":
+        "Der alte Dirigent {block} hat ohne offene Eingabe aufgehört: Schließe ihn jetzt mit "
+        "`{prog} --close {block}`.",
+    "The state of the previous conductor block {block} is unclear (Rex did not answer): check it with "
+    "`{prog} --handover-check --json`.":
+        "Der Zustand des alten Dirigenten-Blocks {block} ist unklar (Rex hat nicht geantwortet): Prüfe ihn mit "
+        "`{prog} --handover-check --json`.",
+    "Previous conductor {block} was closed by hand, but user messages arrived after the handover: take them "
+    "over with `{prog} --handover-check --json`.":
+        "Der alte Dirigent {block} wurde von Hand geschlossen, aber nach der Übergabe kamen noch "
+        "Nutzernachrichten: Übernimm sie mit `{prog} --handover-check --json`.",
+    "The previous conductor block {block} is already closed, but user messages arrived after the handover: "
+    "run `{prog} --handover-check --json` and take them over.":
+        "Der alte Dirigenten-Block {block} ist schon geschlossen, aber nach der Übergabe kamen noch "
+        "Nutzernachrichten: Führe `{prog} --handover-check --json` aus und übernimm sie.",
+    "The previous conductor block is already closed: take over all input received after handover.md was "
+    "written: late_messages (including answered messages). Record new user decisions in decisions.md.":
+        "Der alte Dirigenten-Block ist schon geschlossen: Übernimm alle Eingaben seit dem Schreiben von "
+        "handover.md: late_messages (auch bereits beantwortete Nachrichten). Halte neue Nutzervorgaben in "
+        "decisions.md fest.",
+    "Run `{prog} --handover-check --json` and take over the late messages.":
+        "Führe `{prog} --handover-check --json` aus und übernimm die späten Nachrichten.",
     "Predecessor is not safely idle or done": "Vorgänger ist nicht sicher idle oder done",
     "The predecessor block now belongs to a different session":
         "Der Vorgänger-Block gehört inzwischen zu einer anderen Sitzung",
     "Session file or handover time is missing": "Sitzungsdatei oder Handover-Zeitpunkt fehlt",
     "Unknown transcript format": "Unbekanntes Transcript-Format",
     "Session file not readable: {error}": "Sitzungsdatei nicht lesbar: {error}",
+    "The session file of the previous conductor could not be read completely: late messages may be missing. "
+    "Run --handover-check again later; the record stays until then.":
+        "Die Sitzungsdatei des alten Dirigenten ließ sich nicht vollständig lesen: Späte Nachrichten können "
+        "fehlen. Führe --handover-check später erneut aus; der Eintrag bleibt bis dahin erhalten.",
     "Usage: {prog} --handover-check [--json]": "Aufruf: {prog} --handover-check [--json]",
     "Usage: {prog} --close <name|{target_id}...> [--remove-worktree] [--force]":
         "Aufruf: {prog} --close <name|{target_id}...> [--remove-worktree] [--force]",
@@ -412,6 +450,9 @@ MESSAGES = {
     "There is no run for this window that a successor could take over.":
         "Für dieses Fenster gibt es keinen Lauf, den ein Nachfolger übernehmen könnte.",
     "Only the current conductor may start a successor.": "Nur der aktuelle Dirigent darf einen Nachfolger starten.",
+    "The run lock could not be taken: the handover was not recorded and no successor was started.":
+        "Die Laufsperre ließ sich nicht setzen: Die Übergabe wurde nicht eingetragen und kein Nachfolger "
+        "gestartet.",
     "Handover file not readable: {error}": "Handover-Datei nicht lesbar: {error}",
     "{prog}: {agent} could not start: {error}": "{prog}: {agent} konnte nicht starten: {error}",
     "Error: --worker expects a worker name.": "Fehler: --worker erwartet einen Worker-Namen.",
