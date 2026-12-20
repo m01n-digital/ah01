@@ -378,6 +378,25 @@ class Report(JournalCase):
                 self.assertEqual(protocol.parse_report(self.report_text())["body"].strip(), question,
                                  "a second update neither loses nor doubles the question")
 
+    def test_report_keeps_leading_markdown_characters_of_an_inline_question(self):
+        for existing, question in (("QUESTION: _redirects or redirects?", "_redirects or redirects?"),
+                                   ("RÜCKFRAGE: *.log löschen oder nur debug.log?",
+                                    "*.log löschen oder nur debug.log?"),
+                                   ("RÜCKFRAGE: __init__.py übernehmen?", "__init__.py übernehmen?"),
+                                   ("**RÜCKFRAGE:** *.log löschen oder nur debug.log?",
+                                    "*.log löschen oder nur debug.log?"),
+                                   ("**RÜCKFRAGE**: *.log löschen oder nur debug.log?",
+                                    "*.log löschen oder nur debug.log?"),
+                                   ("**RÜCKFRAGE:**", ""), ("RÜCKFRAGE:", ""), ("QUESTION:", ""),
+                                   ("Question about tax", "Question about tax")):
+            with self.subTest(existing=existing):
+                self.write(self.result_path("builder"), existing + "\n")
+                for summary in ("Aktueller Stand", "Noch offen"):
+                    code, _, err = self.main_json("--report", "--status", "question", "--summary", summary,
+                                                  "--json", worker_name="builder")
+                    self.assertEqual(code, 0, err)
+                    self.assertEqual(protocol.parse_report(self.report_text())["body"].strip(), question)
+
     def test_report_with_markdown_rules_after_the_status_loses_no_text(self):
         rest = "---\n## Ergebnis\nDie drei Tests sind fehlgeschlagen.\n\n---\n## Belege\nTestprotokoll\n"
         self.write(self.result_path("builder"), "STATUS: FERTIG\n" + rest)

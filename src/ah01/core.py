@@ -4045,13 +4045,22 @@ def _inline_question(first_line):
     match = protocol.RESULT_QUESTION.match(text)
     if not match:
         return ""
+    # Only the closing emphasis that belongs to the marker's own opening delimiter ("**" of "**RÜCKFRAGE:**")
+    # goes; whatever follows is the question and keeps its own leading "*" or "_" ("*.log", "__init__.py").
+    prefix = text[:match.end() - len(match.group().lstrip(" \t#>*_"))]
+    opener = re.sub(r"[^*_]", "", prefix)
     after = text[match.end():]
-    tail = re.sub(r"^[\s*_]*", "", after)
-    if not tail.strip(" *_`.:"):
-        return ""
-    if tail.startswith(":"):
-        return re.sub(r"^:[\s*_]*", "", tail).rstrip()
-    return text
+    closed = bool(opener) and after.startswith(opener)
+    if closed:
+        after = after[len(opener):]
+    if after.startswith(":"):
+        after = after[1:]
+        if opener and not closed and after.startswith(opener):
+            after = after[len(opener):]
+        return after.strip()
+    if after.strip():
+        return text
+    return ""
 
 
 def report_text(opts, path, body):
