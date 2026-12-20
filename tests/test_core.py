@@ -2582,15 +2582,145 @@ class Handover(HandoverSetup):
         self.assertEqual((late, exchange), ([], None))
 
     def test_last_exchange_is_clipped_and_late_message_fields_stay(self):
-        long_q, long_a = "q" * 900, "a" * 3000
+        long_q, long_a = "q" * 1500, "a" * 5000
         late, exchange = self.exchange_of("agy", [
             {"type": "USER_INPUT", "timestamp": self.iso(10), "content": long_q},
             {"type": "PLANNER_RESPONSE", "content": long_a}])
         self.assertEqual((len(exchange["question"]), len(exchange["answer"])), (core.QUESTION_LIMIT, core.ANSWER_LIMIT))
         self.assertTrue(exchange["question"].endswith("...") and exchange["answer"].endswith("..."))
-        self.assertEqual(sorted(late[0]), ["answer", "answered", "line", "text", "timestamp"])
+        self.assertEqual((exchange["question_truncated"], exchange["question_chars"]), (True, 1500))
+        self.assertEqual((exchange["answer_truncated"], exchange["answer_chars"]), (True, 5000))
+        self.assertEqual(sorted(late[0]), ["answer", "answer_chars", "answer_truncated", "answered", "line", "text",
+                                           "timestamp"])
         self.assertEqual((late[0]["text"], late[0]["line"]), (long_q, 1))     # the old fields are not clipped
         self.assertEqual(len(late[0]["answer"]), core.ANSWER_LIMIT)
+
+    def test_limits_keep_normal_answers_whole_without_marks(self):
+        self.assertEqual((core.QUESTION_LIMIT, core.ANSWER_LIMIT), (1000, 4000))
+        question, answer = "q" * core.QUESTION_LIMIT, "a" * core.ANSWER_LIMIT
+        late, exchange = self.exchange_of("agy", [
+            {"type": "USER_INPUT", "timestamp": self.iso(10), "content": question},
+            {"type": "PLANNER_RESPONSE", "content": answer}])
+        self.assertEqual(exchange, {"question": question, "answer": answer, "answered": True})
+        self.assertEqual(sorted(late[0]), ["answer", "answered", "line", "text", "timestamp"])
+
+    def test_a_later_short_answer_removes_the_truncation_marks(self):
+        full = {}
+        self.write(self.transcript, "".join(json.dumps(row) + "\n" for row in [
+            {"type": "USER_INPUT", "timestamp": self.iso(10), "content": "Status?"},
+            {"type": "PLANNER_RESPONSE", "content": "x" * 4785},
+            {"type": "PLANNER_RESPONSE", "content": "Short."}]))
+        late, _, exchange = core.transcript_scan(self.transcript, "agy", self.handover_time, full=full)
+        self.assertEqual(exchange, {"question": "Status?", "answer": "Short.", "answered": True})
+        self.assertEqual(sorted(late[0]), ["answer", "answered", "line", "text", "timestamp"])
+        self.assertEqual(full, {"question": "Status?", "answer": "Short."})
+
+    def long_final(self, text):
+        return {"type": "assistant", "message": {"role": "assistant", "stop_reason": "end_turn",
+                                                 "content": [{"type": "text", "text": text}]}}
+
+    def test_clipped_last_answer_is_kept_whole_in_a_redacted_answer_file(self):
+        secret = "ghp_" + "a" * 36
+        answer = "\n".join(["Plan line %d: keep the link https://example.org/%d" % (n, n) for n in range(120)]
+                           + ["token " + secret, "-----BEGIN RSA PRIVATE KEY-----", "QUJD", "-----END RSA PRIVATE KEY-----",
+                              "Last line."])
+        self.assertGreater(len(answer), core.ANSWER_LIMIT)
+        self.lines(self.user("What is the final plan?", self.iso(-50)), self.long_final(answer))
+        out = core.handover_check(self.adapter, self.adapter.context())
+        exchange = out["last_exchange"]
+        self.assertEqual((exchange["answer_truncated"], exchange["answer_chars"]), (True, len(answer)))
+        path = core.runtime(self.bus, core.HANDOVER_ANSWER_FILE)
+        self.assertEqual(exchange["answer_file"], os.path.abspath(path))
+        with open(path, encoding="utf-8") as handle:
+            saved = handle.read()
+        self.assertIn("What is the final plan?", saved)
+        self.assertIn("Plan line 119: keep the link https://example.org/119", saved)
+        self.assertIn("Last line.", saved)
+        self.assertNotIn(secret, saved)
+        self.assertNotIn("QUJD", saved)
+        self.assertIn(core.HANDOVER_REDACTED, saved)
+        self.assertIn(exchange["answer_file"], out["takeover_note"])
+        self.assertIn(str(len(answer)), out["takeover_note"])
+        self.assertTrue(out["ready_to_close"], "a clipped answer alone blocks nothing")
+        code, result, _ = self.run_json(core.cmd_handover_check, self.adapter, "ah01", ["--json"])
+        self.assertEqual((code, result["last_exchange"]["answer_file"]), (0, exchange["answer_file"]))
+
+    def test_short_last_answer_writes_no_answer_file(self):
+        self.lines(self.user("Short?", self.iso(-50)), self.final())
+        out = core.handover_check(self.adapter, self.adapter.context())
+        self.assertNotIn("answer_file", out["last_exchange"])
+        self.assertEqual(out["takeover_note"], "")
+        self.assertFalse(os.path.exists(core.runtime(self.bus, core.HANDOVER_ANSWER_FILE)))
+
+    def test_clipped_answer_in_dry_run_or_read_only_run_never_breaks_the_check(self):
+        answer = "b" * (core.ANSWER_LIMIT + 10)
+        self.lines(self.user("Plan?", self.iso(-50)), self.long_final(answer))
+        os.environ["AH01_DRY_RUN"] = "1"
+        try:
+            out = core.handover_check(self.adapter, self.adapter.context())
+        finally:
+            del os.environ["AH01_DRY_RUN"]
+        self.assertNotIn("answer_file", out["last_exchange"])
+        self.assertIn(self.transcript, out["takeover_note"], "without the file the note names the session file")
+        self.assertFalse(os.path.exists(core.runtime(self.bus, core.HANDOVER_ANSWER_FILE)))
+        failing = mock.patch.object(core, "write_atomic", side_effect=PermissionError("read-only"))
+        with failing:
+            out = core.handover_check(self.adapter, self.adapter.context())
+        self.assertEqual(out["last_exchange"]["answer_file_error"], "read-only")
+        self.assertNotIn("answer_file", out["last_exchange"])
+        self.assertTrue(out["ready_to_close"])
+
+    def handover_state(self, **fields):
+        state = dict({"version": 1, "old_block_id": "block:old", "last_exchange": {
+            "question": "Plan?", "answer": "77 % interim", "answered": True}, "late_messages": []}, **fields)
+        path = os.path.join(self.bus, protocol.HANDOVER_STATE_FILE)
+        self.write(path, json.dumps(state))
+        return path, state
+
+    def test_fresh_check_refreshes_a_stale_handover_state(self):
+        path, _ = self.handover_state()
+        secret = "ghp_" + "b" * 36
+        self.lines(self.user("Plan?", self.iso(-50)), self.long_final("Final answer."),
+                   self.user("and the token " + secret, self.iso(20)), self.long_final("Done."))
+        core.handover_check(self.adapter, self.adapter.context())
+        with open(path, encoding="utf-8") as handle:
+            state = json.load(handle)
+        self.assertEqual(state["last_exchange"]["answer"], "Done.")
+        self.assertEqual(state["last_exchange"]["question"], core.HANDOVER_REDACTED)
+        self.assertEqual([m["answer"] for m in state["late_messages"]], ["Done."])
+        self.assertNotIn(secret, json.dumps(state))
+        self.assertTrue(state["secrets_redacted"])
+        self.assertIn("refreshed_at", state)
+        mtime = os.stat(path).st_mtime_ns
+        core.handover_check(self.adapter, self.adapter.context())
+        self.assertEqual(os.stat(path).st_mtime_ns, mtime, "nothing changed: no rewrite")
+
+    def test_handover_state_of_another_block_symlink_or_dry_run_stays(self):
+        self.lines(self.user("Plan?", self.iso(-50)), self.long_final("Final answer."))
+        path, state = self.handover_state(old_block_id="block:other")
+        core.handover_check(self.adapter, self.adapter.context())
+        with open(path, encoding="utf-8") as handle:
+            self.assertEqual(json.load(handle), state)
+        path, state = self.handover_state()
+        os.environ["AH01_DRY_RUN"] = "1"
+        try:
+            core.handover_check(self.adapter, self.adapter.context())
+        finally:
+            del os.environ["AH01_DRY_RUN"]
+        with open(path, encoding="utf-8") as handle:
+            self.assertEqual(json.load(handle), state)
+        target = os.path.join(self.tmp, "elsewhere.json")
+        self.write(target, json.dumps(state))
+        os.unlink(path)
+        os.symlink(target, path)
+        core.handover_check(self.adapter, self.adapter.context())
+        self.assertTrue(os.path.islink(path))
+        with open(target, encoding="utf-8") as handle:
+            self.assertEqual(json.load(handle), state)
+        os.unlink(path)
+        self.write(path, "{broken")
+        out = core.handover_check(self.adapter, self.adapter.context())
+        self.assertEqual(out["errors"], [])
 
     def test_handover_check_reports_last_exchange_of_an_old_answer_too(self):
         self.lines(self.user("Before the handover", self.iso(-50)), self.final())

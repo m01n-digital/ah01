@@ -380,6 +380,23 @@ MESSAGES = {
         "Übernimm vor dem Schließen alle Eingaben seit dem Schreiben von handover.md: late_messages "
         "(auch bereits beantwortete Nachrichten) und pending_input. Halte neue Nutzervorgaben in decisions.md fest.",
     "No stored predecessor for this run": "Für diesen Lauf ist kein Vorgänger gespeichert",
+    "Last answer of the previous conductor": "Letzte Antwort des vorherigen Dirigenten",
+    "Question": "Frage",
+    "Answer": "Antwort",
+    "The last answer of the previous conductor is cut to {limit} of {chars} characters in last_exchange: read it in full in {file} before you answer.":
+        "Die letzte Antwort des vorherigen Dirigenten ist in last_exchange auf {limit} von {chars} Zeichen "
+        "gekürzt: Lies sie vollständig in {file}, bevor du antwortest.",
+    "Report not written, {file} stays as it is: it cannot be read ({error}). Pass the text with --body-file.":
+        "Bericht nicht geschrieben, {file} bleibt unverändert: Die Datei ist nicht lesbar ({error}). Übergib "
+        "den Text mit --body-file.",
+    "Report not written, {file} stays as it is: it is larger than {limit} bytes. Pass the text with --body-file.":
+        "Bericht nicht geschrieben, {file} bleibt unverändert: Die Datei ist größer als {limit} Bytes. Übergib "
+        "den Text mit --body-file.",
+    "Report not written, {file} stays as it is: its head has no closing ---. Pass the text with --body-file.":
+        "Bericht nicht geschrieben, {file} bleibt unverändert: Dem Kopfblock fehlt das schließende ---. "
+        "Übergib den Text mit --body-file.",
+    "The existing report text was kept; only the status and the head are new.":
+        "Der vorhandene Berichtstext bleibt erhalten; nur Status und Kopfblock sind neu.",
     "The previous conductor block no longer exists: nothing left to close":
         "Der alte Dirigenten-Block existiert nicht mehr: Es gibt nichts mehr zu schließen",
     "The previous conductor block {block} is ready to close: take over late_messages and pending_input, then "

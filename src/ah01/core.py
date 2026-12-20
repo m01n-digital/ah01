@@ -3957,6 +3957,53 @@ def report_body(opts):
     return opts.get("--body") or ""
 
 
+REPORT_BODY_OPTIONS = ("--body", "--body-file", "--stdin")
+
+
+def kept_report_body(path):
+    """The text below the status line and the head of an existing result-<name>.md, kept when --report is
+    called without --body, --body-file and --stdin: a report written by hand first never loses its text to
+    a later status update. A file without a status marker on line one is body as a whole. None without
+    such a file, for a symlink (never followed), another file type or an empty body. UsageError (exit 2)
+    when the file cannot be read, is too large or has a head without its closing ---: nothing is written."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        if os.path.islink(path):
+            return None
+        raise UsageError(t("Report not written, {file} stays as it is: it cannot be read ({error}). Pass the "
+                           "text with --body-file.", file=path, error=exc), 2)
+    with os.fdopen(fd, "rb") as source:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return None
+        raw = source.read(REPORT_MAX_BYTES + 1)
+    if len(raw) > REPORT_MAX_BYTES:
+        raise UsageError(t("Report not written, {file} stays as it is: it is larger than {limit} bytes. Pass "
+                           "the text with --body-file.", file=path, limit=REPORT_MAX_BYTES), 2)
+    text = raw.decode("utf-8", errors="replace").replace("\r\n", "\n")
+    first, _, rest = text.partition("\n")
+    if protocol.parse_status(first) is None:
+        body = text
+    else:
+        parsed = protocol.parse_report(text)
+        if parsed["has_header"] and parsed["body"] == rest:
+            raise UsageError(t("Report not written, {file} stays as it is: its head has no closing ---. Pass "
+                               "the text with --body-file.", file=path), 2)
+        body = parsed["body"]
+    return body if body.strip() else None
+
+
+def report_text(opts, path, body):
+    """(body, preserved): the body of the given option, or without any body option the kept body of the
+    existing report (kept_report_body). An explicit --body "" still empties the report."""
+    if any(key in opts for key in REPORT_BODY_OPTIONS):
+        return body, False
+    kept = kept_report_body(path)
+    return (kept, True) if kept is not None else (body, False)
+
+
 def build_report(bus_dir, name, status, opts, body, task, profile, extra_checks=()):
     """The text of result-<name>.md in the canonical format, checked like an acceptance: status on line one,
     the head, a summary, checks for a code profile, no secret, at most 1 MiB. UsageError (exit 2) otherwise;
@@ -4215,8 +4262,9 @@ def cmd_report(prog, argv):
     bus_dir = journal_bus(opts)
     name = journal_name(opts)
     profile = checked_profile(opts.get("--profile"))
-    body = report_body(opts)
+    given_body = report_body(opts)
     path = os.path.join(bus_dir, f"result-{name}.md")
+    body, preserved = report_text(opts, path, given_body)
     # Check gate (only --status done): checked and run before the run lock, so --watch, --spawn and
     # --verdict never wait for a slow check. An invalid report fails before the check starts.
     gate_cmd, gate_task, gate = "", "", None
@@ -4249,8 +4297,12 @@ def cmd_report(prog, argv):
             if gate_cmd:
                 # Passed, or in a dry run the check a real run must pass first.
                 extra = (gate_check(gate_cmd),)
+        # Read again under the lock: the kept text is the one on disk right now.
+        body, preserved = report_text(opts, path, given_body)
         text, parsed = build_report(bus_dir, name, status, opts, body, task, profile, extra_checks=extra)
         out = {"ok": True, "file": path, "status": status, "task": task, "first_line": parsed["first_line"]}
+        if preserved:
+            out["preserved_body"] = True
         if gate_cmd:
             out.update(check_gate=redact_secrets(gate_cmd)[0], check_gate_ran=gate is not None)
         if dry_run():
@@ -4283,7 +4335,9 @@ def cmd_report(prog, argv):
         if gate is not None:
             check_gate_attempt(bus_dir, name, task, gate_cmd, passed=True)
     out["seq"] = event["seq"]
-    emit(opts.get("--json"), out, t("Report written: {file} ({line}).", file=path, line=parsed["first_line"]))
+    emit(opts.get("--json"), out, t("Report written: {file} ({line}).", file=path, line=parsed["first_line"])
+         + ("\n" + t("The existing report text was kept; only the status and the head are new.")
+            if preserved else ""))
     return 0
 
 
@@ -4786,7 +4840,9 @@ CODEX_FINAL_PHASES = ("final_answer", "final")
 # Automatic prompts the launcher sends itself; they never count as the user's last question.
 AUTO_PROMPTS = {prompt.lstrip("▶ ") for prompt in (*protocol.START_PROMPTS.values(), *protocol.SOLO_START_PROMPTS.values(),
                                                    *protocol.HANDOVER_PROMPTS.values(), "▶ Take over handover")}
-QUESTION_LIMIT, ANSWER_LIMIT = 500, 1500   # characters kept in last_exchange and late_messages
+QUESTION_LIMIT, ANSWER_LIMIT = 1000, 4000   # characters kept in last_exchange and late_messages
+# The whole last answer of a predecessor when last_exchange holds only a clipped part of it (redacted).
+HANDOVER_ANSWER_FILE = "handover-last-answer.md"
 
 
 def _text(content):
@@ -4802,6 +4858,18 @@ def _clip(text, limit):
     return text if len(text) <= limit else text[:limit - 3].rstrip() + "..."
 
 
+def _clipped(record, field, text, limit):
+    """Sets record[field] to text clipped to limit. A clipped text is marked: <field>_truncated: true and
+    <field>_chars with the length of the whole text; a text that fits removes both marks."""
+    record[field] = _clip(text, limit)
+    if len(text) > limit:
+        record.update({field + "_truncated": True, field + "_chars": len(text)})
+    else:
+        record.pop(field + "_truncated", None)
+        record.pop(field + "_chars", None)
+    return record
+
+
 USER_REQUEST = re.compile(r"<USER_REQUEST>(.*?)</USER_REQUEST>", re.S)
 
 
@@ -4812,14 +4880,16 @@ def _question(agent, content):
     return found.group(1).strip() if found else text
 
 
-def transcript_scan(path, agent, since):
+def transcript_scan(path, agent, since, full=None):
     """One pass over a session file: (late messages, errors, last exchange).
 
     A late message is a real user input since the handover. It is "answered" once a final answer with
     visible text follows it, and carries the latest such answer of its turn (clipped). The last exchange
     is the last real user turn of the whole file, without the launcher's own start and handover prompts
     (their answers never belong to an earlier question), with the latest final answer of that turn, or
-    None if there is no such turn."""
+    None if there is no such turn. A clipped question or answer is marked (question_truncated,
+    answer_truncated with question_chars, answer_chars), never cut silently. A given dict full receives
+    the unclipped "question" and "answer" of the last exchange."""
     late, errors, exchange = [], [], None
     # late messages without an answer, and those answered in the current turn
     waiting, answered_now = [], []
@@ -4868,7 +4938,7 @@ def transcript_scan(path, agent, since):
                              and all(isinstance(c, dict) and c.get("type") != "tool_result" for c in content))))
                 final = (kind == "assistant" and message.get("role") == "assistant"
                          and message.get("stop_reason") == "end_turn")
-            answer = _clip(_text(reply), ANSWER_LIMIT) if final else ""
+            answer = _text(reply) if final else ""
             if user:
                 stamp = obj.get("timestamp", obj.get("created_at", obj.get("createdAt")))
                 ts = _number(stamp) if isinstance(stamp, (int, float)) else timestamp(stamp)
@@ -4886,13 +4956,19 @@ def transcript_scan(path, agent, since):
                                  "answer": ""})
                     waiting.append(late[-1])
                 if not automatic:
-                    exchange = {"question": _clip(question, QUESTION_LIMIT), "answer": "", "answered": False}
+                    exchange = _clipped({}, "question", question, QUESTION_LIMIT)
+                    exchange.update(answer="", answered=False)
+                    if full is not None:
+                        full.clear()
+                        full.update(question=question, answer="")
             elif answer:     # a final answer without visible text (only thinking, blank) answers nothing
                 for item in waiting + answered_now:
-                    item.update(answer=answer, answered=True)
+                    _clipped(item, "answer", answer, ANSWER_LIMIT)["answered"] = True
                 answered_now, waiting = answered_now + waiting, []
                 if exchange and not automatic:
-                    exchange.update(answer=answer, answered=True)
+                    _clipped(exchange, "answer", answer, ANSWER_LIMIT)["answered"] = True
+                    if full is not None:
+                        full["answer"] = answer
     return late, errors, exchange
 
 
@@ -4928,6 +5004,89 @@ def redact_secrets(value):
         pairs = [redact_secrets(item) for item in value]
         return [item for item, _ in pairs], any(flag for _, flag in pairs)
     return value, False
+
+
+def redact_text_lines(text):
+    """(text, redacted): text with every private key block and every line that looks like a secret replaced
+    by HANDOVER_REDACTED; the other lines stay as they are."""
+    lines = text.split("\n")
+    kept = redact_pem_blocks(lines)
+    kept, redacted = redact_secrets(kept)
+    return "\n".join(kept), redacted or kept != lines
+
+
+def save_full_answer(bus, exchange, full):
+    """Writes the whole last exchange (redacted line by line) to .runtime/handover-last-answer.md when
+    last_exchange holds only a clipped answer, and records the file as exchange["answer_file"]. A dry run,
+    an archived run or a failed write leave the file out (answer_file_error names a failed write); the
+    check itself never fails here. The path, or None."""
+    if not (bus and exchange and exchange.get("answer_truncated") and full.get("answer")) or not run_open(bus):
+        return None
+    question, _ = redact_text_lines(full.get("question") or "")
+    answer, _ = redact_text_lines(full["answer"])
+    text = "# %s\n\n## %s\n\n%s\n\n## %s\n\n%s\n" % (
+        t("Last answer of the previous conductor"), t("Question"), question, t("Answer"), answer)
+    path = os.path.abspath(runtime(bus, HANDOVER_ANSWER_FILE))
+    try:
+        if os.path.isfile(path) and not os.path.islink(path):
+            with open(path, encoding="utf-8", errors="replace") as handle:
+                same = handle.read(len(text) + 1) == text
+        else:
+            same = False
+        if not same and not write_atomic(path, text):
+            return None
+    except OSError as exc:
+        exchange["answer_file_error"] = str(exc)
+        return None
+    exchange["answer_file"] = path
+    return path
+
+
+def truncation_note(exchange, transcript):
+    """The takeover note for a clipped last answer: where the whole answer is, or ""."""
+    if not exchange or not exchange.get("answer_truncated"):
+        return ""
+    where = exchange.get("answer_file") or transcript or "-"
+    return t("The last answer of the previous conductor is cut to {limit} of {chars} characters in "
+             "last_exchange: read it in full in {file} before you answer.", limit=ANSWER_LIMIT,
+             chars=exchange.get("answer_chars"), file=where)
+
+
+def refresh_handover_state(bus, block, out):
+    """Brings last_exchange and late_messages of an existing handover-state.json of this predecessor up to
+    date (redacted, atomically), so no old interim answer stays in it. Only a real run that is open, only a
+    regular file of the same old block, only when something changed. A read or write error is ignored: the
+    check never fails here. True when the file was rewritten."""
+    if dry_run() or not block or not run_open(bus):
+        return False
+    if out.get("last_exchange") is None and not out.get("late_messages"):
+        return False
+    path = os.path.join(bus, protocol.HANDOVER_STATE_FILE)
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, "rb") as source:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                return False
+            state = json.loads(source.read(REPORT_MAX_BYTES).decode("utf-8"))
+    except (OSError, ValueError):
+        return False
+    if not isinstance(state, dict) or state.get("old_block_id") != block:
+        return False
+    fresh = dict(state)
+    if out.get("last_exchange") is not None:
+        fresh["last_exchange"] = out["last_exchange"]
+    if out.get("late_messages"):
+        fresh["late_messages"] = out["late_messages"]
+    fresh, redacted = redact_secrets(fresh)
+    if redacted:
+        fresh["secrets_redacted"] = True
+    if fresh == state:
+        return False
+    fresh["refreshed_at"] = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
+    try:
+        return write_atomic(path, json.dumps(fresh, ensure_ascii=False, indent=2)) is not False
+    except OSError:
+        return False
 
 
 def write_handover_state(adapter, ctx, previous, handover):
@@ -5023,8 +5182,10 @@ def handover_check(adapter, ctx, previous=None):
     if not path or since is None:
         out["errors"].append(t("Session file or handover time is missing"))
     else:
+        full = {}
         try:
-            out["late_messages"], errors, out["last_exchange"] = transcript_scan(path, entry.get("agent"), since)
+            out["late_messages"], errors, out["last_exchange"] = transcript_scan(path, entry.get("agent"), since,
+                                                                                 full=full)
             out["errors"].extend(errors)
             if entry.get("agent") not in VALID_AGENTS:
                 out["errors"].append(t("Unknown transcript format"))
@@ -5033,6 +5194,10 @@ def handover_check(adapter, ctx, previous=None):
             # record were already reported (closed_at): then it may come back and stays a read error.
             file_gone = isinstance(exc, FileNotFoundError) and not previous.get("closed_at")
             out["errors"].append(t("Session file not readable: {error}", error=exc))
+        # A clipped last answer stays whole for the successor, also after the old window is closed.
+        save_full_answer(bus, out["last_exchange"], full)
+        refresh_handover_state(bus, block, out)
+    clipped = truncation_note(out["last_exchange"], path)
     if out["errors"] and predecessor_gone(adapter, ctx, block):
         # Only a check that found something wrong asks Rex: an old record (no transcript, no handover time)
         # of a block closed long ago counts just like a block that stopped answering. Closed is only the
@@ -5055,13 +5220,17 @@ def handover_check(adapter, ctx, previous=None):
             notes.append(t("The session file of the previous conductor could not be read completely: "
                            "late messages may be missing. Run --handover-check again later; the "
                            "record stays until then."))
-        out["takeover_note"] = " ".join(notes)
+        out["takeover_note"] = " ".join(notes + [clipped] if clipped else notes)
         return out
     out["needs_takeover"] = bool(out["late_messages"] or out["pending_input"])
+    notes = []
     if out["needs_takeover"]:
-        out["takeover_note"] = t("Before closing, take over all input received after handover.md was written: "
-                                 "late_messages (including answered messages) and pending_input. "
-                                 "Record new user decisions in decisions.md.")
+        notes.append(t("Before closing, take over all input received after handover.md was written: "
+                       "late_messages (including answered messages) and pending_input. "
+                       "Record new user decisions in decisions.md."))
+    if clipped:
+        notes.append(clipped)
+    out["takeover_note"] = " ".join(notes)
     out["ready_to_close"] = (out["working"] is False and not out["pending_input"] and not out["errors"]
                              and not any(not m["answered"] for m in out["late_messages"]))
     return out
