@@ -1,5 +1,6 @@
 """The hook in an isolated environment: cards, deduplication, thresholds, isolation, pane binding."""
 import io
+import itertools
 import json
 import os
 from pathlib import Path
@@ -217,28 +218,26 @@ class ClientRoleTests(HookCase):
         self.assertIn("You are the conductor.", next_card)
         self.assertIn("Board: board.md (1/6 ⟳, 1 parked)", next_card)
 
-    def test_conductor_card_asks_for_summary_at_the_bottom(self):
-        for lang, marker, phrases, turn_phrases in (
-                ("de", "Fazit:", ("Lang/Krise: eigenständiges `Fazit:` unten", "1-2 Sätze Stand + URL",
-                                  "offene Entscheidungen nummeriert", "Vorschlag nur belegt"),
-                 ("lang: `Fazit:` unten",)),
-                ("en", "Bottom line:", ("Long/incident: self-contained `Bottom line:` at the bottom",
-                                        "1-2 status sentences + URL", "open decisions numbered",
-                                        "advice only with evidence"),
-                 ("long: `Bottom line:` last",))):
+    def test_conductor_card_puts_the_result_first_and_has_no_bottom_line(self):
+        """The reply layout (result first, short blocks, no unasked dump, technical terms, one question per open
+        point) sits once in the start card and in the turn card; the old bottom line rule is gone from both."""
+        for lang, rule6, gone in (
+                ("de", ("6. Nach dem Batch `ah01 --watch`", "Stand mit klickbarer URL", "Vorschlag nur belegt"),
+                 ("Fazit", "Lang/Krise", "lang: `", "alle Namen", "nummeriert")),
+                ("en", ("6. Run `ah01 --watch` after the batch", "status with a clickable URL",
+                        "advice only with evidence"),
+                 ("Bottom line", "Long/incident", "long: `", "give all names", "numbered"))):
             with self.subTest(lang=lang):
                 card = cards.conductor_card(self.bus, "board.md", "q", True, lang=lang)
+                turn = cards.conductor_card(self.bus, "board.md", "q", False, lang=lang)
                 rule = [line for line in card.splitlines() if line.startswith("6. ")]
                 self.assertEqual(len(rule), 1)
-                for phrase in phrases:
+                for phrase in rule6:
                     self.assertIn(phrase, rule[0])
-                self.assertEqual(card.count(marker), 1)
-                for old in ("Details:", "Kurz gesagt:", "In short:"):
-                    self.assertNotIn(old, card)
-                turn = cards.conductor_card(self.bus, "board.md", "q", False, lang=lang)
-                self.assertEqual(turn.count(marker), 1)
-                for phrase in turn_phrases:
-                    self.assertIn(phrase, turn)
+                for text in (card, turn):
+                    self.assertEqual(text.count(cards.REPLY_SHAPE[lang]), 1)
+                    for old in gone + ("Details:", "Kurz gesagt:", "In short:"):
+                        self.assertNotIn(old, text)
                 if lang == "de":
                     self.assertNotRegex(card + turn, "[—–]")
 
@@ -278,8 +277,10 @@ class ClientRoleTests(HookCase):
     def test_language_on_full_card_and_followup(self):
         self.conductor()
         for lang, rule, reminder in (
-                ("de", "Antworte immer Deutsch.", "[AH01 | Sprache: Antworte dem Nutzer auf Deutsch.]"),
-                ("en", "Always reply in English.", "[AH01 | Language: Reply to the user in English.]")):
+                ("de", "Antworte immer Deutsch.",
+                 f"[AH01 | Sprache: Antworte dem Nutzer auf Deutsch. {cards.REPLY_SHAPE['de']}]"),
+                ("en", "Always reply in English.",
+                 f"[AH01 | Language: Reply to the user in English. {cards.REPLY_SHAPE['en']}]")):
             os.environ["AH01_LANG"] = lang
             for client in ("claude", "codex"):
                 with self.subTest(lang=lang, client=client):
@@ -1633,6 +1634,47 @@ class Ste100LiveTests(HookCase):
                     self.assertNotIn("ASD-STE100", later, "the off notice comes once")
                     self.switch(True)
                     self.assertIn(self.RULE[lang], context(hook.run_client(self.prompt("on", session=session), client)))
+
+    def test_reply_structure_in_every_regular_followup_turn(self):
+        """Team conductors of claude and codex get the full reply layout (REPLY_SHAPE) at the start and in every
+        regular follow-up turn, in both languages, with asd_ste100 on and off, exactly once, next to the language
+        reminder and the switchable style rule."""
+        for client, lang, ste in itertools.product(("claude", "codex"), ("en", "de"), (True, False)):
+            with self.subTest(client=client, lang=lang, ste=ste):
+                os.environ["AH01_LANG"] = lang
+                self.conductor()
+                self.switch(ste)
+                session = f"{client}-{lang}-{ste}"
+                shape = cards.REPLY_SHAPE[lang]
+                start = context(hook.run_client(self.prompt("go", session=session, event="SessionStart"), client))
+                self.assertEqual(start.count(shape), 1)
+                for text in ("next", "and again"):
+                    turn = context(hook.run_client(self.prompt(text, session=session), client))
+                    self.assertEqual(turn.count(shape), 1)
+                    self.assertIn(cards.language_reminder(lang, cfg=config.load()), turn)
+                    self.assertEqual(self.RULE[lang] in turn, ste)
+                    for duty in (cards.REPLY_CHOICE[lang].strip(), cards.REPLY_NOSTYLE[lang].strip(),
+                                 cards.ONE_PATH[lang]):
+                        self.assertIn(duty, turn)
+                    if lang == "de":
+                        self.assertNotRegex(turn, "[\u2013\u2014]")
+
+    def test_solo_cards_carry_options_and_style_duties(self):
+        """Solo start and Solo turn carry the whole reply layout, with the options-only-on-a-real-choice clause
+        and the ban on style remarks, for claude and codex, in both languages, with and without asd_ste100."""
+        os.environ.update(AH01_SOLO="1", BUS_DIR=self.bus)
+        for client, lang, ste in itertools.product(("claude", "codex"), ("en", "de"), (True, False)):
+            with self.subTest(client=client, lang=lang, ste=ste):
+                os.environ.update(AH01_LANG=lang, AH01_AGENT=client)
+                self.switch(ste)
+                session = f"solo-{client}-{lang}-{ste}"
+                start = context(hook.run_client(self.prompt("go", session=session, event="SessionStart"), client))
+                turn = context(hook.run_client(self.prompt("next", session=session), client))
+                for text in (start, turn):
+                    self.assertEqual(text.count(cards.REPLY_SHAPE[lang]), 1)
+                    self.assertEqual(text.count(cards.REPLY_CHOICE[lang].strip()), 1)
+                    self.assertEqual(text.count(cards.REPLY_NOSTYLE[lang].strip()), 1)
+                    self.assertEqual(self.RULE[lang] in text, ste)
 
     def test_claude_solo(self):
         os.environ.update(AH01_SOLO="1", BUS_DIR=self.bus, AH01_AGENT="claude")

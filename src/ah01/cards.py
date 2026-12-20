@@ -161,12 +161,14 @@ def quota_line(bus_dir, launcher="ah01", cfg=None, lang=None, agent=None):
 
 # The optional style rule after ASD-STE100 (Simplified Technical English), switched by asd_ste100 in
 # config.toml: clear, natural prose, never a telegraphic style. Off by default; when off, no card changes.
+# Simple sentences, not simple content: technical terms stay, baby talk never comes in, and no own abbreviations.
 STE100_RULE = {
-    "de": "Stil (ASD-STE100): kurze Sätze (max. ca. 20 Wörter), ein Gedanke pro Satz, aktiv statt Passiv, immer "
-          "dasselbe Wort für dieselbe Sache, null Füllwörter, keine ungefragten Pfade, Hashes oder Technik-Dumps; "
-          "normales Deutsch, kein Telegrammstil.",
-    "en": "Style (ASD-STE100): short sentences (max ~20 words), one idea per sentence, active voice, same word for "
-          "the same thing, zero filler, no unasked paths, hashes or tech dumps; natural prose, not telegraphic.",
+    "de": "Stil (ASD-STE100): kurze aktive Sätze (max. ca. 20 Wörter), ein Gedanke pro Satz, Fachbegriffe "
+          "behalten, keine Kindergartensprache, immer dasselbe Wort für dieselbe Sache, keine eigenen Kürzel, null "
+          "Füllwörter; normales Deutsch, kein Telegrammstil.",
+    "en": "Style (ASD-STE100): short active sentences (max ~20 words), one idea per sentence, keep technical terms, "
+          "no baby talk, same word for the same thing, no own abbreviations, zero filler; natural prose, not "
+          "telegraphic.",
 }
 # The worker's short form: pane replies and the summary stay short and clear, the SELF-CHECK stays complete.
 STE100_WORKER_RULE = {
@@ -200,13 +202,13 @@ def ste100_notice(on, role, lang=None):
 
 
 def language_reminder(lang=None, cfg=None):
-    """The reminder of every follow-up turn of a claude or codex conductor; with asd_ste100 on it carries
-    the style rule as well."""
+    """The reminder of every follow-up turn of a claude or codex conductor: the language, the reply layout
+    (REPLY_SHAPE) and, with asd_ste100 on, the style rule as well."""
     lang = _lang(lang)
     rule = f" {STE100_RULE[lang]}" if ste100(cfg) else ""
     if lang == "de":
-        return f"[AH01 | Sprache: Antworte dem Nutzer auf Deutsch.{rule}]"
-    return f"[AH01 | Language: Reply to the user in English.{rule}]"
+        return f"[AH01 | Sprache: Antworte dem Nutzer auf Deutsch. {REPLY_SHAPE[lang]}{rule}]"
+    return f"[AH01 | Language: Reply to the user in English. {REPLY_SHAPE[lang]}{rule}]"
 
 
 def start_prompt_line(lang=None):
@@ -239,23 +241,37 @@ def _gallery_status(summary, lang):
     return (" · Galerie: " if de else " · Gallery: ") + status if status else ""
 
 
-# The reply rule of the start card and of every turn anchor, one sentence per language so both stay
-# the same: brief without filler and without an unasked tech dump, checked inside, but every concrete
-# name, consequence and the next step or the options named, and no announcements about the style.
-# Options only on a real open choice: no menu of fake alternatives when one proven path is clear. It has a
-# small budget of its own on top of the cards (REPLY_CHOICE, ONE_PATH), like MAIN_JOB and TURN_GOAL.
+# The layout of every reply, in the conductor's start card and turn anchor, in both Solo cards and in the
+# follow-up reminder of claude and codex conductors: the result first (no bottom line at the end), short blocks
+# with one topic each, long content as a linked file or wiki page, no unasked dump of code files, folders,
+# worker names or own abbreviations while relevant links stay clickable, real technical terms and never baby
+# talk (on confusion: structure better, cut nothing), one short question per open point instead of a question
+# list (one clear path needs just a yes or no, ONE_PATH), options only on a real open choice (REPLY_CHOICE) and
+# no announcements about the style (REPLY_NOSTYLE). It has a budget of its own on top of the cards.
+ONE_PATH = {"de": " (klarer Weg: nur Ja/Nein)", "en": " (one clear path: just yes/no)"}
 REPLY_CHOICE = {
-    "de": " (Optionen nur bei echter offener Wahl, nie Schein-Alternativen)",
-    "en": " (options only on a real open choice, never fake alternatives)",
+    "de": " Optionen nur bei echter offener Wahl, nie Schein-Alternativen.",
+    "en": " Options only on a real open choice, never fake alternatives.",
 }
+REPLY_NOSTYLE = {"de": " Keine Stilansagen.", "en": " No style remarks."}
+REPLY_SHAPE = {
+    "de": "Aufbau: Ergebnis zuerst (1-2 Sätze), dann kurze Blöcke, 1 Thema je Block; Langes als Datei/Wiki, im "
+          "Chat Kurzfassung + Link. Kein ungefragter Technik-Dump (Code-Dateien, Ordner, Worker-Namen, eigene "
+          "Kürzel); relevante Links klickbar. Fachbegriffe behalten, nie Kindergartensprache; Unverständnis: besser "
+          f"gliedern, nichts streichen. Je offenem Punkt 1 kurze Frage{ONE_PATH['de']}, nie gebündelt, kein "
+          f"Fragenkatalog.{REPLY_CHOICE['de']}{REPLY_NOSTYLE['de']}",
+    "en": "Layout: result first (1-2 sentences), then short blocks, 1 topic each; long content as a file/wiki page, "
+          "in chat a summary + link. No unasked tech dump (code files, folders, worker names, own abbreviations); "
+          "relevant links clickable. Keep technical terms, never baby talk; confusion: structure better, cut "
+          f"nothing. 1 short question per open point{ONE_PATH['en']}, never bundled, no question list."
+          f"{REPLY_CHOICE['en']}{REPLY_NOSTYLE['en']}",
+}
+# The reply rule of the start card and of every turn anchor, the same per language in both: the layout, then
+# no filler, checked inside, consequences and the next step named.
 REPLY_RULE = {
-    "de": "Knapp, kein Gelaber, kein ungefragter Technik-Dump: intern prüfen; alle Namen, Folgen, "
-          f"nächsten Schritt nennen{REPLY_CHOICE['de']}, keine Stilansagen.",
-    "en": "Brief, no filler, no unasked tech dump: check internally; give all names, consequences, "
-          f"next step{REPLY_CHOICE['en']}; no style remarks.",
+    "de": f"{REPLY_SHAPE['de']} Kein Gelaber, intern prüfen; Folgen, nächsten Schritt nennen.",
+    "en": f"{REPLY_SHAPE['en']} No filler, check internally; name consequences, next step.",
 }
-# The same for the open decisions of the bottom line of the start card: one clear path needs just a yes or no.
-ONE_PATH = {"de": " (bei einem klaren Weg nur ein Ja/Nein)", "en": " (for one clear path just yes/no)"}
 
 
 # The conductor's main job, first line of the start card under the header: pass on the user's current task
@@ -342,9 +358,8 @@ def conductor_card(bus_dir, board_file, quota, first, get_ready=False, launcher=
             "kein Release-Reflex). Spur 1: Routine, Mini-Fixes, Übernahme mit Backup, lokaler reversibler Logik-Fix "
             "+ Zieltest (Patch+Beleg selbst prüfen; Ausschlüsse Fall 3); SELBST-CHECK: am Ziel, sonst Spur 2. Live "
             f"erst nach Zielprüfung (nie localhost). Bilder nur `{launcher} --show`, `open`/`xdg-open` nur auf Zuruf.",
-            f"6. Nach dem Batch `{launcher} --watch`, auch bei Timeout Geparktes/freie Plätze prüfen. Lang/Krise: "
-            "eigenständiges `Fazit:` unten (1-2 Sätze Stand + URL, offene Entscheidungen nummeriert"
-            f"{ONE_PATH['de']}, Vorschlag nur belegt).",
+            f"6. Nach dem Batch `{launcher} --watch`, auch bei Timeout Geparktes/freie Plätze prüfen; Stand mit "
+            "klickbarer URL, Vorschlag nur belegt.",
         ]
     else:
         lines = [
@@ -369,9 +384,8 @@ def conductor_card(bus_dir, board_file, quota, first, get_ready=False, launcher=
             "release reflex). Track 1: routine, mini fixes, takeover with backup, local reversible logic fix + target "
             "test (you check patch+proof; per branch 3); SELF-CHECK: on target, else Track 2. Live only after target "
             f"check (no localhost). Images only `{launcher} --show`, `open`/`xdg-open` only when asked.",
-            f"6. Run `{launcher} --watch` after the batch, check parked items/free slots even on timeout. Long/incident: "
-            "self-contained `Bottom line:` at the bottom (1-2 status sentences + URL, open decisions numbered"
-            f"{ONE_PATH['en']}, advice only with evidence).",
+            f"6. Run `{launcher} --watch` after the batch, check parked items/free slots even on timeout; status "
+            "with a clickable URL, advice only with evidence.",
         ]
     if ste100(cfg):
         lines.insert(3, STE100_RULE[lang])
@@ -385,8 +399,8 @@ def conductor_card(bus_dir, board_file, quota, first, get_ready=False, launcher=
 
 def conductor_turn_card(bus_dir, board_file, quota, launcher="ah01", cfg=None, lang=None):
     """The two line card of a normal follow-up turn: the live header and one anchor that opens with the
-    user's goal (TURN_GOAL) and names the rules that slip first (brevity, evidence, proportionate review,
-    images, the bottom line). The full start card
+    user's goal (TURN_GOAL) and names the rules that slip first (the reply layout, evidence, proportionate
+    review, images). The full start card
     returns with every session start, compaction, handover and handbook change."""
     cfg = config.load() if cfg is None else cfg
     lang = _lang(lang)
@@ -395,12 +409,12 @@ def conductor_turn_card(bus_dir, board_file, quota, launcher="ah01", cfg=None, l
     if lang == "de":
         anchor = (f"Dirigent, Deutsch. {TURN_GOAL['de']} {REPLY_RULE['de']} Durchziehen, nie zerfragen; Unverständnis: Stopp; "
                   "nie raten, Lücken nennen; verhältnismäßig prüfen, kein Prüf-Zirkus; "
-                  f"Bilder `{launcher} --show`, nie ungefragt `open`; lang: `Fazit:` unten.")
+                  f"Bilder `{launcher} --show`, nie ungefragt `open`.")
         memory = f" Vault ({launcher} --memory): vor Neuem index/search, Wissen und Ideen pflegen." if vault else ""
     else:
         anchor = (f"Conductor, English. {TURN_GOAL['en']} {REPLY_RULE['en']} Finish tasks, don't over-ask; confusion = stop; "
                   "never guess, name gaps; review proportionately, no review circus; "
-                  f"images `{launcher} --show`, never `open` unasked; long: `Bottom line:` last.")
+                  f"images `{launcher} --show`, never `open` unasked.")
         memory = f" Vault ({launcher} --memory): index/search first, compile knowledge and ideas." if vault else ""
     if ste100(cfg):
         anchor += " " + STE100_RULE[lang]
@@ -841,10 +855,10 @@ def solo_turn_card(bus_dir, board_file, quota=None, launcher="ah01", cfg=None, l
     lang = _lang(lang)
     header = _solo_header(bus_dir, board_file, quota, launcher, cfg, lang)
     if lang == "de":
-        anchor = "Solo, Deutsch. Selbst arbeiten, nur interne native Helfer. Board pflegen. Am Ziel prüfen, Eigenprüfung und Lücken nennen."
+        anchor = f"Solo, Deutsch. {REPLY_SHAPE['de']} Selbst arbeiten, nur interne native Helfer. Board pflegen. Am Ziel prüfen, Eigenprüfung und Lücken nennen."
         wiki = f" Wiki: {launcher} --memory index/search, Wissen pflegen."
     else:
-        anchor = "Solo, English. Work directly, native helpers only. Maintain the board. Check the target, label self-checks and gaps."
+        anchor = f"Solo, English. {REPLY_SHAPE['en']} Work directly, native helpers only. Maintain the board. Check the target, label self-checks and gaps."
         wiki = f" Wiki: {launcher} --memory index/search, maintain knowledge."
     if ste100(cfg):
         anchor += " " + STE100_RULE[lang]
@@ -860,7 +874,8 @@ def solo_card(bus_dir, board_file, quota=None, first=True, get_ready=False, laun
     guides = f"{design_guide_file(lang)}, {ops_guide_file(lang)}, {review_profiles_file(lang)}"
     if lang == "de":
         body = (
-            "Antworte knapp auf Deutsch. Programmiere, baue und teste selbst. Nutze erlaubte native Subagenten "
+            f"Antworte knapp auf Deutsch. {REPLY_SHAPE['de']}\n"
+            "Programmiere, baue und teste selbst. Nutze erlaubte native Subagenten "
             "deines Clients intern, sonst arbeite allein. Keine zweite Regie, externen Agenten, Rex-Worker oder "
             "Selbstaufträge (task-*, result-*). SKILL.md gilt nur für Team-Dirigenten, nicht laden. "
             "Eigene Sub-CLIs immer mit AH01_ISOLATED=1. Nur auf ausdrücklichen Nutzerwunsch ins Team wechseln. "
@@ -870,11 +885,11 @@ def solo_card(bus_dir, board_file, quota=None, first=True, get_ready=False, laun
             "Host-Rex-Server. Prüfe am echten Ziel. Benenne Eigenprüfung und Lücken ehrlich, behaupte kein "
             "Cross-Model-Review. Explizite Prüfpflichten bleiben bis zur Erfüllung offen.\n"
             f"Lies bei Bedarf zu Gestaltung, Betrieb und Prüfung jeweils {guides}. Wo Rollen getrennt sind, "
-            f"erledigst du Bau, {launcher} --show und Zielprüfung selbst. Keine ungefragten externen Viewer. "
-            "Bei Länge oder Krise steht Fazit: unten.")
+            f"erledigst du Bau, {launcher} --show und Zielprüfung selbst. Keine ungefragten externen Viewer.")
     else:
         body = (
-            "Reply briefly in English. Code, build and test yourself. Use permitted native subagents of your "
+            f"Reply briefly in English. {REPLY_SHAPE['en']}\n"
+            "Code, build and test yourself. Use permitted native subagents of your "
             "client internally, otherwise work alone. No second lead, external agents, Rex workers or tasks and "
             "reports to yourself (task-*, result-*). SKILL.md is for team conductors only, do not load it. "
             "Always use AH01_ISOLATED=1 for sub-CLIs. Switch to a team only on explicit user request. "
@@ -885,7 +900,7 @@ def solo_card(bus_dir, board_file, quota=None, first=True, get_ready=False, laun
             "review requirements open until fulfilled.\n"
             f"For design, operations and reviews consult the respective guide as needed: {guides}. Where roles "
             f"are separate, handle building, {launcher} --show and target checks yourself. No unrequested external "
-            "viewers. For long answers or crises put Bottom line: last.")
+            "viewers.")
     vault = config.memory_vault_path(cfg)
     return "\n".join(filter(None, (header, body, STE100_RULE[lang] if ste100(cfg) else "",
                                    memory_line(vault, launcher, lang) if vault else "",
