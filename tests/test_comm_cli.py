@@ -275,6 +275,88 @@ class Report(JournalCase):
         self.assertEqual((report["actor"], report["task"], report["data"]["status"], report["data"]["checks"]),
                          ("builder", "builder@1", "done", 1))
 
+    LONG_BODY = "# Findings\n\n" + "".join("- finding %d with details\n" % n for n in range(800))
+
+    def report_text(self, name="builder"):
+        with open(self.result_path(name), encoding="utf-8") as handle:
+            return handle.read()
+
+    def test_report_without_body_option_keeps_the_existing_text(self):
+        head = protocol.format_report("done", task="", summary="old summary", gaps=["old gap"], body="")
+        cases = {
+            "status line, no head": "STATUS: DONE\n" + self.LONG_BODY,
+            "status line and head": head + self.LONG_BODY,
+            "plain text": self.LONG_BODY,
+            "german marker": "STATUS: FERTIG\n---\nsummary: \"alt\"\n---\n" + self.LONG_BODY,
+        }
+        for label, existing in cases.items():
+            with self.subTest(label):
+                self.write(self.result_path("builder"), existing)
+                code, out, err = self.main_json("--report", "--status", "done", "--summary", "New summary", "--json",
+                                                worker_name="builder")
+                self.assertEqual(code, 0, err)
+                self.assertIs(out["preserved_body"], True)
+                text = self.report_text()
+                parsed = protocol.parse_report(text)
+                self.assertEqual(parsed["body"], self.LONG_BODY)
+                self.assertEqual(parsed["header"]["summary"], "New summary")
+                self.assertEqual(parsed["header"]["gaps"], [], "the old head is replaced, not kept")
+                self.assertEqual(text.count("STATUS:"), 1, "no second status line")
+                self.assertEqual(text.count("\n---\n"), 2, "exactly one head block")
+                self.assertTrue(text.startswith("STATUS: DONE\n---\n"))
+
+    def test_report_without_body_option_text_output_names_the_kept_text(self):
+        self.write(self.result_path("builder"), "STATUS: DONE\n\nhand written\n")
+        code, out, err = self.main("--report", "--summary", "x", worker_name="builder")
+        self.assertEqual(code, 0, err)
+        self.assertIn("existing report text was kept", out)
+        self.assertEqual(protocol.parse_report(self.report_text())["body"], "\nhand written\n")
+
+    def test_explicit_body_still_replaces_the_text(self):
+        for argv, body in ((("--body", "Neu"), "Neu\n"), (("--body", ""), "")):
+            with self.subTest(argv=argv):
+                self.write(self.result_path("builder"), "STATUS: DONE\n" + self.LONG_BODY)
+                code, out, err = self.main_json("--report", "--summary", "x", *argv, "--json", worker_name="builder")
+                self.assertEqual(code, 0, err)
+                self.assertNotIn("preserved_body", out)
+                self.assertEqual(protocol.parse_report(self.report_text())["body"], body)
+        body_file = self.write(os.path.join(self.tmp, "body.md"), "From file\n")
+        self.write(self.result_path("builder"), "STATUS: DONE\n" + self.LONG_BODY)
+        self.assertEqual(self.main("--report", "--summary", "x", "--body-file", body_file, worker_name="builder")[0], 0)
+        self.assertEqual(protocol.parse_report(self.report_text())["body"], "From file\n")
+
+    def test_report_without_existing_file_or_with_empty_body_writes_no_body(self):
+        code, out, err = self.main_json("--report", "--summary", "x", "--json", worker_name="builder")
+        self.assertEqual(code, 0, err)
+        self.assertNotIn("preserved_body", out)
+        self.assertEqual(protocol.parse_report(self.report_text())["body"], "")
+        code, out, err = self.main_json("--report", "--summary", "again", "--json", worker_name="builder")
+        self.assertEqual(code, 0, err)
+        self.assertNotIn("preserved_body", out, "an empty body is nothing to keep")
+        self.assertEqual(self.report_text().count("STATUS:"), 1)
+
+    def test_report_never_follows_a_symlinked_result_file(self):
+        target = self.write(os.path.join(self.tmp, "outside.md"), "STATUS: DONE\n\nsecret plan outside the run\n")
+        os.symlink(target, self.result_path("builder"))
+        code, out, err = self.main_json("--report", "--summary", "x", "--json", worker_name="builder")
+        self.assertEqual(code, 0, err)
+        self.assertNotIn("preserved_body", out)
+        self.assertFalse(os.path.islink(self.result_path("builder")))
+        self.assertNotIn("outside the run", self.report_text())
+        with open(target, encoding="utf-8") as handle:
+            self.assertEqual(handle.read(), "STATUS: DONE\n\nsecret plan outside the run\n")
+
+    def test_report_with_unclosed_head_or_secret_in_kept_text_writes_nothing(self):
+        for existing, needle in (("STATUS: DONE\n---\nsummary: \"x\"\nbody without end\n", "closing ---"),
+                                 ("STATUS: DONE\n\ntoken ghp_" + "a" * 36 + "\n", "secret")):
+            with self.subTest(needle=needle):
+                self.write(self.result_path("builder"), existing)
+                code, _, err = self.main("--report", "--summary", "x", worker_name="builder")
+                self.assertEqual(code, 2, err)
+                self.assertIn(needle, err.lower() if needle == "secret" else err)
+                self.assertEqual(self.report_text(), existing)
+        self.assertEqual(self.journal(), [])
+
     def test_german_marker_and_body_sources(self):
         os.environ["AH01_LANG"] = "de"
         body = self.write(os.path.join(self.tmp, "body.md"), "Aus Datei\n")
