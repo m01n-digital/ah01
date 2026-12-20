@@ -12,27 +12,83 @@ from tests.helpers import IsolatedCase
 
 from ah01 import cards, config, runs
 
-# The main job of the start card and the goal at the front of the turn anchor have budgets of their own: they
-# came on top of the slimmed cards, everything else keeps the old budgets (2420, 600 and 710, see
-# RestWithinOldBudgetTest).
+# The main job of the start card and the goal at the front of the turn anchor have budgets of their own, so do
+# the reply layout (REPLY_SHAPE_MAX) and the example question of the start card (REPLY_EXAMPLE_MAX). The rest of
+# each card has a budget of its own as well (REST_*, see RestWithinOldBudgetTest). The content bridge made the
+# layout longer, so the rest had to shrink: the rests went down from 2420, 600 and 710 to 2200, 480 and 560, and
+# the whole turn card from 1302 to 1232 characters (1412 to 1312 with the wiki note).
 MAIN_JOB_MAX = 370              # characters of the main job line, with brief.md and board.md
 TURN_GOAL_MAX = 190             # characters of the goal sentence in the turn anchor
-OLD_START_CARD_MAX, OLD_TURN_CARD_MAX, OLD_TURN_CARD_WITH_MEMORY_MAX = 2420, 600, 710
-# The reply layout (cards.REPLY_SHAPE: result first, short blocks, no unasked dump, technical terms, one question
-# per open point with the one-path clause cards.ONE_PATH, options only on a real open choice cards.REPLY_CHOICE and
-# no style remarks cards.REPLY_NOSTYLE) replaced the old bottom line rule and "all names". It has its own budget,
-# everything else had to shrink. All four cards and the follow-up reminder carry it, so the clauses are in it.
-REPLY_CHOICE_MAX = 65           # characters of the options clause inside the reply layout
-ONE_PATH_MAX = 40               # characters of the one-path clause inside the reply layout
-REPLY_SHAPE_MAX = 510           # characters of the reply layout, in the start card, the turn anchor and both Solo cards
-START_CARD_MAX = (OLD_START_CARD_MAX + MAIN_JOB_MAX + 1 + REPLY_SHAPE_MAX + 1)  # no memory/handover
-TURN_CARD_MAX = OLD_TURN_CARD_MAX + TURN_GOAL_MAX + 1 + REPLY_SHAPE_MAX + 1    # no memory note
-TURN_CARD_WITH_MEMORY_MAX = OLD_TURN_CARD_WITH_MEMORY_MAX + TURN_GOAL_MAX + 1 + REPLY_SHAPE_MAX + 1
+REST_START_CARD_MAX, REST_TURN_CARD_MAX, REST_TURN_CARD_WITH_MEMORY_MAX = 2200, 480, 560
+# The reply layout (cards.REPLY_SHAPE: result first, short blocks, the content bridge, technical terms, one stop on
+# confusion, one question per open point with the one-path clause cards.ONE_PATH, options only on a real open
+# choice cards.REPLY_CHOICE, long content as a linked file) replaced the old bottom line rule and "all names". All
+# four cards and the follow-up reminder carry it, so the clauses are in it.
+REPLY_CHOICE_MAX = 40           # characters of the options clause inside the reply layout
+ONE_PATH_MAX = 30               # characters of the one-path clause inside the reply layout
+REPLY_SHAPE_MAX = 560           # characters of the reply layout, in the start card, the turn anchor and both Solo cards
+REPLY_EXAMPLE_MAX = 200         # characters of the example question, in the start card only
+START_CARD_MAX = (REST_START_CARD_MAX + MAIN_JOB_MAX + 1 + REPLY_SHAPE_MAX + 1
+                  + REPLY_EXAMPLE_MAX + 1)                                       # no memory/handover
+TURN_CARD_MAX = REST_TURN_CARD_MAX + TURN_GOAL_MAX + 1 + REPLY_SHAPE_MAX + 1    # no memory note
+TURN_CARD_WITH_MEMORY_MAX = REST_TURN_CARD_WITH_MEMORY_MAX + TURN_GOAL_MAX + 1 + REPLY_SHAPE_MAX + 1
 SOLO_CARD_MAX = 1900 + REPLY_SHAPE_MAX + 1                     # Solo start card without memory
 SOLO_TURN_MAX, SOLO_TURN_WITH_MEMORY_MAX = 550 + REPLY_SHAPE_MAX + 1, 660 + REPLY_SHAPE_MAX + 1
-# The reply layout and the reply rule, word for word: the layout first, then no filler, checked inside,
-# consequences and the next step or options named, no style announcements.
+# The turn anchor of 37bc910 with the style rule on: 1189 characters and 17 negations in the German anchor. The
+# calm, positive anchor stays well below both, with the style rule on and the wiki note off.
+TURN_ANCHOR_MAX = 1100
+ANCHOR_NEGATIONS_MAX = 4
+NEGATIONS = {"de": r"\b(nie|niemals|nicht|nichts|kein|keine|keinen|keiner|null|ohne)\b",
+             "en": r"\b(no|never|not|nothing|without|don't|zero)\b"}
+# The reply layout and the reply rule, word for word: the layout first, then the next step.
 REPLY_SHAPE = {
+    "de": "Aufbau: Ergebnis zuerst (1-2 Sätze), dann kurze Blöcke mit je 1 Thema. Inhaltsbrücke: Vor jeder Frage und "
+          "jedem Rückbezug in 1 Satz Gegenstand, Grund oder konkrete Textstelle und Folge nennen; nichts aus alten "
+          "Chats oder Notizen als bekannt voraussetzen. Fachbegriffe behalten. Bei Unverständnis Ausführung stoppen, "
+          "neu gliedern, konkret zeigen. Je offenem Punkt 1 kurze Frage (klarer Weg: Ja/Nein). Optionen nur bei "
+          "echter offener Wahl. Langes als Datei/Wiki, im Chat Kurzfassung + klickbarer Link; interne Datei-/"
+          "Worker-Namen nur, wenn nötig.",
+    "en": "Layout: result first (1-2 sentences), then short blocks with 1 topic each. Content bridge: before every "
+          "question and reference back, name the subject, the reason or exact passage and the consequence in 1 "
+          "sentence; assume nothing from old chats or notes is known. Keep technical terms. On confusion stop the "
+          "run, restructure, show it concretely. 1 short question per open point (one clear path: yes/no). Options "
+          "only on a real open choice. Long content as a file/wiki page, in chat a summary + clickable link; "
+          "internal file/worker names only when needed.",
+}
+REPLY_RULE = {
+    "de": REPLY_SHAPE["de"] + " Nächsten Schritt nennen.",
+    "en": REPLY_SHAPE["en"] + " Name the next step.",
+}
+# The example of a good question, word for word: generic, the reason in the first sentence, then the decision.
+REPLY_EXAMPLE = {
+    "de": "Beispiel für eine gute Frage: „Die Staging-Kopie läuft noch im Testmodus mit blockiertem Mailversand und "
+          "wird nicht direkt live geschaltet. Soll ich sie abräumen und den Versand freigeben?“",
+    "en": "Example of a good question: \"The staging copy still runs in test mode with mail sending blocked and does "
+          "not go live as it is. Shall I remove it and enable sending?\"",
+}
+# The duties of the layout, each checked on every rendered card that carries it (ReplyShapeTest).
+SHAPE_DUTIES = {
+    "de": ("Ergebnis zuerst (1-2 Sätze)", "kurze Blöcke mit je 1 Thema", "Inhaltsbrücke: Vor jeder Frage und jedem "
+           "Rückbezug", "Gegenstand, Grund oder konkrete Textstelle und Folge nennen",
+           "nichts aus alten Chats oder Notizen als bekannt voraussetzen", "Fachbegriffe behalten",
+           "Bei Unverständnis Ausführung stoppen, neu gliedern, konkret zeigen", "Je offenem Punkt 1 kurze Frage",
+           "(klarer Weg: Ja/Nein)", "Optionen nur bei echter offener Wahl", "Langes als Datei/Wiki",
+           "im Chat Kurzfassung + klickbarer Link", "interne Datei-/Worker-Namen nur, wenn nötig"),
+    "en": ("result first (1-2 sentences)", "short blocks with 1 topic each", "Content bridge: before every question "
+           "and reference back", "name the subject, the reason or exact passage and the consequence",
+           "assume nothing from old chats or notes is known", "Keep technical terms",
+           "On confusion stop the run, restructure, show it concretely", "1 short question per open point",
+           "(one clear path: yes/no)", "Options only on a real open choice", "Long content as a file/wiki page",
+           "in chat a summary + clickable link", "internal file/worker names only when needed"),
+}
+# The duties inside the rule, each checked on the rendered start card and turn anchor.
+REPLY_DUTIES = {
+    "de": SHAPE_DUTIES["de"] + ("Nächsten Schritt nennen",),
+    "en": SHAPE_DUTIES["en"] + ("Name the next step",),
+}
+# The reply layout and the reply rule of 37bc910, before the content bridge (ContentBridgeTest): a stack of
+# prohibitions that the calm, positive layout replaced.
+OLD_REPLY_SHAPE = {
     "de": "Aufbau: Ergebnis zuerst (1-2 Sätze), dann kurze Blöcke, 1 Thema je Block; Langes als Datei/Wiki, im "
           "Chat Kurzfassung + Link. Kein ungefragter Technik-Dump (Code-Dateien, Ordner, Worker-Namen, eigene "
           "Kürzel); relevante Links klickbar. Fachbegriffe behalten, nie Kindergartensprache; Unverständnis: besser "
@@ -44,37 +100,21 @@ REPLY_SHAPE = {
           "nothing. 1 short question per open point (one clear path: just yes/no), never bundled, no question list. "
           "Options only on a real open choice, never fake alternatives. No style remarks.",
 }
-REPLY_RULE = {
-    "de": REPLY_SHAPE["de"] + " Kein Gelaber, intern prüfen; Folgen, nächsten Schritt nennen.",
-    "en": REPLY_SHAPE["en"] + " No filler, check internally; name consequences, next step.",
-}
-# The duties of the layout, each checked on every rendered card that carries it (ReplyShapeTest).
-SHAPE_DUTIES = {
-    "de": ("Ergebnis zuerst (1-2 Sätze)", "kurze Blöcke, 1 Thema je Block", "Langes als Datei/Wiki",
-           "im Chat Kurzfassung + Link", "Kein ungefragter Technik-Dump", "Code-Dateien, Ordner, Worker-Namen, eigene "
-           "Kürzel", "relevante Links klickbar", "Fachbegriffe behalten", "nie Kindergartensprache",
-           "Unverständnis: besser gliedern, nichts streichen", "Je offenem Punkt 1 kurze Frage",
-           "(klarer Weg: nur Ja/Nein)", "nie gebündelt", "kein Fragenkatalog",
-           "Optionen nur bei echter offener Wahl", "nie Schein-Alternativen", "Keine Stilansagen"),
-    "en": ("result first (1-2 sentences)", "short blocks, 1 topic each", "long content as a file/wiki page",
-           "in chat a summary + link", "No unasked tech dump", "code files, folders, worker names, own abbreviations",
-           "relevant links clickable", "Keep technical terms", "never baby talk",
-           "confusion: structure better, cut nothing", "1 short question per open point",
-           "(one clear path: just yes/no)", "never bundled", "no question list",
-           "Options only on a real open choice", "never fake alternatives", "No style remarks"),
-}
-# The duties inside the rule, each checked on the rendered start card and turn anchor.
-REPLY_DUTIES = {
-    "de": SHAPE_DUTIES["de"] + ("Kein Gelaber", "intern prüfen", "Folgen, nächsten Schritt nennen"),
-    "en": SHAPE_DUTIES["en"] + ("No filler", "check internally", "name consequences, next step"),
+OLD_REPLY_RULE = {
+    "de": OLD_REPLY_SHAPE["de"] + " Kein Gelaber, intern prüfen; Folgen, nächsten Schritt nennen.",
+    "en": OLD_REPLY_SHAPE["en"] + " No filler, check internally; name consequences, next step.",
 }
 OLD_BREVITY = {"de": ("Knapp, direkt, klare Optionen.", "Knapp, kein Gelaber."),
                "en": ("Brief, direct, clear options.", "Brief, no filler.")}
 # What the reply layout replaced: the bottom line at the end and "all names" (they led to text walls with an
 # unasked dump of files, folders and worker names). None of it may come back in any card.
-GONE = {"de": ("Fazit", "alle Namen", "Lang/Krise", "lang: `", "Bei Länge oder Krise", "keine ungefragten Pfade"),
+GONE = {"de": ("Fazit", "alle Namen", "Lang/Krise", "lang: `", "Bei Länge oder Krise", "keine ungefragten Pfade",
+               "Kein ungefragter Technik-Dump", "Kindergartensprache", "besser gliedern, nichts streichen",
+               "Kein Gelaber", "Keine Stilansagen", "nie Schein-Alternativen", "kein Fragenkatalog",
+               "Unverständnis: Stopp", "harter Stopp"),
         "en": ("Bottom line", "all names", "Long/incident", "long: `", "For long answers or crises",
-               "no unasked paths")}
+               "no unasked paths", "No unasked tech dump", "baby talk", "structure better, cut nothing", "No filler",
+               "No style remarks", "never fake alternatives", "no question list", "confusion = stop", "hard stop")}
 SKILL_PATH_BUDGET = 95          # the handbook path is measured as if it were this long (a typical venv)
 # A realistic header: a bus of a real run and the quota of three agents.
 BUS = "/home/user/.local/state/ah01/runs/20261130-2044-project-f35b"
@@ -97,9 +137,9 @@ def turn_card(lang, cfg=None):
 
 
 def later_clauses(lang, start=False):
-    """Length of the clauses with budgets of their own that a card carries (see REPLY_CHOICE_MAX and
-    REPLY_SHAPE_MAX), the same in the start card and the turn anchor."""
-    return len(cards.REPLY_SHAPE[lang]) + 1
+    """Length of the clauses with budgets of their own that a card carries: the reply layout (REPLY_SHAPE_MAX) in
+    the start card and the turn anchor, and the example question (REPLY_EXAMPLE_MAX) in the start card only."""
+    return len(cards.REPLY_SHAPE[lang]) + 1 + (len(cards.REPLY_EXAMPLE[lang]) + 1 if start else 0)
 
 
 def measured(card, lang):
@@ -305,9 +345,21 @@ THREE_AGENTS = ("agy", "claude", "codex")
 # The slimmed cards before Pi (skill diet, 174c75d) with the Track 1 gate of v0.3.0 in rule 5 of the start card,
 # the main job above the role line, "Modellwahl"/"Model choice" in rule 4 and the goal at the front of the turn
 # anchor (MainJobTest), options only on a real open choice and one clear path as yes/no (OnePathNoFakeOptionsTest),
-# and the reply layout in place of the bottom line (ReplyShapeTest): card_digest of every case of
-# CardsWithoutMemoryTest.
+# the reply layout in place of the bottom line (ReplyShapeTest) and the content bridge with the example question
+# (ContentBridgeTest): card_digest of every case of CardsWithoutMemoryTest.
 CARD_SHA256_WITHOUT_PI = {
+    ("en", "default"): "e6acb3c53604ad41a5eaaaa578edfcda65902c694c3343ef2a6502f47faca4ef",
+    ("en", "three"): "e6acb3c53604ad41a5eaaaa578edfcda65902c694c3343ef2a6502f47faca4ef",
+    ("en", "two"): "d38c6409707793e06eefc5534cf735c5a6899cf7802bbf1e76652e8dabc9b189",
+    ("en", "pi table only"): "e6acb3c53604ad41a5eaaaa578edfcda65902c694c3343ef2a6502f47faca4ef",
+    ("de", "default"): "897fcfb9fd8712bd2adb4f688e98daa4db16d41464cf75934d8d5d3a82e45b42",
+    ("de", "three"): "897fcfb9fd8712bd2adb4f688e98daa4db16d41464cf75934d8d5d3a82e45b42",
+    ("de", "two"): "55d850b40b4e1ecbbda9e79093f9973257790ac766a5f3aa980824bc56e72f96",
+    ("de", "pi table only"): "897fcfb9fd8712bd2adb4f688e98daa4db16d41464cf75934d8d5d3a82e45b42",
+}
+# The same cards before the content bridge (37bc910, ContentBridgeTest): only the reply rule with the new example
+# question, rule 2 and the end of the turn anchor changed.
+CARD_SHA256_BEFORE_CONTENT_BRIDGE = {
     ("en", "default"): "a231ec1005501ea3453878000de2d74e16ea566004db6f356f185bf0fd9a7711",
     ("en", "three"): "a231ec1005501ea3453878000de2d74e16ea566004db6f356f185bf0fd9a7711",
     ("en", "two"): "0676ec71e82d4ab857d69200d1204de8f2c5ab1e0c1ea34c6ab070a9ed140fd8",
@@ -489,13 +541,12 @@ class StartCardTest(IsolatedCase):
              "top of brief.md, every task", "never rebuild/rewrite it on your own",
              "topic change: switch brief.md/board.md at once", "Check every result yourself, hard: task met, yes/no?",
              "After a fix check again before \"approved\"", "never post unchecked copy/drafts in chat"),
-            ("Always reply in English.", REPLY_RULE["en"], "Read it in full.",
+            ("Always reply in English.", REPLY_RULE["en"] + " " + REPLY_EXAMPLE["en"], "Read it in full.",
              "First: UI, design, media, copy -> DESIGN_AND_CONTENT.md; servers,"),
             ("1. Brief (brief.md) first", "real build/check/preview path in every task",
              "instructions/corrections in decisions.md at once", "Never overwrite user work unasked."),
             ("2. Finish tasks, required parts, own fixes, don't over-ask;",
-             "QUESTION only on open choice, missing input, risk", "user confused = hard stop, explain/show first",
-             "never guess", "web/docs ≠ real state",
+             "QUESTION only on open choice, missing input, risk", "never guess", "web/docs ≠ real state",
              "\"unused\"/\"dead\"/\"safe\" only with measured evidence", "never generalize partial measurements",
              "name gaps", "block/delete only with usage evidence",
              "never guess, not even once refuted", "No user tests on guesses: verify, fix yourself first."),
@@ -519,12 +570,11 @@ class StartCardTest(IsolatedCase):
              "Themenwechsel: brief.md/board.md sofort umstellen",
              "Jedes Ergebnis selbst hart prüfen: Aufgabe erfüllt, ja/nein?",
              "Nach Fix erst erneut prüfen, dann „abgenommen“", "Texte/Entwürfe nie ungeprüft in den Chat"),
-            ("Antworte immer Deutsch.", REPLY_RULE["de"], "Lies es ganz."),
+            ("Antworte immer Deutsch.", REPLY_RULE["de"] + " " + REPLY_EXAMPLE["de"], "Lies es ganz."),
             ("1. Erst Steckbrief (brief.md)", "echter Build-/Prüf-/Vorschauweg in jeden Auftrag",
              "Vorgaben sofort in decisions.md", "Nutzerarbeit nie ungefragt überschreiben."),
             ("2. Aufträge, Pflichtteile, eigene Fixes durchziehen, nicht zerfragen;",
-             "RÜCKFRAGE nur bei offener Wahl, Fehlendem, Risiko", "Unverständnis = harter Stopp, erst erklären/zeigen",
-             "nie raten", "Web/Doku ≠ Ist", "„ungenutzt/tot/sicher“ nur mit Messbeleg",
+             "RÜCKFRAGE nur bei offener Wahl, Fehlendem, Risiko", "nie raten", "Web/Doku ≠ Ist", "„ungenutzt/tot/sicher“ nur mit Messbeleg",
              "Teil-Messung nie verallgemeinern", "Sperren/Löschen nur mit Nutzungsbeleg",
              "Lücken nennen", "nie raten, auch nach Widerlegung",
              "Kein Nutzer-Test auf Verdacht: selbst belegen/fixen."),
@@ -625,12 +675,12 @@ class StartCardTest(IsolatedCase):
 class TurnCardTest(IsolatedCase):
     def test_anchor_names_the_rules_that_slip_first(self):
         for lang, needs in (
-                ("en", ("Conductor, English.", REPLY_RULE["en"], "Finish tasks, don't over-ask",
-                        "confusion = stop", "never guess, name gaps", "review proportionately, no review circus",
-                        "images `ah01 --show`", "never `open` unasked")),
-                ("de", ("Dirigent, Deutsch.", REPLY_RULE["de"], "Durchziehen, nie zerfragen", "Unverständnis: Stopp",
-                        "nie raten, Lücken nennen", "verhältnismäßig prüfen, kein Prüf-Zirkus", "Bilder `ah01 --show`",
-                        "nie ungefragt `open`"))):
+                ("en", ("Conductor, English.", REPLY_RULE["en"], "Finish tasks instead of over-asking",
+                        "name gaps instead of guessing", "review proportionately instead of a review circus",
+                        "images via `ah01 --show`", "`open` only when asked")),
+                ("de", ("Dirigent, Deutsch.", REPLY_RULE["de"], "Durchziehen statt zerfragen",
+                        "Lücken nennen statt raten", "verhältnismäßig prüfen statt Prüf-Zirkus",
+                        "Bilder per `ah01 --show`", "`open` nur auf Zuruf"))):
             anchor = turn_card(lang).splitlines()[1]
             for phrase in needs:
                 with self.subTest(lang=lang, phrase=phrase):
@@ -652,7 +702,7 @@ class TurnCardTest(IsolatedCase):
 
     def test_reply_rule_carries_every_duty_in_both_rendered_cards(self):
         """Brief and complete: the rendered start card (role line) and the turn anchor each carry every duty,
-        and the card never teaches the style remark itself."""
+        and the card never teaches a style remark itself."""
         for lang, duties in REPLY_DUTIES.items():
             with self.subTest(lang=lang):
                 self.assertEqual(REPLY_RULE[lang], cards.REPLY_RULE[lang])
@@ -726,18 +776,16 @@ class HandoverRealityCheckTest(IsolatedCase):
 
 class CounterweightRuleTest(IsolatedCase):
     """v0.2.13: given tasks, their obvious parts and own fixes are finished without pointless questions;
-    QUESTION only for a real open choice, missing material or risk; a user who does not understand is a hard
-    stop. Fitted into the unchanged budgets by tightening, not by growing the cards."""
+    QUESTION only for a real open choice, missing material or risk. A user who does not understand stops the run:
+    that clause lives once in the reply layout (ContentBridgeTest), no longer a second time in rule 2 or the
+    anchor."""
     START = {
         "de": ("2. Aufträge, Pflichtteile, eigene Fixes durchziehen, nicht zerfragen;",
-               "RÜCKFRAGE nur bei offener Wahl, Fehlendem, Risiko",
-               "Unverständnis = harter Stopp, erst erklären/zeigen"),
+               "RÜCKFRAGE nur bei offener Wahl, Fehlendem, Risiko"),
         "en": ("2. Finish tasks, required parts, own fixes, don't over-ask;",
-               "QUESTION only on open choice, missing input, risk",
-               "user confused = hard stop, explain/show first"),
+               "QUESTION only on open choice, missing input, risk"),
     }
-    ANCHOR = {"de": ("Durchziehen, nie zerfragen", "Unverständnis: Stopp"),
-              "en": ("Finish tasks, don't over-ask", "confusion = stop")}
+    ANCHOR = {"de": ("Durchziehen statt zerfragen",), "en": ("Finish tasks instead of over-asking",)}
 
     def test_start_card_rule_two_carries_the_counterweight_before_the_evidence_rule(self):
         for lang, phrases in self.START.items():
@@ -748,6 +796,7 @@ class CounterweightRuleTest(IsolatedCase):
                 evidence = "nie raten" if lang == "de" else "never guess"
                 self.assertLess(rule.index(phrases[-1]), rule.index(evidence))
                 self.assertNotIn("Unklar? RÜCKFRAGE." if lang == "de" else "Unclear? Ask", rule)
+                self.assertNotIn("Unverständnis" if lang == "de" else "confus", rule)
 
     def test_turn_anchor_carries_the_counterweight(self):
         for lang, phrases in self.ANCHOR.items():
@@ -759,8 +808,8 @@ class CounterweightRuleTest(IsolatedCase):
     def test_open_stays_allowed_on_request_and_the_result_comes_first(self):
         """Tightening must not turn the open rule into an absolute ban; the result comes first, no bottom line."""
         for lang, start_open, turn_open, first in (
-                ("de", "`open`/`xdg-open` nur auf Zuruf", "nie ungefragt `open`", "Ergebnis zuerst"),
-                ("en", "`open`/`xdg-open` only when asked", "never `open` unasked", "result first")):
+                ("de", "`open`/`xdg-open` nur auf Zuruf", "`open` nur auf Zuruf", "Ergebnis zuerst"),
+                ("en", "`open`/`xdg-open` only when asked", "`open` only when asked", "result first")):
             with self.subTest(lang=lang):
                 card, anchor = start_card(lang), turn_card(lang).splitlines()[1]
                 self.assertIn(start_open, card)
@@ -793,7 +842,7 @@ class ProportionalityBrakeTest(IsolatedCase):
                    "Ausprobieren lokal, kein Release-Reflex).",
              "en": "5. Review proportionately (no review circus/monster jobs; trifles never block; "
                    "tryouts local, no release reflex)."}
-    ANCHOR = {"de": "verhältnismäßig prüfen, kein Prüf-Zirkus", "en": "review proportionately, no review circus"}
+    ANCHOR = {"de": "verhältnismäßig prüfen statt Prüf-Zirkus", "en": "review proportionately instead of a review circus"}
 
     def test_start_card_rule_five_opens_with_the_brake(self):
         for lang, brake in self.START.items():
@@ -962,12 +1011,13 @@ class MainJobTest(IsolatedCase):
 
 
 class RestWithinOldBudgetTest(IsolatedCase):
-    """Only the main job and the turn goal are new: everything else on both cards stays within the old budgets,
-    in the worst cases (quota warnings, the 114 and 64 character bus, the launcher ah01-test, a 98 character
+    """Besides the clauses with budgets of their own (main job, turn goal, reply layout, example question) the rest
+    of both cards stays within its tightened budget (REST_*), in the worst cases (quota warnings, the 114 and 64 character bus, the launcher ah01-test, a 98 character
     vault) and with three or four agents."""
 
     def test_rest_of_the_cards_keeps_the_old_budgets(self):
-        """The same worst cases as FourAgentBudgetTest, measured without the main job line or the turn goal."""
+        """The same worst cases as FourAgentBudgetTest, measured without the main job line, the turn goal, the reply
+        layout and the example question."""
         bus64 = BUS.replace("project", "ah01-public")
         vault = QuotaWarningTest.VAULT_98
         starts = ((BUS, "ah01"), (LONG_BUS, "ah01"), (LONG_BUS, "ah01-test"), (bus64, "ah01-test"))
@@ -981,14 +1031,14 @@ class RestWithinOldBudgetTest(IsolatedCase):
                                                 launcher=launcher, cfg=config.Config(path="", enabled_agents=agents),
                                                 lang=lang)
                     self.assertLessEqual(measured(card, lang) - len(card.splitlines()[1]) - 1
-                                         - later_clauses(lang, start=True), OLD_START_CARD_MAX)
+                                         - later_clauses(lang, start=True), REST_START_CARD_MAX)
             for bus, launcher, vault_path in turns:
                 with self.subTest(lang=lang, agents=len(agents), card="turn", bus=len(bus), launcher=launcher,
                                   vault=bool(vault_path)):
                     cfg = config.Config(path="", enabled_agents=agents, memory_vault=vault_path)
                     card = cards.conductor_card(bus, os.path.join(bus, "board.md"), quota, False, launcher=launcher,
                                                 cfg=cfg, lang=lang)
-                    budget = OLD_TURN_CARD_WITH_MEMORY_MAX if vault_path else OLD_TURN_CARD_MAX
+                    budget = REST_TURN_CARD_WITH_MEMORY_MAX if vault_path else REST_TURN_CARD_MAX
                     self.assertLessEqual(len(card) - len(cards.TURN_GOAL[lang]) - 1 - later_clauses(lang), budget)
 
 
@@ -1014,12 +1064,10 @@ class Ste100CardsTest(IsolatedCase):
         }
 
     def test_the_wording_of_the_rule(self):
-        self.assertEqual(self.RULE["de"], "Stil (ASD-STE100): kurze aktive Sätze (max. ca. 20 Wörter), ein Gedanke pro "
-                         "Satz, Fachbegriffe behalten, keine Kindergartensprache, immer dasselbe Wort für dieselbe "
-                         "Sache, keine eigenen Kürzel, null Füllwörter; normales Deutsch, kein Telegrammstil.")
-        self.assertEqual(self.RULE["en"], "Style (ASD-STE100): short active sentences (max ~20 words), one idea per "
-                         "sentence, keep technical terms, no baby talk, same word for the same thing, no own "
-                         "abbreviations, zero filler; natural prose, not telegraphic.")
+        self.assertEqual(self.RULE["de"], "Stil (ASD-STE100): kurze aktive Sätze, ein Gedanke pro Satz, immer dasselbe "
+                         "Wort für dieselbe Sache; normales Deutsch statt Telegrammstil.")
+        self.assertEqual(self.RULE["en"], "Style (ASD-STE100): short active sentences, one idea per sentence, the same "
+                         "word for the same thing; natural prose instead of a telegraphic style.")
         self.assertIn("SELBST-CHECK bleibt vollständig mit Befehlen, Pfaden und Belegen", self.WORKER_RULE["de"])
         self.assertIn("SELF-CHECK stays complete with commands, paths and evidence", self.WORKER_RULE["en"])
 
@@ -1161,12 +1209,12 @@ OLD_CHOICE = {"de": " (Optionen nur bei echter offener Wahl, nie Schein-Alternat
 OLD_ONE_PATH = {"de": " (bei einem klaren Weg nur ein Ja/Nein)", "en": " (for one clear path just yes/no)"}
 BEFORE_REPLY_SHAPE = {
     "de": (("Knapp, kein Gelaber, kein ungefragter Technik-Dump: intern prüfen; alle Namen, Folgen, nächsten Schritt "
-            "nennen (Optionen nur bei echter offener Wahl, nie Schein-Alternativen), keine Stilansagen.", REPLY_RULE["de"]),
+            "nennen (Optionen nur bei echter offener Wahl, nie Schein-Alternativen), keine Stilansagen.", OLD_REPLY_RULE["de"]),
            (". Lang/Krise: eigenständiges `Fazit:` unten (1-2 Sätze Stand + URL, offene Entscheidungen nummeriert"
             + OLD_ONE_PATH["de"] + ", Vorschlag nur belegt).", "; Stand mit klickbarer URL, Vorschlag nur belegt."),
            ("nie ungefragt `open`; lang: `Fazit:` unten.", "nie ungefragt `open`.")),
     "en": (("Brief, no filler, no unasked tech dump: check internally; give all names, consequences, next step "
-            "(options only on a real open choice, never fake alternatives); no style remarks.", REPLY_RULE["en"]),
+            "(options only on a real open choice, never fake alternatives); no style remarks.", OLD_REPLY_RULE["en"]),
            (". Long/incident: self-contained `Bottom line:` at the bottom (1-2 status sentences + URL, open decisions "
             "numbered" + OLD_ONE_PATH["en"] + ", advice only with evidence).",
             "; status with a clickable URL, advice only with evidence."),
@@ -1174,8 +1222,37 @@ BEFORE_REPLY_SHAPE = {
 }
 
 
+# The wording of 37bc910, before the content bridge (ContentBridgeTest): the reply rule with its prohibitions (the
+# example question of the start card is new), the confusion stop in rule 2 and the end of the turn anchor.
+BEFORE_CONTENT_BRIDGE = {
+    "de": ((OLD_REPLY_RULE["de"], REPLY_RULE["de"] + " " + REPLY_EXAMPLE["de"]),
+           (OLD_REPLY_RULE["de"], REPLY_RULE["de"]),
+           ("Fehlendem, Risiko; Unverständnis = harter Stopp, erst erklären/zeigen; nie raten",
+            "Fehlendem, Risiko; nie raten"),
+           ("Durchziehen, nie zerfragen; Unverständnis: Stopp; nie raten, Lücken nennen; verhältnismäßig prüfen, kein "
+            "Prüf-Zirkus; Bilder `", "Durchziehen statt zerfragen; Lücken nennen statt raten; verhältnismäßig prüfen "
+            "statt Prüf-Zirkus; Bilder per `"),
+           (" --show`, nie ungefragt `open`.", " --show`, `open` nur auf Zuruf.")),
+    "en": ((OLD_REPLY_RULE["en"], REPLY_RULE["en"] + " " + REPLY_EXAMPLE["en"]),
+           (OLD_REPLY_RULE["en"], REPLY_RULE["en"]),
+           ("input, risk; user confused = hard stop, explain/show first; never guess", "input, risk; never guess"),
+           ("Finish tasks, don't over-ask; confusion = stop; never guess, name gaps; review proportionately, no review "
+            "circus; images `", "Finish tasks instead of over-asking; name gaps instead of guessing; review "
+            "proportionately instead of a review circus; images via `"),
+           (" --show`, never `open` unasked.", " --show`, `open` only when asked.")),
+}
+
+
+def before_content_bridge(card, lang):
+    """A conductor card mapped back to the wording it had before the content bridge (37bc910)."""
+    for old, new in BEFORE_CONTENT_BRIDGE[lang]:
+        card = card.replace(new, old)
+    return card
+
+
 def before_reply_shape(card, lang):
     """A conductor card mapped back to the wording it had before the reply layout."""
+    card = before_content_bridge(card, lang)
     for old, new in BEFORE_REPLY_SHAPE[lang]:
         card = card.replace(new, old)
     return card
@@ -1209,8 +1286,8 @@ class ReplyShapeTest(IsolatedCase):
 
     def test_the_result_comes_first_in_the_layout(self):
         """The result leads the layout, ahead of the blocks, the links and the question."""
-        for lang, first, later in (("de", "Ergebnis zuerst", ("Blöcke", "Links klickbar", "Frage")),
-                                   ("en", "result first", ("blocks", "links clickable", "question"))):
+        for lang, first, later in (("de", "Ergebnis zuerst", ("Blöcke", "Inhaltsbrücke", "Frage", "klickbarer Link")),
+                                   ("en", "result first", ("blocks", "Content bridge", "question", "clickable link"))):
             shape = cards.REPLY_SHAPE[lang]
             for word in later:
                 with self.subTest(lang=lang, word=word):
@@ -1237,20 +1314,25 @@ class ReplyShapeTest(IsolatedCase):
                 self.assertEqual(cards_["solo start"].splitlines()[1], start + cards.REPLY_SHAPE[lang])
                 self.assertTrue(cards_["solo turn"].splitlines()[1].startswith(turn + cards.REPLY_SHAPE[lang]))
 
-    def test_style_rule_keeps_technical_terms_and_clickable_links(self):
-        """ASD-STE100 makes the sentences simple, never the content: technical terms stay, no baby talk, no own
-        abbreviations, and no ban on paths any more that would clash with the clickable links of the layout."""
-        for lang, needs in (("de", ("kurze aktive Sätze", "ein Gedanke pro Satz", "Fachbegriffe behalten",
-                                    "keine Kindergartensprache", "immer dasselbe Wort für dieselbe Sache",
-                                    "keine eigenen Kürzel", "null Füllwörter", "kein Telegrammstil")),
-                            ("en", ("short active sentences", "one idea per sentence", "keep technical terms",
-                                    "no baby talk", "same word for the same thing", "no own abbreviations",
-                                    "zero filler", "not telegraphic"))):
+    def test_style_rule_only_shapes_the_sentences(self):
+        """ASD-STE100 makes the sentences simple, never the content. It names only the sentence style; technical
+        terms, structure and questions are in the reply layout and never twice, and there is no word limit that
+        breaks a thought into choppy pieces."""
+        for lang, needs, layout in (
+                ("de", ("kurze aktive Sätze", "ein Gedanke pro Satz", "immer dasselbe Wort für dieselbe Sache",
+                        "normales Deutsch statt Telegrammstil"),
+                 ("Fachbegriffe", "Kindergarten", "Kürzel", "Füllw", "Wörter")),
+                ("en", ("short active sentences", "one idea per sentence", "the same word for the same thing",
+                        "natural prose instead of a telegraphic style"),
+                 ("technical terms", "baby talk", "abbreviations", "filler", "words"))):
             rule = cards.STE100_RULE[lang]
             self.assertTrue(rule.startswith("Stil (ASD-STE100): " if lang == "de" else "Style (ASD-STE100): "))
             for phrase in needs:
                 with self.subTest(lang=lang, phrase=phrase):
                     self.assertIn(phrase, rule)
+            for doubled in layout:
+                with self.subTest(lang=lang, doubled=doubled):
+                    self.assertNotIn(doubled, rule)
             for old in GONE[lang]:
                 self.assertNotIn(old, rule)
 
@@ -1264,3 +1346,110 @@ class ReplyShapeTest(IsolatedCase):
                 with self.subTest(lang=lang, cfg=label):
                     self.assertEqual(card_digest(old, self.tmp, lang, cfg, quota),
                                      CARD_SHA256_BEFORE_REPLY_SHAPE[lang, label])
+
+
+class ContentBridgeTest(IsolatedCase):
+    """Conductors asked about their own internal notes as if the user knew them, and the turn anchor had grown to a
+    stack of prohibitions (37bc910: 1189 characters and 17 negations in the German anchor with the style rule on, a
+    confusion clause twice). The layout is calm and positive now: the content bridge names subject, reason or
+    passage and consequence before every question and reference back, the confusion stop sits once in the layout,
+    one generic example question is in the start card only, and a handover keeps the user's question with its
+    answer and what the user already knows."""
+
+    def test_turn_anchor_is_slim_calm_and_has_one_confusion_clause(self):
+        for lang, ste in itertools.product(("de", "en"), (False, True)):
+            with self.subTest(lang=lang, ste=ste):
+                anchor = turn_card(lang, config.Config(path="", asd_ste100=ste)).splitlines()[1]
+                self.assertLessEqual(len(anchor), TURN_ANCHOR_MAX)
+                self.assertLessEqual(len(re.findall(NEGATIONS[lang], anchor, re.IGNORECASE)), ANCHOR_NEGATIONS_MAX)
+                if lang == "de":
+                    self.assertEqual(anchor.count("Unverständnis"), 1)
+                else:
+                    self.assertEqual(anchor.lower().count("confus"), 1)
+
+    def test_start_card_has_one_confusion_clause(self):
+        for lang, word in (("de", "Unverständnis"), ("en", "confus")):
+            with self.subTest(lang=lang):
+                card = start_card(lang)
+                self.assertEqual(card.lower().count(word.lower()), 1)
+                self.assertIn(word, card.splitlines()[2], "in the reply layout of the role line")
+
+    def test_example_question_only_in_the_start_card_and_generic(self):
+        for lang in ("de", "en"):
+            with self.subTest(lang=lang):
+                example = cards.REPLY_EXAMPLE[lang]
+                self.assertEqual(example, REPLY_EXAMPLE[lang])
+                self.assertLessEqual(len(example), REPLY_EXAMPLE_MAX)
+                self.assertEqual(start_card(lang).count(example), 1)
+                self.assertTrue(start_card(lang).splitlines()[2].startswith(
+                    ("Antworte immer Deutsch. " if lang == "de" else "Always reply in English. ")
+                    + REPLY_RULE[lang] + " " + example))
+                os.environ["AH01_AGENT"] = "claude"
+                board = os.path.join(BUS, "board.md")
+                for other in (turn_card(lang), cards.language_reminder(lang, cfg=config.Config(path="")),
+                              cards.solo_card(BUS, board, QUOTA, cfg=config.Config(path=""), lang=lang),
+                              cards.solo_turn_card(BUS, board, QUOTA, cfg=config.Config(path=""), lang=lang)):
+                    self.assertNotIn(example, other)
+                self.assertTrue(example.rstrip("“\"").endswith("?"), "it ends with the question")
+                for private in ("Kunde", "customer", "Tarif", "/Users", "/home", "@", "http"):
+                    self.assertNotIn(private, example)
+                self.assertNotRegex(example, "[–—]")
+
+    def test_handover_notice_splits_system_state_and_what_the_user_knows(self):
+        needs = {
+            "de": ("Kurze Freigaben („Ja“, „Mach das“)", "immer mit der zugehörigen Frage", "nie als bloßes „Ja“",
+                   "Systemstand (Fokus, aktive Worker, offene Punkte nach Spur, eigene Block-ID $REX_BLOCK)",
+                   "Nutzer-Wissensstand", "schon gesehen oder erklärt bekam", "noch nicht erklärt wurde",
+                   "letzte Nutzerfrage wörtlich mit Kernaussage deiner Antwort und nächstem Schritt"),
+            "en": ("short approval (\"yes\", \"do it\")", "always together with its question",
+                   "never as a bare \"yes\"",
+                   "system state (focus, active workers, open items by track, your block ID $REX_BLOCK)",
+                   "what the user knows", "already saw or had explained", "what was not explained yet",
+                   "the user's last question verbatim with the core of your answer and the next step"),
+        }
+        for lang, phrases in needs.items():
+            with self.subTest(lang=lang):
+                notice = cards.conductor_handover_notice(160, 80, BUS, "ah01", lang)
+                for phrase in phrases:
+                    with self.subTest(lang=lang, phrase=phrase):
+                        self.assertIn(phrase, notice)
+                self.assertLess(notice.index(phrases[3]), notice.index(phrases[4]), "system state first")
+                if lang == "de":
+                    self.assertNotRegex(notice, "[–—]")
+
+    def test_handover_addendum_names_question_and_answer_and_reads_the_full_answer(self):
+        needs = {
+            "de": ("answer_truncated: true", "lies zuerst answer_file (die vollständige letzte Antwort)",
+                   "bevor du antwortest oder den alten Block schließt", "sichtbar die letzte Nutzerfrage",
+                   "deine Antwort darauf und den nächsten Schritt", "nie eine Antwort ohne ihre Frage",
+                   "den Nutzer-Wissensstand in der Übergabe", "noch nicht erklärte Voraussetzungen kurz ein"),
+            "en": ("answer_truncated: true", "read answer_file (the full last answer) first",
+                   "before you reply or close the old block", "visibly name the user's last question",
+                   "your answer to it and the next step", "never an answer without its question",
+                   "check what the user knows in the handover", "introduce prerequisites not explained yet"),
+        }
+        for lang, phrases in needs.items():
+            with self.subTest(lang=lang):
+                addendum = cards.handover_addendum("handover.md", BUS, os.path.join(BUS, "board.md"), lang=lang)
+                for phrase in phrases:
+                    with self.subTest(lang=lang, phrase=phrase):
+                        self.assertIn(phrase, addendum)
+                self.assertLess(addendum.index("answer_file"), addendum.index("--close <old_block_id>"))
+                for old in ("Wiederhole die Antwort", "Repeat the answer"):
+                    self.assertNotIn(old, addendum)
+                solo = cards.solo_handover_addendum("handover.md", BUS, os.path.join(BUS, "board.md"), lang=lang)
+                question = ("die letzte Nutzerfrage", "deine Antwort") if lang == "de" else (
+                    "name the user's last question", "your answer")
+                for phrase in question:
+                    self.assertIn(phrase, solo)
+
+    def test_only_the_content_bridge_changed_on_the_cards(self):
+        """Mapped back to the wording of 37bc910, every snapshot card is byte for byte the one before."""
+        for lang in ("en", "de"):
+            quota = QuotaWarningTest.warned_quota(self, lang)
+            old = types.SimpleNamespace(quota_line=cards.quota_line, conductor_card=lambda *args, **kwargs:
+                                        before_content_bridge(cards.conductor_card(*args, **kwargs), kwargs["lang"]))
+            for label, cfg in three_agent_configs().items():
+                with self.subTest(lang=lang, cfg=label):
+                    self.assertEqual(card_digest(old, self.tmp, lang, cfg, quota),
+                                     CARD_SHA256_BEFORE_CONTENT_BRIDGE[lang, label])

@@ -386,9 +386,9 @@ class ClientRoleTests(HookCase):
     def test_conductor_card_forbids_unasked_external_viewers(self):
         for lang, needs, turn_needs in (
                 ("en", ("Images only `ah01 --show`", "`open`/`xdg-open` only when asked"),
-                 ("images `ah01 --show`", "never `open` unasked")),
+                 ("images via `ah01 --show`", "`open` only when asked")),
                 ("de", ("Bilder nur `ah01 --show`", "`open`/`xdg-open` nur auf Zuruf"),
-                 ("Bilder `ah01 --show`", "nie ungefragt `open`"))):
+                 ("Bilder per `ah01 --show`", "`open` nur auf Zuruf"))):
             card = cards.conductor_card(self.bus, "board.md", "q", True, lang=lang)
             turn = cards.conductor_card(self.bus, "board.md", "q", False, lang=lang)
             for phrase in needs:
@@ -1389,7 +1389,7 @@ class AgyTests(HookCase):
         def assert_turn(card):
             self.assertEqual(len(card.splitlines()), 2, card)
             self.assertTrue(card.startswith(f"[AH01 | Bus: {self.bus} | Board: board.md | Quota: "))
-            self.assertIn("never guess, name gaps; review proportionately, no review circus", card)
+            self.assertIn("name gaps instead of guessing; review proportionately instead of a review circus", card)
             for mark in full_marks:
                 self.assertNotIn(mark, card)
 
@@ -1653,15 +1653,14 @@ class Ste100LiveTests(HookCase):
                     self.assertEqual(turn.count(shape), 1)
                     self.assertIn(cards.language_reminder(lang, cfg=config.load()), turn)
                     self.assertEqual(self.RULE[lang] in turn, ste)
-                    for duty in (cards.REPLY_CHOICE[lang].strip(), cards.REPLY_NOSTYLE[lang].strip(),
-                                 cards.ONE_PATH[lang]):
+                    for duty in (cards.REPLY_CHOICE[lang].strip(), cards.ONE_PATH[lang]):
                         self.assertIn(duty, turn)
                     if lang == "de":
                         self.assertNotRegex(turn, "[\u2013\u2014]")
 
-    def test_solo_cards_carry_options_and_style_duties(self):
-        """Solo start and Solo turn carry the whole reply layout, with the options-only-on-a-real-choice clause
-        and the ban on style remarks, for claude and codex, in both languages, with and without asd_ste100."""
+    def test_solo_cards_carry_the_options_duty(self):
+        """Solo start and Solo turn carry the whole reply layout, with the options-only-on-a-real-choice clause,
+        for claude and codex, in both languages, with and without asd_ste100."""
         os.environ.update(AH01_SOLO="1", BUS_DIR=self.bus)
         for client, lang, ste in itertools.product(("claude", "codex"), ("en", "de"), (True, False)):
             with self.subTest(client=client, lang=lang, ste=ste):
@@ -1673,7 +1672,6 @@ class Ste100LiveTests(HookCase):
                 for text in (start, turn):
                     self.assertEqual(text.count(cards.REPLY_SHAPE[lang]), 1)
                     self.assertEqual(text.count(cards.REPLY_CHOICE[lang].strip()), 1)
-                    self.assertEqual(text.count(cards.REPLY_NOSTYLE[lang].strip()), 1)
                     self.assertEqual(self.RULE[lang] in text, ste)
 
     def test_claude_solo(self):

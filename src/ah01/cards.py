@@ -161,14 +161,12 @@ def quota_line(bus_dir, launcher="ah01", cfg=None, lang=None, agent=None):
 
 # The optional style rule after ASD-STE100 (Simplified Technical English), switched by asd_ste100 in
 # config.toml: clear, natural prose, never a telegraphic style. Off by default; when off, no card changes.
-# Simple sentences, not simple content: technical terms stay, baby talk never comes in, and no own abbreviations.
+# It only covers the sentence style. Technical terms, structure and questions are in REPLY_SHAPE, never twice.
 STE100_RULE = {
-    "de": "Stil (ASD-STE100): kurze aktive Sätze (max. ca. 20 Wörter), ein Gedanke pro Satz, Fachbegriffe "
-          "behalten, keine Kindergartensprache, immer dasselbe Wort für dieselbe Sache, keine eigenen Kürzel, null "
-          "Füllwörter; normales Deutsch, kein Telegrammstil.",
-    "en": "Style (ASD-STE100): short active sentences (max ~20 words), one idea per sentence, keep technical terms, "
-          "no baby talk, same word for the same thing, no own abbreviations, zero filler; natural prose, not "
-          "telegraphic.",
+    "de": "Stil (ASD-STE100): kurze aktive Sätze, ein Gedanke pro Satz, immer dasselbe Wort für dieselbe Sache; "
+          "normales Deutsch statt Telegrammstil.",
+    "en": "Style (ASD-STE100): short active sentences, one idea per sentence, the same word for the same thing; "
+          "natural prose instead of a telegraphic style.",
 }
 # The worker's short form: pane replies and the summary stay short and clear, the SELF-CHECK stays complete.
 STE100_WORKER_RULE = {
@@ -242,35 +240,46 @@ def _gallery_status(summary, lang):
 
 
 # The layout of every reply, in the conductor's start card and turn anchor, in both Solo cards and in the
-# follow-up reminder of claude and codex conductors: the result first (no bottom line at the end), short blocks
-# with one topic each, long content as a linked file or wiki page, no unasked dump of code files, folders,
-# worker names or own abbreviations while relevant links stay clickable, real technical terms and never baby
-# talk (on confusion: structure better, cut nothing), one short question per open point instead of a question
-# list (one clear path needs just a yes or no, ONE_PATH), options only on a real open choice (REPLY_CHOICE) and
-# no announcements about the style (REPLY_NOSTYLE). It has a budget of its own on top of the cards.
-ONE_PATH = {"de": " (klarer Weg: nur Ja/Nein)", "en": " (one clear path: just yes/no)"}
+# follow-up reminder of claude and codex conductors. Written as a positive, calm rule: the result first, short
+# blocks with one topic each, and the content bridge (every question and every reference back first names the
+# subject, the reason or exact passage and the consequence in one sentence; the user knows only what was
+# explained to them, not old chats or internal notes). Technical terms stay. On confusion the run stops and the
+# same matter is structured anew and shown at the concrete place: this is the only confusion clause of a card.
+# One short question per open point (one clear path needs just a yes or no, ONE_PATH), options only on a real
+# open choice (REPLY_CHOICE), long content as a linked file, internal names only when needed. It has a budget
+# of its own on top of the cards.
+ONE_PATH = {"de": " (klarer Weg: Ja/Nein)", "en": " (one clear path: yes/no)"}
 REPLY_CHOICE = {
-    "de": " Optionen nur bei echter offener Wahl, nie Schein-Alternativen.",
-    "en": " Options only on a real open choice, never fake alternatives.",
+    "de": " Optionen nur bei echter offener Wahl.",
+    "en": " Options only on a real open choice.",
 }
-REPLY_NOSTYLE = {"de": " Keine Stilansagen.", "en": " No style remarks."}
 REPLY_SHAPE = {
-    "de": "Aufbau: Ergebnis zuerst (1-2 Sätze), dann kurze Blöcke, 1 Thema je Block; Langes als Datei/Wiki, im "
-          "Chat Kurzfassung + Link. Kein ungefragter Technik-Dump (Code-Dateien, Ordner, Worker-Namen, eigene "
-          "Kürzel); relevante Links klickbar. Fachbegriffe behalten, nie Kindergartensprache; Unverständnis: besser "
-          f"gliedern, nichts streichen. Je offenem Punkt 1 kurze Frage{ONE_PATH['de']}, nie gebündelt, kein "
-          f"Fragenkatalog.{REPLY_CHOICE['de']}{REPLY_NOSTYLE['de']}",
-    "en": "Layout: result first (1-2 sentences), then short blocks, 1 topic each; long content as a file/wiki page, "
-          "in chat a summary + link. No unasked tech dump (code files, folders, worker names, own abbreviations); "
-          "relevant links clickable. Keep technical terms, never baby talk; confusion: structure better, cut "
-          f"nothing. 1 short question per open point{ONE_PATH['en']}, never bundled, no question list."
-          f"{REPLY_CHOICE['en']}{REPLY_NOSTYLE['en']}",
+    "de": "Aufbau: Ergebnis zuerst (1-2 Sätze), dann kurze Blöcke mit je 1 Thema. Inhaltsbrücke: Vor jeder Frage "
+          "und jedem Rückbezug in 1 Satz Gegenstand, Grund oder konkrete Textstelle und Folge nennen; nichts aus "
+          "alten Chats oder Notizen als bekannt voraussetzen. Fachbegriffe behalten. Bei Unverständnis Ausführung "
+          f"stoppen, neu gliedern, konkret zeigen. Je offenem Punkt 1 kurze Frage{ONE_PATH['de']}."
+          f"{REPLY_CHOICE['de']} Langes als Datei/Wiki, im Chat Kurzfassung + klickbarer Link; interne Datei-/"
+          "Worker-Namen nur, wenn nötig.",
+    "en": "Layout: result first (1-2 sentences), then short blocks with 1 topic each. Content bridge: before every "
+          "question and reference back, name the subject, the reason or exact passage and the consequence in 1 "
+          "sentence; assume nothing from old chats or notes is known. Keep technical terms. On confusion stop "
+          f"the run, restructure, show it concretely. 1 short question per open point{ONE_PATH['en']}."
+          f"{REPLY_CHOICE['en']} Long content as a file/wiki page, in chat a summary + clickable link; internal "
+          "file/worker names only when needed.",
 }
 # The reply rule of the start card and of every turn anchor, the same per language in both: the layout, then
-# no filler, checked inside, consequences and the next step named.
+# the next step.
 REPLY_RULE = {
-    "de": f"{REPLY_SHAPE['de']} Kein Gelaber, intern prüfen; Folgen, nächsten Schritt nennen.",
-    "en": f"{REPLY_SHAPE['en']} No filler, check internally; name consequences, next step.",
+    "de": f"{REPLY_SHAPE['de']} Nächsten Schritt nennen.",
+    "en": f"{REPLY_SHAPE['en']} Name the next step.",
+}
+# One short example of a good question, in the start card only (not in every turn): the subject, the reason and
+# the decision in two sentences. Generic on purpose: no customer, no private detail.
+REPLY_EXAMPLE = {
+    "de": "Beispiel für eine gute Frage: „Die Staging-Kopie läuft noch im Testmodus mit blockiertem Mailversand "
+          "und wird nicht direkt live geschaltet. Soll ich sie abräumen und den Versand freigeben?“",
+    "en": "Example of a good question: \"The staging copy still runs in test mode with mail sending blocked and "
+          "does not go live as it is. Shall I remove it and enable sending?\"",
 }
 
 
@@ -340,13 +349,13 @@ def conductor_card(bus_dir, board_file, quota, first, get_ready=False, launcher=
         lines = [
             header,
             MAIN_JOB["de"].format(brief=brief, board=board),
-            f"Antworte immer Deutsch. {REPLY_RULE['de']} "
+            f"Antworte immer Deutsch. {REPLY_RULE['de']} {REPLY_EXAMPLE['de']} "
             f"Handbuch: {skill_file(lang)}. Lies es ganz. UI, Design, Medien, Texte -> "
             f"{design}; Server, Hardware, OS-Setup, Audits, Löschen, Sperren -> {ops}.",
             f"1. Erst Steckbrief ({brief}), echter Build-/Prüf-/Vorschauweg in jeden Auftrag; "
             f"Vorgaben sofort in {protocol.DECISIONS_FILE}. Nutzerarbeit nie ungefragt überschreiben.",
             "2. Aufträge, Pflichtteile, eigene Fixes durchziehen, nicht zerfragen; RÜCKFRAGE nur bei offener Wahl, "
-            "Fehlendem, Risiko; Unverständnis = harter Stopp, erst erklären/zeigen; nie raten, auch nach "
+            "Fehlendem, Risiko; nie raten, auch nach "
             "Widerlegung; Web/Doku ≠ Ist; „ungenutzt/tot/sicher“ nur mit Messbeleg, Teil-Messung nie verallgemeinern, "
             "Lücken nennen; Sperren/Löschen nur mit Nutzungsbeleg. Kein Nutzer-Test auf Verdacht: selbst belegen/fixen.",
             "3. Code, Builds, Deploys, Bilder (nie claude) delegieren, außer auf "
@@ -365,13 +374,13 @@ def conductor_card(bus_dir, board_file, quota, first, get_ready=False, launcher=
         lines = [
             header,
             MAIN_JOB["en"].format(brief=brief, board=board),
-            f"Always reply in English. {REPLY_RULE['en']} "
+            f"Always reply in English. {REPLY_RULE['en']} {REPLY_EXAMPLE['en']} "
             f"Handbook: {skill_file(lang)}. Read it in full. First: UI, design, media, copy -> {design}; "
             f"servers, hardware, OS setup, audits, deleting, blocking -> {ops}.",
             f"1. Brief ({brief}) first, real build/check/preview path in every task; log instructions/corrections "
             f"in {protocol.DECISIONS_FILE} at once. Never overwrite user work unasked.",
             "2. Finish tasks, required parts, own fixes, don't over-ask; QUESTION only on open choice, missing "
-            "input, risk; user confused = hard stop, explain/show first; never guess, not even once "
+            "input, risk; never guess, not even once "
             "refuted; web/docs ≠ real state; \"unused\"/\"dead\"/\"safe\" only with measured evidence, never generalize "
             "partial measurements, name gaps; block/delete only with usage evidence. No user tests on guesses: verify, "
             "fix yourself first.",
@@ -398,23 +407,24 @@ def conductor_card(bus_dir, board_file, quota, first, get_ready=False, launcher=
 
 
 def conductor_turn_card(bus_dir, board_file, quota, launcher="ah01", cfg=None, lang=None):
-    """The two line card of a normal follow-up turn: the live header and one anchor that opens with the
-    user's goal (TURN_GOAL) and names the rules that slip first (the reply layout, evidence, proportionate
-    review, images). The full start card
-    returns with every session start, compaction, handover and handbook change."""
+    """The two line card of a normal follow-up turn: the live header and one calm, positive anchor that opens
+    with the user's goal (TURN_GOAL) and names the rules that slip first (the reply layout with the content
+    bridge, finishing tasks, naming gaps, proportionate review, images). The confusion clause is in the reply
+    layout only, never twice. The full start card returns with every session start, compaction, handover and
+    handbook change."""
     cfg = config.load() if cfg is None else cfg
     lang = _lang(lang)
     header = _conductor_header(bus_dir, board_file, quota, False, cfg, lang)
     vault = config.memory_vault_path(cfg)
     if lang == "de":
-        anchor = (f"Dirigent, Deutsch. {TURN_GOAL['de']} {REPLY_RULE['de']} Durchziehen, nie zerfragen; Unverständnis: Stopp; "
-                  "nie raten, Lücken nennen; verhältnismäßig prüfen, kein Prüf-Zirkus; "
-                  f"Bilder `{launcher} --show`, nie ungefragt `open`.")
+        anchor = (f"Dirigent, Deutsch. {TURN_GOAL['de']} {REPLY_RULE['de']} Durchziehen statt zerfragen; "
+                  "Lücken nennen statt raten; verhältnismäßig prüfen statt Prüf-Zirkus; "
+                  f"Bilder per `{launcher} --show`, `open` nur auf Zuruf.")
         memory = f" Vault ({launcher} --memory): vor Neuem index/search, Wissen und Ideen pflegen." if vault else ""
     else:
-        anchor = (f"Conductor, English. {TURN_GOAL['en']} {REPLY_RULE['en']} Finish tasks, don't over-ask; confusion = stop; "
-                  "never guess, name gaps; review proportionately, no review circus; "
-                  f"images `{launcher} --show`, never `open` unasked.")
+        anchor = (f"Conductor, English. {TURN_GOAL['en']} {REPLY_RULE['en']} Finish tasks instead of over-asking; "
+                  "name gaps instead of guessing; review proportionately instead of a review circus; "
+                  f"images via `{launcher} --show`, `open` only when asked.")
         memory = f" Vault ({launcher} --memory): index/search first, compile knowledge and ideas." if vault else ""
     if ste100(cfg):
         anchor += " " + STE100_RULE[lang]
@@ -446,8 +456,12 @@ def handover_addendum(handover_file, bus_dir, board_file, launcher="ah01", lang=
                 f"`{launcher} --handover-check --json`. Lies alte result-*.md, task-*.md und Bilder nur "
                 "bei konkretem Bedarf. Prüfe laufende Aufträge und Ergebnisse zuerst auf sachliche Grundfakten "
                 "gegen das echte Produkt/System, statt Vorgänger-Prämissen blind weiterzuschieben. Übernimm alle late_messages (auch answered: true) und pending_input "
-                "inhaltlich. Wiederhole die Antwort auf die letzte Nutzerfrage (last_exchange, late_messages oder "
-                f"{handover_file}) samt nächstem Schritt sichtbar in deiner ersten Nachricht im neuen Chat. "
+                "inhaltlich. Meldet der Check answer_truncated: true, lies zuerst answer_file (die vollständige "
+                "letzte Antwort), bevor du antwortest oder den alten Block schließt. Nenne in deiner ersten "
+                "Nachricht im neuen Chat sichtbar die letzte Nutzerfrage (last_exchange, late_messages oder "
+                f"{handover_file}), deine Antwort darauf und den nächsten Schritt, nie eine Antwort ohne ihre Frage. "
+                "Prüfe vor jeder Frage an den Nutzer den Nutzer-Wissensstand in der Übergabe und führe noch nicht "
+                "erklärte Voraussetzungen kurz ein. "
                 f"Prüfe Dateikonflikte auf {board} selbst. Das hat Vorrang vor jedem „später mitnehmen“ "
                 "in der Übergabe. Starte unabhängige geparkte Aufgaben bei freien Plätzen sofort parallel. "
                 "Schalte niemals ein ungesehenes Design-, UI- oder Inhalts-Paket allein auf ein bloßes "
@@ -464,8 +478,11 @@ def handover_addendum(handover_file, bus_dir, board_file, launcher="ah01", lang=
             "Check running tasks and deliverables first against real product/system facts instead of "
             "blindly carrying forward a predecessor's premise. "
             "Take over the content of every late_messages entry (including answered: true) and pending_input. "
-            f"Repeat the answer to the user's last question (from last_exchange, late_messages or {handover_file}) "
-            "with the next step visibly in your first message in this new chat. "
+            "If the check reports answer_truncated: true, read answer_file (the full last answer) first, before you "
+            "reply or close the old block. In your first message in this new chat, visibly name the user's last "
+            f"question (from last_exchange, late_messages or {handover_file}), your answer to it and the next "
+            "step, never an answer without its question. Before any question to the user, check what the user "
+            "knows in the handover and briefly introduce prerequisites not explained yet. "
             f"Check {board} for file conflicts yourself. This overrides any handover note to queue work for later. "
             "Start independent parked tasks in parallel as soon as slots are free. "
             "Never ship an unseen design, UI or content package live on a tech-only APPROVED verdict: "
@@ -911,14 +928,14 @@ def solo_handover_addendum(handover_file, bus_dir, board_file, launcher="ah01", 
     files = f"{in_bus(handover_file, bus_dir)}, {brief_name(bus_dir)}, decisions.md, {in_bus(board_file, bus_dir)}"
     if _lang(lang) == "de":
         return (f"[HANDOVER AKTIV] Lies {files}. Prüfe `{launcher} --handover-check --json`. "
-                "Übernimm late_messages (auch answered: true) und pending_input. Wiederhole die Antwort auf die "
-                "letzte Nutzerfrage aus last_exchange oder der Übergabe samt nächstem Schritt sichtbar in deiner "
-                "ersten Nachricht. Prüfe Grundfakten am echten Ziel und Dateikonflikte selbst. Bleib Solo. "
+                "Übernimm late_messages (auch answered: true) und pending_input. Nenne in deiner ersten Nachricht "
+                "sichtbar die letzte Nutzerfrage aus last_exchange oder der Übergabe, deine Antwort und den "
+                "nächsten Schritt. Prüfe Grundfakten am echten Ziel und Dateikonflikte selbst. Bleib Solo. "
                 "Keine Worker starten oder auflisten, keine Aufgaben verteilen. Prüfe erneut, bis der alte Turn endet. "
                 f"Schließe dann nur bei ready_to_close: true sofort mit `{launcher} --close <old_block_id>`.")
     return (f"[HANDOVER ACTIVE] Read {files}. Check `{launcher} --handover-check --json`. "
             "Take over late_messages (including answered: true) and pending_input. In your first visible reply "
-            "repeat the answer to the user's last question from last_exchange or the handover and the next step. "
+            "name the user's last question from last_exchange or the handover, your answer and the next step. "
             "Verify facts at the real target and check file conflicts yourself. Stay solo. Never start or list "
             "workers or fan out tasks. Recheck until the old turn ends. Only at ready_to_close: true immediately run "
             f"`{launcher} --close <old_block_id>`.")
@@ -1051,8 +1068,11 @@ def conductor_handover_notice(k, pct, bus_dir, launcher_path="ah01", lang=None):
         return (f"[SYSTEM-ANWEISUNG (AH01-HANDOVER BEI {_header_position(k, pct)})]: Leite jetzt die Ablösung ein "
                 "(Handbuch, Kontext-Hygiene). Beantworte offene Fragen zuerst sichtbar im aktuellen Chat. "
                 f"1) Trage ausstehende Nutzerentscheidungen aus diesem Turn in {protocol.DECISIONS_FILE} ein. "
-                f"Halte {handover} knapp: aktueller Fokus, aktive Worker, offene Punkte nach Spur, letzte "
-                f"Frage mit Kernaussage deiner Antwort und nächstem Schritt, eigene Block-ID ($REX_BLOCK). "
+                "Kurze Freigaben („Ja“, „Mach das“) dort und im Steckbrief immer mit der zugehörigen Frage "
+                f"festhalten, nie als bloßes „Ja“. Halte {handover} knapp in zwei Teilen: Systemstand (Fokus, "
+                "aktive Worker, offene Punkte nach Spur, eigene Block-ID $REX_BLOCK) und Nutzer-Wissensstand "
+                "(was der Nutzer schon gesehen oder erklärt bekam, was ihm noch nicht erklärt wurde, letzte "
+                "Nutzerfrage wörtlich mit Kernaussage deiner Antwort und nächstem Schritt). "
                 f"Kopiere weder {brief} noch {protocol.DECISIONS_FILE}. Ersetze oder streiche Veraltetes in {brief} nur bei Projektänderungen. "
                 f"2) Starte den Nachfolger mit Fokus: `{launcher_path} --successor --handover {handover}`. "
                 "Der Nachfolger übernimmt automatisch denselben Dirigenten-Client samt Modell und Denkstufe. "
@@ -1063,8 +1083,11 @@ def conductor_handover_notice(k, pct, bus_dir, launcher_path="ah01", lang=None):
     return (f"[SYSTEM INSTRUCTION (AH01 HANDOVER AT {_header_position(k, pct)})]: Start the handover now "
             "(handbook, context hygiene). Answer open questions visibly in the current chat first. "
             f"1) Record outstanding user decisions from this turn in {protocol.DECISIONS_FILE}. "
-            f"Keep {handover} short: current focus, active workers, open items by track, last question "
-            f"with the core of your answer and next step, and your block ID ($REX_BLOCK). "
+            "Record a short approval (\"yes\", \"do it\") there and in the brief always together with its "
+            f"question, never as a bare \"yes\". Keep {handover} short, in two parts: system state (focus, active "
+            "workers, open items by track, your block ID $REX_BLOCK) and what the user knows (what the user "
+            "already saw or had explained, what was not explained yet, the user's last question verbatim with the "
+            "core of your answer and the next step). "
             f"Do not copy {brief} or {protocol.DECISIONS_FILE}. "
             f"Update {brief} only when the project changes, replacing or removing outdated details. "
             f"2) Start the successor with focus: `{launcher_path} --successor --handover {handover}`. "

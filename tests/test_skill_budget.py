@@ -603,7 +603,7 @@ class HandbookTest(unittest.TestCase):
             ),
             "SKILL.de.md": (
                 r"kein Huckepack-Parken", r"Dateifremdes parallel, dann Cross-Model-Review",
-                r"schlägt jede serielle .*handover\.md", r"kein separates Review-Pane", r"eindeutige Mini-Änderungen",
+                r"Dateikonflikte prüfen \(Vorrang vor `handover\.md`\)", r"kein separates Review-Pane", r"eindeutige Mini-Änderungen",
                 r"SELBST-CHECK:", r"Echtes-Ziel-Gate", r"nach dem Umschalten geprüft wurde",
                 r"niemals auf `localhost` aus", r"verbietet .*nur Reviewer-Prüfungen auf Papierplänen",
                 r"1 echte Referenzseite", r"ah01 --show", r"design_and_copy", r"Seiten gerendert selbst sichten",
@@ -702,6 +702,25 @@ class HandbookTest(unittest.TestCase):
         """The handover file stays lean: brief.md and decisions.md are not copied into it (both languages)."""
         self.assertIn("ohne `brief.md`/`decisions.md`", read_skill("SKILL.de.md"))
         self.assertRegex(read_skill("SKILL.md"), r"never copy `brief\.md`/`decisions\.md`")
+
+    def test_handbooks_split_the_handover_and_keep_spawn_notes_out_of_the_chat(self):
+        """The handover file keeps the system state apart from what the user knows (seen, not explained yet, last
+        question with its answer); the one sentence per spawn goes to the board, not into the chat."""
+        for name, handover, spawn in (
+                ("SKILL.de.md", ("Systemstand (Fokus, Worker, Offenes, `$REX_BLOCK`)",
+                                 "Nutzer-Wissensstand (gesehen/unerklärt, letzte Frage + Antwort)"),
+                 "1 Satz/Start: Agent, Modell, Stufe, Grund ins Board statt Chat."),
+                ("SKILL.md", ("system state (focus, workers, open items, `$REX_BLOCK`)",
+                              "what the user knows (seen/unexplained, last Q&A)"),
+                 "1 sentence/spawn: agent, model, level, why in the board; in chat only when asked.")):
+            text = read_skill(name)
+            hygiene = text[text.index("## 8."):text.index("## 9.")]
+            roles = text[text.index("## 4."):text.index("## 5.")]
+            with self.subTest(file=name):
+                for phrase in handover:
+                    self.assertIn(phrase, hygiene)
+                self.assertLess(hygiene.index(handover[0]), hygiene.index(handover[1]))
+                self.assertIn(spawn, roles)
 
     def test_offloaded_syntax_lives_in_cli_help_in_both_languages(self):
         previous = i18n.language()

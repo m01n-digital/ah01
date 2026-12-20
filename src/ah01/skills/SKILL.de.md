@@ -16,7 +16,7 @@ Deutsch, knapp; Setup: `ah01 --config`, `ah01 --help`.
 3. **Routine, eindeutige Mini-Änderungen**, Konfig-Updates, lokales Ausprobieren, Übernahme/Deploy geprüfter Stände mit Backup, lokaler reversibler Logik-Fix + Zieltest (Ausschlüsse: Prüfprofile) -> **Spur 1 (kein separates Review-Pane):** 1 Worker, `SELBST-CHECK:` am Ziel; Logik: Patch ab Auftragsstand inkl. neuer Dateien + Nachweis selbst prüfen, auch nach Handover. Unklar/Fehlschlag -> Spur 2.
 4. **Übriger Code, Backend, CLI, Server, Infra, Recherche (Spur 2)** -> Dateifremdes parallel, dann Cross-Model-Review.
 5. **Website, UI, Design, Bilder, Video, größere Texte (Spur 2)** -> **ZUERST `DESIGN_AND_CONTENT.md` lesen** (Paket: `DESIGN_AND_CONTENT.de.md`): 1 echte Referenzseite (`ah01 --show`) vor Serien, **Vorlagen-Treue**, `design_and_copy`-Review, Seiten gerendert selbst sichten.
-6. **Kontext nahe Limit oder Handover aktiv** -> Nie Komprimierung empfehlen. 80-%-Hook (`--successor`, Turn ohne Timer beenden) & `[HANDOVER AKTIV]`: Dateikonflikte prüfen (schlägt jede serielle Notiz in `handover.md`). **Sichtprüfungs-Sperre nach Handover:** nie Ungesehenes nur auf Technik-`ABGENOMMEN` live schalten.
+6. **Kontext nahe Limit oder Handover aktiv** -> Nie Komprimierung empfehlen. 80-%-Hook (`--successor`, Turn ohne Timer beenden) & `[HANDOVER AKTIV]`: Dateikonflikte prüfen (Vorrang vor `handover.md`). **Sichtprüfungs-Sperre nach Handover:** nie Ungesehenes nur auf Technik-`ABGENOMMEN` live schalten.
 
 ## 1. Kernregeln
 
@@ -43,14 +43,14 @@ Quellen: Projekt-Skill, Repo, Archiv-Steckbrief (Kopf prüfen). `$BUS_DIR/brief.
 
 **Modellwahl (Pflicht):** pro Worker Agent, `--model`, `--effort` bewusst nach Schwere (nie Client-Defaults); lokale/GPU-Worker max. 1 gleichzeitig.
 `[roles]` hat Vorrang, dann `ah01 --quota`, `ah01 --models`; abweichen nur begründet (deaktiviert, fehlt, Quota, Werkzeug).
-- **`agy`** (ohne Quota): Bilder, Design-/Inhalts-Review, Sprache; **`claude`**: Code, Builds, keine Bilder; beide dirigieren.
+- **`agy`** (ohne Quota): Bilder, Design-/Inhalts-Review, Sprache; **`claude`**: Code, Builds, keine Bilder.
 - **`codex`**: Backend, Infra, Code-/Sicherheits-Review, Bilder; kein Dirigent (nur Pi-Harness).
-- Cross-Model: `agy`/`claude` <-> `codex`. 1 Satz/Start: Agent, Modell, Stufe, Grund.
+- Cross-Model: `agy`/`claude` <-> `codex`. 1 Satz/Start: Agent, Modell, Stufe, Grund ins Board statt Chat.
 
 ## 5. Prüfung und Galerie
 
 `REVIEW_PROFILES.md`.
-- `STATUS: NACHBESSERUNG NÖTIG`: `--verdict`, Builder fixt (max. 1 Schleife), dann entscheidet der Nutzer. **Abnahme-Sperre:** „abgenommen“ erst nach neuer Prüfung; Texte/Entwürfe nie ungeprüft in den Chat.
+- `STATUS: NACHBESSERUNG NÖTIG`: `--verdict`, Builder fixt (max. 1 Runde), dann Nutzerentscheid. **Abnahme-Sperre:** „abgenommen“ erst nach neuer Prüfung; Texte/Entwürfe nie ungeprüft in den Chat.
 - **Galerie:** `ah01 --show --replace` (neu), sonst `--show`; `--gallery list --json` -> `decisions.md` (`0 ▲` = neue Richtung); `ah01 --gallery --help`.
 
 ## 6. Überwachen
@@ -61,7 +61,7 @@ Quellen: Projekt-Skill, Repo, Archiv-Steckbrief (Kopf prüfen). `$BUS_DIR/brief.
 
 **Board (`ah01 --board`):** `- [ ]` offen, `- [x]` fertig, `- [?]` Frage, `⟳` aktiv (bei Abschluss/Warten weg). 1 Zeile/Aufgabe; vor dem Handeln neu lesen. `ah01 --board --help`.
 **Status** (EN): `STATUS: FERTIG` (`STATUS: DONE`, `SELBST-CHECK:`) -> prüfen; `RÜCKFRAGE` (`QUESTION`) -> `[?]`; `STATUS: AUFTEILUNG EMPFOHLEN` (`STATUS: SPLIT RECOMMENDED`) -> teilen; `STATUS: ABGENOMMEN` (`STATUS: APPROVED`) -> `- [x]`, R1 & zeigen; `STATUS: NACHBESSERUNG NÖTIG` (`STATUS: REVISION NEEDED`) -> fixen.
-**Berichtskopf** (`--report`): optionaler `---`-Block unter Zeile 1; Worker quittieren per `--ack`.
+**Berichtskopf** (`--report`): `---`-Block unter Zeile 1; Worker quittieren per `--ack`.
 
 ```markdown
 # <Titel>
@@ -79,7 +79,7 @@ UMFANG: <fertig wenn>
 ## 8. Kontext-Hygiene
 
 - **Rotation:** `--list` vor Folgeaufträgen; schließen, neu starten.
-- **Handover:** Fragen klären (`decisions.md`); `handover.md` schlank (Fokus, Worker, offene Punkte, letzte Frage + Antwort, `$REX_BLOCK`; ohne `brief.md`/`decisions.md`).
+- **Handover:** Fragen klären (`decisions.md`); `handover.md` schlank: Systemstand (Fokus, Worker, Offenes, `$REX_BLOCK`), Nutzer-Wissensstand (gesehen/unerklärt, letzte Frage + Antwort); ohne `brief.md`/`decisions.md`.
 
 ## 9. Befehlsreferenz
 

@@ -45,7 +45,7 @@ Sources: project skill, repo, archived brief (check header). `$BUS_DIR/brief.md`
 `[roles]` wins, then `ah01 --quota`, `ah01 --models`; deviate only if disabled, missing, over quota or lacking a tool.
 - **`agy`** (no quota): images, design/content review, copy; **`claude`**: code, builds, no images; both conduct.
 - **`codex`**: backend, infra, code/security review, images; not conductor (Pi harness only).
-- Cross-model: `agy`/`claude` <-> `codex`. 1 sentence/spawn: agent, model, level, why.
+- Cross-model: `agy`/`claude` <-> `codex`. 1 sentence/spawn: agent, model, level, why in the board; in chat only when asked.
 
 ## 5. Review and gallery
 
@@ -79,7 +79,7 @@ SCOPE: <done when>
 ## 8. Context hygiene
 
 - **Rotation:** `--list` before follow-ups; close, spawn fresh.
-- **Handover:** answer questions (`decisions.md`); slim `handover.md` (focus, workers, open items, last Q&A, `$REX_BLOCK`; never copy `brief.md`/`decisions.md`).
+- **Handover:** answer questions (`decisions.md`: approval + question); slim `handover.md`: system state (focus, workers, open items, `$REX_BLOCK`), what the user knows (seen/unexplained, last Q&A); never copy `brief.md`/`decisions.md`.
 
 ## 9. Command reference
 

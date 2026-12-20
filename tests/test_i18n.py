@@ -274,6 +274,9 @@ class LanguageTest(IsolatedCase):
                 for phrase in (*precedence, "board.md", "result-*.md", "task-*.md", on_demand, "late_messages",
                                "answered: true", "pending_input", "ready_to_close: true", "--list", "--handover-check --json"):
                     self.assertIn(phrase, entry)
+                for phrase in ("answer_truncated: true", "answer_file", "$REX_BLOCK"):
+                    self.assertIn(phrase, entry if phrase.startswith("answer") else notice)
+                self.assertIn("Nutzer-Wissensstand" if lang == "de" else "what the user knows", notice + entry)
 
     def test_default_is_english(self):
         from ah01 import i18n
