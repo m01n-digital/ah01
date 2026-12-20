@@ -2421,15 +2421,25 @@ HANDOVER_LATE_TRIGGER = "handover_late_messages"   # old block closed by hand, l
 HANDOVER_WATCH_S = 5.0   # --watch looks at an open previous conductor at most this often (scaled like captures)
 
 
-def handover_watch_hint(prog, block, ready):
+def handover_watch_hint(prog, block, ready, trigger=None):
     """The line of the watch hint about an old conductor block that is still open (ready: True), whose
-    state Rex could not tell (ready: None) or that is open and not yet ready (ready: False)."""
+    state Rex could not tell (ready: None) or that is open and not yet ready (ready: False). Ready, it asks
+    for one more --handover-check before the close (the wake-up comes from an internal check, the final
+    answer may have arrived only now) and names the whole last answer of the trigger when it is cut."""
     if ready is None:
         return t("The state of the previous conductor block {block} is unclear (Rex did not answer): check "
                  "it with `{prog} --handover-check --json`.", prog=prog, block=block)
     if ready:
-        return t("The previous conductor block {block} is ready to close: take over late_messages and "
-                 "pending_input, then close it now with `{prog} --close {block}`.", prog=prog, block=block)
+        line = t("The previous conductor block {block} is ready to close: first run `{prog} --handover-check "
+                 "--json` once more and take over late_messages and pending_input; with answer_truncated: "
+                 "true read answer_file first (without it the source named in takeover_note); then close it "
+                 "with `{prog} --close {block}`.", prog=prog, block=block)
+        trigger = trigger or {}
+        if trigger.get("answer_file"):
+            line += " " + t("The last answer is cut; it is whole in {file}.", file=trigger["answer_file"])
+        elif trigger.get("answer_truncated"):
+            line += " " + t("The last answer is cut; takeover_note names its source.")
+        return line
     return t("The previous conductor block {block} is still open: close it with `{prog} --close {block}` as soon "
              "as `{prog} --handover-check --json` reports ready_to_close: true.", prog=prog, block=block)
 
@@ -2796,9 +2806,20 @@ def cmd_watch(adapter, prog, argv):
         predecessor["open"] = block
         if check.get("ready_to_close") and state.get("reported_handover_close") != block:
             state["reported_handover_close"] = block
-            triggers.append({"block_id": block, "name": "previous-conductor", "type": HANDOVER_TRIGGER,
-                             "detail": t("Previous conductor {block} has stopped without open input: close it "
-                                         "now with `{prog} --close {block}`.", block=block, prog=prog)})
+            trigger = {"block_id": block, "name": "previous-conductor", "type": HANDOVER_TRIGGER,
+                       "detail": t("Previous conductor {block} has stopped without open input: run "
+                                   "`{prog} --handover-check --json` once more, then close it with "
+                                   "`{prog} --close {block}`.", block=block, prog=prog)}
+            # The final answer may have arrived only with this check: the trigger names where it is whole.
+            exchange = check.get("last_exchange") or {}
+            if exchange.get("answer_truncated"):
+                trigger["answer_truncated"] = True
+                if exchange.get("answer_file"):
+                    trigger["answer_file"] = exchange["answer_file"]
+            if check.get("takeover_note"):
+                trigger["takeover_note"] = check["takeover_note"]
+                trigger["detail"] += " " + check["takeover_note"]
+            triggers.append(trigger)
 
     def finish(outcome, triggers, code):
         if watched or triggers:
@@ -2857,8 +2878,8 @@ def cmd_watch(adapter, prog, argv):
                 out["hint"] = line + " " + out["hint"]
         if HANDOVER_TRIGGER in kinds:
             # First, so it stays visible when a worker finishes in the same poll.
-            block = next(trig["block_id"] for trig in triggers if trig["type"] == HANDOVER_TRIGGER)
-            line = handover_watch_hint(prog, block, True)
+            trigger = next(trig for trig in triggers if trig["type"] == HANDOVER_TRIGGER)
+            line = handover_watch_hint(prog, trigger["block_id"], True, trigger)
             if kinds == {HANDOVER_TRIGGER}:
                 out["hint"] = line + (t(" Then restart `{prog} --watch` for the running workers.", prog=prog)
                                       if watched else "")
@@ -3985,14 +4006,52 @@ def kept_report_body(path):
     text = raw.decode("utf-8", errors="replace").replace("\r\n", "\n")
     first, _, rest = text.partition("\n")
     if protocol.parse_status(first) is None:
-        body = text
-    else:
-        parsed = protocol.parse_report(text)
-        if parsed["has_header"] and parsed["body"] == rest:
+        return text if text.strip() else None
+    parsed = protocol.parse_report(text)
+    body = parsed["body"]
+    if parsed["has_header"] and parsed["errors"]:
+        if body == rest:
             raise UsageError(t("Report not written, {file} stays as it is: its head has no closing ---. Pass "
                                "the text with --body-file.", file=path), 2)
-        body = parsed["body"]
+        block = rest.partition("\n")[2]
+        if _report_head_keys(block[:len(block) - len(body)]):
+            raise UsageError(t("Report not written, {file} stays as it is: its head between the --- lines is "
+                               "not valid ({error}). Pass the text with --body-file.",
+                               file=path, error=" ".join(parsed["errors"])), 2)
+        # Between the --- lines stands Markdown without a single head field (a hand-written report with
+        # horizontal rules): no head at all, so all of it below the status line is body, unchanged.
+        body = rest
+    inline = _inline_question(first)
+    if inline:
+        body = inline + "\n" + body
     return body if body.strip() else None
+
+
+def _report_head_keys(block):
+    """The head fields named at the start of an unindented line of `block` (report head syntax)."""
+    keys = []
+    for line in block.split("\n"):
+        name, sep, _ = line.partition(":")
+        if sep and line[:1].strip() and protocol.report_field(name) is not None:
+            keys.append(protocol.report_field(name))
+    return keys
+
+
+def _inline_question(first_line):
+    """The text a question line carries after its marker ("RÜCKFRAGE: Welche Variante?" -> "Welche
+    Variante?"), so a status update keeps it as body. The whole line when the marker is no "WORD:" form;
+    "" for a bare marker and for any other status line."""
+    text = (first_line or "").strip()
+    match = protocol.RESULT_QUESTION.match(text)
+    if not match:
+        return ""
+    after = text[match.end():]
+    tail = re.sub(r"^[\s*_]*", "", after)
+    if not tail.strip(" *_`.:"):
+        return ""
+    if tail.startswith(":"):
+        return re.sub(r"^:[\s*_]*", "", tail).rstrip()
+    return text
 
 
 def report_text(opts, path, body):
@@ -4859,15 +4918,41 @@ def _clip(text, limit):
 
 
 def _clipped(record, field, text, limit):
-    """Sets record[field] to text clipped to limit. A clipped text is marked: <field>_truncated: true and
-    <field>_chars with the length of the whole text; a text that fits removes both marks."""
-    record[field] = _clip(text, limit)
+    """Sets record[field] to text redacted (redact_text_lines: private key blocks and secret lines, before
+    the cut, so no cut leaves part of a key behind) and clipped to limit. A clipped text is marked:
+    <field>_truncated: true and <field>_chars with the length of the whole original text; a redacted one
+    <field>_redacted: true. A text that fits and holds no secret removes these marks."""
+    shown, redacted = redact_text_lines(text)
+    record[field] = _clip(shown, limit)
     if len(text) > limit:
         record.update({field + "_truncated": True, field + "_chars": len(text)})
     else:
         record.pop(field + "_truncated", None)
         record.pop(field + "_chars", None)
+    if redacted:
+        record[field + "_redacted"] = True
+    else:
+        record.pop(field + "_redacted", None)
     return record
+
+
+def _redacted_content(content):
+    """A user message as it is shown in late_messages: its text, or the text blocks of a block list,
+    redacted line by line (redact_text_lines); other values redacted as a whole (redact_secrets)."""
+    if isinstance(content, str):
+        return redact_text_lines(content)
+    if isinstance(content, list):
+        items, flags = [], []
+        for item in content:
+            if isinstance(item, dict) and isinstance(item.get("text"), str):
+                text, flag = redact_text_lines(item["text"])
+                item = dict(item, text=text)
+            else:
+                item, flag = redact_secrets(item)
+            items.append(item)
+            flags.append(flag)
+        return items, any(flags)
+    return redact_secrets(content)
 
 
 USER_REQUEST = re.compile(r"<USER_REQUEST>(.*?)</USER_REQUEST>", re.S)
@@ -4888,8 +4973,10 @@ def transcript_scan(path, agent, since, full=None):
     is the last real user turn of the whole file, without the launcher's own start and handover prompts
     (their answers never belong to an earlier question), with the latest final answer of that turn, or
     None if there is no such turn. A clipped question or answer is marked (question_truncated,
-    answer_truncated with question_chars, answer_chars), never cut silently. A given dict full receives
-    the unclipped "question" and "answer" of the last exchange."""
+    answer_truncated with question_chars, answer_chars), never cut silently. Every text shown is redacted
+    before the cut (_clipped, _redacted_content), so no output of the check holds a secret in plain. A given
+    dict full receives the unclipped "question" and "answer" of the last exchange (not yet redacted;
+    save_full_answer redacts them)."""
     late, errors, exchange = [], [], None
     # late messages without an answer, and those answered in the current turn
     waiting, answered_now = [], []
@@ -4952,8 +5039,11 @@ def transcript_scan(path, agent, since, full=None):
                 if automatic:
                     waiting = []     # an open question stays open: no later answer reaches it
                 if ts is None or ts > since:
-                    late.append({"line": number, "timestamp": stamp, "text": content, "answered": False,
+                    shown, redacted = _redacted_content(content)
+                    late.append({"line": number, "timestamp": stamp, "text": shown, "answered": False,
                                  "answer": ""})
+                    if redacted:
+                        late[-1]["text_redacted"] = True
                     waiting.append(late[-1])
                 if not automatic:
                     exchange = _clipped({}, "question", question, QUESTION_LIMIT)
@@ -5078,7 +5168,9 @@ def refresh_handover_state(bus, block, out):
     if out.get("late_messages"):
         fresh["late_messages"] = out["late_messages"]
     fresh, redacted = redact_secrets(fresh)
-    if redacted:
+    # transcript_scan redacts before the cut and marks it (<field>_redacted): that counts as well.
+    shown = [out.get("last_exchange") or {}] + list(out.get("late_messages") or [])
+    if redacted or any(key.endswith("_redacted") and value for item in shown for key, value in item.items()):
         fresh["secrets_redacted"] = True
     if fresh == state:
         return False

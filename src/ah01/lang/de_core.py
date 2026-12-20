@@ -395,23 +395,35 @@ MESSAGES = {
     "Report not written, {file} stays as it is: its head has no closing ---. Pass the text with --body-file.":
         "Bericht nicht geschrieben, {file} bleibt unverändert: Dem Kopfblock fehlt das schließende ---. "
         "Übergib den Text mit --body-file.",
+    "Report not written, {file} stays as it is: its head between the --- lines is not valid ({error}). Pass "
+    "the text with --body-file.":
+        "Bericht nicht geschrieben, {file} bleibt unverändert: Der Kopfblock zwischen den Zeilen mit --- "
+        "ist ungültig ({error}). Übergib den Text mit --body-file.",
     "The existing report text was kept; only the status and the head are new.":
         "Der vorhandene Berichtstext bleibt erhalten; nur Status und Kopfblock sind neu.",
     "The previous conductor block no longer exists: nothing left to close":
         "Der alte Dirigenten-Block existiert nicht mehr: Es gibt nichts mehr zu schließen",
-    "The previous conductor block {block} is ready to close: take over late_messages and pending_input, then "
-    "close it now with `{prog} --close {block}`.":
-        "Der alte Dirigenten-Block {block} ist bereit zum Schließen: Übernimm late_messages und pending_input "
-        "und schließe ihn jetzt mit `{prog} --close {block}`.",
+    "The previous conductor block {block} is ready to close: first run `{prog} --handover-check --json` once "
+    "more and take over late_messages and pending_input; with answer_truncated: true read answer_file first "
+    "(without it the source named in takeover_note); then close it with `{prog} --close {block}`.":
+        "Der alte Dirigenten-Block {block} ist bereit zum Schließen: Führe zuerst noch einmal "
+        "`{prog} --handover-check --json` aus und übernimm late_messages und pending_input; bei "
+        "answer_truncated: true lies zuerst answer_file (ohne sie die in takeover_note genannte Quelle); "
+        "schließe ihn dann mit `{prog} --close {block}`.",
+    "The last answer is cut; it is whole in {file}.":
+        "Die letzte Antwort ist gekürzt; vollständig steht sie in {file}.",
+    "The last answer is cut; takeover_note names its source.":
+        "Die letzte Antwort ist gekürzt; takeover_note nennt ihre Quelle.",
     "The previous conductor block {block} is still open: close it with `{prog} --close {block}` as soon as "
     "`{prog} --handover-check --json` reports ready_to_close: true.":
         "Der alte Dirigenten-Block {block} ist noch offen: Schließe ihn mit `{prog} --close {block}`, sobald "
         "`{prog} --handover-check --json` ready_to_close: true meldet.",
     " Then restart `{prog} --watch` for the running workers.":
         " Starte danach `{prog} --watch` für die laufenden Worker neu.",
-    "Previous conductor {block} has stopped without open input: close it now with `{prog} --close {block}`.":
-        "Der alte Dirigent {block} hat ohne offene Eingabe aufgehört: Schließe ihn jetzt mit "
-        "`{prog} --close {block}`.",
+    "Previous conductor {block} has stopped without open input: run `{prog} --handover-check --json` once "
+    "more, then close it with `{prog} --close {block}`.":
+        "Der alte Dirigent {block} hat ohne offene Eingabe aufgehört: Führe noch einmal "
+        "`{prog} --handover-check --json` aus und schließe ihn erst dann mit `{prog} --close {block}`.",
     "The state of the previous conductor block {block} is unclear (Rex did not answer): check it with "
     "`{prog} --handover-check --json`.":
         "Der Zustand des alten Dirigenten-Blocks {block} ist unklar (Rex hat nicht geantwortet): Prüfe ihn mit "

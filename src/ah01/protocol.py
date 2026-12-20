@@ -240,6 +240,13 @@ def _report_value(key, value, lines):
     return items
 
 
+def report_field(name):
+    """The canonical head field for `name` (English or German alias, any case), or None."""
+    key = (name or "").strip().casefold()
+    key = _REPORT_ALIASES.get(key, key)
+    return key if key in REPORT_FIELDS else None
+
+
 def _parse_header(block, header, errors):
     """Only top-level fields, lists and one level of check records. No YAML object loading."""
     lines = [line.rstrip() for line in block.split("\n") if line.strip()]

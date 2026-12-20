@@ -357,6 +357,52 @@ class Report(JournalCase):
                 self.assertEqual(self.report_text(), existing)
         self.assertEqual(self.journal(), [])
 
+    def test_report_without_body_option_keeps_an_inline_question(self):
+        for existing, question in (("RÜCKFRAGE: Welche Variante soll ich nehmen?\n",
+                                    "Welche Variante soll ich nehmen?"),
+                                   ("QUESTION: Which tax rate?", "Which tax rate?"),
+                                   ("**RÜCKFRAGE:** Port 80 oder 443?\nDetails darunter\n",
+                                    "Port 80 oder 443?\nDetails darunter")):
+            with self.subTest(existing=existing):
+                self.write(self.result_path("builder"), existing)
+                code, out, err = self.main_json("--report", "--status", "question", "--summary", "Aktueller Stand",
+                                                "--json", worker_name="builder")
+                self.assertEqual(code, 0, err)
+                self.assertIs(out["preserved_body"], True)
+                parsed = protocol.parse_report(self.report_text())
+                self.assertEqual(parsed["status_key"], "question")
+                self.assertEqual(parsed["body"].strip(), question)
+                code, out, err = self.main_json("--report", "--status", "question", "--summary", "Noch offen",
+                                                "--json", worker_name="builder")
+                self.assertEqual(code, 0, err)
+                self.assertEqual(protocol.parse_report(self.report_text())["body"].strip(), question,
+                                 "a second update neither loses nor doubles the question")
+
+    def test_report_with_markdown_rules_after_the_status_loses_no_text(self):
+        rest = "---\n## Ergebnis\nDie drei Tests sind fehlgeschlagen.\n\n---\n## Belege\nTestprotokoll\n"
+        self.write(self.result_path("builder"), "STATUS: FERTIG\n" + rest)
+        code, out, err = self.main_json("--report", "--status", "done", "--summary", "Neu", "--json",
+                                        worker_name="builder")
+        self.assertEqual(code, 0, err)
+        self.assertIs(out["preserved_body"], True)
+        parsed = protocol.parse_report(self.report_text())
+        self.assertEqual((parsed["errors"], parsed["header"]["summary"], parsed["body"]), ([], "Neu", rest))
+        code, out, err = self.main_json("--report", "--summary", "Wieder neu", "--json", worker_name="builder")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(protocol.parse_report(self.report_text())["body"], rest, "stable over further updates")
+
+    def test_report_with_a_broken_head_writes_nothing(self):
+        for existing in ("STATUS: DONE\n---\nsummary: \"x\"\n## Ergebnis\n---\nbody\n",
+                         "STATUS: DONE\n---\nsummary: \"x\"\nsummary: \"y\"\n---\nbody\n",
+                         "STATUS: FERTIG\n---\nKern: \"x\"\nchecks: [nope\n---\nbody\n"):
+            with self.subTest(existing=existing):
+                self.write(self.result_path("builder"), existing)
+                code, _, err = self.main("--report", "--summary", "x", worker_name="builder")
+                self.assertEqual(code, 2, err)
+                self.assertIn("not valid", err)
+                self.assertEqual(self.report_text(), existing)
+        self.assertEqual(self.journal(), [])
+
     def test_german_marker_and_body_sources(self):
         os.environ["AH01_LANG"] = "de"
         body = self.write(os.path.join(self.tmp, "body.md"), "Aus Datei\n")

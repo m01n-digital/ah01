@@ -1419,11 +1419,14 @@ class ContentBridgeTest(IsolatedCase):
 
     def test_handover_addendum_names_question_and_answer_and_reads_the_full_answer(self):
         needs = {
-            "de": ("answer_truncated: true", "lies zuerst answer_file (die vollständige letzte Antwort)",
+            "de": ("answer_truncated: true",
+                   "lies zuerst answer_file (die vollständige letzte Antwort; ohne sie die in takeover_note "
+                   "genannte Quelle)",
                    "bevor du antwortest oder den alten Block schließt", "sichtbar die letzte Nutzerfrage",
                    "deine Antwort darauf und den nächsten Schritt", "nie eine Antwort ohne ihre Frage",
                    "den Nutzer-Wissensstand in der Übergabe", "noch nicht erklärte Voraussetzungen kurz ein"),
-            "en": ("answer_truncated: true", "read answer_file (the full last answer) first",
+            "en": ("answer_truncated: true", "read answer_file (the full last answer; without it the source named in "
+                   "takeover_note) first",
                    "before you reply or close the old block", "visibly name the user's last question",
                    "your answer to it and the next step", "never an answer without its question",
                    "check what the user knows in the handover", "introduce prerequisites not explained yet"),
@@ -1442,6 +1445,24 @@ class ContentBridgeTest(IsolatedCase):
                     "name the user's last question", "your answer")
                 for phrase in question:
                     self.assertIn(phrase, solo)
+
+    def test_handover_addendum_checks_again_after_the_wake_up_before_the_close(self):
+        """Review finding 3: --watch wakes from an internal check; the successor checks once more (the final
+        answer may be cut: answer_file, takeover_note) before it closes the old block."""
+        wake = {"de": ("Weckt es dich mit handover_ready_to_close, prüfe zuerst erneut "
+                       "`ah01-test --handover-check --json` (answer_file, takeover_note) und schließe ihn dann mit "
+                       "`ah01-test --close <old_block_id>`."),
+                "en": ("when it wakes you with handover_ready_to_close, first run `ah01-test --handover-check "
+                       "--json` again (answer_file, takeover_note), then close it with "
+                       "`ah01-test --close <old_block_id>`.")}
+        for lang, sentence in wake.items():
+            with self.subTest(lang=lang):
+                addendum = cards.handover_addendum("handover.md", BUS, os.path.join(BUS, "board.md"),
+                                                   launcher="ah01-test", lang=lang)
+                self.assertTrue(addendum.endswith(sentence))
+                self.assertNotIn("Schließe ihn dann sofort", addendum)
+                self.assertNotIn("Then close it at once", addendum)
+                self.assertEqual(addendum.count("takeover_note"), 2)
 
     def test_only_the_content_bridge_changed_on_the_cards(self):
         """Mapped back to the wording of 37bc910, every snapshot card is byte for byte the one before."""

@@ -2645,6 +2645,46 @@ class Handover(HandoverSetup):
         code, result, _ = self.run_json(core.cmd_handover_check, self.adapter, "ah01", ["--json"])
         self.assertEqual((code, result["last_exchange"]["answer_file"]), (0, exchange["answer_file"]))
 
+    def test_handover_check_output_never_shows_a_secret_in_plain(self):
+        token = "ghp_" + "c" * 36
+        key_body = ["TUlJRXBRSUJBQUtDQVFFQXNlY3JldGtleWJvZHk%02d" % n for n in range(4)]
+        head = "\n".join("Plan line %02d: keep this visible text" % n for n in range(60))
+        self.assertGreater(len(head), 2100)
+        answer = "\n".join([head, "token " + token, "-----BEGIN RSA PRIVATE KEY-----", *key_body,
+                            "-----END RSA PRIVATE KEY-----", "x" * 1000, "Tail before the cut",
+                            # a second key block across the 4,000-character cut: no part of it may stay
+                            "-----BEGIN RSA PRIVATE KEY-----", *key_body * 20, "-----END RSA PRIVATE KEY-----",
+                            "Last line."])
+        self.assertGreater(answer.index("BEGIN RSA"), 2100)
+        self.assertLess(answer.rindex("BEGIN RSA"), core.ANSWER_LIMIT)
+        self.assertGreater(len(answer), core.ANSWER_LIMIT)
+        question = "Please use " + token + " for the push\nand tell me the plan"
+        self.lines(self.user(question, self.iso(10)), self.long_final(answer))
+        code, result, _ = self.run_json(core.cmd_handover_check, self.adapter, "ah01", ["--json"])
+        self.assertEqual(code, 0)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            core.cmd_handover_check(self.adapter, "ah01", [])
+        exchange, late = result["last_exchange"], result["late_messages"]
+        for label, shown in (("json", json.dumps(result, ensure_ascii=False)), ("text", out.getvalue())):
+            with self.subTest(label):
+                self.assertNotIn(token, shown)
+                self.assertNotIn("TUlJRXBRSUJBQUtDQVFF", shown)
+                self.assertIn("Plan line 59: keep this visible text", shown)
+                self.assertIn("and tell me the plan", shown)
+        self.assertEqual((exchange["answer_truncated"], exchange["answer_chars"]), (True, len(answer)))
+        self.assertEqual((exchange["answer_redacted"], exchange["question_redacted"]), (True, True))
+        self.assertIn("Tail before the cut", exchange["answer"])
+        self.assertIn(core.HANDOVER_REDACTED, exchange["answer"])
+        self.assertEqual(late[0]["text"], core.HANDOVER_REDACTED + "\nand tell me the plan")
+        self.assertTrue(late[0]["text_redacted"] and late[0]["answer_redacted"])
+        self.assertEqual((late[0]["answer_truncated"], late[0]["answer_chars"]), (True, len(answer)))
+        with open(exchange["answer_file"], encoding="utf-8") as handle:
+            saved = handle.read()
+        self.assertIn("Last line.", saved)
+        self.assertNotIn(token, saved)
+        self.assertNotIn("TUlJRXBRSUJBQUtDQVFF", saved)
+
     def test_short_last_answer_writes_no_answer_file(self):
         self.lines(self.user("Short?", self.iso(-50)), self.final())
         out = core.handover_check(self.adapter, self.adapter.context())
@@ -3325,6 +3365,51 @@ class HandoverWatch(HandoverSetup):
         code, out, _ = self.watch("0.3")
         self.assertEqual((code, out["outcome"]), (2, "no_workers"))
         self.assertFalse(os.path.exists(core.runtime(self.bus, "previous-conductor.json")))
+
+    def test_wake_up_after_a_long_final_answer_asks_for_one_more_check_first(self):
+        # Review finding 3: working with an interim answer first, the long final answer arrives only with the
+        # switch to idle. The wake-up must not send the successor straight to --close.
+        interim = {"type": "assistant", "message": {"role": "assistant", "stop_reason": "end_turn",
+                                                    "content": [{"type": "text", "text": "77 % interim"}]}}
+        answer = "\n".join("Final plan line %03d with details" % n for n in range(150))
+        self.assertGreater(len(answer), core.ANSWER_LIMIT)
+        final = {"type": "assistant", "message": {"role": "assistant", "stop_reason": "end_turn",
+                                                  "content": [{"type": "text", "text": answer}]}}
+        self.lines(self.user("What is the final plan?", self.iso(-50)), interim)
+        self.adapter.workers = []
+
+        def state(ctx, block_id):
+            self.calls += 1
+            if self.calls == 2:
+                self.lines(self.user("What is the final plan?", self.iso(-50)), interim, final)
+            status = "working" if self.calls < 2 else "idle"
+            return {"status": status, "pending_input": [], "working_visible": status == "working"}
+        self.adapter.handover_state = state
+        code, out, _ = self.watch()
+        self.assertEqual((code, out["outcome"]), (0, "event"))
+        trig, = self.handover_triggers(out)
+        path = os.path.abspath(core.runtime(self.bus, core.HANDOVER_ANSWER_FILE))
+        self.assertEqual((trig["answer_truncated"], trig["answer_file"]), (True, path))
+        self.assertIn(path, trig["takeover_note"])
+        self.assertIn(str(len(answer)), trig["takeover_note"])
+        for text in (trig["detail"], out["hint"]):
+            self.assertIn("`ah01 --handover-check --json` once more", text)
+            self.assertIn(path, text)
+            self.assertIn("`ah01 --close block:old`", text)
+            self.assertLess(text.index("--handover-check --json"), text.index("--close block:old"))
+        self.assertIn("answer_truncated: true read answer_file first", out["hint"])
+        self.assertIn("takeover_note", out["hint"])
+        with open(path, encoding="utf-8") as handle:
+            self.assertIn("Final plan line 149 with details", handle.read())
+        code, check, _ = self.run_json(core.cmd_handover_check, self.adapter, "ah01", ["--json"])
+        self.assertEqual((code, check["last_exchange"]["answer_file"]), (0, path))
+
+    def test_wake_up_hint_for_a_cut_answer_without_file_points_to_takeover_note(self):
+        hint = core.handover_watch_hint("ah01", "block:old", True, {"answer_truncated": True})
+        self.assertIn("takeover_note names its source", hint)
+        hint = core.handover_watch_hint("ah01", "block:old", True)
+        self.assertNotIn("The last answer is cut", hint)
+        self.assertIn("`ah01 --handover-check --json` once more", hint)
 
     def test_same_poll_as_a_finished_worker_keeps_the_close_hint_first(self):
         self.adapter.workers = [worker("builder", status="done")]

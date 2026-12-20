@@ -457,7 +457,8 @@ def handover_addendum(handover_file, bus_dir, board_file, launcher="ah01", lang=
                 "bei konkretem Bedarf. Prüfe laufende Aufträge und Ergebnisse zuerst auf sachliche Grundfakten "
                 "gegen das echte Produkt/System, statt Vorgänger-Prämissen blind weiterzuschieben. Übernimm alle late_messages (auch answered: true) und pending_input "
                 "inhaltlich. Meldet der Check answer_truncated: true, lies zuerst answer_file (die vollständige "
-                "letzte Antwort), bevor du antwortest oder den alten Block schließt. Nenne in deiner ersten "
+                "letzte Antwort; ohne sie die in takeover_note genannte Quelle), bevor du antwortest oder den "
+                "alten Block schließt. Nenne in deiner ersten "
                 "Nachricht im neuen Chat sichtbar die letzte Nutzerfrage (last_exchange, late_messages oder "
                 f"{handover_file}), deine Antwort darauf und den nächsten Schritt, nie eine Antwort ohne ihre Frage. "
                 "Prüfe vor jeder Frage an den Nutzer den Nutzer-Wissensstand in der Übergabe und führe noch nicht "
@@ -470,16 +471,18 @@ def handover_addendum(handover_file, bus_dir, board_file, launcher="ah01", lang=
                 f"Halte neue Vorgaben in {protocol.DECISIONS_FILE} fest. Alten Block schließen: Meldet "
                 f"`{launcher} --handover-check --json` ready_to_close: true (Vorgänger idle/done, keine offene "
                 f"Eingabe), schließe ihn sofort noch in diesem Zug mit `{launcher} --close <old_block_id>`. "
-                f"Steht er noch auf working, starte `{launcher} --watch`: Es weckt dich mit "
-                "handover_ready_to_close. Schließe ihn dann sofort.")
+                f"Steht er noch auf working, starte `{launcher} --watch`: Weckt es dich mit "
+                f"handover_ready_to_close, prüfe zuerst erneut `{launcher} --handover-check --json` (answer_file, "
+                f"takeover_note) und schließe ihn dann mit `{launcher} --close <old_block_id>`.")
     return (f"[HANDOVER ACTIVE]: Read {handover_file} now, plus {protocol.DECISIONS_FILE} (if present), "
             f"{brief} and {board} in the bus. Check `{launcher} --list` and `{launcher} --handover-check --json`. "
             "Read old result-*.md, task-*.md and images only when needed for a specific question. "
             "Check running tasks and deliverables first against real product/system facts instead of "
             "blindly carrying forward a predecessor's premise. "
             "Take over the content of every late_messages entry (including answered: true) and pending_input. "
-            "If the check reports answer_truncated: true, read answer_file (the full last answer) first, before you "
-            "reply or close the old block. In your first message in this new chat, visibly name the user's last "
+            "If the check reports answer_truncated: true, read answer_file (the full last answer; without it the "
+            "source named in takeover_note) first, before you reply or close the old block. In your first message "
+            "in this new chat, visibly name the user's last "
             f"question (from last_exchange, late_messages or {handover_file}), your answer to it and the next "
             "step, never an answer without its question. Before any question to the user, check what the user "
             "knows in the handover and briefly introduce prerequisites not explained yet. "
@@ -490,8 +493,9 @@ def handover_addendum(handover_file, bus_dir, board_file, launcher="ah01", lang=
             f"{protocol.DECISIONS_FILE}. Record new instructions in {protocol.DECISIONS_FILE}. Close the old block: "
             f"when `{launcher} --handover-check --json` reports ready_to_close: true (predecessor idle/done, no "
             f"open input), close it at once in this same turn with `{launcher} --close <old_block_id>`. "
-            f"If it is still working, start `{launcher} --watch`: it wakes you with handover_ready_to_close. "
-            "Then close it at once.")
+            f"If it is still working, start `{launcher} --watch`: when it wakes you with handover_ready_to_close, "
+            f"first run `{launcher} --handover-check --json` again (answer_file, takeover_note), then close it "
+            f"with `{launcher} --close <old_block_id>`.")
 
 
 def old_conductor_open_notice(old_block_id, launcher="ah01", lang=None):
