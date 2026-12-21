@@ -34,7 +34,7 @@ TURN_CARD_MAX = REST_TURN_CARD_MAX + TURN_GOAL_MAX + 1 + REPLY_SHAPE_MAX + 1    
 TURN_CARD_WITH_MEMORY_MAX = REST_TURN_CARD_WITH_MEMORY_MAX + TURN_GOAL_MAX + 1 + REPLY_SHAPE_MAX + 1
 SOLO_CARD_MAX = 1900 + REPLY_SHAPE_MAX + 1                     # Solo start card without memory
 SOLO_TURN_MAX, SOLO_TURN_WITH_MEMORY_MAX = 550 + REPLY_SHAPE_MAX + 1, 660 + REPLY_SHAPE_MAX + 1
-# The turn anchor of 37bc910 with the style rule on: 1189 characters and 17 negations in the German anchor. The
+# The turn anchor of 912b090 with the style rule on: 1189 characters and 17 negations in the German anchor. The
 # calm, positive anchor stays well below both, with the style rule on and the wiki note off.
 TURN_ANCHOR_MAX = 1100
 ANCHOR_NEGATIONS_MAX = 4
@@ -86,7 +86,7 @@ REPLY_DUTIES = {
     "de": SHAPE_DUTIES["de"] + ("Nächsten Schritt nennen",),
     "en": SHAPE_DUTIES["en"] + ("Name the next step",),
 }
-# The reply layout and the reply rule of 37bc910, before the content bridge (ContentBridgeTest): a stack of
+# The reply layout and the reply rule of 912b090, before the content bridge (ContentBridgeTest): a stack of
 # prohibitions that the calm, positive layout replaced.
 OLD_REPLY_SHAPE = {
     "de": "Aufbau: Ergebnis zuerst (1-2 Sätze), dann kurze Blöcke, 1 Thema je Block; Langes als Datei/Wiki, im "
@@ -357,7 +357,7 @@ CARD_SHA256_WITHOUT_PI = {
     ("de", "two"): "55d850b40b4e1ecbbda9e79093f9973257790ac766a5f3aa980824bc56e72f96",
     ("de", "pi table only"): "897fcfb9fd8712bd2adb4f688e98daa4db16d41464cf75934d8d5d3a82e45b42",
 }
-# The same cards before the content bridge (37bc910, ContentBridgeTest): only the reply rule with the new example
+# The same cards before the content bridge (912b090, ContentBridgeTest): only the reply rule with the new example
 # question, rule 2 and the end of the turn anchor changed.
 CARD_SHA256_BEFORE_CONTENT_BRIDGE = {
     ("en", "default"): "a231ec1005501ea3453878000de2d74e16ea566004db6f356f185bf0fd9a7711",
@@ -1222,7 +1222,7 @@ BEFORE_REPLY_SHAPE = {
 }
 
 
-# The wording of 37bc910, before the content bridge (ContentBridgeTest): the reply rule with its prohibitions (the
+# The wording of 912b090, before the content bridge (ContentBridgeTest): the reply rule with its prohibitions (the
 # example question of the start card is new), the confusion stop in rule 2 and the end of the turn anchor.
 BEFORE_CONTENT_BRIDGE = {
     "de": ((OLD_REPLY_RULE["de"], REPLY_RULE["de"] + " " + REPLY_EXAMPLE["de"]),
@@ -1244,7 +1244,7 @@ BEFORE_CONTENT_BRIDGE = {
 
 
 def before_content_bridge(card, lang):
-    """A conductor card mapped back to the wording it had before the content bridge (37bc910)."""
+    """A conductor card mapped back to the wording it had before the content bridge (912b090)."""
     for old, new in BEFORE_CONTENT_BRIDGE[lang]:
         card = card.replace(new, old)
     return card
@@ -1350,7 +1350,7 @@ class ReplyShapeTest(IsolatedCase):
 
 class ContentBridgeTest(IsolatedCase):
     """Conductors asked about their own internal notes as if the user knew them, and the turn anchor had grown to a
-    stack of prohibitions (37bc910: 1189 characters and 17 negations in the German anchor with the style rule on, a
+    stack of prohibitions (912b090: 1189 characters and 17 negations in the German anchor with the style rule on, a
     confusion clause twice). The layout is calm and positive now: the content bridge names subject, reason or
     passage and consequence before every question and reference back, the confusion stop sits once in the layout,
     one generic example question is in the start card only, and a handover keeps the user's question with its
@@ -1465,7 +1465,7 @@ class ContentBridgeTest(IsolatedCase):
                 self.assertEqual(addendum.count("takeover_note"), 2)
 
     def test_only_the_content_bridge_changed_on_the_cards(self):
-        """Mapped back to the wording of 37bc910, every snapshot card is byte for byte the one before."""
+        """Mapped back to the wording of 912b090, every snapshot card is byte for byte the one before."""
         for lang in ("en", "de"):
             quota = QuotaWarningTest.warned_quota(self, lang)
             old = types.SimpleNamespace(quota_line=cards.quota_line, conductor_card=lambda *args, **kwargs:

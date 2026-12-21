@@ -367,16 +367,16 @@ class LegacyDigestTest(IsolatedCase):
         "REVIEW_PROFILES.md": ("e8ee72e5204e8fb2ad1e3e9476271b9a75fce63a8b01fd7a47538b4b9cb6052c",
                                "bdf88841b53e817ea6c4e54737bed45c4f62341dd65402f4316f475ff2c40a1e"),
     }
-    # The review profiles before the lab-case filter of the code profile (e4fd0cc, EN and DE).
-    DIGESTS_E4FD0CC = ("a02ca6dc33ba7abd3ed84406a35b61bd19af3b4286f8507d23581b50ccf88daa",
+    # The review profiles before the lab-case filter of the code profile (a000a60, EN and DE).
+    DIGESTS_A000A60 = ("a02ca6dc33ba7abd3ed84406a35b61bd19af3b4286f8507d23581b50ccf88daa",
                        "0348e416bd9509e6a5d0c574d83469d13d16877a5502cfc6142b3045fc2363ec")
 
-    def test_review_profiles_of_e4fd0cc_are_known(self):
+    def test_review_profiles_of_a000a60_are_known(self):
         known = installer._PREVIOUS_PACKAGED_SHA256["REVIEW_PROFILES.md"]
-        for digest, suffix in zip(self.DIGESTS_E4FD0CC, (".md", ".de.md")):
+        for digest, suffix in zip(self.DIGESTS_A000A60, (".md", ".de.md")):
             with self.subTest(file="REVIEW_PROFILES" + suffix):
                 self.assertIn(digest, known)
-                proc = subprocess.run(["git", "-C", REPO, "show", f"e4fd0cc:src/ah01/skills/REVIEW_PROFILES{suffix}"],
+                proc = subprocess.run(["git", "-C", REPO, "show", f"a000a60:src/ah01/skills/REVIEW_PROFILES{suffix}"],
                                       capture_output=True, check=False)
                 if proc.returncode == 0 and proc.stdout:     # no history in an unpacked sdist
                     self.assertEqual(hashlib.sha256(proc.stdout).hexdigest(), digest)
