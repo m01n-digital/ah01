@@ -1,11 +1,13 @@
-# Install ah01 by prompt
+# Install ah01 (pronounced "ahoy") by prompt
 
-ah01 (pronounced "ahoy") can be installed and configured completely with non-interactive commands, so any of the three agents can do it for you. Paste the prompt below into Claude Code, Codex or Antigravity inside a Rex terminal. Edit the wish list first. Where you leave "default", the agent passes no flag and ah01 uses its default.
+Already installed? Follow the [update steps](../README.md#updating) to refresh the program and handbooks.
+
+For a new installation, any of the three agents can run the setup commands for you. Paste the prompt below into Claude Code, Codex or Antigravity inside a Rex terminal. Edit the wish list first. Where you leave "default", the agent passes no flag and ah01 uses its default.
 
 ## The prompt
 
 ```text
-Install and configure ah01 (pronounced "ahoy", multi-agent conductor for the Rex terminal) on this machine.
+Install and configure ah01 (pronounced "ahoy") on this machine. It coordinates multiple agents in the Rex terminal.
 
 Source: https://github.com/m01n-digital/ah01   (clone it to ~/src/ah01 unless it is already there)
 
@@ -73,7 +75,7 @@ Steps:
       `systemd --user` unit on Linux). For a service, show me the file and its path first and
       create it only after I agree.
    c) Before `tailscale serve --bg 8787`, ask me, and tell me that every device my tailnet ACLs
-      allow can then read the chats, send messages and start conductors. Tell me how to stop
+      allow can then read chats, send messages and images, and start conductors. Tell me how to stop
       sharing again: `tailscale serve --https=443 --set-path=/ off`. If Tailscale asks on the
       first run to enable MagicDNS or HTTPS certificates, it prints a link to the Tailscale admin
       console: pass that link on to me, wait until I say it is enabled, then run the command again.
@@ -120,7 +122,9 @@ Do not start a conductor and do not run `ah01 --park`. Ask me before anything th
 | Handbook as a skill for the enabled agents | `--install-skill` | not installed |
 | Hook entries for the enabled agents | `--install-hooks` | not installed |
 
-Isolated Git worktrees need no setup either: `ah01 --spawn NAME --worktree` gives a worker its own branch and folder under `$WORK_DIR`, and `ah01 --worktree list|remove|prune` shows and cleans them up safely (see `ah01 --worktree --help`). Only `git` has to be installed.
+For optional [conductor defaults](../README.md#conductor-model-and-effort), edit `[conductor_models]` and `[conductor_efforts]` in the config file. To request shorter, more consistent replies, run `ah01 --init --asd-ste100 on`. This style is off by default.
+
+Isolated Git worktrees need no setup either: `ah01 --spawn NAME --worktree` gives a worker its own branch and folder under `$WORK_DIR`, and `ah01 --worktree check NAME` previews the merge with Git 2.38+ (see `ah01 --worktree --help`). Only `git` has to be installed.
 
 The optional Pi worker (a fourth agent for local or own models, for example through Ollama) is off until `enabled_agents` names it. It only works as a worker: a conductor spawns it with `ah01 --spawn NAME --kind pi --model provider/model`, and `ah01 --models` lists the models of Pi's `models.json` (never its keys, and `auth.json` is never opened). Defaults for it go into an optional `[pi]` table of the config file, which `ah01 --init` keeps as it is:
 
@@ -154,7 +158,7 @@ Recommended conductors are **agy** and **claude**. **codex** is an excellent wor
 | `--install-skill` | `SKILL.md`, `DESIGN_AND_CONTENT.md`, `REVIEW_PROFILES.md`, and `SYSTEM_AND_OPS.md` in `~/.claude/skills/ah01/`, `~/.codex/skills/ah01/`, `~/.gemini/config/skills/ah01/`, for the enabled agents. A file that is already there is kept as `<name>.bak` first, byte for byte and with permission bits no wider than its own. A `<name>.bak` of your own is never overwritten: the next copy goes to `<name>.bak.1`, then `<name>.bak.2`, and so on. The folders written to are recorded in `~/.local/state/ah01/installed-skills.json` (mode 0600), which is what `ah01 --uninstall-skill` goes by. |
 | `--install-hooks` | one entry each in `~/.claude/settings.json`, `~/.codex/hooks.json`, `~/.gemini/config/hooks.json`, for the enabled agents. The first change keeps `<file>.bak-ah01` (mode 0600); the config file keeps its own permission bits. A `.bak-ah01` that an older version left readable by others is set to 0600 on the next run, its content stays. |
 
-Three things the agent should tell you after `--install-hooks`:
+Check these details after installing skills and hooks.
 
 - Codex runs hooks only with `hooks = true` under `[features]` in `~/.codex/config.toml` (`$CODEX_HOME/config.toml`), and asks once to trust a new hook. `--install-hooks` registers the hook but never edits that file. `ah01 --doctor` shows a registered hook without the switch as the warning `codex_hooks_feature`: Codex sessions then get no context warnings and no handover instruction, and the role card only arrives with the first prompt. The prompt makes the agent explain that and ask you before it sets `hooks = true` (step 6).
 - If Claude Code already has a status line, ah01 leaves it alone and the context level of Claude sessions stays unknown: no context warnings for Claude, and no handover at the threshold. The prompt therefore makes the agent ask you (step 5). With your consent it runs `ah01 --install-hooks --target claude --wrap-statusline`, which keeps your status line and adds the measurement. `ah01 --doctor` shows the open case as the warning `statusline_claude`.
@@ -172,7 +176,7 @@ Exit code 0 means no check failed. Warnings (an enabled agent that is not instal
 
 ## Optional: Mobile web interface
 
-After setup, you can chat with running conductors, review galleries, and launch new conductors from your phone or browser via the built-in PWA.
+After setup, you can chat with running conductors, attach photos or screenshots, review galleries, and launch new conductors from your phone or browser via the built-in PWA.
 
 Start the local web server and leave it running in this terminal:
 

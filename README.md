@@ -1,6 +1,6 @@
-# ah01
+# ah01 (pronounced "ahoy")
 
-**ah01 (pronounced "ahoy") turns a Rex window into a visible multi-agent team: Claude Code, Codex, and Antigravity working side by side over a plain file bus for software, writing, design, research, and everyday projects.**
+**ah01 turns a Rex window into a visible multi-agent team: Claude Code, Codex, and Antigravity working side by side over a plain file bus for software, writing, design, research, and everyday projects.**
 
 **[Website & live walkthrough: ah01.m01n.com](https://ah01.m01n.com)**
 
@@ -8,7 +8,7 @@ Hidden subagents run inside a black box, and manual copy-paste between terminal 
 
 `Rex-native (public CLI only)` · `Claude Code + Codex + Antigravity` · `Python 3.10+` · `Zero dependencies` · `MIT` · `EN / DE`
 
-[At a glance](#at-a-glance) · [What you can run](#what-you-can-run-with-it) · [How a run feels](#how-a-run-feels) · [Solo mode](#solo-mode) · [Install by prompt](#install-by-prompt-recommended) · [The live board](#the-live-board) · [Shared memory](#shared-memory-optional) · [Mobile web interface](#mobile-web-interface) · [Configuration](#configuration) · [Commands](#commands) · [What ah01 reads](#what-ah01-reads)
+[At a glance](#at-a-glance) · [What you can run](#what-you-can-run-with-it) · [How a run feels](#how-a-run-feels) · [Solo mode](#solo-mode) · [Install by prompt](#install-by-prompt-recommended) · [Update](#updating) · [The live board](#the-live-board) · [Shared memory](#shared-memory-optional) · [Mobile web interface](#mobile-web-interface) · [Configuration](#configuration) · [Commands](#commands) · [What ah01 reads](#what-ah01-reads)
 
 https://github.com/user-attachments/assets/9c23f131-6003-4120-9892-afa129679e79
 
@@ -25,7 +25,7 @@ https://github.com/user-attachments/assets/9c23f131-6003-4120-9892-afa129679e79
 | **Stack tasks & walk away** | Drop new ideas into the conductor chat mid-run; independent tasks run in parallel and dependent ones queue on the board. |
 | **Inline Kitty Graphics gallery** | Browse UI screenshots, layouts, and generated images right in Rex (`ah01 --show`) with arrow keys, voting, and notes. |
 | **Shared memory vault (`ah01 --memory`)** | Optional Obsidian-compatible Markdown folder with `[[wikilinks]]` and ranked search with up to two link hops across Claude, Codex, and Antigravity; works standalone without Rex, no vector DB. |
-| **Mobile-first PWA** | Chat with running conductors, review galleries, and launch runs from your phone (`ah01 --web`, loopback + Tailscale Serve). |
+| **Mobile-first PWA** | Chat with running conductors, attach photos or screenshots, review galleries, and launch runs from your phone (`ah01 --web`, loopback + Tailscale Serve). |
 | **Cross-model review on real targets** | Another model family checks real code, builds, UI, or copy before sign-off, never paper plans or mock-ups. |
 | **Handover, `--resume-all` & existing plans** | Clean context handover at 80 %, restart recovery (`--park`/`--resume-all`), and zero API keys: runs on your existing agent subscriptions. |
 
@@ -52,6 +52,7 @@ ah01 does not promise that you can stop looking. It brings the discipline of a r
 
 - **Visible panes, zero black box.** Every worker runs in its own Rex block with its native CLI (`claude`, `codex`, `agy`, and optionally `pi` as a worker for local or own models). You watch every tool call in real time, scroll any pane, or type straight into it whenever you want.
 - **Structured briefings over a plain file bus.** A run is a directory of plain Markdown files (`brief.md`, `decisions.md`, `board.md`, `task-*.md`, `result-*.md`, `handover.md`). The brief describes the project in 8 to 15 lines and changes only when the project facts change. Binding user decisions, preferences, corrections and exclusions go straight into `decisions.md` as `- [YYYY-MM-DD HH:MM] ...`. Entries carry across handovers verbatim until the user explicitly changes them. Every task states the goal, the real build, check, or preview path, file boundaries, and what must not be touched. `--name` (or, for a start at home or in a folder of several projects, the name of your Rex tab) names the run, and `~/.local/state/ah01/projects/` keeps readable links to the stable folders in `runs/` up to date on its own.
+- **A local event journal.** Alongside the Markdown files, `events.jsonl` records task assignments, questions, answers, reports and review decisions. Use `ah01 --events --open` to see which questions and acknowledgements still need attention.
 - **A live board instead of a hidden plan.** The run's checklist is a plain Markdown file that opens automatically in the top-right pane, follows the active item (`⟳`), shows a live read-only progress line under each running worker and how long the run has been up and active, highlights open questions for you (`[?]`), and lets you tick items off with keys or the mouse. See [The live board](#the-live-board).
 - **Stack tasks mid-run and walk away.** Because workers run in their own panes and `ah01 --watch` waits in the background, your conductor chat stays open at all times (at your desk or on your phone via `ah01 --web`). Whenever another idea comes up mid-run, just drop it in: independent work starts in parallel as soon as a slot is free, dependent items stack cleanly on the live board (`board.md`), and the conductor keeps working through the queue on its own even after you walk away, including across 80 % handovers.
 - **Optional shared memory across tabs, agents, and solo sessions.** Use a linked Markdown wiki to keep projects, knowledge, concepts and ideas available across runs. See [Shared memory](#shared-memory-optional).
@@ -81,15 +82,15 @@ What actually happens in the 60 seconds after you type `ah01` in a Rex terminal:
 
    The same flow works across disciplines: for example, building a new web page or layout with `claude`, running technical and security checks with `codex`, having `agy` (`design_and_copy`) review visual craft, UX, images, and copy, and inspecting rendered samples in `ah01 --show` before anything goes live.
 3. **Uninterrupted worker panes, non-blocking watch.** The conductor starts independent tasks in parallel, each in its own pane below the board without taking focus. Workers sharing a Git repo get their own isolated `git worktree` under `$WORK_DIR` with `ah01 --spawn NAME --worktree`: a fresh branch `ah01/NAME`, no manual `git worktree add`, and `ah01 --worktree remove NAME` cleans up only once the work is merged. Once the batch has started, the conductor runs `ah01 --watch` in the background and ends its turn so your chat stays responsive. Each event or timeout reports free worker slots and parked board items, so the conductor can start the next independent tasks.
-4. **Target verification, then cross-model sign-off.** When the worker writes `STATUS: DONE` in `result-<name>.md`, the conductor inspects the real output first. For real deliveries, an independent reviewer from another model family checks fit and safety against the real target (`STATUS: APPROVED`). For web UI, design, images, and editorial copy, technical checks alone are not enough: a design- and copy-strong reviewer judges UX, visuals, and content critically, and the conductor inspects real rendered samples (never shipping unseen visual work after a handover on a tech-only approval) before ticking off the board, closing finished panes, and showing you the result. Optional check gate: a line `CHECK_CMD: <command>` (German `PRÜFBEFEHL:`) in the first 15 lines of the task file makes `ah01 --report --status done` run that command in the worker's directory first (at most 120 s, outside the run lock). Only exit 0 writes `STATUS: DONE`, with the command under `checks`. A failure writes nothing and returns exit 2 with the shortened, secret-redacted output; after 3 failed attempts for the same task and command the worker reports the blocker with `ah01 --ask` or `--status question`, which the gate never blocks. A dry run never runs the command.
-5. **Clean baton pass before context degrades.** At 80 % context by default, the conductor answers open questions, writes a short `handover.md` and starts its successor in the same run (`ah01 --successor`). The successor reads the handover, `decisions.md` if present, the brief and the board, then checks `ah01 --list` and `ah01 --handover-check --json`. It takes over all late messages (even answered ones) and pending input, recording new instructions in `decisions.md`, and at `ready_to_close: true` closes the old pane in the same turn with `ah01 --close <old_block_id>`. If the old pane is still working, `ah01 --watch` wakes the successor once with a `handover_ready_to_close` event, and every later turn carries a one-line reminder until the old pane is closed. A pane the user already closed by hand is reported as `already_closed`; late messages sent to it after the handover are never dropped: `ah01 --watch` wakes the successor once with a `handover_late_messages` event, and `ah01 --handover-check --json` delivers them before the record is cleared. The successor first checks open tasks and results against the real product and system facts instead of passing on the predecessor's premises unseen. Historical tasks, results and images are read only as needed.
+4. **Target verification, then cross-model sign-off.** When the worker writes `STATUS: DONE` in `result-<name>.md`, the conductor inspects the real output first. For real deliveries, an independent reviewer from another model family checks fit and safety against the real target (`STATUS: APPROVED`). For web UI, design, images, and editorial copy, technical checks alone are not enough: a design- and copy-strong reviewer judges UX, visuals, and content critically, and the conductor inspects real rendered samples (never shipping unseen visual work after a handover on a tech-only approval) before ticking off the board, closing finished panes, and showing you the result.
+5. **Clean baton pass before context degrades.** At 80 % context by default, the conductor answers open questions, writes a short `handover.md` and starts its successor in the same run (`ah01 --successor`). The successor reads the handover, `decisions.md` if present, the brief and the board, then checks `ah01 --list` and `ah01 --handover-check --json`. It takes over all late messages (even answered ones) and pending input, recording new instructions in `decisions.md`, and at `ready_to_close: true` closes the old pane in the same turn with `ah01 --close <old_block_id>`. If the old pane is still working, `ah01 --watch` wakes the successor with a `handover_ready_to_close` event. The successor runs `ah01 --handover-check --json` again before closing it. A pane the user already closed by hand is reported as `already_closed`; late messages sent to it after the handover are never dropped: `ah01 --watch` wakes the successor once with a `handover_late_messages` event, and `ah01 --handover-check --json` delivers them before the record is cleared. The successor first checks open tasks and results against the real product and system facts instead of passing on the predecessor's premises unseen. Historical tasks, results and images are read only as needed.
 
 ## Install by prompt (recommended)
 
 Paste this into Claude Code, Codex or Antigravity, inside a Rex terminal. Edit the wish list first. The agent installs, configures and verifies everything with non-interactive commands.
 
 ```text
-Install and configure ah01 (pronounced "ahoy", multi-agent conductor for the Rex terminal) on this machine.
+Install and configure ah01 (pronounced "ahoy") on this machine. It coordinates multiple agents in the Rex terminal.
 
 Source: https://github.com/m01n-digital/ah01   (clone it to ~/src/ah01 unless it is already there)
 
@@ -157,7 +158,7 @@ Steps:
       `systemd --user` unit on Linux). For a service, show me the file and its path first and
       create it only after I agree.
    c) Before `tailscale serve --bg 8787`, ask me, and tell me that every device my tailnet ACLs
-      allow can then read the chats, send messages and start conductors. Tell me how to stop
+      allow can then read chats, send messages and images, and start conductors. Tell me how to stop
       sharing again: `tailscale serve --https=443 --set-path=/ off`. If Tailscale asks on the
       first run to enable MagicDNS or HTTPS certificates, it prints a link to the Tailscale admin
       console: pass that link on to me, wait until I say it is enabled, then run the command again.
@@ -225,12 +226,19 @@ From here the conductor runs the workflow using the commands below. You can invo
 
 ### Updating
 
+In your existing ah01 clone, run these steps in order. Stop if a command fails.
+
 ```bash
-git pull && ./install.sh   # in your ah01 clone: replaces the earlier installation
-ah01 --install-skill        # refreshes the handbooks for all agents
+git pull --ff-only
+./install.sh
+ah01 --version
+ah01 --install-skill
+ah01 --doctor
 ```
 
-Installed without `./install.sh`? Use `uv tool install --force .`, `pipx install --force .` or `pip install --upgrade .` in the updated folder, then `ah01 --install-skill`.
+For v0.4.0, check that the version reads `0.4.0`. The skill step refreshes the agent handbooks separately from the program. If you run `ah01 --web`, restart it and reload the page to use image uploads.
+
+Installed manually? Replace only the `./install.sh` step with the command for your original installer (`uv tool install --force .`, `pipx install --force .` or `pip install --upgrade .`).
 
 ## Solo mode
 
@@ -409,6 +417,7 @@ Mobile terminal apps are built for raw shell output: narrow wrapped lines, ANSI 
 </table>
 
 - **Focused chat, not terminal scrollback.** Reads the recent conductor transcript messages (up to 80 by default), strips internal system messages and tool-call noise, and gives you a clean input box for typing or voice dictation, plus four adjustable text sizes (`Aa`) and an EN/DE toggle. If no transcript exists yet, it falls back to the last 120 lines of terminal output with ANSI escape sequences stripped (unfiltered tool output may remain visible in that fallback view).
+- **Send a screenshot or photo.** Tap the picture icon (**Add images**) in a chat to attach up to 10 images per message (20 MiB each). The app saves them in the run’s `uploads/` folder and sends their paths to the conductor. If your computer cannot convert HEIC, send JPEG or PNG instead.
 - **Continuous recent history across handovers.** When the current transcript does not yet fill that 80-message window, earlier conductor rounds from the same run stitch in seamlessly with a clear handover divider between rounds.
 - **Live Rex theme on macOS.** Reads your active Rex theme (light or dark, built-in or custom) and mirrors its palette in the app. On Linux or without Rex preferences, it uses a clean dark default.
 - **Fullscreen mobile gallery.** Open a run's `gallery.json` right from the chat header, swipe through images and videos, vote with `▲` / `▼`, attach notes per item, and tap **Finish review** to save the review and wake an idle conductor immediately.
@@ -435,7 +444,7 @@ tailscale serve --bg 8787
 
 > **First time on a fresh Tailscale account:** on the very first call, `tailscale serve` asks once to enable MagicDNS and HTTPS certificates, and prints the matching link to the Tailscale admin console right in the terminal. Open that link, switch the feature on, then run the command again.
 
-- Reachable only by devices allowed by your Tailscale tailnet ACLs at `https://<machine>.<tailnet>.ts.net/`. Because `ah01 --web` has no extra login, any client permitted by your tailnet rules can read chats, send messages, review galleries, and start new conductors.
+- Reachable only by devices allowed by your Tailscale tailnet ACLs at `https://<machine>.<tailnet>.ts.net/`. Because `ah01 --web` has no extra login, any client permitted by your tailnet rules can read chats, send messages and images, review galleries, and start new conductors.
 - Automatic HTTPS, no open firewall ports, no passwords to manage.
 - Stop sharing this path again at any time with `tailscale serve --https=443 --set-path=/ off`.
 
@@ -509,6 +518,20 @@ check_interval_hours = 6                       # hours between two update checks
 timeout_seconds = 120                          # one update may take this long (15 to 600)
 ```
 
+### Conductor model and effort
+
+To give a client defaults for both team and Solo runs, edit these optional tables in `config.toml`. For example, to start Claude with Opus at high effort, use the following settings.
+
+```toml
+[conductor_models]
+claude = "opus"
+
+[conductor_efforts]
+claude = "high"
+```
+
+Explicit `--model` and `--effort` flags take priority. On handover, a successor using the same client inherits the last model recorded in the transcript when available. These settings do not apply to workers.
+
 ### Style rule after ASD-STE100
 
 `asd_ste100 = true` (or `ah01 --init --asd-ste100 on`) adds a style rule after ASD-STE100 (Simplified Technical English) to the cards of conductor, Solo and workers: short active sentences, one idea per sentence, the same word for the same thing, no filler and no unasked paths, hashes or tech dumps, in natural prose, never telegraphic. A worker keeps its SELF-CHECK complete with commands, paths and evidence. It is off by default; then every card stays as it was. The hook reads `config.toml` at every call, so switching it (`ah01 --init --asd-ste100 off`) counts from the next turn on, also in running sessions, without a restart. `ah01 --config` shows the setting.
@@ -524,7 +547,7 @@ A worker started with `--model` that runs on another model anyway (the client sw
 ### Editable `[roles]` and 3-tier model sizing
 
 - **`[roles]` belongs to you.** The shipped defaults already span software and non-code work (`code`, `backend_and_infra`, `review_and_security`, `design_and_copy`, `images`, `research`), and you can rename, remove, or add any custom role (`writing`, `editorial`, `illustration`, `marketing`, `planning`, `docs`, `mobile`). The conductor checks `ah01 --config` before spawning and treats your `[roles]` as binding unless an agent is disabled, missing, over quota, or lacks a required capability (such as `claude` for image generation), and says so whenever it deviates.
-- **Situational model size and effort.** Model IDs and reasoning effort are deliberately left out of `config.toml` so they never go stale or waste flagship tokens on routine work. Before each spawn, the conductor inspects `ah01 --models`, picks from three transparent tiers, and announces client, model, effort, and reason in one short sentence in chat:
+- **Situational model size and effort.** Before each worker starts, the conductor inspects `ah01 --models`, picks from three transparent tiers, and announces client, model, effort, and reason in one short sentence in chat:
 
 | Tier | Effort | Models | Typical work |
 |---|---|---|---|
@@ -573,7 +596,7 @@ With `auto_update = true` in `[updates]` (or `ah01 --init --auto-update on`) the
 
 ### Non-interactive setup & language
 
-Every config option can be set via flags without opening an editor, which is what the install prompt runs:
+The install prompt uses flags for the main setup choices.
 
 ```bash
 ah01 --init --lang en --agents claude,codex --conductor claude \
@@ -595,18 +618,27 @@ Turn on the shared memory with `ah01 --init --memory-vault PATH` (alias `--vault
 
 ## Commands
 
+To require a check before a worker reports completion, put a plain line such as `CHECK_CMD: python -m unittest` in the first 15 lines of the task file, before the first `##` heading. The German label is `PRÜFBEFEHL:`. The worker’s `ah01 --report --status done` runs it in the current directory with a 120-second timeout. Exit 0 records the check and writes the report. Failure returns exit 2 with shortened, redacted output and leaves the report unchanged. After three failures for the same task and command, use `ah01 --ask` or `--status question`. Dry runs skip the command.
+
 | Command | What it does |
 |---|---|
 | `ah01 [--agy\|--claude\|--codex] [--model M] [--effort E] [--name TEXT] [PROMPT]` | Start a conductor in the current Rex block. Creates a new run. `--name` gives the run a name you can find again (see [Architecture](#architecture)). |
 | `ah01 --solo [--agy\|--claude\|--codex] [--model M] [--effort E] [PROMPT]` | Start a [Solo run](#solo-mode) with one visible agent. |
 | `ah01 --spawn NAME --kind AGENT [--model M] [--effort E] --prompt "▶ title"` | Open a visible worker pane without taking focus. The worker reads `task-NAME.md`. |
 | `ah01 --spawn NAME --worktree [--base REF] [--branch NAME] [--cwd DIR] ...` | Start the worker in its own Git worktree `$WORK_DIR/wt-NAME` on a new branch `ah01/NAME` from `HEAD` (or `--base`) of the repository around `--cwd`, in the same subfolder. Existing branches, folders and Git worktree entries are never overwritten; if the start clearly fails, the new worktree is taken back, after an unclear start it stays, marked, until `--force` removes it. |
+| `ah01 --events [--since SEQ] [--open] [--json]` | Read the run journal. Use `--open` for pending questions and acknowledgements. |
+| `ah01 --ack [TASK@REV\|C-ID]` | Confirm a task or correction as a worker. |
+| `ah01 --ask "QUESTION"` / `ah01 --answer QID "TEXT"` | A worker asks a question. The conductor answers by ID. |
+| `ah01 --correction "TEXT" [--targets NAME,...] [--deliver]` | Record a correction as conductor and optionally send it to the workers. |
+| `ah01 --report --status done --summary TEXT --check CMD::EXIT::NOTE` | Write a structured worker report. Omit body options to keep the existing report text. |
+| `ah01 --verdict BUILDER --status approved\|revision` | Record the reviewer’s decision for a builder. |
 | `ah01 --watch [NAME ...] [--timeout S]` | Wait for the next event: question, result, status change, context level, a worker stopped by its rate limit. Exit 124 on timeout. |
 | `ah01 --list` | All workers with status, model and context level as JSON. |
 | `ah01 --read NAME [--lines N]` | The last visible lines of a worker. |
 | `ah01 --prompt NAME [--wait] TEXT` | Send a follow-up prompt. `--wait` confirms that the worker really started a turn. |
 | `ah01 --send-key NAME KEY...` | Send keys, for example `esc`, `enter`, `y`. |
 | `ah01 --close NAME... [--remove-worktree] [--force]` | Close workers of this run, or the old conductor pane of a handover (`ah01 --close <old_block_id>`, only at `ready_to_close: true`; one already gone is reported under `already_closed`). The own conductor, board and gallery are protected. A worker's worktree stays and is reported under `worktrees`; `--remove-worktree` removes it with the checks below. |
+| `ah01 --worktree check NAME [--base REF] [--json]` | Preview a merge into HEAD or another base with Git 2.38+. Reports conflicts, uncommitted changes and test files with changed or deleted lines. Leaves the checkout and index untouched. |
 | `ah01 --worktree list [--json]` / `remove NAME... [--force]` / `prune [--force]` | The worktrees of this run with `dirty`, `unmerged`, `active_worker` and `safe_to_remove`. Removal only touches folders directly in `$WORK_DIR` (never through a symlink), never while a live worker uses them or that is unknown, and without `--force` never with uncommitted, untracked or ignored files, commits the repository's `HEAD` does not contain (including those of a detached `HEAD`), a merge state that cannot be checked or an unclear worker start. Without the run lock nothing is removed. See `ah01 --worktree --help`. |
 | `ah01 --show [--replace] [--caption TEXT] [--no-open] PATH...` | Append media and jump to the first named item, or replace the selection. |
 | `ah01 --gallery [FILE]` | Browse here. Use `--open-pane`, `--toggle-pane`, `list [--json]`, `remove`, `prune`, `clear` or `--path` to manage the gallery. |
@@ -656,7 +688,8 @@ src/ah01/
   updater.py    agent CLI updates: --update-agents and the optional update before a start
   pi_agent.py   the optional Pi worker: its models.json (without keys) and an explicit provider per model
   installer.py  skill and hook installation
-  worktree.py   isolated Git worktrees for workers (--spawn NAME --worktree, --worktree list|remove|prune)
+  events.py     append-only run journal (events.jsonl)
+  worktree.py   isolated Git worktrees for workers (--spawn NAME --worktree, --worktree list|check|remove|prune)
   memory.py     public interface and CLI of the Markdown wiki (--memory)
   memory_model.py wiki front matter, visible Markdown spans and page validation
   memory_store.py vault access and transactions

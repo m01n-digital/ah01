@@ -1,6 +1,6 @@
 # Entry for beejmaxx/awesome-rex
 
-Ready to copy. The repository is published at https://github.com/m01n-digital/ah01.
+Repository for [ah01](https://github.com/m01n-digital/ah01) (pronounced "ahoy").
 
 ## One-line entry
 
@@ -19,18 +19,16 @@ A shorter variant, if the list prefers short lines:
 **Title**
 
 ```text
-Add ah01 (multi-agent conductor for Rex)
+Add ah01 (pronounced "ahoy"), a multi-agent conductor for Rex
 ```
 
 **Body**
 
 ```markdown
-Adds ah01 to the list.
-
 ah01 (pronounced "ahoy") turns a Rex window into a visible multi-agent team for software engineering as well as
 writing, editing, visual design, research and multi-step everyday projects: one agent conducts,
-workers run in visible blocks next to it, and everything they exchange is a handful of Markdown
-files in a run directory (brief, board, task, result, handover).
+workers run in visible blocks next to it, and they share Markdown files in a run directory.
+A local event journal tracks questions, answers, reports and review decisions.
 
 What it does with Rex:
 - starts workers with `rex split` without taking the focus, keeps the conductor block wide and
@@ -42,8 +40,8 @@ What it does with Rex:
 - displays UI screenshots, design drafts, generated images and video posters inline in a reusable
   Kitty Graphics gallery pane below the board (`ah01 --show`), without taking focus or a worker slot
 - offers an optional local mobile-first PWA (`ah01 --web`, loopback by default for Tailscale Serve)
-  that mirrors Rex's active theme on macOS and lets you chat with running conductors, review the
-  gallery and launch new conductors from your phone
+  that mirrors Rex's active theme on macOS and lets you chat with running conductors,
+  send photos and screenshots, review the gallery and launch new conductors from your phone
 - reads worker status from program status records and the event stream, and wakes the conductor
   on a question, a result, a low context level or a worker that ran into its rate limit
 - after an unexpected Rex restart or update, `ah01 --resume-all` recovers agents and viewers in the
