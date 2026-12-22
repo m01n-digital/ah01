@@ -1662,6 +1662,26 @@ class Handler(BaseHTTPRequestHandler):
                                      text=body, timestamp="", model=info["model"], block_id=target.block_id))
         self.reply(200, dict(conductor=info, messages=messages, source=source))
 
+    def finish_rejected_post(self):
+        # On Windows, closing with unread data can reset the connection and lose
+        # the response. The body may still be in flight after the headers arrived.
+        # Send EOF first, then discard a bounded amount until the peer closes.
+        try:
+            self.connection.shutdown(socket.SHUT_WR)
+            deadline = time.monotonic() + 0.25
+            remaining = 2 * BODY_BYTES
+            while remaining:
+                timeout = deadline - time.monotonic()
+                if timeout <= 0:
+                    break
+                self.connection.settimeout(timeout)
+                chunk = self.connection.recv(min(remaining, BODY_BYTES))
+                if not chunk:
+                    break
+                remaining -= len(chunk)
+        except OSError:
+            pass
+
     def dispatch(self, post):
         try:
             self.route(post)
@@ -1670,14 +1690,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.close_connection = True  # a refused body may still be unread
             self.reply(exc.status, {"error": exc.message})
             if post and _platform.IS_WINDOWS:
-                # Closing a socket with unread data can reset the connection before the
-                # client receives the rejection. Finish sending, then discard queued bytes only.
-                try:
-                    self.connection.shutdown(socket.SHUT_WR)
-                    self.connection.setblocking(False)
-                    self.connection.recv(65536)
-                except OSError:
-                    pass
+                self.finish_rejected_post()
         except (BrokenPipeError, ConnectionResetError, TimeoutError):
             self.close_connection = True
         except (core.HostError, OSError):

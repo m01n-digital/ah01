@@ -427,6 +427,23 @@ class WebTest(IsolatedCase):
                 self.request(url, body, actual, status)
         self.assertFalse(self.rex.calls)
 
+    def test_windows_rejection_survives_a_delayed_post_body(self):
+        body = b"x" * (web.BODY_BYTES + 1)
+        conn = HTTPConnection("127.0.0.1", self.server.server_port, timeout=5)
+        self.addCleanup(conn.close)
+        with patch.object(web._platform, "IS_WINDOWS", True):
+            conn.putrequest("POST", "/api/conductors")
+            for key, value in self.headers.items():
+                conn.putheader(key, value)
+            conn.putheader("Content-Length", str(len(body)))
+            conn.endheaders()
+            time.sleep(0.02)  # let the server reject the headers before sending the body
+            conn.send(body)
+            with conn.getresponse() as response:
+                self.assertEqual(response.status, 413)
+                self.assertIn("error", json.loads(response.read()))
+        self.assertFalse(self.rex.calls)
+
     def start_fixture(self):
         locations = patch.dict(web.agents._CANDIDATES, {agent: () for agent in web.agents.VALID_AGENTS})
         locations.start()
