@@ -35,7 +35,9 @@ What keeps an update safe:
   of this user without a symlink on the whole way (besides the macOS aliases /tmp, /var, /etc).
 """
 import errno
+import functools
 import json
+import ntpath
 import os
 import re
 import signal
@@ -44,7 +46,7 @@ import subprocess
 import sys
 import time
 
-from . import _platform, agents, runs
+from . import _platform, _win_procs, agents, runs
 from .i18n import t
 
 AUTO_AGENTS = ("agy", "claude", "codex")         # updated before a start and by --update-agents
@@ -60,7 +62,7 @@ OUTPUT_TAIL = 2000
 AGY_LATEST = "Already on the latest version."
 INTERPRETERS = ("node", "bun", "deno")
 FAILURES = ("failed", "timeout", "lock_timeout", "unchanged")   # exit 1 of --update-agents
-USAGE = "ah01 --update-agents [--agent agy|claude|codex|pi|all] [--check] [--dry-run] [--force] [--json]"
+USAGE = "ah01 --update-agents [--agent agy|claude|codex|pi|all] [--check|--status] [--dry-run] [--force] [--json]"
 
 # At least two parts (1.5, 0.172.0): a single number is no version ("Error 127: launcher failed").
 _VERSION = re.compile(r"(?<![\w.])v?(\d+(?:\.\d+){1,3})(?:-([0-9A-Za-z][0-9A-Za-z.-]*))?(?:\+[0-9A-Za-z.-]+)?(?![\w])")
@@ -207,9 +209,28 @@ def claude_fresh(env, installed, interval_s, now):
 # Running agents
 # ---------------------------------------------------------------------------
 
+def _win_name(word):
+    return _platform.strip_exe(ntpath.basename(word)).lower()
+
+
 def _process_table():
-    """[(pid, args)] of all processes, from `ps -eo pid=,args=`. Raises OSError when ps fails (exit code
-    other than 0) or lists nothing: an unknown process table must never read as "nothing runs"."""
+    """[(pid, args)] from ps or Toolhelp. An unknown table must never read as "nothing runs"."""
+    if _platform.IS_WINDOWS:
+        rows = []
+        for pid, row in _win_procs.process_table().items():
+            name, cmd = row["name"], row.get("cmd")
+            # The actual image still identifies a client with inaccessible or unusual argv[0].
+            image = _win_name(name)
+            if image in ALL_AGENTS and cmd:
+                words = _win_procs.split_win_cmdline(cmd)
+                if not words or _win_name(words[0]) != image:
+                    cmd = name
+            elif image in INTERPRETERS and not row.get("accessible", bool(cmd)):
+                raise OSError(errno.EACCES, "Cannot identify interpreter script")
+            rows.append((pid, cmd or name))
+        if not rows:
+            raise OSError(errno.EIO, "Empty process snapshot")
+        return rows
     done = subprocess.run(["ps", "-eo", "pid=,args="], stdin=subprocess.DEVNULL, capture_output=True,
                           timeout=VERSION_TIMEOUT_S)
     if done.returncode != 0:
@@ -231,12 +252,17 @@ def active_processes(kind, table=None, own_pid=None):
     a Codex session would pull its files away just as well."""
     own_pid = os.getpid() if own_pid is None else own_pid
     found = []
+    basename = _win_name if _platform.IS_WINDOWS else os.path.basename
     for pid, args in (_process_table() if table is None else table()):
-        words = args.split()
-        if pid == own_pid or not words or "<defunct>" in args:
+        words = _win_procs.split_win_cmdline(args) if _platform.IS_WINDOWS else args.split()
+        # Only ps adds this marker. On Windows it can be literal prompt text.
+        if pid == own_pid or not words or (not _platform.IS_WINDOWS and "<defunct>" in args):
             continue
-        program = os.path.basename(words[0])
-        if program == kind or (program in INTERPRETERS and len(words) > 1 and os.path.basename(words[1]) == kind):
+        program = basename(words[0])
+        script = basename(words[1]) if program in INTERPRETERS and len(words) > 1 else ""
+        if _platform.IS_WINDOWS and script.endswith((".js", ".cjs", ".mjs")):
+            script = ntpath.splitext(script)[0]
+        if program == kind or script == kind:
             found.append(pid)
     return found
 
@@ -276,7 +302,7 @@ def ensure_updates_dir(env=None):
     if _platform.getuid_if_supported() not in (None, info.st_uid):
         raise OSError(errno.EPERM, t("The update folder {path} belongs to another user.", path=path))
     if _platform.is_posix_mode_enforced() and stat.S_IMODE(info.st_mode) != 0o700:
-        os.chmod(path, 0o700)
+        _platform.chmod_if_posix(path, 0o700)
     return path
 
 
@@ -395,7 +421,7 @@ def run_update(argv, timeout_s, env=None, capture=False):
     run_env = dict(os.environ if env is None else env, NONINTERACTIVE="1")
     pipe = subprocess.PIPE if capture else None
     proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=pipe, stderr=subprocess.STDOUT if capture else None,
-                            env=run_env, start_new_session=True)
+                            env=run_env, **_platform.detached_popen_kwargs())
     try:
         out, _ = proc.communicate(timeout=timeout_s)
     except subprocess.TimeoutExpired:
@@ -465,7 +491,7 @@ def update_command(kind, binary):
     if not binary:
         return None
     target = binary
-    if kind == "codex":
+    if kind == "codex" and not _platform.IS_WINDOWS:  # Windows bin is a stable junction to the release.
         try:
             if os.path.islink(binary):
                 real = os.path.realpath(binary)
@@ -598,10 +624,7 @@ def maybe_auto_update(kind, cfg=None, env=None, err=None, table=None, clock=time
     """Updates the agent CLI `kind` before a start when [updates] auto_update is on and an update is due.
     Without an own update (auto_update off, a fast path reason) it still waits a bounded time for an update
     another process runs right now (wait_for_update). Returns what happened (a word for tests and logs) and
-    never raises: a start is never stopped here. Always "off" on Windows: without its process table (see
-    _process_table) nothing could tell whether an agent still runs."""
-    if _platform.IS_WINDOWS:
-        return "off"
+    never raises: a start is never stopped here."""
     env = os.environ if env is None else env
     err = sys.stderr if err is None else err
     if env.get("AH01_DRY_RUN") == "1" or env.get("AH01_ISOLATED") == "1" or kind not in AUTO_AGENTS:
@@ -649,9 +672,13 @@ def _auto_update(kind, cfg, env, err, table, clock):
             except (OSError, subprocess.SubprocessError):
                 running = None
             if running is None or running:
-                _say(err, t("ah01: codex {installed} -> {latest} is due, but another Codex session is running "
-                            "(update postponed: Homebrew would remove files it still uses). "
-                            "Update later with: ah01 --update-agents", installed=installed or "?", latest=latest or "?"))
+                if _platform.IS_WINDOWS:
+                    reason = t("running: unknown (process list failed)") if running is None else t("running: {count}", count=len(running))
+                    _say(err, t("ah01: update of {agent} skipped ({error}).", agent=kind, error=reason))
+                else:
+                    _say(err, t("ah01: codex {installed} -> {latest} is due, but another Codex session is running "
+                                "(update postponed: Homebrew would remove files it still uses). "
+                                "Update later with: ah01 --update-agents", installed=installed or "?", latest=latest or "?"))
                 write_entry(kind, _entry_after(entry, "skipped_active", installed, None, latest, now, interval_s), env)
                 return "skipped_active"
         before = installed or installed_version(binary, env)
@@ -693,6 +720,8 @@ def _parse(argv):
         name, sep, inline = arg.partition("=")
         if arg in ("-h", "--help"):
             opts["help"] = True
+        elif arg == "--status":
+            opts["check"] = True
         elif arg in ("--check", "--dry-run", "--force", "--json"):
             opts[arg[2:].replace("-", "_")] = True
         elif name == "--agent":
@@ -828,8 +857,13 @@ def cmd_update_agents(argv, out=None, err=None, table=None):
     entries = read_state(env)
     report = {}
     failed = False
+    # Share a single Windows snapshot for the report. An actual update always rechecks
+    # the process list under the agent lock through the original table provider.
+    report_table = table
+    if _platform.IS_WINDOWS and table is None:
+        report_table = functools.lru_cache(maxsize=1)(_process_table)
     for kind in _targets(opts["agent"], cfg):
-        info = status(kind, env, cfg, now, entries, table)
+        info = status(kind, env, cfg, now, entries, report_table)
         if not info["enabled"]:
             info["status"] = "not_enabled"
         elif not info["installed"]:
@@ -898,6 +932,9 @@ def _line(kind, info, opts):
         "timeout": t("update stopped after the timeout"),
         "lock_timeout": t("another update of this agent is still running"),
     }
+    if info["status"] == "skipped_active" and info["active_processes"] is None:
+        return t("ah01: update of {agent} skipped ({error}).", agent=kind,
+                 error=t("running: unknown (process list failed)"))
     text = texts.get(info["status"], info["status"])
     if info.get("forced_while_active"):
         text += t(" (forced while Codex was running: restart running Codex sessions)")
