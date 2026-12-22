@@ -402,6 +402,103 @@ class Questions(CoreCase):
         self.assertIsNone(core.result_info(bus_dir, ""))
 
 
+class ClaudeCatalog(CoreCase):
+    def setUp(self):
+        super().setUp()
+        self.config_dir = os.environ["CLAUDE_CONFIG_DIR"]
+        self.folder = os.path.join(self.config_dir, "cache", "model-catalog")
+        self.write(os.path.join(self.config_dir, "settings.json"), json.dumps({
+            "model": "opus", "effortLevel": "xhigh",
+            "modelSettings": {"claude-opus-5-5": {"effortLevel": "medium"},
+                              "claude-opus-5-6": {"effortLevel": "high"},
+                              "opus": {"effortLevel": "max"}},
+        }))
+
+    def catalog(self, name, models, fetched=1, targets=None, surface="cc"):
+        config = {"models": models, "provider_alias_targets": targets or {}}
+        data = {"version": 2, "fetchedAt": fetched, "catalog": {"surface": surface, "config": config}}
+        return self.write(os.path.join(self.folder, name), json.dumps(data))
+
+    def test_only_active_models_then_aliases_with_settings_overrides(self):
+        self.catalog("account-cc.json", [
+            {"id": "claude-opus-5-6", "name": " Opus 5.6 ", "section": "main", "disabled": None,
+             "description": " x" * 100, "runtime": {"family": "opus", "default_effort": "medium",
+                                                    "effort_levels": ["xhigh", "high", "max", "high"]}},
+            {"id": "claude-fable-5-2", "section": "main", "runtime": {"default_effort": "medium"}},
+            {"id": "claude-opus-5-5", "section": "overflow", "runtime": {"family": "opus"}},
+            {"id": "old", "section": "deprecated"}, {"id": "off", "section": "main", "disabled": True},
+        ], targets={"fable": {"default": "claude-fable-5-2"}})
+        report = core.models_report()["claude"]
+        models = report["models"]
+        self.assertEqual([m["slug"] for m in models], ["claude-opus-5-6", "claude-fable-5-2",
+                                                      "fable", "opus", "sonnet", "haiku"])
+        self.assertEqual(report["source"], "model-catalog")
+        self.assertEqual(report["aliases"], {"opus": "claude-opus-5-6", "fable": "claude-fable-5-2"})
+        self.assertEqual(models[0]["display_name"], "Opus 5.6")
+        self.assertEqual(models[0]["description"], (" x" * 100).strip()[:core.MODEL_DESCRIPTION_MAX].rstrip())
+        self.assertEqual(models[0]["family"], "opus")
+        self.assertEqual(models[0]["default_effort"], "high")
+        self.assertEqual(models[0]["efforts"], ["high", "xhigh", "max", "ultra"])
+        self.assertEqual(models[1]["default_effort"], "medium")
+        self.assertEqual(models[2]["resolves_to"], "claude-fable-5-2")
+        self.assertEqual(models[3]["resolves_to"], "claude-opus-5-6")
+        self.assertEqual(models[3]["efforts"], models[0]["efforts"])
+        self.assertEqual(models[3]["default_effort"], "max")
+        self.assertNotIn("resolves_to", models[4])
+
+    def test_no_catalog_lists_only_aliases_even_with_versioned_settings(self):
+        report = core.models_report()["claude"]
+        self.assertEqual([m["slug"] for m in report["models"]], ["fable", "opus", "sonnet", "haiku"])
+        self.assertEqual(report["source"], "aliases")
+        self.assertEqual(report["default_model"], "opus")
+        self.assertEqual(report["default_effort"], "xhigh")
+        self.assertEqual(report["models"][1]["default_effort"], "max")
+
+    def test_latest_valid_catalog_by_fetch_then_mtime(self):
+        for name, fetched, modified in (("old", 1, 300), ("same", 2, 100), ("latest", 2, 200)):
+            path = self.catalog(name + "-cc.json", [{"id": name}], fetched)
+            os.utime(path, (modified, modified))
+        for name in ("other.badges.json", "published-floor.json", "ignore.txt"):
+            self.catalog(name, [{"id": "ignored"}], 9)
+        self.catalog("web.json", [{"id": "other"}], 9, surface="web")
+        self.catalog("inactive.json", [{"id": "off", "disabled": True}], 9)
+        self.write(os.path.join(self.folder, "broken.json"), "{")
+        self.catalog("large.json", [{"id": "large", "name": "x" * core.MODELS_CACHE_MAX_BYTES}], 9)
+        target = self.catalog("target.txt", [{"id": "linked"}], 9)
+        os.symlink(target, os.path.join(self.folder, "linked-cc.json"))
+        os.mkfifo(os.path.join(self.folder, "fifo.json"))
+        self.assertEqual(core.claude_catalog()[0][0]["slug"], "latest")
+
+    def test_invalid_fetch_times_and_unusable_catalogs_fall_back_to_aliases(self):
+        for index, value in enumerate((True, float("inf"), float("nan"), "123", None)):
+            self.catalog(f"{index}-cc.json", [{"id": "bad"}], value)
+        self.catalog("empty.json", [{"id": "old", "section": "overflow"}])
+        self.write(os.path.join(self.folder, "malformed.json"), '{"catalog": {"config": []}}')
+        self.assertIsNone(core.claude_catalog())
+        self.assertEqual(core.models_report()["claude"]["source"], "aliases")
+
+    def test_renamed_catalog_deduplication_and_provider_precedence(self):
+        config = {"models": [None, {"id": " "}, {"id": 5}, {"id": "old", "section": "overflow"},
+                             {"id": "first", "runtime": {"family": "opus", "effort_levels": ["high", "bad"]}},
+                             {"id": "next", "runtime": {"family": "opus", "effort_levels": ["low"]}},
+                             {"id": "next"}, {"id": "opus", "runtime": []}],
+                  "provider_alias_targets": {"opus": {"default": "next"}}}
+        self.write(os.path.join(self.folder, "renamed.json"), json.dumps({"catalog": {"config": config}}))
+        report = core.models_report()["claude"]
+        self.assertEqual([m["slug"] for m in report["models"]], ["first", "next", "opus", "fable", "sonnet", "haiku"])
+        self.assertEqual(report["aliases"], {"opus": "next"})
+        self.assertEqual(report["models"][0]["efforts"], list(core.EFFORTS))
+        self.assertEqual(report["models"][1]["efforts"], ["low"])
+
+    def test_catalog_directory_links_are_not_followed(self):
+        self.catalog("real.json", [{"id": "linked"}])
+        for subdir in ("cache", "cache/model-catalog"):
+            root = os.path.join(self.tmp, "linked-" + os.path.basename(subdir))
+            os.makedirs(os.path.join(root, os.path.dirname(subdir)), exist_ok=True)
+            os.symlink(os.path.join(self.config_dir, subdir), os.path.join(root, subdir))
+            self.assertIsNone(core.claude_catalog(root))
+
+
 class ModelDescriptions(CoreCase):
     def models(self, entries):
         folder = os.environ["CODEX_HOME"]

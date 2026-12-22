@@ -1952,21 +1952,131 @@ def pi_models_report(cfg):
     }
 
 
+def _claude_json(path, dir_fd=None):
+    raw = runs.read_regular(path, MODELS_CACHE_MAX_BYTES, dir_fd)
+    if not raw:
+        return {}
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except (ValueError, RecursionError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _claude_models(catalog):
+    if not isinstance(catalog, dict) or catalog.get("surface", "cc") != "cc":
+        return None
+    config = catalog.get("config")
+    if not isinstance(config, dict) or not isinstance(config.get("models"), list):
+        return None
+    models, families = {}, {}
+    for model in config["models"]:
+        if not isinstance(model, dict) or model.get("disabled") is True or model.get("section", "main") != "main":
+            continue
+        slug = _model_name(model.get("id"))
+        if not slug or slug in models:
+            continue
+        runtime = model.get("runtime") if isinstance(model.get("runtime"), dict) else {}
+        levels = runtime.get("effort_levels")
+        if isinstance(levels, list) and levels and all(level in EFFORTS for level in levels):
+            efforts = [level for level in EFFORTS if level in levels]
+            if "xhigh" in efforts and "ultra" not in efforts:
+                efforts.append("ultra")
+        else:
+            efforts = list(EFFORTS)
+        name = model.get("name")
+        display = name.strip() if isinstance(name, str) else ""
+        entry = {"slug": slug, "display_name": display or slug, "efforts": efforts}
+        description = model.get("description")
+        if isinstance(description, str) and description.strip():
+            entry["description"] = description.strip()[:MODEL_DESCRIPTION_MAX].rstrip()
+        family = runtime.get("family")
+        if isinstance(family, str) and family.strip():
+            entry["family"] = family.strip()
+            families.setdefault(entry["family"], slug)
+        if runtime.get("default_effort") in EFFORTS:
+            entry["default_effort"] = runtime["default_effort"]
+        models[slug] = entry
+    if not models:
+        return None
+    aliases = {}
+    targets = config.get("provider_alias_targets")
+    for alias in CLAUDE_ALIASES:
+        provider = targets.get(alias) if isinstance(targets, dict) else None
+        target = _model_name(provider.get("default")) if isinstance(provider, dict) else None
+        if target or alias in families:
+            aliases[alias] = target or families[alias]
+    return list(models.values()), aliases
+
+
+def claude_catalog(config_dir=None):
+    """Active models and alias targets from the newest usable Claude Code catalog."""
+    config_dir = config_dir or os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude")
+    best = result = None
+    try:
+        with contextlib.ExitStack() as stack:
+            folder = None
+            for path in (config_dir, "cache", "model-catalog"):
+                folder = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=folder)
+                stack.callback(os.close, folder)
+            for file in stack.enter_context(os.scandir(folder)):
+                name = file.name
+                if not name.endswith(".json") or name.endswith(".badges.json") or name == "published-floor.json":
+                    continue
+                try:
+                    info = file.stat(follow_symlinks=False)
+                except OSError:
+                    continue
+                if not stat.S_ISREG(info.st_mode) or info.st_size > MODELS_CACHE_MAX_BYTES:
+                    continue
+                data = _claude_json(name, folder)
+                fetched = data.get("fetchedAt", 0)
+                if type(fetched) not in (int, float) or (isinstance(fetched, float) and not math.isfinite(fetched)):
+                    continue
+                rank = (fetched, info.st_mtime_ns, name.endswith("-cc.json"), name)
+                if best is None or rank > best:
+                    parsed = _claude_models(data.get("catalog"))
+                    if parsed:
+                        best, result = rank, parsed
+    except OSError:
+        pass
+    return result
+
+
+def _claude_report(cfg):
+    config_dir = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude")
+    settings = _claude_json(os.path.join(config_dir, "settings.json"))
+    catalog = claude_catalog(config_dir)
+    models, aliases = catalog or ([], {})
+    active = {model["slug"]: model for model in models}
+    for alias in CLAUDE_ALIASES:
+        target = aliases.get(alias)
+        entry = active.get(alias)
+        if entry is None:
+            efforts = active.get(target, {}).get("efforts", EFFORTS)
+            entry = {"slug": alias, "display_name": alias, "efforts": list(efforts)}
+            models.append(entry)
+        if target:
+            entry["resolves_to"] = target
+    # Preferences can outlive a model. Only apply them to entries already selected above.
+    preferences = settings.get("modelSettings")
+    if isinstance(preferences, dict):
+        for model in models:
+            pref = preferences.get(model["slug"])
+            if isinstance(pref, dict) and pref.get("effortLevel") in EFFORTS:
+                model["default_effort"] = pref["effortLevel"]
+    return {
+        "enabled": cfg.is_enabled("claude"), "default_model": settings.get("model"),
+        "default_effort": settings.get("effortLevel"),
+        "efforts": list(EFFORTS), "ultra": t("--effort xhigh plus ultracode"),
+        "source": "model-catalog" if catalog else "aliases", "aliases": aliases, "models": models,
+    }
+
+
 def models_report(bus_dir=None):
     cfg = config.load()
     codex = codex_catalog()
     codex_model, codex_effort = codex_config_defaults()
-    claude = {}
-    try:
-        config_dir = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude")
-        with open(os.path.join(config_dir, "settings.json"), encoding="utf-8") as handle:
-            claude = json.load(handle)
-        if not isinstance(claude, dict):
-            claude = {}
-    except (OSError, ValueError):
-        pass
-    model_settings = claude.get("modelSettings") if isinstance(claude.get("modelSettings"), dict) else {}
-    claude_slugs = list(CLAUDE_ALIASES) + [key for key in model_settings if key not in CLAUDE_ALIASES]
     agy, agy_source = agy_models(bus_dir, live=cfg.is_enabled("agy"))
     report = {
         "agy": {
@@ -1975,14 +2085,7 @@ def models_report(bus_dir=None):
             "families": {family: list(suffixes) for family, suffixes in agy_families(agy).items()},
             "source": agy_source, "models": agy,
         },
-        "claude": {
-            "enabled": cfg.is_enabled("claude"), "default_model": claude.get("model"),
-            "default_effort": claude.get("effortLevel"),
-            "efforts": list(EFFORTS), "ultra": t("--effort xhigh plus ultracode"),
-            "models": [{"slug": slug, "display_name": slug, "efforts": list(EFFORTS),
-                        **({"default_effort": model_settings[slug].get("effortLevel")}
-                           if isinstance(model_settings.get(slug), dict) else {})} for slug in claude_slugs],
-        },
+        "claude": _claude_report(cfg),
         "codex": {
             "enabled": cfg.is_enabled("codex"), "default_model": codex_model, "default_effort": codex_effort,
             "efforts": list(EFFORTS), "ultra": t("only models that offer ultra, otherwise max"),
