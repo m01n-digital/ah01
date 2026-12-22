@@ -25,7 +25,7 @@ import subprocess
 import sys
 import threading
 
-from . import protocol, runs
+from . import _platform, protocol, runs
 
 
 def _number(value):
@@ -152,9 +152,20 @@ def own_line(data, env):
     return " · ".join(parts)
 
 
+def _start_statusline(command, env):
+    if not _platform.IS_WINDOWS:
+        return subprocess.Popen(command, shell=True, stdin=subprocess.PIPE)
+    # Claude invokes the status line via Git Bash. Preserve its shell for a wrapped command.
+    for key in ("CLAUDE_CODE_GIT_BASH_PATH", "SHELL"):
+        shell = env.get(key, "")
+        if os.path.basename(shell).lower() in ("bash", "bash.exe") and os.path.isfile(shell):
+            return subprocess.Popen([shell, "-c", command], stdin=subprocess.PIPE, **_platform.UTF8_SUBPROCESS)
+    return subprocess.Popen(command, shell=True, stdin=subprocess.PIPE, **_platform.UTF8_SUBPROCESS)
+
+
 def main(argv, stdin=None, stdout=None, env=None):
     env = os.environ if env is None else env
-    stdin = sys.stdin.buffer if stdin is None else stdin
+    stdin = getattr(sys.stdin, "buffer", sys.stdin) if stdin is None else stdin
     stdout = sys.stdout if stdout is None else stdout
     pass_to = None
     if argv[:1] == ["--pass-to"] and len(argv) == 2:
@@ -163,6 +174,8 @@ def main(argv, stdin=None, stdout=None, env=None):
         sys.stderr.write("Usage: ah01 --statusline [--pass-to '<command>']\n")
         return 2
     raw = stdin.read()
+    if isinstance(raw, str):
+        raw = raw.encode("utf-8")
     try:
         data = json.loads(raw.decode("utf-8", "replace")) if raw.strip() else {}
     except ValueError:
@@ -171,14 +184,15 @@ def main(argv, stdin=None, stdout=None, env=None):
     child = None
     if pass_to:
         try:
-            child = subprocess.Popen(pass_to, shell=True, stdin=subprocess.PIPE)
+            child = _start_statusline(pass_to, env)
         except OSError as exc:
             sys.stderr.write(f"ah01 --statusline: {pass_to}: {exc}\n")
             return 127
 
     def feed():
         try:
-            child.stdin.write(raw)
+            # Preserve the payload byte for byte, including LF, even with a Windows text pipe.
+            getattr(child.stdin, "buffer", child.stdin).write(raw)
         except OSError:
             pass  # the command closed stdin already
         finally:
@@ -196,7 +210,11 @@ def main(argv, stdin=None, stdout=None, env=None):
     except Exception:
         pass  # the status line never depends on storing
     if child is None:
-        stdout.write(own_line(data, env) + "\n")
+        line = own_line(data, env) + "\n"
+        if _platform.IS_WINDOWS and hasattr(stdout, "buffer"):
+            stdout.buffer.write(line.encode("utf-8", errors="replace"))
+        else:
+            stdout.write(line)
         return 0
     feeder.join()
     code = child.wait()

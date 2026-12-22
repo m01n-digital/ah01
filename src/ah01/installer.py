@@ -26,6 +26,7 @@ among the arguments of another program.
 import errno
 import hashlib
 import json
+import ntpath
 import os
 import re
 import shlex
@@ -33,7 +34,7 @@ import shutil
 import stat
 import sys
 
-from . import agents, cards, runs
+from . import _platform, agents, cards, runs
 from .i18n import t
 
 SKILL_NAME = "ah01"
@@ -144,7 +145,7 @@ SKILL_BACKUP_LIMIT = 99            # <name>.bak, then <name>.bak.1 ... <name>.ba
 
 
 def _home(env):
-    return env.get("HOME") or os.path.expanduser("~")
+    return _platform.user_home(env)
 
 
 def claude_dir(env=None):
@@ -162,38 +163,62 @@ def agy_config_dir(env=None):
     return os.path.join(_home(env), ".gemini", "config")
 
 
+def _program_name(path):
+    name = ntpath.basename(path)
+    return _platform.strip_exe(name).lower() if name.lower().endswith((".exe", ".cmd", ".bat")) else name
+
+
 def launcher_command():
     """The command a client config should call: this ah01, by absolute path."""
+    def quote(path):
+        return f'"{path}"' if _platform.IS_WINDOWS else shlex.quote(path)
+
     own = os.path.abspath(sys.argv[0]) if sys.argv and sys.argv[0] else ""
-    if os.path.basename(own) == "ah01" and os.path.isfile(own):
-        return shlex.quote(own)
+    if _program_name(own) == "ah01" and os.path.isfile(own):
+        return quote(own)
     explicit = os.environ.get("AH01_EXECUTABLE")
     if explicit and os.path.isfile(explicit):
-        return shlex.quote(explicit)
-    sibling = os.path.join(os.path.dirname(os.path.abspath(sys.executable or "")), "ah01")
+        return quote(explicit)
+    name = "ah01.exe" if _platform.IS_WINDOWS else "ah01"
+    sibling = os.path.join(os.path.dirname(os.path.abspath(sys.executable or "")), name)
     if os.path.isfile(sibling):
-        return shlex.quote(sibling)
+        return quote(sibling)
     found = shutil.which("ah01")
     if found:
-        return shlex.quote(found)
-    return f"{shlex.quote(sys.executable)} -m ah01"
+        return quote(found)
+    return f"{quote(sys.executable)} -m ah01"
 
 
-def _own_arguments(command):
-    """The arguments ah01 is called with, if `command` runs ah01 in one of the two forms
-    launcher_command() writes: `<path>/ah01 ...` or `<python> -m ah01 ...`. Otherwise None.
-
-    The command line is split like a shell does it and only its first word decides which program
-    runs. `logger "ah01 --hook --client claude"` therefore is a call of logger, not of ah01."""
+def _command_words(command):
+    """Recognize the literal PowerShell and cmd launcher forms even when reading them on POSIX."""
     if not isinstance(command, str):
-        return None
+        return []
+    command = command.strip()
+    if command.startswith("&"):
+        match = re.fullmatch(r"&\s*'((?:[^']|'')+)'(?:\s+(.*))?", command)
+        return [match[1].replace("''", "'"), *(match[2] or "").split()] if match else []
+    # Git Bash status lines use forward slashes and shell quoting, including --pass-to.
+    if "\\" in command and "--statusline" not in command:
+        match = re.fullmatch(r'(?:"([^"]+)"|(\S+))(?:\s+(.*))?', command)
+        if match:
+            return [match[1] or match[2], *(match[3] or "").split()]
     try:
-        words = shlex.split(command)
+        return shlex.split(command)
     except ValueError:
+        return []
+
+
+def _own_arguments(command, args=None):
+    """Only the executable decides ownership. An argv-style hook has no shell quoting."""
+    if args is None:
+        words = _command_words(command)
+    elif isinstance(command, str) and isinstance(args, list) and all(isinstance(a, str) for a in args):
+        words = [command, *args]
+    else:
         return None
     if not words:
         return None
-    program = os.path.basename(words[0])
+    program = _program_name(words[0])
     if program == "ah01":
         return words[1:]
     if PYTHON_NAME.match(program) and words[1:3] == ["-m", "ah01"]:
@@ -201,10 +226,19 @@ def _own_arguments(command):
     return None
 
 
-def own_hook_client(command):
-    """The client (agy, claude, codex) if `command` is exactly the hook call this installer writes,
-    `<ah01> --hook --client <client>`. None for anything else, also for a call with more arguments."""
-    arguments = _own_arguments(command)
+def own_hook_client(command, args=None):
+    """Client of an exact ah01 hook call, given a command string or a complete config entry."""
+    if isinstance(command, dict):
+        if command.get("type", "command") != "command":
+            return None
+        for key in ("commandWindows", "command"):
+            value = command.get(key)
+            if isinstance(value, str):
+                client = own_hook_client(value, command.get("args") if key == "command" else None)
+                if client:
+                    return client
+        return None
+    arguments = _own_arguments(command, args)
     if arguments is None or len(arguments) != 3 or arguments[:2] != ["--hook", "--client"]:
         return None
     return arguments[2] if arguments[2] in agents.SKILL_HOOK_AGENTS else None
@@ -298,8 +332,8 @@ def _write(path, content, mode=None):
             handle.write(data)
             handle.flush()
             if final is not None:
-                os.fchmod(handle.fileno(), final)
-        os.replace(tmp, path)
+                _platform.fchmod_if_supported(handle.fileno(), final)
+        _platform.replace_atomic(tmp, path)
     except BaseException:
         try:
             os.unlink(tmp)
@@ -356,7 +390,7 @@ def _keep_skill_copy(target, name, old, shipped):
                 handle.write(old)
                 handle.flush()
                 if mode is not None:
-                    os.fchmod(handle.fileno(), mode)
+                    _platform.fchmod_if_supported(handle.fileno(), mode)
         except BaseException:
             try:
                 os.unlink(backup)       # ours: O_EXCL created it in this call
@@ -592,6 +626,8 @@ def _protect_backup(path):
     """Closes an existing <file>.bak-ah01 that is open to others: an older version of this installer
     created the copy with the bits of the config (often 0644), and it holds the whole client config.
     Only the permission bits change, never the content. Returns the backup path if it was closed."""
+    if not _platform.is_posix_mode_enforced():
+        return None
     backup = os.path.realpath(path) + ".bak-ah01"
     try:
         info = os.lstat(backup)
@@ -640,7 +676,7 @@ def _save_json(path, data):
 
 def _is_own_command(entry):
     """True for a single hook entry whose command is ah01's own hook call (see own_hook_client)."""
-    return isinstance(entry, dict) and own_hook_client(entry.get("command")) is not None
+    return isinstance(entry, dict) and own_hook_client(entry) is not None
 
 
 def _without_own(entries):
@@ -693,7 +729,7 @@ def _remove_own(data, kind):
 
 
 def _commands(data, kind):
-    """All hook command strings of the events ah01 uses, for one client's config data."""
+    """All hook entries of the events ah01 uses, for one client's config data."""
     found = []
     if kind == "agy":
         groups = [group.get("PreInvocation") for group in data.values() if isinstance(group, dict)]
@@ -705,8 +741,7 @@ def _commands(data, kind):
             if not isinstance(entry, dict):
                 continue
             for inner in [entry] + [h for h in entry.get("hooks") or [] if isinstance(h, dict)]:
-                if isinstance(inner.get("command"), str):
-                    found.append(inner["command"])
+                found.append(inner)
     return found
 
 
@@ -749,8 +784,28 @@ def statusline_state(env=None):
     return "ours" if own_statusline(command)[0] else "other"
 
 
+def _windows_launcher(launcher):
+    """Separate the path (possibly containing spaces) from the Python module fallback."""
+    path = launcher.removesuffix(" -m ah01")
+    prefix = ["-m", "ah01"] if path != launcher else []
+    if path[:1] in ('"', "'") and path.endswith(path[0]):
+        path = path[1:-1]
+    return path, prefix
+
+
 def _entry(kind, launcher):
-    return {"type": "command", "command": f"{launcher} --hook --client {kind}", "timeout": HOOK_TIMEOUT_S}
+    entry = {"type": "command", "timeout": HOOK_TIMEOUT_S}
+    if not _platform.IS_WINDOWS:
+        return dict(entry, command=f"{launcher} --hook --client {kind}")
+    path, prefix = _windows_launcher(launcher)
+    args = [*prefix, "--hook", "--client", kind]
+    if kind == "claude":  # Direct invocation without a shell.
+        return dict(entry, command=path, args=args)
+    tail = " ".join(args)
+    if kind == "codex":  # command is required even with the PowerShell override.
+        escaped = path.replace("'", "''")
+        return dict(entry, command=f"ah01 --hook --client {kind}", commandWindows=f"& '{escaped}' {tail}")
+    return dict(entry, command=f'"{path}" {tail}')  # agy uses cmd.exe
 
 
 def install_hooks_for(kind, env=None, launcher=None, wrap_statusline=False):
@@ -793,6 +848,12 @@ def install_hooks_for(kind, env=None, launcher=None, wrap_statusline=False):
 def _install_statusline(data, launcher, wrap):
     """Sets Claude Code's status line to the tap when there is none. An existing status line of
     someone else is only wrapped on request, and then keeps running through --pass-to."""
+    if _platform.IS_WINDOWS:
+        path, prefix = _windows_launcher(launcher)
+        path = path.replace("\\", "/")
+        # Double quotes protect spaces and apostrophes in Git Bash. Avoid shell expansion too.
+        quoted = shlex.quote(path) if any(c in path for c in "$\x60") else f'"{path}"'
+        launcher = " ".join([quoted, *prefix])
     line = data.get("statusLine")
     command = line.get("command") if isinstance(line, dict) else None
     ours, wrapped = own_statusline(command)

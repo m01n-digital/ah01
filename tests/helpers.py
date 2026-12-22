@@ -1,4 +1,4 @@
-"""Shared test scaffolding. Every test runs in a private directory under /tmp with a minimal, clean
+"""Shared test scaffolding. Every test runs in a private directory in the system temp folder with a minimal, clean
 environment: no real home directory, no real config, no Rex session, no agent CLI.
 
 Nothing in the test suite may start the real `rex`. Host calls go through the injected `run`
@@ -23,7 +23,9 @@ SRC = os.path.join(REPO, "src")
 if SRC not in sys.path:
     sys.path.insert(0, SRC)
 
-TMP_ROOT = "/tmp"
+from ah01 import _platform
+
+TMP_ROOT = tempfile.gettempdir()
 TMP_PREFIX = "ah01-public-test-"
 
 
@@ -102,12 +104,28 @@ class IsolatedCase(unittest.TestCase):
             "PYTHONPATH": SRC,
             "PYTHONDONTWRITEBYTECODE": "1",
         }
+        if _platform.IS_WINDOWS:
+            # setUp clears os.environ before calling us. Keep the system variables, never the real PATH.
+            for key in ("SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT", "TEMP", "TMP", "LOCALAPPDATA", "APPDATA"):
+                if key in self._saved_env:
+                    env[key] = self._saved_env[key]
+            env.update(USERPROFILE=self.home, PYTHONUTF8="1", PATH=self.bin)
+            if env.get("SYSTEMROOT"):
+                env["PATH"] += os.pathsep + os.path.join(env["SYSTEMROOT"], "System32")
         env.update(extra)
         return env
 
     def fake_bin(self, name, script="#!/bin/sh\nexit 0\n"):
         """Creates an executable in self.bin (first on PATH) and returns its path."""
         path = os.path.join(self.bin, name)
+        if _platform.IS_WINDOWS:
+            if not path.lower().endswith(".cmd"):
+                path += ".cmd"
+            if script == "#!/bin/sh\nexit 0\n":
+                script = "@echo off\nexit /b 0\n"
+            with open(path, "w", encoding="utf-8", newline="\r\n") as handle:
+                handle.write(script.replace("\r\n", "\n"))
+            return path
         with open(path, "w", encoding="utf-8") as handle:
             handle.write(script)
         os.chmod(path, os.stat(path).st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
@@ -121,7 +139,7 @@ class IsolatedCase(unittest.TestCase):
 
     def cli(self, *args, env=None, stdin=None, cwd=None):
         """Runs `python -m ah01 <args>` in the clean environment. Returns CompletedProcess."""
-        return subprocess.run([sys.executable, "-m", "ah01", *args], capture_output=True, text=True,
+        return subprocess.run([sys.executable, "-m", "ah01", *args], capture_output=True, **_platform.UTF8_SUBPROCESS,
                               env=self.clean_env(**(env or {})), input=stdin, cwd=cwd or self.tmp, timeout=60)
 
 
