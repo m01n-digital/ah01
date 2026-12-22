@@ -1,5 +1,6 @@
 """Gallery storage, conversion, graphics, terminal lifecycle and Rex pane integration."""
 import base64
+import contextlib
 from concurrent.futures import ThreadPoolExecutor
 import io
 import json
@@ -329,7 +330,7 @@ class ViewerTests(IsolatedCase):
 
     def test_external_open_uses_literal_absolute_argument_and_detached_io(self):
         path = "/media/a file; $x.mp4"
-        with mock.patch("subprocess.Popen") as launch:
+        with mock.patch("subprocess.Popen") as launch, mock.patch.object(gallery._platform, "IS_WINDOWS", False):
             gallery.open_external(path)
         args, kwargs = launch.call_args
         self.assertEqual(args[0], ["open" if sys.platform == "darwin" else "xdg-open", path])
@@ -788,13 +789,22 @@ class QuitTests(IsolatedCase):
         self.assertNotIn("Esc", de)
 
 
+@contextlib.contextmanager
+def command_line(text):
+    """Every process has this command line: ps prints it, on Windows it is read from the process."""
+    with mock.patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 0, text)) as ps, \
+            mock.patch.object(gallery._win_console, "process_cmdline", return_value=text):
+        yield ps
+
+
 class PaneTests(IsolatedCase):
     def test_env_launcher_with_language_option_uses_untruncated_arguments(self):
         host = mock.Mock()
         host.block_call.return_value = {"foreground": {"pid": 123}}
         command = "env AH01_STATE_DIR=/data /venv/bin/ah01 --lang de --gallery /media/gallery.json"
-        with mock.patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 0, command)) as ps:
+        with command_line(command) as ps:
             self.assertTrue(gallery.viewer_running(host, {}, "block:g", os.environ))
+        if not gallery._platform.IS_WINDOWS:
             self.assertEqual(ps.call_args.args[0], ["ps", "-ww", "-o", "args=", "-p", "123"])
 
     def test_notify_only_unambiguously_idle_conductor(self):
@@ -829,10 +839,9 @@ class PaneTests(IsolatedCase):
             self.assertIsNone(park.gallery_file_from_command(cmd))
             host = mock.Mock()
             host.block_call.return_value = {"foreground": {"pid": 123}}
-            with mock.patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 0, cmd)):
+            with command_line(cmd):
                 self.assertFalse(gallery.viewer_running(host, {}, "g", os.environ))
 
-    @unittest.skipIf(sys.platform == "win32", "gallery viewer requires POSIX terminal support")
     def test_split_at_worker_limit_reuse_switch_and_toggle(self):
         host = mock.Mock()
         env = dict(os.environ, REX_BLOCK="c", BUS_DIR=self.tmp)
@@ -870,18 +879,17 @@ class PaneTests(IsolatedCase):
         return gallery.open_or_toggle_pane_rex(host=host, env=dict(os.environ, REX_BLOCK="c"),
                                                explicit_file=str(Path(self.tmp) / "gallery.json"), **kwargs)
 
-    @unittest.skipIf(sys.platform == "win32", "gallery viewer requires POSIX terminal support")
     def test_replace_two_orphans_in_place_without_wait(self):
         host = self.pane_host(("old", " GALLERY "), ("extra", "gallery"))
         with mock.patch.object(gallery, "wait_for_viewer") as wait:
             self.open_pane(host)
             wait.assert_not_called()
         args = host.rex_json.call_args.args[0]
-        self.assertEqual(args, ["split", "-s", "s", "-b", "old", "--split=above", "--focus=false",
+        env = ["--env", "AH01_STATE_DIR=" + self.state] if gallery._platform.IS_WINDOWS else []
+        self.assertEqual(args, ["split", "-s", "s", "-b", "old", "--split=above", *env, "--focus=false",
                                 "--label", "gallery"])
         self.assertEqual([call.args[1] for call in host.close.call_args_list], ["extra", "old"])
 
-    @unittest.skipIf(sys.platform == "win32", "gallery viewer requires POSIX terminal support")
     def test_replace_failure_closes_only_new_pane(self):
         host = self.pane_host(("old", "gallery"))
         host.close.side_effect = [gallery.core.HostError("busy"), None]
@@ -889,7 +897,6 @@ class PaneTests(IsolatedCase):
             self.open_pane(host)
         self.assertEqual([call.args[1] for call in host.close.call_args_list], ["old", "new"])
 
-    @unittest.skipIf(sys.platform == "win32", "gallery viewer requires POSIX terminal support")
     def test_toggle_orphan_and_protect_self(self):
         host = self.pane_host(("old", "gallery"))
         host.context.return_value["block_id"] = "old"
@@ -902,7 +909,6 @@ class PaneTests(IsolatedCase):
             wait.assert_not_called()
         host.close.assert_called_once_with(host.context.return_value, "old")
 
-    @unittest.skipIf(sys.platform == "win32", "gallery viewer requires POSIX terminal support")
     def test_duplicate_prefers_live_viewer_in_either_order(self):
         self.write(gallery.state_file("live"), json.dumps({"file": "previous", "pid": os.getpid()}))
         for order in (("old", "live"), ("live", "old")):
@@ -914,11 +920,10 @@ class PaneTests(IsolatedCase):
             host.close.assert_called_once_with(host.context.return_value, "old")
             host.rex_json.assert_not_called()
 
-    @unittest.skipIf(sys.platform == "win32", "gallery viewer requires POSIX terminal support")
     def test_starting_viewer_gets_mailbox_and_unresponsive_viewer_is_replaced(self):
         host = self.pane_host(("old", "gallery"))
         host.block_call.return_value = {"foreground": {"pid": 123}}
-        with mock.patch("subprocess.run", return_value=mock.Mock(stdout="python -m ah01 --gallery /a")), \
+        with command_line("python -m ah01 --gallery /a"), \
                 mock.patch.object(gallery, "wait_for_viewer") as wait:
             self.open_pane(host)
             host.rex_json.assert_not_called()
@@ -926,7 +931,6 @@ class PaneTests(IsolatedCase):
             self.open_pane(host)
         host.close.assert_called_once_with(host.context.return_value, "old")
 
-    @unittest.skipIf(sys.platform == "win32", "gallery viewer requires POSIX terminal support")
     def test_worker_resizing_is_best_effort(self):
         from tests.helpers import worker_grid
         host = self.pane_host(("w1", "one"), ("w2", "two"))

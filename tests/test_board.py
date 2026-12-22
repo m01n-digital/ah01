@@ -1701,8 +1701,9 @@ class EditorTest(BoardCase):
         platform = sys.platform
         self.addCleanup(setattr, sys, "platform", platform)
         sys.platform = "linux"
-        self.command()
-        self.assertEqual(board.open_in_editor(self.board()), ("none", ""))
+        with mock.patch.object(board._platform, "IS_WINDOWS", False):
+            self.command()
+            self.assertEqual(board.open_in_editor(self.board()), ("none", ""))
 
 
 # ---------------------------------------------------------------------------
@@ -1886,8 +1887,10 @@ class PaneCase(BoardCase):
             time.sleep(0.005)
 
         host = host_rex.RexHost(env=os.environ, run=fake, sleep=sleep or default_sleep)
-        return board.open_or_toggle_pane_rex(toggle=toggle, explicit_file=file or self.file, launcher="/venv/bin/ah01",
-                                             host=host, ctx=ctx or self.ctx, err=self.err)
+        with mock.patch.object(board._win_console, "process_cmdline", return_value=fake.ps):    # Windows has no ps
+            return board.open_or_toggle_pane_rex(toggle=toggle, explicit_file=file or self.file,
+                                                 launcher="/venv/bin/ah01", host=host, ctx=ctx or self.ctx,
+                                                 err=self.err)
 
     def shows(self, block, file, pid=None, **extra):
         """Writes the state file a board in `block` would write."""
@@ -1914,7 +1917,6 @@ class BoardProgramTest(PaneCase):
         self.assertEqual(board.board_program(host, self.ctx, "block:4"), (None, None))
 
 
-@unittest.skipIf(sys.platform == "win32", "live board requires POSIX terminal support")
 class PaneTest(PaneCase):
     def test_first_board_goes_right_of_a_lone_conductor(self):
         self.assertEqual(self.open(self.rex([("block:c", "ah01 · demo", [0, 0, 1, 1])])), 0)
@@ -2016,7 +2018,8 @@ class PaneTest(PaneCase):
                         ps=f"/venv/bin/python3.12 /venv/bin/ah01 --board {self.file}\n")
         self.assertEqual(self.open(fake), 0)
         self.assertEqual((self.splits(), self.closes()), ([], []))
-        self.assertIn(["ps", "-ww", "-o", "args=", "-p", "4711"], fake.calls)
+        if not board._platform.IS_WINDOWS:
+            self.assertIn(["ps", "-ww", "-o", "args=", "-p", "4711"], fake.calls)
         fake = self.rex([CONDUCTOR, ("block:b", "board", [0.65, 0, 0.35, 1])],
                         {("block", "call", "block:b", "process"): BOARD_RUNS},
                         ps="/venv/bin/python3.12 /venv/bin/ah01 --board /another/board.md\n")
@@ -2312,7 +2315,7 @@ class CommandLineTest(BoardCase):
         with open(self.log, encoding="utf-8") as handle:
             return handle.read().splitlines()
 
-    @unittest.skipIf(sys.platform == "win32", "live board requires POSIX terminal support")
+    @unittest.skipIf(sys.platform == "win32", "the fake rex is a shell script")
     def test_open_pane_and_toggle_pane_against_a_fake_rex(self):
         env = self.rex_env([{"block_id": "block:c", "label": "ah01 · demo"}],
                            {"block_id": "block:c", "rect": [0, 0, 1, 1]})
@@ -2343,7 +2346,6 @@ class CommandLineTest(BoardCase):
         self.assertTrue(calls[2].endswith(f"--board {named}"))
         self.assertTrue(calls[3].startswith("block close") and calls[3].endswith("block:b"))
 
-    @unittest.skipIf(sys.platform == "win32", "live board requires POSIX terminal support")
     def test_open_pane_outside_of_rex_never_calls_rex(self):
         called = os.path.join(self.tmp, "rex-was-called")
         self.fake_bin("rex", f"#!/bin/sh\necho \"$*\" >> '{called}'\necho '{{}}'\n")
@@ -2354,7 +2356,7 @@ class CommandLineTest(BoardCase):
         self.assertFalse(os.path.exists(called))    # asking could start a server that is not running
         self.assertFalse(os.path.exists(os.path.join(self.state, "boards")))
 
-    @unittest.skipIf(sys.platform == "win32", "live board requires POSIX terminal support")
+    @unittest.skipIf(sys.platform == "win32", "the fake rex is a shell script")
     def test_open_pane_finds_its_window_through_rex_inside_a_block(self):
         env = self.rex_env([{"block_id": "block:c", "label": "ah01 · demo"}],
                            {"block_id": "block:c", "rect": [0, 0, 1, 1]})
@@ -2570,7 +2572,6 @@ class ConfigAndCoreTest(BoardCase):
 
     CTX = {"host": "rex", "session_id": "session:1", "window_id": "window:1", "block_id": "block:c", "bus_dir": None}
 
-    @unittest.skipIf(sys.platform == "win32", "live board requires POSIX terminal support")
     def test_built_in_board_opens_by_default(self):
         path = self.board()
         self.assertTrue(core.show_board(path, self.cfg(), ctx=self.CTX, launcher="/venv/bin/ah01", host=self.host()))
@@ -2604,7 +2605,6 @@ class ConfigAndCoreTest(BoardCase):
         self.assertFalse(core.show_board(path, missing, ctx=self.CTX, launcher="/x", host=host))
         self.assertEqual(self.fake.calls, [])
 
-    @unittest.skipIf(sys.platform == "win32", "live board requires POSIX terminal support")
     def test_successor_keeps_the_open_board_and_never_opens_a_second_one(self):
         path = self.board()
         self.write(board.state_file("block:b"), json.dumps({"pid": os.getpid(), "file": path}))
@@ -2615,7 +2615,6 @@ class ConfigAndCoreTest(BoardCase):
         self.assertEqual(self.fake.sent("split"), [])
         self.assertEqual(self.fake.sent("block", "close"), [])
 
-    @unittest.skipIf(sys.platform == "win32", "live board requires POSIX terminal support")
     def test_successor_never_reopens_a_board_the_user_closed(self):
         path = self.board()
         host = self.host([CONDUCTOR, ("block:s", "", [0, 0.5, 0.65, 0.5])])
@@ -2625,7 +2624,6 @@ class ConfigAndCoreTest(BoardCase):
         self.assertTrue(core.show_board(path, self.cfg(), ctx=successor, launcher="/x", host=host))
         self.assertEqual(len(self.fake.sent("split")), 1)   # a fresh start opens it
 
-    @unittest.skipIf(sys.platform == "win32", "live board requires POSIX terminal support")
     def test_successor_still_replaces_a_dead_board_in_its_block(self):
         path = self.board()
         host = self.host([CONDUCTOR, ("block:b", "board", [0.65, 0, 0.35, 1])])

@@ -17,10 +17,10 @@ import sys
 import tempfile
 import time
 
-from . import _platform, board, core, host_rex, protocol, runs
+from . import _platform, _win_console, board, core, host_rex, protocol, runs
 from .i18n import language, t
 
-if not _platform.IS_WINDOWS:   # view does not start there
+if not _platform.IS_WINDOWS:   # there view uses _win_console
     import fcntl
     import termios
     import tty
@@ -30,6 +30,13 @@ GALLERY_COMMANDS = {"list", "clear", "remove", "prune"}
 GALLERY_CROWDED_THRESHOLD = protocol.GALLERY_CROWDED_THRESHOLD
 DELETE = b"\x1b_Ga=d,d=A,q=2;\x1b\\"
 CLEAR = DELETE + b"\x1b[2J\x1b[H"
+# Asked at the start on Windows: does the terminal draw Kitty graphics, the size of the window and of a cell in
+# pixels, and at last the cursor position, which every terminal answers.
+TERMINAL_QUERY = b"\x1b_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\\x1b[14t\x1b[16t\x1b[6n"
+TERMINAL_ANSWER = re.compile(rb"\x1b_Gi=31;[^\x1b]*\x1b\\|\x1b\[[46];\d+;\d+t|\x1b\[\d+;\d+R")
+GRAPHICS_ANSWER = re.compile(rb"\x1b_Gi=31;([^\x1b]*)\x1b\\")
+ANSWER_WAIT_S = 2.0     # for the cursor position
+GRAPHICS_WAIT_S = 0.5   # and then, in case it overtook the answer about the graphics
 PNG_HEADER = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR"
 
 
@@ -66,7 +73,7 @@ def state_file(block, env=None, suffix="json"):
 
 def read_manifest(path):
     try:
-        with open(path, encoding="utf-8") as source:
+        with _platform.retry_sharing(open, path, encoding="utf-8") as source:
             return protocol.validate_gallery(json.load(source))
     except FileNotFoundError:
         return {"version": 1, "revision": 0, "current": 0, "items": []}
@@ -254,6 +261,15 @@ def conversion_commands(path, dest, video):
                *seek, "-i", path, "-frames:v", "1", dest]
 
 
+def converter(argv):
+    """The command as it can be started, or None if the program is missing. On Windows only a real program on
+    PATH counts: never one in the current directory, and no .cmd, which would interpret the file name."""
+    if not _platform.IS_WINDOWS:
+        return argv if shutil.which(argv[0]) else None
+    found = _platform.find_exe(argv[0])
+    return [found, *argv[1:]] if found and found.lower().endswith(".exe") else None
+
+
 class PreviewCache:
     def __init__(self, folder):
         self.folder = folder
@@ -277,11 +293,16 @@ class PreviewCache:
         fd, dest = tempfile.mkstemp(suffix=".png", dir=self.folder)
         os.close(fd)
         for argv in conversion_commands(path, dest, video):
-            if not shutil.which(argv[0]):
+            argv = converter(argv)
+            if not argv:
                 continue
+            # A converter without a window of its own must not touch the console the viewer reads from.
+            options = {}
+            if _platform.IS_WINDOWS:
+                options["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
             try:
                 subprocess.run(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                               stderr=subprocess.DEVNULL, check=True, timeout=20)
+                               stderr=subprocess.DEVNULL, check=True, timeout=20, **options)
                 with open(dest, "rb") as png:
                     png_size(png)
                 self.entries[path] = (stamp, dest)
@@ -349,7 +370,8 @@ class Selection:
         return dirty
 
 
-def draw(selection, size, cache, message, out):
+def draw(selection, size, cache, message, out, graphics=True):
+    """Draws the current item. graphics=False: the terminal shows no images, a text takes their place."""
     rows, cols, _, _ = size
     item = selection.item
     out.write(CLEAR)
@@ -374,7 +396,8 @@ def draw(selection, size, cache, message, out):
                                        t("Note: {note}", note=item["note"]) if item.get("note") else "",
                                        item["caption"]) if x)
         try:
-            preview = cache.preview(item, selection.stamp)
+            # A missing file is reported by preview() in any case.
+            preview = cache.preview(item, selection.stamp) if graphics or selection.stamp is None else None
             if preview:
                 with open(preview, "rb") as source:
                     w, h = png_size(source)
@@ -386,6 +409,8 @@ def draw(selection, size, cache, message, out):
                 card = ""
             elif video:
                 card = t("Video: {name} · Press o to play externally", name=name)
+            elif not graphics:
+                card = t("This terminal shows no images. Press o to open the file.")
             else:
                 card = t("No image preview. Install an image converter or press o.")
         except (OSError, ValueError) as exc:
@@ -399,6 +424,10 @@ def draw(selection, size, cache, message, out):
 
 
 def open_external(path):
+    """Opens the file in its default program. Returns the opener to wait for, None on Windows."""
+    if _platform.IS_WINDOWS:
+        os.startfile(path)
+        return None
     opener = "open" if sys.platform == "darwin" else "xdg-open"
     return subprocess.Popen([opener, path], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                             stderr=subprocess.DEVNULL, start_new_session=True)
@@ -476,19 +505,45 @@ def close_own_gallery_pane(block, env=None, host=None):
     return True
 
 
-def no_viewer():
-    """On Windows, which has no viewer yet: says so and returns the exit code 1."""
-    print_line(t("The gallery view on Windows follows in the next step. Until then: ah01 --gallery list"), sys.stderr)
-    return 1
+def ask_terminal(console):
+    """(does the terminal draw images?, (width, height) of a cell in pixels or None, keys typed meanwhile)."""
+    reply = console.query_terminal(TERMINAL_QUERY, ANSWER_WAIT_S)
+    if not GRAPHICS_ANSWER.search(reply):
+        reply += console.query_terminal(b"", GRAPHICS_WAIT_S, GRAPHICS_ANSWER)
+    graphics, cell = GRAPHICS_ANSWER.search(reply), None
+    sizes = {kind: (int(width), int(height)) for kind, height, width in
+             re.findall(rb"\x1b\[([46]);(\d+);(\d+)t", reply)}
+    if all(sizes.get(b"6", (0, 0))):
+        cell = sizes[b"6"]
+    elif all(sizes.get(b"4", (0, 0))):
+        cols, rows = console.terminal_size()
+        cell = sizes[b"4"][0] / max(1, cols), sizes[b"4"][1] / max(1, rows)
+    return bool(graphics and graphics[1] == b"OK"), cell, TERMINAL_ANSWER.sub(b"", reply)
+
+
+def terminal_geometry(fd, console=None, cell=None):
+    """(rows, columns, width, height) of the terminal, the last two in pixels and 0 if unknown."""
+    if console:
+        cols, rows = console.terminal_size()
+        width, height = cell or (0, 0)
+        px, py = round(cols * width), round(rows * height)
+    else:
+        rows, cols, px, py = struct.unpack("4H", fcntl.ioctl(fd, termios.TIOCGWINSZ, bytes(8)))
+    return max(1, rows), max(1, cols), px, py
 
 
 def view(path, host=None, env=None):
-    if _platform.IS_WINDOWS:
-        return no_viewer()
     if not (sys.stdin.isatty() and sys.stdout.isatty()):
         raise ValueError(t("Open the gallery in a terminal."))
+    console = None
+    if _platform.IS_WINDOWS:
+        try:
+            console = _win_console.ConsoleSession()
+        except OSError:    # NUL counts as a terminal there
+            raise ValueError(t("Open the gallery in a terminal.")) from None
     fd, out = sys.stdin.fileno(), sys.stdout.buffer
-    original = termios.tcgetattr(fd)
+    original = None if console else termios.tcgetattr(fd)
+    graphics, cell = True, None
     block = board.own_block()
     state = state_file(block) if block else None
     target = state_file(block, suffix="target") if block else None
@@ -520,6 +575,9 @@ def view(path, host=None, env=None):
         """Keys typed for a note that was closed from outside must never act on the new images."""
         nonlocal keys
         keys = board.InputBuffer()
+        if console:
+            console.flush_input()
+            return
         with contextlib.suppress(termios.error, OSError):
             termios.tcflush(fd, termios.TCIFLUSH)
 
@@ -532,15 +590,21 @@ def view(path, host=None, env=None):
             board.private_dir(galleries_dir())
             runs.write_atomic(state, json.dumps({"file": path, "pid": os.getpid()}))
 
-    with tempfile.TemporaryDirectory(prefix="ah01-gallery-") as temp, contextlib.ExitStack() as cleanup:
-        for sig in (signal.SIGTERM, signal.SIGHUP):
+    # The console comes first and so ends last: Windows waits for it when the terminal is closed.
+    with console or contextlib.nullcontext(), tempfile.TemporaryDirectory(prefix="ah01-gallery-") as temp, \
+            contextlib.ExitStack() as cleanup:
+        for sig in () if console else (signal.SIGTERM, signal.SIGHUP):
             cleanup.callback(signal.signal, sig, signal.signal(sig, stop))
         cache = PreviewCache(temp)
         try:
             report()
-            tty.setraw(fd)
+            if not console:
+                tty.setraw(fd)
             out.write(b"\x1b[?1049h\x1b[?25l")
-            while not stopped:
+            if console:
+                graphics, cell, typed = ask_terminal(console)
+                keys.feed(typed)
+            while not (stopped or (console and console.closed)):
                 if target:
                     wanted = board.read_state(target).get("file")
                     if isinstance(wanted, str) and os.path.isabs(wanted) and wanted != path:
@@ -564,15 +628,14 @@ def view(path, host=None, env=None):
                     drop_typed_input()
                     dirty = True
                 dirty = selection.refresh(manifest) or dirty
-                rows, cols, px, py = struct.unpack("4H", fcntl.ioctl(fd, termios.TIOCGWINSZ, bytes(8)))
-                geometry = max(1, rows), max(1, cols), px, py
+                geometry = terminal_geometry(fd, console, cell)
                 for proc in opening[:]:
                     if proc.poll() is not None:
                         opening.remove(proc)
                         if proc.returncode:
                             message, dirty = t("The system viewer could not open the file."), True
                 if dirty or geometry != size:
-                    draw(selection, geometry, cache, message, out)
+                    draw(selection, geometry, cache, message, out, graphics)
                     dirty, size = False, geometry
                     if note_edit:
                         note_edit["drawn"] = None
@@ -581,9 +644,13 @@ def view(path, host=None, env=None):
                     note_edit["drawn"] = geometry, note_edit["text"]
                     out.write(note_line(note_edit["text"], *geometry[:2]) + b"\x1b[?25h")
                     out.flush()
-                if not keys.pending() and not select.select([fd], [], [], 0.25)[0]:
+                if console and not keys.pending():
+                    keys.feed(console.read_bytes(0.25)[0])    # a resize shows in the geometry above
+                    if not keys.pending():
+                        continue
+                elif not keys.pending() and not select.select([fd], [], [], 0.25)[0]:
                     continue
-                event, key = board.read_key_or_mouse(fd, keys)
+                event, key = board.read_key_or_mouse(console or fd, keys)
                 if note_edit and event != "eof":
                     if event != "key":
                         continue
@@ -671,7 +738,9 @@ def view(path, host=None, env=None):
                     cache.discard(path_now)
                 elif key == "o":
                     try:
-                        opening.append(open_external(path_now))
+                        opener = open_external(path_now)
+                        if opener:
+                            opening.append(opener)
                     except OSError as exc:
                         feedback = str(exc)
                 else:
@@ -683,11 +752,12 @@ def view(path, host=None, env=None):
                 out.flush()
             finally:
                 # Restore even when the Rex block is being closed and its PTY has gone away.
-                with contextlib.suppress(termios.error):
-                    termios.tcsetattr(fd, termios.TCSADRAIN, original)
+                if not console:    # that one restores itself at the end of the with block
+                    with contextlib.suppress(termios.error):
+                        termios.tcsetattr(fd, termios.TCSADRAIN, original)
                 if state and board.read_state(state).get("pid") == os.getpid():
-                    Path(state).unlink(missing_ok=True)
-                    Path(target).unlink(missing_ok=True)
+                    _platform.retry_sharing(Path(state).unlink, missing_ok=True)
+                    _platform.retry_sharing(Path(target).unlink, missing_ok=True)
     if quit_by_user:
         close_own_gallery_pane(block, env, host)
     return 0
@@ -710,6 +780,9 @@ def viewer_running(host, ctx, block, env):
     try:
         foreground = host.block_call(ctx, block, "process").get("foreground") or {}
         pid = int(foreground["pid"])
+        if _platform.IS_WINDOWS:
+            command = _win_console.process_cmdline(pid)
+            return board.viewer_file_from_command(command, "--gallery", GALLERY_COMMANDS) is not None
         result = subprocess.run(["ps", "-ww", "-o", "args=", "-p", str(pid)], capture_output=True,
                                 text=True, timeout=2.0)
     except (core.HostError, KeyError, TypeError, ValueError, OSError, subprocess.SubprocessError):
@@ -718,8 +791,6 @@ def viewer_running(host, ctx, block, env):
 
 
 def open_or_toggle_pane_rex(toggle=False, explicit_file=None, host=None, env=None, launcher=None):
-    if _platform.IS_WINDOWS:
-        return no_viewer()   # its block would end at once
     env = os.environ if env is None else env
     if not (env.get("REX_BLOCK") or env.get("REX_SESSION")):
         raise ValueError(t("No active Rex window. Use ah01 --gallery in a terminal."))
@@ -774,8 +845,12 @@ def open_or_toggle_pane_rex(toggle=False, explicit_file=None, host=None, env=Non
             args = ["split", "-s", ctx["session_id"], "-b", plan["anchor"], "--split=" + plan["direction"],
                     "--ratio", host_rex.ratio_cli(plan["new_share"])]
             equalize = plan["equalize"]
-        command = ["env", "AH01_STATE_DIR=" + runs.state_dir(env), launcher or core.launcher_path(),
-                   "--lang", language(env), "--gallery", path]
+        state_dir = "AH01_STATE_DIR=" + runs.state_dir(env)
+        command = [launcher or core.launcher_path(), "--lang", language(env), "--gallery", path]
+        if _platform.IS_WINDOWS:
+            args += ["--env", state_dir]    # there is no program `env`
+        else:
+            command = ["env", state_dir, *command]
         args += ["--focus=false", "--label", "gallery"]
         result = host.rex_json(args, command, timeout=5.0)
         if not isinstance(result, dict) or not result.get("block_ids"):
@@ -871,7 +946,7 @@ def show(args):
     if not replace and len(data["items"]) > GALLERY_CROWDED_THRESHOLD:
         print_line(t("Gallery has {total} items. Start a round with --show --replace or tidy it with --gallery remove/clear.",
                      total=len(data["items"])), sys.stderr)
-    if not no_open and not _platform.IS_WINDOWS:   # the manifest is written, there is no viewer to open yet
+    if not no_open:
         if os.environ.get("REX_BLOCK") or os.environ.get("REX_SESSION"):
             return open_or_toggle_pane_rex(explicit_file=path)
         if sys.stdin.isatty() and sys.stdout.isatty():
