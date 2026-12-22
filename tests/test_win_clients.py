@@ -182,10 +182,13 @@ class WindowsClientsTest(IsolatedCase):
             self.assertFalse(doctor._writable(missing))
 
     def test_heic_never_looks_for_system_convert(self):
-        with patch.object(web, "sips_available", return_value=False), patch("shutil.which", return_value=None) as which:
+        with (patch.object(web, "sips_available", return_value=False),
+              patch.object(_platform, "find_exe", return_value=None) as find,
+              patch("shutil.which") as which):
             with self.assertRaises(web.Failure):
                 web.prepare_image("example.heic", "heic")
-        which.assert_called_once_with("magick")
+        find.assert_called_once_with("magick")
+        which.assert_not_called()
 
     def test_upload_and_media_without_directory_descriptors(self):
         bus = Path(self.home).resolve()
