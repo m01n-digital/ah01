@@ -93,6 +93,7 @@ Probe: AH01_HOOK_PROBE=1 (or a file probe.on in hook-state/) appends one line pe
 """
 import hashlib
 import json
+import ntpath
 import os
 import re
 import shutil
@@ -100,7 +101,7 @@ import stat
 import sys
 import time
 
-from . import agents, cards, config, protocol, runs
+from . import _platform, agents, cards, config, protocol, runs
 
 # Window for the fallback with incomplete start data: a native subagent starts while its main session
 # (pane binding "seen") or a sibling subagent ("subagent_seen") is at work. Both stamps are renewed at
@@ -129,7 +130,9 @@ def window_env():
 
 def read_payload():
     try:
-        raw = sys.stdin.read()
+        raw = getattr(sys.stdin, "buffer", sys.stdin).read()
+        if isinstance(raw, bytes):
+            raw = raw.decode("utf-8", errors="replace")
         data = json.loads(raw) if raw.strip() else {}
     except Exception:
         data = {}
@@ -160,7 +163,7 @@ def save_state(path, state):
         tmp = f"{path}.{os.getpid()}.tmp"
         with open(tmp, "w", encoding="utf-8") as fh:
             json.dump(state, fh, ensure_ascii=False)
-        os.replace(tmp, path)
+        _platform.replace_atomic(tmp, path)
     except Exception:
         pass
 
@@ -176,7 +179,7 @@ def file_sig(path):
 def launcher_info():
     """(short name for the card, path for the handover instruction) of the launcher."""
     exe = env("AH01_EXECUTABLE")
-    name = os.path.basename(exe) or "ah01"
+    name = _platform.strip_exe(ntpath.basename(exe)) or "ah01"
     return name, exe or shutil.which("ah01") or "ah01"
 
 
@@ -477,7 +480,7 @@ def first_step_is_subagent_message(step):
 
 
 def db_parent_conversation(own_id):
-    db_path = os.path.expanduser("~/.gemini/antigravity-cli/conversation_summaries.db")
+    db_path = os.path.join(_platform.user_home(), ".gemini", "antigravity-cli", "conversation_summaries.db")
     if not own_id or not os.path.isfile(db_path):
         return False
     try:
@@ -710,7 +713,13 @@ def run_agy(payload):
     state.setdefault("warn_level", 0)
     state.setdefault("handover_notified", False)
     state.setdefault("notified_checkpoints", 0)
-    tx = scan_transcript(payload.get("transcriptPath"))
+    transcript = str(payload.get("transcriptPath") or "")
+    if not transcript and _platform.IS_WINDOWS and re.fullmatch(r"[a-zA-Z0-9_-]+", conv_id) and conv_id != "unknown":
+        candidate = os.path.join(_platform.user_home(), ".gemini", "antigravity-cli", "brain", conv_id,
+                                 ".system_generated", "logs", "transcript.jsonl")
+        if os.path.isfile(candidate):
+            transcript = candidate
+    tx = scan_transcript(transcript)
     binding_file = os.path.join(folder, f"pane-{safe_name(block_env() or 'nopane')}.json")
     binding = load_state(binding_file)
 
@@ -728,7 +737,7 @@ def run_agy(payload):
         if binding.get("agent") != "agy" or binding.get("session_id") != conv_id:
             # a new main session takes over the block
             save_state(binding_file, {"agent": "agy", "session_id": conv_id, "cwd": str(payload.get("cwd") or ""),
-                                      "transcript_path": str(payload.get("transcriptPath") or ""), "seen": now})
+                                      "transcript_path": transcript, "seen": now})
         elif stale("seen"):
             save_state(binding_file, {**binding, "seen": now})
     elif subagent and state.get("subagent") and stale("subagent_seen"):
@@ -789,11 +798,11 @@ def run_agy(payload):
         runs.record_activity(info["bus_dir"])   # a model call of a session in the run: real work
         # A session on another model than it should run on (see 7.), and the model it really runs on.
         running, model_warning = model_mismatch(info, "agy", tx["last_model"], state, cfg,
-                                                str(payload.get("transcriptPath") or ""))
+                                                transcript)
         # Context state for `--list` and the conductor's label. A brand-new start without a measurement
         # is "unknown".
         ctx_write(info, "agy", conv_id, used=last_tokens or None, limit=limit if last_tokens else None,
-                  source="agy_transcript", transcript_path=str(payload.get("transcriptPath") or ""),
+                  source="agy_transcript", transcript_path=transcript,
                   model=running)
     # Self-healing: as long as this session has not received a card (for example call 0 was taken for a
     # subagent because of incomplete start data, or the task was not there yet), every call is due.
@@ -950,6 +959,8 @@ def recognize_client(client, payload):
     if client != "claude":
         return client
     path = str(payload.get("transcript_path") or "")
+    if _platform.IS_WINDOWS:
+        path = path.replace("\\", "/").lower()
     if "/.codex/" in path:
         return "codex"
     if "/.claude/" in path or env("CLAUDECODE") or env("CLAUDE_CODE_ENTRYPOINT"):
@@ -1102,8 +1113,9 @@ def main(argv):
         out = run_agy(payload) if client == "agy" else run_client(payload, client)
     except Exception:
         out = {}
-    if client == "agy":
-        print(json.dumps(out))
+    line = json.dumps(out, ensure_ascii=client == "agy") + "\n"
+    if hasattr(sys.stdout, "buffer"):
+        sys.stdout.buffer.write(line.encode("utf-8", errors="replace"))
     else:
-        print(json.dumps(out, ensure_ascii=False))
+        sys.stdout.write(line)
     return 0

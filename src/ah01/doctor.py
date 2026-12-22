@@ -1,7 +1,7 @@
 """`ah01 --doctor`: what is installed, what is configured, and what is missing.
 
-Read only. The same facts are available as JSON (`--json`) for scripts and for an agent that
-installs ah01 on request. Exit code 1 if a check failed, 0 otherwise (warnings do not fail).
+On Windows, directory checks briefly create a temporary file. The same facts are available as JSON
+(`--json`) for scripts and for an agent that installs ah01 on request. Exit code 1 if a check failed, 0 otherwise (warnings do not fail).
 """
 import json
 import os
@@ -9,8 +9,9 @@ import platform
 import shutil
 import subprocess
 import sys
+import tempfile
 
-from . import __version__, agents, config, i18n, installer, pi_agent, runs
+from . import __version__, _platform, agents, config, i18n, installer, pi_agent, runs
 from .i18n import t
 
 MIN_PYTHON = (3, 10)
@@ -30,6 +31,12 @@ def _writable(folder):
         if parent == probe:
             break
         probe = parent
+    if _platform.IS_WINDOWS:
+        try:
+            with tempfile.NamedTemporaryFile(dir=probe, prefix="ah01-doctor-"):
+                return True
+        except OSError:
+            return False
     return os.access(probe, os.W_OK)
 
 
@@ -43,7 +50,8 @@ def _rex_knows_block(rex_path, env):
     the session Rex names is all there is to compare."""
     try:
         proc = subprocess.run([rex_path, "--autostart=false", "whoami", "--json"], env=dict(env),
-                              capture_output=True, text=True, timeout=3.0, stdin=subprocess.DEVNULL)
+                              capture_output=True, timeout=3.0, stdin=subprocess.DEVNULL,
+                              **_platform.UTF8_SUBPROCESS)
         who = json.loads(proc.stdout) if proc.returncode == 0 else None
     except (OSError, ValueError, subprocess.SubprocessError):
         return None
@@ -77,8 +85,10 @@ def collect(env=None):
     if rex_path:
         checks.append(_check("rex", OK, t("rex found: {path}", path=rex_path)))
     else:
-        checks.append(_check("rex", FAIL, t("rex is not on PATH."),
-                             t("Install Rex and make sure `rex` is on PATH. ah01 only runs inside a Rex terminal.")))
+        hint = t("Install Rex and make sure `rex` is on PATH. ah01 only runs inside a Rex terminal.")
+        if _platform.IS_WINDOWS:
+            hint += r" %LOCALAPPDATA%\Superlogical\Rex\bin\rex.exe"
+        checks.append(_check("rex", FAIL, t("rex is not on PATH."), hint))
     # Three answers for a terminal that carries the Rex variables: Rex confirmed the block (True), Rex
     # answered and does not know it (False), or nothing could be asked (None). Only the first one is a
     # confirmed session.

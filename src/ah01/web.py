@@ -24,7 +24,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, quote, unquote, urlsplit
 from xml.parsers.expat import ExpatError
 
-from . import __version__, agents, config, core, gallery, protocol, runs
+from . import __version__, _platform, agents, config, core, gallery, protocol, runs
 from .host_rex import RexHost
 from .i18n import t
 
@@ -61,7 +61,7 @@ UPLOAD_TIMEOUT = 60
 UPLOAD_NAME = re.compile(r"[0-9]{8}-[0-9]{6}-[0-9a-f]{8}\.(?:png|jpg|webp|gif)")
 # Protocol marker in the prompt, never translated: the agent reads the path, the web view the picture.
 UPLOAD_MARKER = "[Uploaded image]"
-UPLOAD_LINE = re.compile(r"\[Uploaded image\][ \t]+(/[^\x00-\x1f]+?)[ \t]*")
+UPLOAD_LINE = re.compile(r"\[Uploaded image\][ \t]+((?:/|[A-Za-z]:[\\/]|\\\\)[^\x00-\x1f]+?)[ \t]*")
 HEIF_BRANDS = {b"heic", b"heix", b"hevc", b"hevx", b"mif1", b"msf1", b"heim", b"heis", b"hevm", b"hevs"}
 UPLOAD_SUFFIX = {"png": ".png", "jpeg": ".jpg", "gif": ".gif", "webp": ".webp"}
 UPLOAD_LOCK = threading.Lock()
@@ -81,10 +81,8 @@ def clean_capture(text):
 def regular_bytes(path, limit, tail=False):
     """Bound both the read and the file type, including special files swapped in during open."""
     try:
-        with open(path, "rb", opener=lambda name, flags: os.open(name, flags | os.O_NOFOLLOW | os.O_NONBLOCK)) as stream:
+        with os.fdopen(_platform.open_regular(path), "rb") as stream:
             info = os.fstat(stream.fileno())
-            if not stat.S_ISREG(info.st_mode):
-                return None
             start = max(0, info.st_size - limit)
             if start:
                 if not tail:
@@ -520,11 +518,8 @@ def upload_presence(bus):
     def present(name):
         if name not in cache:
             try:
-                fd = open_uploads(bus, create=False)
-                try:
-                    cache[name] = stat.S_ISREG(os.stat(name, dir_fd=fd, follow_symlinks=False).st_mode)
-                finally:
-                    os.close(fd)
+                with open_uploads(bus, create=False) as folder:
+                    cache[name] = stat.S_ISREG(_platform.stat_entry(folder, name).st_mode)
             except OSError:
                 cache[name] = False
         return cache[name]
@@ -739,25 +734,20 @@ def gallery_payload(wid, data):
 
 
 def open_media(path):
-    # Gallery registration stores canonical absolute paths. Pin every parent while
-    # descending so neither a directory swap nor a leaf symlink can redirect the read.
+    # Check every component of the canonical gallery path. POSIX also pins the parents.
     parts = path.parts
     if not path.is_absolute() or ".." in parts or path.suffix.lower() not in protocol.IMAGES | protocol.VIDEOS:
         raise missing()
-    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
     try:
-        parent = os.open(parts[0], flags | os.O_DIRECTORY)
+        parent = _platform.open_dir(parts[0])
         try:
             for part in parts[1:-1]:
-                child = os.open(part, flags | os.O_DIRECTORY, dir_fd=parent)
-                os.close(parent)
+                child = _platform.open_dir(part, parent)
+                parent.close()
                 parent = child
-            fd = os.open(parts[-1], flags, dir_fd=parent)
+            fd = _platform.open_regular(parts[-1], dir_handle=parent)
         finally:
-            os.close(parent)
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
-            os.close(fd)
-            raise missing()
+            parent.close()
         return os.fdopen(fd, "rb")
     except (OSError, ValueError):
         raise missing() from None
@@ -1030,34 +1020,25 @@ def image_size(path, kind):
         return None
 
 
-def open_uploads(bus, create):
-    """A descriptor of <bus>/uploads. Neither the run folder nor the upload folder may be a symlink."""
-    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_NONBLOCK
-    parent = os.open(str(bus), flags)
-    try:
-        if create:
-            try:
-                os.mkdir(UPLOAD_DIR, 0o700, dir_fd=parent)
-            except FileExistsError:
-                pass
-        fd = os.open(UPLOAD_DIR, flags, dir_fd=parent)
-    finally:
-        os.close(parent)
+def open_uploads(bus, create) -> _platform.DirHandle:
+    """Neither the run folder nor its upload folder may be a link."""
+    with _platform.open_dir(bus) as parent:
+        folder = _platform.open_dir(UPLOAD_DIR, parent, create=create)
     if create:
         try:
-            os.fchmod(fd, 0o700)
+            _platform.fchmod_if_supported(folder, 0o700)
         except OSError:
-            os.close(fd)
+            folder.close()
             raise
-    return fd
+    return folder
 
 
-def upload_usage(fd):
+def upload_usage(folder):
     count = total = 0
-    for name in os.listdir(fd):
+    for name in _platform.listdir(folder):
         if UPLOAD_NAME.fullmatch(name):
             try:
-                info = os.stat(name, dir_fd=fd, follow_symlinks=False)
+                info = _platform.stat_entry(folder, name)
             except FileNotFoundError:
                 continue
             if stat.S_ISREG(info.st_mode):
@@ -1072,7 +1053,7 @@ def quota_failure():
 
 def tool_output(command, timeout=60):
     try:
-        done = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, text=True,
+        done = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, **_platform.UTF8_SUBPROCESS,
                               timeout=timeout, check=False)
     except (OSError, subprocess.SubprocessError, ValueError):
         return None
@@ -1140,7 +1121,9 @@ def prepare_image(path, kind):
     if sips:
         commands.append(["sips", "-s", "format", "jpeg", "-s", "formatOptions", "85",
                          *(["-Z", str(UPLOAD_MAX_SIDE)] if large else []), path, "--out", out])
-    for tool in ("magick", "convert"):
+    # Windows convert.exe is a filesystem utility.
+    tools = ("magick",) if _platform.IS_WINDOWS else ("magick", "convert")
+    for tool in tools:
         if shutil.which(tool):
             commands.append([tool, path + "[0]", "-auto-orient", "-resize",
                              f"{UPLOAD_MAX_SIDE}x{UPLOAD_MAX_SIDE}>", "-quality", "85", "jpg:" + out])
@@ -1155,36 +1138,33 @@ def prepare_image(path, kind):
 def publish_upload(bus, source, kind):
     """Copy the finished picture into the run's upload folder: written under a temporary name, then
     renamed, so a reader never sees half a file. Returns the new name and size."""
-    fd = open_uploads(bus, create=True)
-    try:
+    with open_uploads(bus, create=True) as folder:
         with UPLOAD_LOCK:
-            count, total = upload_usage(fd)
+            count, total = upload_usage(folder)
             size = os.path.getsize(source)
             if count >= UPLOAD_MAX_FILES or total + size > UPLOAD_MAX_TOTAL:
                 raise quota_failure()
             while True:
                 name = time.strftime("%Y%m%d-%H%M%S") + "-" + secrets.token_hex(4) + UPLOAD_SUFFIX[kind]
                 try:
-                    os.stat(name, dir_fd=fd, follow_symlinks=False)
+                    _platform.stat_entry(folder, name)
                 except FileNotFoundError:
                     break
             temp = "." + name + ".part"
-            out = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=fd)
+            out = _platform.open_in_dir(folder, temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL)
             try:
                 with os.fdopen(out, "wb") as target, open(source, "rb") as stream:
                     shutil.copyfileobj(stream, target, 65536)
                     target.flush()
                     os.fsync(target.fileno())
-                os.replace(temp, name, src_dir_fd=fd, dst_dir_fd=fd)
+                _platform.replace_in_dir(folder, temp, name)
             except BaseException:
                 try:
-                    os.unlink(temp, dir_fd=fd)
+                    _platform.unlink_in_dir(folder, temp)
                 except OSError:
                     pass
                 raise
         return name, size
-    finally:
-        os.close(fd)
 
 
 def upload_paths(bus, names):
@@ -1197,22 +1177,11 @@ def upload_paths(bus, names):
     if not names:
         return []
     try:
-        fd = open_uploads(bus, create=False)
+        with open_uploads(bus, create=False) as folder:
+            for name in names:
+                os.close(_platform.open_regular(name, dir_handle=folder))
     except OSError:
         raise Failure(404, t("An attached image is no longer available. Remove it and try again.")) from None
-    try:
-        for name in names:
-            try:
-                leaf = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
-            except OSError:
-                leaf = None
-            regular = leaf is not None and stat.S_ISREG(os.fstat(leaf).st_mode)
-            if leaf is not None:
-                os.close(leaf)
-            if not regular:
-                raise Failure(404, t("An attached image is no longer available. Remove it and try again."))
-    finally:
-        os.close(fd)
     return [os.path.join(str(bus), UPLOAD_DIR, name) for name in names]
 
 
@@ -1517,11 +1486,8 @@ class Handler(BaseHTTPRequestHandler):
         if not foreground:
             raise missing()
         try:
-            fd = open_uploads(target.bus, create=True)
-            try:
-                count, total = upload_usage(fd)
-            finally:
-                os.close(fd)
+            with open_uploads(target.bus, create=True) as folder:
+                count, total = upload_usage(folder)
         except OSError:
             raise Failure(500, t("The image could not be saved.")) from None
         if count >= UPLOAD_MAX_FILES or total + length > UPLOAD_MAX_TOTAL:
@@ -1556,17 +1522,12 @@ class Handler(BaseHTTPRequestHandler):
         if not UPLOAD_NAME.fullmatch(name):
             raise missing()
         try:
-            folder = open_uploads(target.bus, create=False)
-            try:
-                fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=folder)
-            finally:
-                os.close(folder)
+            with open_uploads(target.bus, create=False) as folder:
+                fd = _platform.open_regular(name, dir_handle=folder)
         except OSError:
             raise missing() from None
         with os.fdopen(fd, "rb") as stream:
             info = os.fstat(stream.fileno())
-            if not stat.S_ISREG(info.st_mode):
-                raise missing()
             if info.st_size > UPLOAD_SERVE_BYTES:
                 raise Failure(413, t("Media file too large."))
             self.send_response(200)
