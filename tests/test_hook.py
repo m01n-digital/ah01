@@ -834,6 +834,16 @@ class OldConductorReminderTests(HookCase):
 
 
 class ThresholdTests(HookCase):
+    def handover_command(self):
+        def argument(path):
+            # A bare backslash would disappear in Git Bash.
+            value = Path(path).as_posix()
+            return f'"{value}"' if sys.platform == "win32" and " " in value else value
+
+        launcher = argument(os.environ["AH01_EXECUTABLE"])
+        handover = argument(Path(self.bus) / "handover.md")
+        return f"`{launcher} --successor --handover {handover}`"
+
     def test_solo_claude_and_codex_handover_at_80_once(self):
         os.environ.update(AH01_SOLO="1", BUS_DIR=self.bus)
         expected = cards.solo_handover_notice(80, launcher_path=os.environ["AH01_EXECUTABLE"])
@@ -860,14 +870,13 @@ class ThresholdTests(HookCase):
         self.ctx("conductor", "", 80)
         text = context(hook.run_client(self.prompt("next"), "claude"))
         self.assertIn("[SYSTEM INSTRUCTION (AH01 HANDOVER AT ~80% / 160k TOKENS)]", text)
-        self.assertIn(f"{os.environ['AH01_EXECUTABLE']} --successor --handover {self.bus}{os.sep}handover.md",
-                      text)
+        self.assertIn(self.handover_command(), text)
         self.assertNotIn("SYSTEM WARNING", text)
         self.assertEqual(context(hook.run_client(self.prompt("next"), "claude")), cards.language_reminder("en"))
 
     def test_handover_notice_keeps_the_client_in_both_languages(self):
         launcher = os.environ["AH01_EXECUTABLE"]
-        command = f"`{launcher} --successor --handover {self.bus}{os.sep}handover.md`"
+        command = self.handover_command()
         for lang, settings, restriction in (
                 ("en", "same conductor client, model and effort",
                  "Change the client or model only if the user explicitly requests it"),
