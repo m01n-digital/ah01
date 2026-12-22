@@ -179,7 +179,7 @@ def collect(env=None):
     if cfg.is_enabled("pi"):
         checks += _pi_checks(cfg, env)
 
-    skills, hooks = {}, {}
+    skills, hooks, permissions = {}, {}, {}
     for kind in agents.SKILL_HOOK_AGENTS:   # pi has no skill and no hook
         if not cfg.is_enabled(kind):
             continue
@@ -207,6 +207,9 @@ def collect(env=None):
                                  t("Without the hook {kind} still gets its role card from the launcher at its "
                                    "start, but no context warnings and no handover instruction. Register it "
                                    "with `ah01 --install-hooks --target {kind}`.", kind=kind)))
+        if found.get(kind):   # a client that is not installed already has its own warning
+            permissions[kind] = installer.client_permissions_state(kind, env)
+            checks.append(_permissions_check(kind, permissions[kind]))
     if "claude" in hooks:
         state = installer.statusline_state(env)
         hooks["claude"]["statusline"] = state
@@ -234,8 +237,28 @@ def collect(env=None):
     return {"ok": not failed, "version": __version__, "language": i18n.language(env), "python": python,
             "rex": rex, "agents": agent_info, "usable_agents": usable, "conductor": conductor_info,
             "config": cfg.as_dict(), "skills": skills, "hooks": hooks,
+            "permissions": permissions,
             "launcher": installer.launcher_command(), "state_dir": state,
             "failed": failed, "warnings": warned, "checks": checks}
+
+
+def _permissions_check(kind, state):
+    """Whether a client works without approval prompts. Only a warning: the mode is the user's decision,
+    and ah01 never changes it."""
+    title = agents.AGENT_TITLES[kind]
+    if state["autonomous"]:
+        return _check(f"permissions_{kind}", OK, t("{title}: autonomous permissions (YOLO) are enabled ({path}).",
+                                                   title=title, path=state["file"]))
+    missing = ", ".join(f"{key} = {json.dumps(value)}" for key, value in installer.AUTONOMOUS_SETTINGS[kind]
+                        if key in state["missing"])
+    hint = t("Parallel workers can stall on approval prompts. Missing in {path}: {missing}. With these settings "
+             "the client runs commands and changes files without asking: set them only if you want that, and "
+             "keep a backup of the file.", path=state["file"], missing=missing)
+    rules = installer.GUARD_RULES.get(kind)
+    if rules:
+        hint += " " + t("Recommended guards under permissions.deny: {rules}.", rules=", ".join(rules))
+    return _check(f"permissions_{kind}", WARN,
+                  t("{title}: autonomous permissions (YOLO) are not enabled.", title=title), hint)
 
 
 def _pi_checks(cfg, env):

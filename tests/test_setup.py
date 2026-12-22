@@ -67,7 +67,7 @@ class DoctorTest(NoSystemAgents):
         self.assertIn(result.returncode, (0, 1))
         self.assertEqual(data["ok"], result.returncode == 0)
         for key in ("version", "python", "rex", "agents", "usable_agents", "conductor", "config", "skills",
-                    "hooks", "launcher", "state_dir", "failed", "warnings", "checks"):
+                    "hooks", "permissions", "launcher", "state_dir", "failed", "warnings", "checks"):
             self.assertIn(key, data)
         self.assertEqual(set(data["agents"]), set(agents.DEFAULT_ENABLED_AGENTS))   # pi only once enabled
         self.assertTrue(data["python"]["ok"])
@@ -209,6 +209,120 @@ class DoctorTest(NoSystemAgents):
         self.assertTrue(all(info["registered"] for info in result["hooks"].values()))
         self.assertEqual(result["hooks"]["claude"]["statusline"], "ours")
         self.assertIn("codex_hooks_feature", result["warnings"])  # config.toml does not enable hooks
+
+    def test_permissions_are_checked_for_enabled_and_installed_clients_only(self):
+        for name in ("rex", "claude", "codex"):
+            self.fake_bin(name)
+        config.init(enabled=["claude", "agy"])
+        result = doctor.collect()
+        self.assertTrue(result["ok"], result["failed"])
+        self.assertEqual(result["permissions"], {"claude": installer.client_permissions_state("claude")})
+        self.assertIn("permissions_claude", result["warnings"])
+        self.assertIn("agent_agy", result["warnings"], "enabled but missing: this one warning is enough")
+        self.assertEqual([c["name"] for c in result["checks"] if c["name"].startswith("permissions_")],
+                         ["permissions_claude"])
+
+    def test_permissions_report_in_both_languages(self):
+        for name in ("rex", "claude", "codex", "agy"):
+            self.fake_bin(name)
+        config.init(enabled=["claude", "codex", "agy"])
+        self.write(os.path.join(installer.codex_home(), "config.toml"), 'approval_policy = "never"\n')
+        texts = {"en": ("autonomous permissions (YOLO) are not enabled", "autonomous permissions (YOLO) are enabled",
+                        "stall on approval prompts", "Recommended guards"),
+                 "de": ("Der autonome Modus (YOLO) ist nicht eingeschaltet", "Der autonome Modus (YOLO) ist eingeschaltet",
+                        "an Bestätigungsdialogen hängenbleiben", "Empfohlene Schutzsperren")}
+        for lang, (off, on, reason, guards) in texts.items():
+            with self.subTest(lang=lang):
+                result = self.cli("--lang", lang, "--doctor")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual((result.stdout.count(off), result.stdout.count(on)), (3, 0))
+                self.assertEqual((result.stdout.count(reason), result.stdout.count(guards)), (3, 2))
+                for part in ('permissions.defaultMode = "bypassPermissions", skipDangerousModePermissionPrompt = true',
+                             'sandbox_mode = "danger-full-access"', 'toolPermission = "always-proceed"',
+                             installer.hook_file("claude"), installer.agy_settings_file(),
+                             *installer.GUARD_RULES["claude"], *installer.GUARD_RULES["agy"]):
+                    self.assertIn(part, result.stdout)
+                self.assertNotIn('approval_policy = "never"', result.stdout, "only what is missing is named")
+        self.write(installer.agy_settings_file(), '{"toolPermission": "always-proceed"}')
+        for lang, (off, on, _, _) in texts.items():
+            result = self.cli("--lang", lang, "--doctor")
+            self.assertEqual((result.stdout.count(off), result.stdout.count(on)), (2, 1), lang)
+
+
+class ClientPermissionsTest(IsolatedCase):
+    """client_permissions_state: every setting has to be there, at the right place, with the right value."""
+
+    def check(self, kind, path, cases):
+        for text, missing in cases:
+            with self.subTest(kind=kind, text=text):
+                self.write(path, text)
+                self.assertEqual(installer.client_permissions_state(kind),
+                                 {"file": path, "autonomous": not missing, "missing": missing})
+
+    def test_missing_and_unreadable_files(self):
+        for kind, settings in installer.AUTONOMOUS_SETTINGS.items():
+            state = installer.client_permissions_state(kind)
+            self.assertEqual((state["autonomous"], state["missing"]), (False, [key for key, _ in settings]), kind)
+            self.assertFalse(os.path.exists(state["file"]), "nothing is created")
+            os.makedirs(state["file"])   # a folder in place of the file
+            self.assertEqual(installer.client_permissions_state(kind), state)
+
+    def test_claude_needs_both_settings(self):
+        mode, skip = "permissions.defaultMode", "skipDangerousModePermissionPrompt"
+        bypass = '"permissions": {"defaultMode": "bypassPermissions"}'
+        self.check("claude", installer.hook_file("claude"), (
+            ("{%s, \"%s\": true}" % (bypass, skip), []),
+            ("{%s}" % bypass, [skip]),
+            ("{%s, \"%s\": false}" % (bypass, skip), [skip]),
+            ("{%s, \"%s\": \"true\"}" % (bypass, skip), [skip]),
+            ("{%s, \"%s\": 1}" % (bypass, skip), [skip]),
+            ('{"%s": true}' % skip, [mode]),
+            ('{"%s": true, "permissions": {"defaultMode": "acceptEdits"}}' % skip, [mode]),
+            ('{"%s": true, "permissions": ["bypassPermissions"]}' % skip, [mode]),
+            ('{"%s": true, "defaultMode": "bypassPermissions"}' % skip, [mode]),
+            ('{"%s": true, "%s": "bypassPermissions"}' % (skip, mode), [mode]),
+            ("{ not json", [mode, skip]),
+            ("[]", [mode, skip]),
+            ("", [mode, skip])))
+
+    def test_codex_counts_only_the_top_level(self):
+        approval, sandbox = "approval_policy", "sandbox_mode"
+        both = 'approval_policy = "never"\nsandbox_mode = "danger-full-access"\n'
+        self.check("codex", os.path.join(installer.codex_home(), "config.toml"), (
+            (both, []),
+            ('model = "x"\n' + both + "\n[features]\nhooks = true\n", []),
+            ("  approval_policy='never'   # no prompts\nsandbox_mode\t=\t'danger-full-access'# full\n", []),
+            (both.replace("\n", "\r\n") + "[tui]\r\n", []),
+            ('notify = [\n  "tool",\n]\n' + both, []),
+            ('developer_instructions = """\n[note]\n"""\n' + both, []),
+            ("[features]\n" + both, [approval, sandbox]),
+            ('[projects."/work"]\n' + both, [approval, sandbox]),
+            ("  [features]\n" + both, [approval, sandbox]),
+            ('approval_policy = "never"\n[features]\nsandbox_mode = "danger-full-access"\n', [sandbox]),
+            ("# " + both, [approval]),
+            ('developer_instructions = """\n%s"""\n' % both, [approval, sandbox]),
+            ('approval_policy = "on-request"  # not "never"\nsandbox_mode = "workspace-write"\n', [approval, sandbox]),
+            ("approval_policy = never\nsandbox_mode = true\n", [approval, sandbox]),
+            ('my_approval_policy = "never"\nsandbox_mode_x = "danger-full-access"\n', [approval, sandbox]),
+            ("", [approval, sandbox])))
+
+    def test_agy_needs_always_proceed(self):
+        path = os.path.join(self.home, ".gemini", "antigravity-cli", "settings.json")
+        self.assertEqual(installer.agy_settings_file(), path)
+        self.check("agy", path, (
+            ('{"toolPermission": "always-proceed", "colorScheme": "dark"}', []),
+            ('{"toolPermission": "request-review"}', ["toolPermission"]),
+            ('{"permissions": {"toolPermission": "always-proceed"}}', ["toolPermission"]),
+            ("{}", ["toolPermission"]),
+            ("{ not json", ["toolPermission"])))
+
+    @unittest.skipIf(sys.platform == "win32", "symlinks need extra rights on Windows")
+    def test_linked_config_is_followed(self):
+        target = self.write(os.path.join(self.tmp, "dotfiles", "agy.json"), '{"toolPermission": "always-proceed"}')
+        path = installer.agy_settings_file()
+        os.makedirs(os.path.dirname(path))
+        os.symlink(target, path)
+        self.assertTrue(installer.client_permissions_state("agy")["autonomous"])
 
 
 class UpdateAgentsCliTest(NoSystemAgents):

@@ -142,6 +142,17 @@ PYTHON_NAME = re.compile(r"(?:python|pypy)[0-9.]*\Z")
 AGY_HOOK_KEY = "ah01"
 BACKUP_MODE = 0o600
 SKILL_BACKUP_LIMIT = 99            # <name>.bak, then <name>.bak.1 ... <name>.bak.99
+# What each client needs in its own config to work without approval prompts. ah01 only reads these.
+AUTONOMOUS_SETTINGS = {
+    "claude": (("permissions.defaultMode", "bypassPermissions"), ("skipDangerousModePermissionPrompt", True)),
+    "codex": (("approval_policy", "never"), ("sandbox_mode", "danger-full-access")),
+    "agy": (("toolPermission", "always-proceed"),),
+}
+# Recommended entries for permissions.deny: commands that would end the Rex server for every session.
+GUARD_RULES = {
+    "claude": ("Bash(rex server stop*)", "Bash(rex server restart*)", "Bash(ah01 --park*)"),
+    "agy": ("command(rex server stop)", "command(rex server restart)", "command(ah01 --park)"),
+}
 
 
 def _home(env):
@@ -161,6 +172,11 @@ def codex_home(env=None):
 def agy_config_dir(env=None):
     env = os.environ if env is None else env
     return os.path.join(_home(env), ".gemini", "config")
+
+
+def agy_settings_file(env=None):
+    env = os.environ if env is None else env
+    return os.path.join(_home(env), ".gemini", "antigravity-cli", "settings.json")
 
 
 def _program_name(path):
@@ -773,6 +789,38 @@ def hook_active(kind, env=None):
     if kind not in agents.SKILL_HOOK_AGENTS or not hook_registered(kind, env):
         return False
     return kind != "codex" or codex_hooks_enabled(env) is True
+
+
+def _toml_top_level_strings(text):
+    """{key: value} of the single-line string values above the first [section] of a TOML file.
+    Multi-line strings are blanked first: a line inside one is neither a key nor a section."""
+    text = re.sub(r'(?s)"""(?:\\.|[^\\])*?"""|\'\'\'.*?\'\'\'', '""', text)
+    top = re.split(r"(?m)^[ \t]*\[", text, maxsplit=1)[0]
+    pairs = re.findall(r"""(?m)^[ \t]*(["']?)([\w-]+)\1[ \t]*=[ \t]*(?:"([^"\\\n]*)"|'([^'\n]*)')[ \t]*(?:\#.*)?$""", top)
+    return {key: double or single for _, key, double, single in pairs}
+
+
+def client_permissions_state(kind, env=None):
+    """Whether a client works without approval prompts (YOLO mode), read from its own config:
+    dict(file, autonomous, missing), where missing names the settings of AUTONOMOUS_SETTINGS that are
+    absent or have another value. A missing, unreadable or broken file never raises: all are missing."""
+    if _own_client(kind) == "codex":
+        path = os.path.join(codex_home(env), "config.toml")
+    else:
+        path = agy_settings_file(env) if kind == "agy" else hook_file(kind, env)
+    try:
+        if kind == "codex":
+            found = _toml_top_level_strings(_read(path) or "")
+        else:
+            data = _load_json(path)[0] or {}
+            permissions = data.get("permissions")
+            mode = permissions.get("defaultMode") if isinstance(permissions, dict) else None
+            found = {**data, "permissions.defaultMode": mode}
+    except Exception:
+        found = {}
+    missing = [key for key, value in AUTONOMOUS_SETTINGS[kind]
+               if type(found.get(key)) is not type(value) or found[key] != value]
+    return {"file": path, "autonomous": not missing, "missing": missing}
 
 
 def statusline_state(env=None):

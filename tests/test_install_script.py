@@ -348,13 +348,15 @@ class ShippedFilesTest(unittest.TestCase):
         # missing otherwise.
         self.assertIn("ah01 --install-hooks --target claude --wrap-statusline", blocks[0])
         self.assertIn("Ask me whether ah01 may wrap my status line. Only if I agree", blocks[0])
-        self.assertEqual(re.findall(r"^(\d)\. ", blocks[0], re.M), list("123456789"))
+        self.assertEqual(re.findall(r"^(\d+)\. ", blocks[0], re.M), [str(number) for number in range(1, 11)])
         # The optional mobile web app: asked after setup, loopback only, nothing without consent.
         self.assertIn('ah01 (pronounced "ahoy"', blocks[0])
         self.assertIn("- Mobile web app (PWA): optional", blocks[0])
         self.assertIn("- Shared memory vault: optional", blocks[0])
         flat8 = " ".join(blocks[0].split())
-        self.assertIn("Do nothing of the following without my clear yes. If I say no, continue with step 9.", flat8)
+        self.assertIn("Do nothing of the following without my clear yes. If I say no, continue with step 10.", flat8)
+        self.assertIn("ask me after step 8 whether you should now also set up the mobile web app", flat8)
+        self.assertIn("ask me after step 9 whether you should set up a shared Markdown memory vault", flat8)
         self.assertIn("never pass `--host 0.0.0.0` and never open a router port", flat8)
         self.assertIn("Before `tailscale serve --bg 8787`, ask me", flat8)
         self.assertIn("`tailscale serve --https=443 --set-path=/ off`", flat8)
@@ -377,6 +379,33 @@ class ShippedFilesTest(unittest.TestCase):
         self.assertIn("`hooks = true` is missing under `[features]` in `~/.codex/config.toml`", flat)
         self.assertIn("no context warnings and no handover instruction", flat)
         self.assertIn("ask before you touch that file. Only if I agree, set `hooks = true` under `[features]`", flat)
+
+    def test_prompt_asks_before_it_switches_a_client_to_autonomous_permissions(self):
+        from ah01 import installer
+        with open(os.path.join(REPO, "docs", "INSTALL_PROMPT.md"), encoding="utf-8") as handle:
+            document = handle.read()
+        prompt = re.search(r"```text\n(.*?)```", document, re.S).group(1)
+        self.assertIn("- Autonomous permissions (YOLO mode): ask ", prompt)
+        self.assertLess(prompt.index("- Autonomous permissions"), prompt.index("- Mobile web app (PWA)"))
+        step = " ".join(re.search(r"^7\. .*?(?=^8\. )", prompt, re.S | re.M).group(0).split())
+        for kind in installer.AUTONOMOUS_SETTINGS:
+            self.assertIn(f"`permissions_{kind}`", step)
+        # Consent, the risk, the backup and what stays as it was.
+        for promise in ('says "no"', 'If my wish says "ask", change nothing until I clearly say yes.',
+                        "runs commands and changes files without asking me", "`<file>.bak-ah01-yolo`",
+                        "never overwrite a copy that is already there", "Keep all existing settings, hooks and permission",
+                        "before the first `[section]`", "The two Codex settings contain no such guard",
+                        "Then run `ah01 --doctor --json` again"):
+            self.assertIn(promise, step)
+        # The settings and guards of the prompt are the ones the doctor looks for and recommends.
+        for settings in installer.AUTONOMOUS_SETTINGS.values():
+            for key, value in settings:
+                self.assertRegex(step, rf'{key.split(".")[-1]}"?(:| =) {re.escape(json.dumps(value))}')
+        for rules in installer.GUARD_RULES.values():
+            self.assertIn(f'"deny": {json.dumps(list(rules))}', step)
+        summary = " ".join(re.search(r"^8\. .*?(?=^9\. )", prompt, re.S | re.M).group(0).split())
+        self.assertIn("which client configs you changed for autonomous permissions and where their backups are", summary)
+        self.assertIn('"No, keep bypass permissions" keeps the mode I agreed to', summary)
 
     def test_the_four_places_that_promise_a_resume_name_the_manual_case(self):
         # A block where an agent already runs again without confirming its parked conversation is left
@@ -455,6 +484,35 @@ class PromptPromisesTest(IsolatedCase):
         self.write(os.path.join(self.home, ".codex", "config.toml"), 'model = "x"\n\n[features]\nhooks = true\n')
         _, doctor = self.run_cli("--doctor", "--json")
         self.assertNotIn("codex_hooks_feature", doctor["warnings"])
+
+    def test_fresh_clients_warn_until_the_settings_of_the_prompt_are_there(self):
+        from ah01 import installer
+        names = {"permissions_claude", "permissions_codex", "permissions_agy"}
+        self.fake_bin("claude")
+        self.fake_bin("agy")
+        code, data = self.run_cli("--init", "--install-skill", "--install-hooks", "--json")
+        self.assertEqual((code, data["ok"]), (0, True))
+        code, doctor = self.run_cli("--doctor", "--json")
+        self.assertEqual(code, 0)
+        self.assertLessEqual(names, set(doctor["warnings"]), "--init leaves the permission modes alone")
+        self.assertEqual(names & set(doctor["failed"]), set())
+        with open(os.path.join(REPO, "docs", "INSTALL_PROMPT.md"), encoding="utf-8") as handle:
+            step = re.search(r"^7\. .*?(?=^8\. )", handle.read(), re.S | re.M).group(0)
+        # What the prompt lets the agent do after the user agreed, taken from its text word for word.
+        claude, codex, agy = (re.search(pattern, step, re.S | re.M).group(1) for pattern in (
+            r"settings\.json`:\n(.*?)^   b\)", r"second time:\n(.*?)^   c\)",
+            r"antigravity-cli/settings\.json`:\n(.*?)^   The deny"))
+        path = installer.hook_file("claude")
+        with open(path, encoding="utf-8") as handle:
+            settings = json.load(handle)
+        self.write(path, json.dumps({**settings, **json.loads("{" + claude + "}")}))
+        self.write(os.path.join(installer.codex_home(), "config.toml"), codex + "\n[features]\nhooks = true\n")
+        self.write(installer.agy_settings_file(), "{" + agy + "}")
+        code, doctor = self.run_cli("--doctor", "--json")
+        self.assertEqual(code, 0)
+        self.assertEqual(names & set(doctor["warnings"]), set())
+        self.assertEqual({c["name"] for c in doctor["checks"] if c["status"] == "ok"} & names, names)
+        self.assertTrue(all(doctor["hooks"][kind]["registered"] for kind in ("claude", "codex", "agy")))
 
 
 def removal_instructions():

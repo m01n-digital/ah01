@@ -127,6 +127,17 @@ MESSAGES = {
     "and no handover instruction. Register it with `ah01 --install-hooks --target {kind}`.":
         "Ohne den Hook bekommt {kind} seine Rollenkarte beim Start trotzdem vom Launcher, aber keine "
         "Kontext-Warnungen und keine Handover-Anweisung. Eintragen mit `ah01 --install-hooks --target {kind}`.",
+    "{title}: autonomous permissions (YOLO) are enabled ({path}).":
+        "{title}: Der autonome Modus (YOLO) ist eingeschaltet ({path}).",
+    "{title}: autonomous permissions (YOLO) are not enabled.":
+        "{title}: Der autonome Modus (YOLO) ist nicht eingeschaltet.",
+    "Parallel workers can stall on approval prompts. Missing in {path}: {missing}. With these settings the client "
+    "runs commands and changes files without asking: set them only if you want that, and keep a backup of the file.":
+        "Parallele Worker können an Bestätigungsdialogen hängenbleiben. In {path} fehlt: {missing}. Mit diesen "
+        "Einstellungen führt der Client Befehle aus und ändert Dateien, ohne zu fragen: nur eintragen, wenn du das "
+        "willst, und vorher die Datei sichern.",
+    "Recommended guards under permissions.deny: {rules}.":
+        "Empfohlene Schutzsperren unter permissions.deny: {rules}.",
     "Claude Code's status line does not run through `ah01 --statusline`.":
         "Die Statuszeile von Claude Code läuft nicht über `ah01 --statusline`.",
     "The context level of Claude sessions stays unknown. `ah01 --install-hooks --target claude` sets it; add "

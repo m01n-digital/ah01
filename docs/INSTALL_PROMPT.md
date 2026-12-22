@@ -20,6 +20,7 @@ My wishes (use the default where I wrote "default"):
 - Worker rotation threshold: default   (default: 75 percent context)
 - agy context window: default          (default: 512000 tokens)
 - Language: en                         (en or de)
+- Autonomous permissions (YOLO mode): ask  (strongly recommended: without it, parallel workers stall on approval prompts; ask = ask me before changing client settings, yes = set it with a backup, no = skip)
 - Mobile web app (PWA): optional       (ask me after setup; can set up ah01 --web, Tailscale Serve, and a background service)
 - Shared memory vault: optional        (ask me after setup; can create an Obsidian-compatible Markdown vault with ah01 --memory init)
 - Pi worker for local models: no       (optional 4th agent, only a worker, off by default; yes = add pi to the agents)
@@ -59,12 +60,47 @@ Steps:
    arrives with the first prompt. Explain that to me and ask before you touch that file. Only
    if I agree, set `hooks = true` under `[features]` there, leave everything else in the file as
    it is, and run the doctor again.
-7. Tell me exactly which files you created or changed (config, skills, hook entries in the agents'
-   config files, Codex's config.toml if I agreed to that), and that Codex will ask once to trust
-   the new hook.
-8. Mobile web app (PWA). Skip this step if my wish "Mobile web app (PWA)" says "no". If it says
-   "yes" or "optional", ask me after step 7 whether you should now also set up the mobile web app
-   (`ah01 --web`). Do nothing of the following without my clear yes. If I say no, continue with step 9. If I
+7. Autonomous permissions (YOLO mode). Skip this step if my wish "Autonomous permissions (YOLO
+   mode)" says "no", or if "warnings" in step 6 names none of `permissions_claude`,
+   `permissions_codex` and `permissions_agy`. Otherwise tell me openly what is at stake. Without
+   this mode, parallel workers and the conductor stop at approval prompts for shell commands and
+   file changes until I confirm each one. With it, the client runs commands and changes files
+   without asking me, in all its sessions, not only under ah01. Then show me the exact change for
+   each client that is named, and only for those. The doctor reports the path of each file under
+   "permissions" -> client -> "file". On Windows, `~` is `%USERPROFILE%`.
+   a) Claude Code, `~/.claude/settings.json`:
+      "permissions": {
+        "defaultMode": "bypassPermissions",
+        "deny": ["Bash(rex server stop*)", "Bash(rex server restart*)", "Bash(ah01 --park*)"]
+      },
+      "skipDangerousModePermissionPrompt": true
+   b) Codex, `~/.codex/config.toml`, at the top of the file before the first `[section]`. If one of
+      the keys is already there, change its value instead of adding the key a second time:
+      approval_policy = "never"
+      sandbox_mode = "danger-full-access"
+   c) Antigravity, `~/.gemini/antigravity-cli/settings.json`:
+      "toolPermission": "always-proceed",
+      "permissions": {
+        "deny": ["command(rex server stop)", "command(rex server restart)", "command(ah01 --park)"]
+      }
+   The deny entries are guards against commands that would end the Rex server and with it every
+   running session. The two Codex settings contain no such guard: tell me that too.
+   If my wish says "ask", change nothing until I clearly say yes. I may agree for single clients
+   only. If it says "yes", go ahead once you have shown me the changes.
+   Before you change a file, copy it to `<file>.bak-ah01-yolo`, readable by me only, and never
+   overwrite a copy that is already there. Keep all existing settings, hooks and permission
+   entries and only add or change what is listed above. If a file cannot be parsed, leave it alone
+   and tell me. Then run `ah01 --doctor --json` again and tell me if one of the three warnings is
+   still there.
+8. Tell me exactly which files you created or changed (config, skills, hook entries in the agents'
+   config files, Codex's config.toml if I agreed to that), which client configs you changed for
+   autonomous permissions and where their backups are, and that Codex will ask once to trust the
+   new hook. If you switched Claude Code to autonomous permissions, also tell me that it may ask
+   once at its next start "Make auto mode your default permission mode?", and that "No, keep
+   bypass permissions" keeps the mode I agreed to.
+9. Mobile web app (PWA). Skip this step if my wish "Mobile web app (PWA)" says "no". If it says
+   "yes" or "optional", ask me after step 8 whether you should now also set up the mobile web app
+   (`ah01 --web`). Do nothing of the following without my clear yes. If I say no, continue with step 10. If I
    say yes, go through it one part at a time and wait for me whenever I have to do something myself:
    a) Run `tailscale status`. If `tailscale` is not installed, or I am not signed in, guide me step
       by step through installing it and signing in, on this computer and on my phone, with the same
@@ -84,8 +120,8 @@ Steps:
       to Home screen); on iOS in Safari, Share -> Add to Home Screen. Also tell me to switch off
       battery optimisation for the Tailscale app on my phone, so the connection does not fall
       asleep overnight.
-9. Shared memory vault (optional). Skip this step if my wish "Shared memory vault" says "no". If
-   it says "yes" or "optional", ask me after step 8 whether you should set up a shared Markdown
+10. Shared memory vault (optional). Skip this step if my wish "Shared memory vault" says "no". If
+   it says "yes" or "optional", ask me after step 9 whether you should set up a shared Markdown
    memory vault (`ah01 --memory`) for all agents (works with Obsidian and outside Rex, no vector
    database). Do nothing without my clear yes. If I say no, stop here. If I say yes:
    a) Ask me for the target folder (suggest `~/Documents/ah01-Vault`) and whether to initialise a
@@ -116,9 +152,10 @@ Do not start a conductor and do not run `ah01 --park`. Ask me before anything th
 | Worker rotation threshold | `--worker-rotation 75` | 75 |
 | agy context window | `--agy-window-tokens 512000` (at least 1000) | 512000 tokens |
 | Language | `--lang en\|de` | en |
-| Mobile web app (PWA) | no flag: step 8 of the prompt asks you after setup, then sets up `ah01 --web`, Tailscale Serve and, if you want, a background service | optional (asked, never done without your yes) |
+| Autonomous permissions (YOLO mode) | no flag, `ah01 --init` never changes this: step 7 of the prompt shows the changes to the clients' own settings, asks you, and makes them with a backup and guards | ask (nothing changes without your yes) |
+| Mobile web app (PWA) | no flag: step 9 of the prompt asks you after setup, then sets up `ah01 --web`, Tailscale Serve and, if you want, a background service | optional (asked, never done without your yes) |
 | Pi worker for local models | `--agents agy,claude,codex,pi` (all agents you want, plus `pi`); the optional `[pi]` table has no flag, see below | off: pi is never enabled on its own |
-| Shared memory vault | `--memory-vault PATH` (or `none` to turn it off); step 9 asks you after setup and runs `ah01 --memory init <path> --set-config` | optional (off by default; asked, never created without your yes) |
+| Shared memory vault | `--memory-vault PATH` (or `none` to turn it off); step 10 asks you after setup and runs `ah01 --memory init <path> --set-config` | optional (off by default; asked, never created without your yes) |
 | Handbook as a skill for the enabled agents | `--install-skill` | not installed |
 | Hook entries for the enabled agents | `--install-hooks` | not installed |
 
@@ -157,11 +194,13 @@ Recommended conductors are **agy** and **claude**. **codex** is an excellent wor
 | `ah01 --init` | `~/.config/ah01/config.toml` (or `$XDG_CONFIG_HOME/ah01/config.toml`, or `$AH01_CONFIG`) |
 | `--install-skill` | `SKILL.md`, `DESIGN_AND_CONTENT.md`, `REVIEW_PROFILES.md`, and `SYSTEM_AND_OPS.md` in `~/.claude/skills/ah01/`, `~/.codex/skills/ah01/`, `~/.gemini/config/skills/ah01/`, for the enabled agents. A file that is already there is kept as `<name>.bak` first, byte for byte and with permission bits no wider than its own. A `<name>.bak` of your own is never overwritten: the next copy goes to `<name>.bak.1`, then `<name>.bak.2`, and so on. The folders written to are recorded in `~/.local/state/ah01/installed-skills.json` (mode 0600), which is what `ah01 --uninstall-skill` goes by. |
 | `--install-hooks` | one entry each in `~/.claude/settings.json`, `~/.codex/hooks.json`, `~/.gemini/config/hooks.json`, for the enabled agents. The first change keeps `<file>.bak-ah01` (mode 0600); the config file keeps its own permission bits. A `.bak-ah01` that an older version left readable by others is set to 0600 on the next run, its content stays. |
+| Step 7 of the prompt, only with your consent | the permission settings in `~/.claude/settings.json`, `~/.codex/config.toml`, `~/.gemini/antigravity-cli/settings.json`, for the clients you agree to. The agent makes these changes, not an ah01 command, and first keeps each file as `<file>.bak-ah01-yolo`. |
 
 Check these details after installing skills and hooks.
 
 - Codex runs hooks only with `hooks = true` under `[features]` in `~/.codex/config.toml` (`$CODEX_HOME/config.toml`), and asks once to trust a new hook. `--install-hooks` registers the hook but never edits that file. `ah01 --doctor` shows a registered hook without the switch as the warning `codex_hooks_feature`: Codex sessions then get no context warnings and no handover instruction, and the role card only arrives with the first prompt. The prompt makes the agent explain that and ask you before it sets `hooks = true` (step 6).
 - If Claude Code already has a status line, ah01 leaves it alone and the context level of Claude sessions stays unknown: no context warnings for Claude, and no handover at the threshold. The prompt therefore makes the agent ask you (step 5). With your consent it runs `ah01 --install-hooks --target claude --wrap-statusline`, which keeps your status line and adds the measurement. `ah01 --doctor` shows the open case as the warning `statusline_claude`.
+- A freshly installed client asks before it runs commands or changes files, so parallel workers stall until someone confirms each prompt. `ah01 --doctor` shows this as the warnings `permissions_claude`, `permissions_codex` and `permissions_agy`, for every enabled client that is installed, and names the missing settings. ah01 itself never changes them. The prompt makes the agent explain the mode, ask you, and keep a backup as `<file>.bak-ah01-yolo` (step 7). With autonomous permissions a client runs commands and changes files without asking, in all its sessions, so decide this deliberately for each client. The `deny` entries for Claude Code and Antigravity block `rex server stop`, `rex server restart` and `ah01 --park`, which would end every running session. They catch accidents and are no sandbox. The two Codex settings contain no such guard; Codex workers only have the same rule in their role card.
 - A skill directory that is a symlink is skipped (exit code 1 of `--install-skill`), because it points to a skill someone maintains elsewhere. `--force` writes through it.
 - A `SKILL.md`, `DESIGN_AND_CONTENT.md`, `REVIEW_PROFILES.md`, or `SYSTEM_AND_OPS.md` that cannot be read, is no regular file, or cannot be copied to a backup (`<name>.bak`, or the next free `<name>.bak.N`) is never replaced: that target fails (exit code 1) and the file stays exactly as it was. Backups of your own are never overwritten.
 
@@ -172,7 +211,7 @@ ah01 --doctor          # human-readable
 ah01 --doctor --json   # for the agent: "ok", "failed", "warnings", "checks"
 ```
 
-Exit code 0 means no check failed. Warnings (an enabled agent that is not installed, a hook that is not registered, a Codex hook that is registered while `hooks = true` is missing, codex as conductor) do not fail the check.
+Exit code 0 means no check failed. Warnings (an enabled agent that is not installed, a hook that is not registered, a Codex hook that is registered while `hooks = true` is missing, a client without autonomous permissions, codex as conductor) do not fail the check.
 
 ## Optional: Mobile web interface
 
@@ -206,7 +245,7 @@ See [Mobile web interface](../README.md#mobile-web-interface) for custom ports (
 
 If you want Claude Code, Codex, Antigravity, and your own standalone sessions outside Rex to share one long-lived memory across tabs and runs, you can create a plain Obsidian-compatible Markdown vault (`ah01 --memory`). It uses no vector database and no background service, and stays off until you configure a folder.
 
-In step 9 of the install prompt, the agent asks before doing anything, asks you for the target folder (suggesting `~/Documents/ah01-Vault`) and whether to run `git init`, and never touches an existing Obsidian vault of yours unless you explicitly name that path.
+In step 10 of the install prompt, the agent asks before doing anything, asks you for the target folder (suggesting `~/Documents/ah01-Vault`) and whether to run `git init`, and never touches an existing Obsidian vault of yours unless you explicitly name that path.
 
 To set it up yourself (or later on):
 
@@ -238,5 +277,7 @@ ah01 --uninstall-skill --target claude     # or codex, agy, all: the same compar
 ```
 
 Never remove a skill folder recursively: it can hold files of your own and the `.bak` / `.bak.N` copies the installer made of files it replaced. A folder that is not empty afterwards stays, look at what is left. The config files keep their first version as `<file>.bak-ah01`.
+
+If you agreed to autonomous permissions, these settings stay when you remove ah01. To return to approval prompts, take the entries from step 7 out of the client's file again, or set them back to the values in `<file>.bak-ah01-yolo`.
 
 Runs, park files and board state stay in `~/.local/state/ah01/` until you delete them, and any shared memory vault you created is left untouched.
