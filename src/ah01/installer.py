@@ -153,6 +153,11 @@ GUARD_RULES = {
     "claude": ("Bash(rex server stop*)", "Bash(rex server restart*)", "Bash(ah01 --park*)"),
     "agy": ("command(rex server stop)", "command(rex server restart)", "command(ah01 --park)"),
 }
+# Bash(...) rules do not cover Claude Code's PowerShell tool. On native Windows it needs its own.
+POWERSHELL_GUARD_RULES = tuple(rule.replace("Bash(", "PowerShell(", 1) for rule in GUARD_RULES["claude"])
+# A multi-line string (1), a string on one line (2) or a comment, whichever starts first.
+TOML_TOKEN = re.compile(r'''("""(?:\\[\s\S]|[^\\])*?(?:"{3,5}|\Z)|\'{3}[\s\S]*?(?:\'{3,5}|\Z))'''
+                        r'''|("(?:\\.|[^"\\\n])*"|\'[^\'\n]*\')|\#[^\n]*''')
 
 
 def _home(env):
@@ -773,14 +778,29 @@ def hook_registered(kind, env=None):
         return False
 
 
+def _toml_values(text):
+    """{(table, key): value as written} for the simple `key = value` lines of a TOML file, table None
+    above the first [table]. Reads just enough TOML for single settings on Python 3.10, which has no
+    tomllib: comments, multi-line strings and the lines of a multi-line array never count as settings."""
+    text = TOML_TOKEN.sub(lambda token: '""' if token[1] else token[2] or "", text.removeprefix("\ufeff"))
+    values, table, depth = {}, None, 0
+    for line in map(str.strip, text.split("\n")):
+        if depth == 0 and line.startswith("["):
+            table = line.strip("[] \t").strip("\"'")
+            continue
+        pair = re.match(r"""(["']?)([\w-]+)\1\s*=\s*(.*)""", line) if depth == 0 else None
+        if pair:
+            values[table, pair[2]] = pair[3]
+        bare = TOML_TOKEN.sub("", line)
+        depth += bare.count("[") + bare.count("{") - bare.count("]") - bare.count("}")
+    return values
+
+
 def codex_hooks_enabled(env=None):
     """True/False from `hooks = ...` under [features] in Codex's config.toml, None if not stated."""
     text = _read(os.path.join(codex_home(env), "config.toml"))
-    if text is None:
-        return None
-    section = re.search(r"(?ms)^\[features\]\s*$(.*?)(?=^\[|\Z)", text)
-    match = re.search(r"(?m)^\s*hooks\s*=\s*(true|false)\b", section.group(1)) if section else None
-    return None if match is None else match.group(1) == "true"
+    value = _toml_values(text or "").get(("features", "hooks"))
+    return {"true": True, "false": False}.get(value)
 
 
 def hook_active(kind, env=None):
@@ -791,13 +811,10 @@ def hook_active(kind, env=None):
     return kind != "codex" or codex_hooks_enabled(env) is True
 
 
-def _toml_top_level_strings(text):
-    """{key: value} of the single-line string values above the first [section] of a TOML file.
-    Multi-line strings are blanked first: a line inside one is neither a key nor a section."""
-    text = re.sub(r'(?s)"""(?:\\.|[^\\])*?"""|\'\'\'.*?\'\'\'', '""', text)
-    top = re.split(r"(?m)^[ \t]*\[", text, maxsplit=1)[0]
-    pairs = re.findall(r"""(?m)^[ \t]*(["']?)([\w-]+)\1[ \t]*=[ \t]*(?:"([^"\\\n]*)"|'([^'\n]*)')[ \t]*(?:\#.*)?$""", top)
-    return {key: double or single for _, key, double, single in pairs}
+def guard_rules(kind):
+    """The recommended permissions.deny entries of a client on this system, empty if it has none."""
+    extra = POWERSHELL_GUARD_RULES if kind == "claude" and _platform.IS_WINDOWS else ()
+    return GUARD_RULES.get(kind, ()) + extra
 
 
 def client_permissions_state(kind, env=None):
@@ -810,7 +827,8 @@ def client_permissions_state(kind, env=None):
         path = agy_settings_file(env) if kind == "agy" else hook_file(kind, env)
     try:
         if kind == "codex":
-            found = _toml_top_level_strings(_read(path) or "")
+            found = {key: value[1:-1] for (table, key), value in _toml_values(_read(path) or "").items()
+                     if table is None and re.fullmatch(r""""[^"\\]*"|'[^']*'""", value)}
         else:
             data = _load_json(path)[0] or {}
             permissions = data.get("permissions")

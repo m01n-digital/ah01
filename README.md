@@ -116,17 +116,19 @@ Steps:
    automatic choice would fall on codex: stop and ask me first, and tell me that agy or claude
    is the recommended conductor. Pass `--conductor codex` in step 4 only after I agreed. If I
    do not agree, do not configure anything.
-2. Install from the checkout with `./install.sh` (it uses uv, pipx or a private venv).
-3. If `./install.sh` stops with exit code 1 because a command named `ah01` already exists, stop and
-   ask me. Do not judge that command by what it prints, and never pass `--force` on your own.
-4. Configure in one call, with my wishes as flags, for example:
-   ah01 --init --lang en --agents claude,codex --conductor claude --quota-limit claude=75 \
-        --quota-limit codex=85 --session-limit claude=85 --handover-threshold 80 \
-        --worker-rotation 75 --agy-window-tokens 512000 --install-skill --install-hooks
+2. Install from the checkout with `./install.sh`, on native Windows with `.\install.ps1` in
+   PowerShell. Both use uv, pipx or a private venv. If Windows does not allow scripts, run
+   `powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1`.
+3. If the installer stops with exit code 1 because a command named `ah01` already exists, stop and
+   ask me. Do not judge that command by what it prints, and never pass `--force` on your own
+   (`-Force` for `install.ps1`). Use it only after I agreed.
+4. Configure in one call on a single line, with my wishes as flags. Keep the quotes around the
+   agent list, PowerShell would split it at the comma. For example:
+   ah01 --init --lang en --agents "claude,codex" --conductor claude --quota-limit claude=75 --quota-limit codex=85 --session-limit claude=85 --handover-threshold 80 --worker-rotation 75 --agy-window-tokens 512000 --install-skill --install-hooks
    Leave out every flag where I wrote "default". If the call ends with exit code 1, a skill or hook
    target was not installed: tell me which one (add `--json` and read "failed") and do not go on.
    Only if I asked for the Pi worker: name every agent in `--agents` and add pi, for example
-   `--agents agy,claude,codex,pi`. Pi only works as a worker, never as conductor, and gets no skill
+   `--agents "agy,claude,codex,pi"`. Pi only works as a worker, never as conductor, and gets no skill
    and no hook. `ah01 --init` has no flags for the optional `[pi]` table: show me the example from
    the README (default_model, default_effort, offline, max_parallel, extra_args) and add it to the config file only
    after I agree. Never open or change anything in Pi's own folder, and never read its auth.json.
@@ -157,6 +159,9 @@ Steps:
         "deny": ["Bash(rex server stop*)", "Bash(rex server restart*)", "Bash(ah01 --park*)"]
       },
       "skipDangerousModePermissionPrompt": true
+      `Bash(...)` rules only cover the Bash tool. On native Windows, Claude Code can also use
+      PowerShell, so add these entries to the same "deny" list there:
+      "PowerShell(rex server stop*)", "PowerShell(rex server restart*)", "PowerShell(ah01 --park*)"
    b) Codex, `~/.codex/config.toml`, at the top of the file before the first `[section]`. If one of
       the keys is already there, change its value instead of adding the key a second time:
       approval_policy = "never"
@@ -167,18 +172,20 @@ Steps:
         "deny": ["command(rex server stop)", "command(rex server restart)", "command(ah01 --park)"]
       }
    The deny entries are guards against commands that would end the Rex server and with it every
-   running session. The two Codex settings contain no such guard: tell me that too.
+   running session. They catch accidents and are no sandbox. The two Codex settings contain no
+   such guard: tell me that too.
    If my wish says "ask", change nothing until I clearly say yes. I may agree for single clients
    only. If it says "yes", go ahead once you have shown me the changes.
-   Before you change a file, copy it to `<file>.bak-ah01-yolo`, readable by me only, and never
-   overwrite a copy that is already there. Keep all existing settings, hooks and permission
-   entries and only add or change what is listed above. If a file cannot be parsed, leave it alone
-   and tell me. Then run `ah01 --doctor --json` again and tell me if one of the three warnings is
+   If a file does not exist yet, create it with only the settings above. Otherwise copy it to
+   `<file>.bak-ah01-yolo` before you change it, readable by me only, and never overwrite a copy
+   that is already there: use the next free name instead, `<file>.bak-ah01-yolo.1` and so on.
+   Keep all existing settings, hooks and permission entries and only add or change what is listed
+   above. If a file cannot be parsed, leave it alone and tell me. Then run `ah01 --doctor --json` again and tell me if one of the three warnings is
    still there.
 8. Tell me exactly which files you created or changed (config, skills, hook entries in the agents'
    config files, Codex's config.toml if I agreed to that), which client configs you changed for
-   autonomous permissions and where their backups are, and that Codex will ask once to trust the
-   new hook. If you switched Claude Code to autonomous permissions, also tell me that it may ask
+   autonomous permissions, which of them are new and where the backups are, and that Codex will
+   ask once to trust the new hook. If you switched Claude Code to autonomous permissions, also tell me that it may ask
    once at its next start "Make auto mode your default permission mode?", and that "No, keep
    bypass permissions" keeps the mode I agreed to.
 9. Mobile web app (PWA). Skip this step if my wish "Mobile web app (PWA)" says "no". If it says
@@ -236,15 +243,17 @@ Full setup (`--install-skill --install-hooks`, plus Claude's status line measure
 | `--install-skill` | `SKILL.md`, `DESIGN_AND_CONTENT.md`, `REVIEW_PROFILES.md`, and `SYSTEM_AND_OPS.md` in `~/.claude/skills/ah01/`, `~/.codex/skills/ah01/`, `~/.gemini/config/skills/ah01/`, plus a receipt of those folders in `~/.local/state/ah01/installed-skills.json` (mode `0600`) | Skips symlinked skill directories unless `--force`. A file that is already there is kept byte for byte as `<name>.bak`, whatever its encoding, and is never replaced if it cannot be read or backed up. A `<name>.bak` of your own is never overwritten: further local copies land atomically as `<name>.bak.1`, `<name>.bak.2`, and so on. `ah01 --uninstall-skill` looks only at the folders in the receipt and deletes only byte-identical packaged copies, never your own files, and leaves every `.bak` and `.bak.N` copy in place. |
 | `--install-hooks` | One hook entry each in `~/.claude/settings.json`, `~/.codex/hooks.json`, `~/.gemini/config/hooks.json` (+ Claude status line) | First edit saves `<file>.bak-ah01` (mode `0600`). Other hooks are never touched. Existing Claude status lines are left alone unless you approve `--wrap-statusline`. `ah01 --uninstall-hooks` removes only ah01's own command. |
 
-**Autonomous permissions (YOLO mode).** Parallel workers only run without interruption if their client does not stop at approval prompts. `ah01 --doctor` checks this for Claude Code, Codex and Antigravity and warns if it is not set up, but no ah01 command ever changes it. The install prompt shows you the settings, asks for your consent, keeps a backup (`<file>.bak-ah01-yolo`) and, for Claude Code and Antigravity, adds guards against `rex server stop`, `rex server restart` and `ah01 --park`. In this mode a client runs commands and changes files without asking, in all its sessions. [Details and how to undo it](docs/INSTALL_PROMPT.md#what-gets-written).
+**Autonomous permissions (YOLO mode).** Parallel workers only run without interruption if their client does not stop at approval prompts. `ah01 --doctor` checks this for Claude Code, Codex and Antigravity and warns if it is not set up, but no ah01 command ever changes it. The install prompt shows you the settings, asks for your consent, keeps a backup of existing files (`<file>.bak-ah01-yolo`) and, for Claude Code and Antigravity, adds guards against `rex server stop`, `rex server restart` and `ah01 --park` (for Claude Code on native Windows in Bash and PowerShell). In this mode a client runs commands and changes files without asking, in all its sessions. [How to undo it](docs/INSTALL_PROMPT.md#removing-it-again).
 
 To remove everything cleanly later, run the three tested commands in [Removing it again](docs/INSTALL_PROMPT.md#removing-it-again): `ah01 --uninstall-hooks`, `ah01 --uninstall-skill`, then the uninstall of the package.
 
 ## Quickstart (manual)
 
 ```bash
-git clone https://github.com/m01n-digital/ah01 && cd ah01
-./install.sh                 # or: uv tool install .   or: pipx install .   or: pip install -e .
+git clone https://github.com/m01n-digital/ah01
+cd ah01
+./install.sh                 # on native Windows, in PowerShell: .\install.ps1
+                             # or: uv tool install .   or: pipx install .   or: pip install -e .
                              # stops if another program called ah01 exists, or if the launcher of an
                              # earlier installation was changed (--force installs anyway)
 ah01 --init --install-skill --install-hooks
@@ -268,7 +277,7 @@ In your existing ah01 clone, run these steps in order. Stop if a command fails.
 
 ```bash
 git pull --ff-only
-./install.sh
+./install.sh                 # on native Windows, in PowerShell: .\install.ps1
 ah01 --version
 ah01 --install-skill
 ah01 --doctor
@@ -276,7 +285,7 @@ ah01 --doctor
 
 For v0.4.0, check that the version reads `0.4.0`. The skill step refreshes the agent handbooks separately from the program. If you run `ah01 --web`, restart it and reload the page to use image uploads.
 
-Installed manually? Replace only the `./install.sh` step with the command for your original installer (`uv tool install --force .`, `pipx install --force .` or `pip install --upgrade .`).
+Installed manually? Replace only the installer step with the command for your original installer (`uv tool install --force .`, `pipx install --force .` or `pip install --upgrade .`).
 
 ## Solo mode
 
@@ -291,7 +300,7 @@ To switch to a team, ask the Solo agent explicitly. It records your request in `
 - Rex (the terminal workspace by Superlogical) with `rex` on `PATH`. ah01 runs inside a Rex terminal.
 - Python 3.10 or newer. Zero third-party packages.
 - At least one of the agent CLIs `claude`, `codex`, `agy` (two or more for cross-model review).
-- macOS, or Linux as a Rex server host (the native Rex desktop app is currently macOS-only).
+- macOS, native Windows 11 with the Rex preview for Windows, or Linux as a Rex server host (without a native Rex desktop app).
 - Optional: `git`, only for isolated worker worktrees (`--spawn NAME --worktree`).
 - Optional: `pi` (the Pi coding agent) as an extra worker for local or own models, off until you enable it. See [Optional Pi worker](#optional-pi-worker-local-or-own-models).
 

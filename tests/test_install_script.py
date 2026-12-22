@@ -344,6 +344,15 @@ class ShippedFilesTest(unittest.TestCase):
             blocks.append(re.search(r"```text\n(.*?)```", text[text.index(heading):], re.S).group(1))
         self.assertEqual(blocks[0], blocks[1])
         self.assertIn("never pass `--force` on your own", blocks[0])
+        # Native Windows: its own installer, -Force only with consent, and one command without a shell's
+        # line continuation or a bare comma, which PowerShell would turn into two arguments.
+        steps = " ".join(re.search(r"^2\. .*?(?=^4\. )", blocks[0], re.S | re.M).group(0).split())
+        self.assertIn("on native Windows with `.\\install.ps1` in PowerShell", steps)
+        self.assertIn("(`-Force` for `install.ps1`). Use it only after I agreed.", steps)
+        self.assertIsNone(re.search(r"[\\`^]$", blocks[0], re.M), "a line continuation")
+        command = re.search(r"^ +(ah01 --init --lang .*)$", blocks[0], re.M).group(1)
+        self.assertIn('--agents "claude,codex" ', command)
+        self.assertTrue(command.endswith("--install-skill --install-hooks"))
         # An existing status line of Claude Code: the agent asks before it wraps it, and says what is
         # missing otherwise.
         self.assertIn("ah01 --install-hooks --target claude --wrap-statusline", blocks[0])
@@ -393,7 +402,9 @@ class ShippedFilesTest(unittest.TestCase):
         # Consent, the risk, the backup and what stays as it was.
         for promise in ('says "no"', 'If my wish says "ask", change nothing until I clearly say yes.',
                         "runs commands and changes files without asking me", "`<file>.bak-ah01-yolo`",
-                        "never overwrite a copy that is already there", "Keep all existing settings, hooks and permission",
+                        "never overwrite a copy that is already there", "the next free name instead, `<file>.bak-ah01-yolo.1`",
+                        "If a file does not exist yet, create it with only the settings above.",
+                        "`Bash(...)` rules only cover the Bash tool. On native Windows", "Keep all existing settings, hooks and permission",
                         "before the first `[section]`", "The two Codex settings contain no such guard",
                         "Then run `ah01 --doctor --json` again"):
             self.assertIn(promise, step)
@@ -403,8 +414,9 @@ class ShippedFilesTest(unittest.TestCase):
                 self.assertRegex(step, rf'{key.split(".")[-1]}"?(:| =) {re.escape(json.dumps(value))}')
         for rules in installer.GUARD_RULES.values():
             self.assertIn(f'"deny": {json.dumps(list(rules))}', step)
+        self.assertIn(json.dumps(list(installer.POWERSHELL_GUARD_RULES))[1:-1], step)
         summary = " ".join(re.search(r"^8\. .*?(?=^9\. )", prompt, re.S | re.M).group(0).split())
-        self.assertIn("which client configs you changed for autonomous permissions and where their backups are", summary)
+        self.assertIn("which client configs you changed for autonomous permissions, which of them are new and where the backups are", summary)
         self.assertIn('"No, keep bypass permissions" keeps the mode I agreed to', summary)
 
     def test_the_four_places_that_promise_a_resume_name_the_manual_case(self):
@@ -500,7 +512,7 @@ class PromptPromisesTest(IsolatedCase):
             step = re.search(r"^7\. .*?(?=^8\. )", handle.read(), re.S | re.M).group(0)
         # What the prompt lets the agent do after the user agreed, taken from its text word for word.
         claude, codex, agy = (re.search(pattern, step, re.S | re.M).group(1) for pattern in (
-            r"settings\.json`:\n(.*?)^   b\)", r"second time:\n(.*?)^   c\)",
+            r"settings\.json`:\n(.*?)^      `Bash", r"second time:\n(.*?)^   c\)",
             r"antigravity-cli/settings\.json`:\n(.*?)^   The deny"))
         path = installer.hook_file("claude")
         with open(path, encoding="utf-8") as handle:

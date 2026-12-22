@@ -306,6 +306,55 @@ class ClientPermissionsTest(IsolatedCase):
             ('my_approval_policy = "never"\nsandbox_mode_x = "danger-full-access"\n', [approval, sandbox]),
             ("", [approval, sandbox])))
 
+    def test_codex_byte_order_mark_hides_neither_a_setting_nor_a_table(self):
+        both = 'approval_policy = "never"\nsandbox_mode = "danger-full-access"\n'
+        path = os.path.join(installer.codex_home(), "config.toml")
+        for end in ("\n", "\r\n"):
+            self.check("codex", path, (
+                ("\ufeff" + both.replace("\n", end), []),
+                ("\ufeff" + ("[profiles.demo]\n" + both).replace("\n", end), ["approval_policy", "sandbox_mode"])))
+            self.write(path, "\ufeff" + "[features]\nhooks = true\n".replace("\n", end))
+            self.assertIs(installer.codex_hooks_enabled(), True)
+
+    def test_codex_quotes_in_comments_and_text_in_strings_are_told_apart(self):
+        approval, sandbox = "approval_policy", "sandbox_mode"
+        both = 'approval_policy = "never"\nsandbox_mode = "danger-full-access"\n'
+        self.check("codex", os.path.join(installer.codex_home(), "config.toml"), (
+            ('# Use """ for multiline instructions\ndeveloper_instructions = """\n' + both + '"""\n', [approval, sandbox]),
+            ("# Use \'\'\' here\ndeveloper_instructions = \'\'\'\n" + both + "\'\'\'\n", [approval, sandbox]),
+            ('# developer_instructions = """\n' + both + '# """\n', []),
+            ("# it\'s \'\'\'\n" + both + "# \'\'\'\n", []),
+            ('model = "a # b"  # say """\n' + both + '# """\n', []),
+            ("model = \'\"\"\"\'\n" + both, []),
+            ('model = "\'\'\'"\n' + both + "note = \"\'\'\'\"\n", []),
+            ('developer_instructions = """\n# not a comment """\n' + both, []),
+            ('developer_instructions = """a \\""" b\n' + both + '"""\n', [approval, sandbox]),
+            ('developer_instructions = """a\n"quoted""""\n' + both, []),
+            ("developer_instructions = \'\'\'\n\"\"\"\n\'\'\'\n" + both, []),
+            ('developer_instructions = """\n' + both, [approval, sandbox]),
+            ('notify = [\n  ["a", "]"],  # [\n  ["b"],\n]\n' + both, []),
+            ("[[skills]]  # approval\n" + both, [approval, sandbox])))
+
+    def test_codex_hooks_switch_is_read_in_its_toml_context(self):
+        path = os.path.join(installer.codex_home(), "config.toml")
+        for text, expected in (("[features]  # on\nhooks = true  # yes\n", True), ("[features]\nhooks = false\n", False),
+                               ("[ features ]\nhooks=true\n[tui]\nhooks = false\n", True),
+                               ('note = """\n[features]\nhooks = true\n"""\n', None), ("hooks = true\n", None),
+                               ("[features]\n# hooks = true\n", None), ('[features]\nhooks = "true"\n', None)):
+            with self.subTest(text=text):
+                self.write(path, text)
+                self.assertIs(installer.codex_hooks_enabled(), expected)
+
+    def test_powershell_guards_are_only_recommended_on_native_windows(self):
+        for windows in (False, True):
+            with mock.patch.object(installer._platform, "IS_WINDOWS", windows):
+                rules = installer.guard_rules("claude")
+                self.assertEqual(rules[:3], installer.GUARD_RULES["claude"])
+                self.assertEqual(rules[3:], ("PowerShell(rex server stop*)", "PowerShell(rex server restart*)",
+                                             "PowerShell(ah01 --park*)") if windows else ())
+                self.assertEqual((installer.guard_rules("agy"), installer.guard_rules("codex")),
+                                 (installer.GUARD_RULES["agy"], ()))
+
     def test_agy_needs_always_proceed(self):
         path = os.path.join(self.home, ".gemini", "antigravity-cli", "settings.json")
         self.assertEqual(installer.agy_settings_file(), path)

@@ -254,7 +254,7 @@ def _permissions_check(kind, state):
     hint = t("Parallel workers can stall on approval prompts. Missing in {path}: {missing}. With these settings "
              "the client runs commands and changes files without asking: set them only if you want that, and "
              "keep a backup of the file.", path=state["file"], missing=missing)
-    rules = installer.GUARD_RULES.get(kind)
+    rules = installer.guard_rules(kind)
     if rules:
         hint += " " + t("Recommended guards under permissions.deny: {rules}.", rules=", ".join(rules))
     return _check(f"permissions_{kind}", WARN,
