@@ -1773,7 +1773,10 @@ class SessionQuota(CoreCase):
         self.assertEqual(report["recommendation"], f"SPARE (week 96% >= 85%, resets {stamp}; workspace limit reached)")
         self.assertNotIn(self.clock(short_reset), report["recommendation"].replace(stamp, ""))
         self.assertEqual((report["rate_limit_reached"], report["rate_limit_scope"]), (True, "workspace"))
-        self.assertIsNotNone(report["rate_limit_until"])
+        # Without a record timestamp, the window starts at the file write, not at setUp.
+        rollout = os.path.join(os.environ["CODEX_HOME"], "sessions", "rollout-1.jsonl")
+        until = int(os.path.getmtime(rollout) + core.SESSION_WINDOW_S)
+        self.assertEqual(report["rate_limit_until"], runs.iso(until))
         os.environ["AH01_LANG"] = "de"
         self.assertEqual(core.quota_report()["codex"]["recommendation"],
                          f"SCHONEN (Woche 96% >= 85%, Reset {stamp}; Workspace-Limit erreicht)")
@@ -1791,7 +1794,8 @@ class SessionQuota(CoreCase):
         self.assertEqual(cards.session_hint(high, 90, now=self.now),
                          f"5h 93% resets {self.clock(short_reset)}, workspace limit")
         # A snapshot nobody refreshed stops naming the limit once the record no longer counts.
-        self.assertEqual(cards.session_hint(info, 90, now=self.now + core.SESSION_WINDOW_S), "")
+        self.assertEqual(cards.session_hint(info, 90, now=until - 1), "workspace limit")
+        self.assertEqual(cards.session_hint(info, 90, now=until), "")
         # Without a weekly limit the workspace limit alone spares the agent, again without a time.
         self.configure('enabled_agents = ["codex"]\n[quota_limits]\ncodex = "none"\n')
         self.assertEqual(core.quota_report()["codex"]["recommendation"], "SPARE (workspace limit reached)")

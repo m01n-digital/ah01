@@ -691,7 +691,8 @@ class ReviewFixTest(UpdaterCase):
         self.agent("codex", "0.172.0", self.bump("0.177.1"))
         fd = updater.acquire(os.path.join(updater.ensure_updates_dir(), "codex.lock"), 0)
         result = []
-        started = time.monotonic()
+        # GetTickCount64 on Windows can report 0.593 s for a 0.6 s sleep.
+        started = time.perf_counter()
         waiter = threading.Thread(target=lambda: result.append(self.auto("codex", cfg=self.cfg(auto_update=False))))
         waiter.start()
         time.sleep(0.6)
@@ -700,7 +701,7 @@ class ReviewFixTest(UpdaterCase):
         waiter.join(10)
         outcome, err = result[0]
         self.assertEqual(outcome, "off")
-        self.assertGreaterEqual(time.monotonic() - started, 0.6)
+        self.assertGreaterEqual(time.perf_counter() - started, 0.6)
         self.assertIn("an update of codex is running right now, waiting up to 125 s", err)
         self.assertEqual(self.calls("codex"), [])
 
