@@ -4,8 +4,6 @@ MESSAGES = {
     "Board · Solo":
         "Board · Solo",
     # The view
-    "The live board on Windows follows in the next step. Until then: ah01 --board list":
-        "Das Live-Board unter Windows folgt im nächsten Schritt. Bis dahin: ah01 --board list",
     "Cannot read {path}: {error}": "{path} ist nicht lesbar: {error}",
     "Open": "Offen",
     "(empty)": "(leer)",

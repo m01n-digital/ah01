@@ -26,6 +26,7 @@ import errno
 import hashlib
 import json
 import math
+import ntpath
 import os
 import re
 import select
@@ -38,10 +39,10 @@ import tempfile
 import time
 import unicodedata
 
-from . import _platform, config, core, host_rex, progress, protocol, runs
+from . import _platform, _win_console, config, core, host_rex, progress, protocol, runs
 from .i18n import t
 
-if not _platform.IS_WINDOWS:   # run_tui does not start there
+if not _platform.IS_WINDOWS:   # there run_tui uses _win_console
     import termios
     import tty
 
@@ -160,7 +161,7 @@ BULLET_LINE = re.compile(r"^(\s*)[-*+](\s+.*)$", re.S)
 
 def _read(path, errors="strict"):
     # newline="" keeps every line ending as it is: line numbers and a rewritten file stay exact.
-    with open(path, encoding="utf-8", errors=errors, newline="") as handle:
+    with _platform.retry_sharing(open, path, encoding="utf-8", errors=errors, newline="") as handle:
         return handle.read()
 
 
@@ -1051,8 +1052,26 @@ class InputBuffer:
         return None
 
 
+def _read_input(source, wait):
+    """The next input from a descriptor or a ConsoleSession, b"" if the terminal is gone. None if nothing came
+    within `wait` seconds (wait None: as long as it takes)."""
+    if isinstance(source, _win_console.ConsoleSession):
+        while True:
+            chunk = source.read_data(1.0 if wait is None else wait)
+            if chunk or source.closed:
+                return chunk
+            if wait is not None:
+                return None
+    if wait is not None and not select.select([source], [], [], wait)[0]:
+        return None
+    try:
+        return os.read(source, 1024)
+    except OSError:
+        return b""
+
+
 def read_key_or_mouse(fd, buffer):
-    """Delivers exactly one key or SGR mouse event from fd. Further events of the same read stay in
+    """Delivers exactly one key or SGR mouse event from fd (on Windows a ConsoleSession). Further events of the same read stay in
     the buffer and come with the next call, without fd having to be readable.
 
     A single ESC counts as the Esc key after ESC_WAIT_S. Once a sequence has begun (ESC[, ESC O, a
@@ -1063,6 +1082,7 @@ def read_key_or_mouse(fd, buffer):
         event = buffer.next_event()
         if event is not None:
             return event
+        wait = None
         if buffer.pending():
             if buffer.data == b"\x1b":
                 wait, deadline = ESC_WAIT_S, None
@@ -1070,13 +1090,9 @@ def read_key_or_mouse(fd, buffer):
                 if deadline is None:
                     deadline = time.monotonic() + SEQUENCE_WAIT_S
                 wait = max(0.0, deadline - time.monotonic())
-            ready, _, _ = select.select([fd], [], [], wait)
-            if not ready:
-                return buffer.next_event(final=True)
-        try:
-            chunk = os.read(fd, 1024)
-        except OSError:
-            chunk = b""
+        chunk = _read_input(fd, wait)
+        if chunk is None:
+            return buffer.next_event(final=True)
         if not chunk:
             return buffer.next_event(final=True) or ("eof", None)  # the terminal is gone
         buffer.feed(chunk)
@@ -1092,19 +1108,25 @@ TERMINAL_EDITORS = frozenset({
     "vi", "vim", "nvim", "lvim", "view", "nvi", "elvis", "vis", "ex", "ed", "nano", "pico", "micro", "hx",
     "helix", "kak", "joe", "jed", "ne", "mg", "zile", "mcedit", "dte", "tilde", "amp", "edit"})
 EMACS_TERMINAL_FLAGS = ("-nw", "-t", "-tty", "--tty", "--no-window-system")
+SYSTEM_DEFAULT = "os.startfile"   # in place of a program: Windows opens the file with its default program
 _started = []   # editors started in the background, collected again by reap()
+
+
+def _program_name(path):
+    """The name of a program in lower case, on Windows without .exe."""
+    if _platform.IS_WINDOWS:
+        return _platform.strip_exe(ntpath.basename(path)).lower()
+    return os.path.basename(path).lower()
 
 
 def is_terminal_editor(argv, env=None):
     env = os.environ if env is None else env
-    name = os.path.basename(argv[0]).lower() if argv else ""
-    if _platform.IS_WINDOWS:
-        name = _platform.strip_exe(name)
+    name = _program_name(argv[0]) if argv else ""
     if name in ("emacs", "emacsclient"):
         if any(arg in EMACS_TERMINAL_FLAGS for arg in argv[1:]):
             return True
         # Plain emacs opens a window where there is a display, and draws in the terminal elsewhere.
-        return name == "emacs" and sys.platform != "darwin" and not (env.get("DISPLAY") or env.get("WAYLAND_DISPLAY"))
+        return name == "emacs" and sys.platform not in ("darwin", "win32") and not (env.get("DISPLAY") or env.get("WAYLAND_DISPLAY"))
     return name in TERMINAL_EDITORS
 
 
@@ -1114,7 +1136,7 @@ def editor_command(path, cfg=None, env=None):
 
     1. editor_command under [board] in config.toml ({file} is replaced by the path; without that
     placeholder the path is appended), 2. $VISUAL, then $EDITOR, 3. the system's default program for
-    the file (`open` on macOS, `xdg-open` elsewhere)."""
+    the file (`open` on macOS, SYSTEM_DEFAULT on Windows, `xdg-open` elsewhere)."""
     env = os.environ if env is None else env
     cfg = config.load(env) if cfg is None else cfg
     argv = list(cfg.board_editor)
@@ -1140,6 +1162,8 @@ def editor_command(path, cfg=None, env=None):
         if _platform.IS_WINDOWS:
             argv[0] = os.path.normpath(argv[0])
         return argv, is_terminal_editor(argv, env)
+    if _platform.IS_WINDOWS:
+        return [SYSTEM_DEFAULT, path], False
     if sys.platform == "darwin":
         return ["open", path], False
     opener = shutil.which("xdg-open", path=env.get("PATH"))
@@ -1149,6 +1173,28 @@ def editor_command(path, cfg=None, env=None):
 def reap():
     """Collects background editors that have ended, so none of them stays behind as a zombie."""
     _started[:] = [proc for proc in _started if proc.poll() is None]
+
+
+def _startable(argv):
+    """The command as it can be started. On Windows a bare name is looked up on PATH, never in the current
+    directory. "notepad.exe" is found like "notepad"."""
+    if not _platform.IS_WINDOWS:
+        return argv
+    name = argv[0] if re.search(r"[\\/:]", argv[0]) else _platform.strip_exe(argv[0])
+    return _platform.program_argv([name, *argv[1:]])
+
+
+def _background_command(argv):
+    """The command to start in the background, or None if Windows has opened the file itself."""
+    if argv[0] != SYSTEM_DEFAULT:
+        return _startable(argv)
+    try:
+        os.startfile(argv[1])
+    except OSError as exc:
+        if getattr(exc, "winerror", None) != 1155:    # ERROR_NO_ASSOCIATION: nothing opens .md files yet
+            raise
+        return [_platform.find_exe("notepad", system=True), argv[1]]
+    return None
 
 
 def open_in_editor(path, cfg=None, env=None, handover=None):
@@ -1164,11 +1210,13 @@ def open_in_editor(path, cfg=None, env=None, handover=None):
     try:
         if in_terminal:
             with (handover() if handover else contextlib.nullcontext()):
-                subprocess.call(argv)
+                subprocess.call(_startable(argv))
             return "terminal", argv[0]
         reap()
-        _started.append(subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                         stderr=subprocess.DEVNULL, **_platform.detached_popen_kwargs()))
+        command = _background_command(argv)
+        if command:
+            _started.append(subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                             stderr=subprocess.DEVNULL, **_platform.detached_popen_kwargs()))
         return "background", argv[0]
     except OSError as exc:
         return "error", f"{argv[0]}: {exc.strerror or exc}"
@@ -1456,25 +1504,32 @@ def _file_stamp(path):
         return None
 
 
-def no_live_board():
-    return t("The live board on Windows follows in the next step. Until then: ah01 --board list")
-
-
 def run_tui(path, env=None):
-    """The live view of one board file in this terminal, until q or Ctrl-C. Exit code 1 on Windows, which
-    has no live view yet."""
-    if _platform.IS_WINDOWS:
-        print(no_live_board(), file=sys.stderr)
-        return 1
+    """The live view of one board file in this terminal, until q or Ctrl-C."""
+    if not _platform.IS_WINDOWS:
+        return _run_tui(path, env)
+    try:
+        console = _win_console.ConsoleSession()
+    except OSError:
+        return _run_tui(path, env)   # input or output is redirected: drawn without keys, as on POSIX
+    with console:
+        return _run_tui(path, env, console)
+
+
+def _run_tui(path, env=None, console=None):
+    """run_tui. console is the entered ConsoleSession on Windows, None on POSIX or without a console."""
     env = os.environ if env is None else env
-    fd = sys.stdin.fileno()
-    tty_in = os.isatty(fd)
-    saved = termios.tcgetattr(fd) if tty_in else None
+    posix = not _platform.IS_WINDOWS
+    fd = sys.stdin.fileno() if posix else None
+    tty_in = os.isatty(fd) if posix else console is not None
+    saved = termios.tcgetattr(fd) if posix and tty_in else None
     resized = [True]
     inbuf = InputBuffer()
 
     def enter():
-        if tty_in:
+        if console:
+            console.resume()
+        elif tty_in:
             tty.setcbreak(fd)
         sys.stdout.write(ENTER_SCREEN)
         sys.stdout.flush()
@@ -1490,6 +1545,8 @@ def run_tui(path, env=None):
                 termios.tcsetattr(fd, termios.TCSADRAIN, saved)
             except termios.error:
                 pass
+        if console:
+            console.suspend()
 
     @contextlib.contextmanager
     def handover():
@@ -1507,14 +1564,15 @@ def run_tui(path, env=None):
     def stop(*_):
         sys.exit(0)
 
-    # A signal does not end a waiting select(): the wakeup pipe does, so a resize is drawn at once.
-    wake_r, wake_w = os.pipe()
-    for end in (wake_r, wake_w):
-        os.set_blocking(end, False)
-    old_wakeup = signal.set_wakeup_fd(wake_w, warn_on_full_buffer=False)
-    signal.signal(signal.SIGWINCH, lambda *_: resized.__setitem__(0, True))
-    signal.signal(signal.SIGTERM, stop)
-    signal.signal(signal.SIGHUP, stop)
+    if posix:   # on Windows the console reports a resize and its end
+        # A signal does not end a waiting select(): the wakeup pipe does, so a resize is drawn at once.
+        wake_r, wake_w = os.pipe()
+        for end in (wake_r, wake_w):
+            os.set_blocking(end, False)
+        old_wakeup = signal.set_wakeup_fd(wake_w, warn_on_full_buffer=False)
+        signal.signal(signal.SIGWINCH, lambda *_: resized.__setitem__(0, True))
+        signal.signal(signal.SIGTERM, stop)
+        signal.signal(signal.SIGHUP, stop)
 
     prune_states(env)
     report_board(path, env=env)
@@ -1524,7 +1582,7 @@ def run_tui(path, env=None):
     live_box, live_ui, live_next = {}, None, 0.0
     try:
         enter()
-        while True:
+        while not (console and console.closed):
             now = time.time()
             if ui["flash_msg"] and now >= ui["flash_until"]:
                 ui.update(flash_msg=None, dirty=True)
@@ -1558,24 +1616,32 @@ def run_tui(path, env=None):
             if not inbuf.pending():  # buffered events first, only then wait again
                 timeout = max(0.1, min(1.0, (ui["flash_until"] - now) if ui["flash_msg"] else 1.0,
                                        live_next - now))
-                ready, _, _ = select.select([fd, wake_r], [], [], timeout)
-                if wake_r in ready:
-                    try:
-                        os.read(wake_r, 1024)
-                    except OSError:
-                        pass
-                if fd not in ready:
-                    continue
-            if handle_event(ui, state, read_key_or_mouse(fd, inbuf)):
+                if console:
+                    data, changed = console.read_bytes(timeout)
+                    inbuf.feed(data)
+                    resized[0] = resized[0] or changed
+                    if not data:
+                        continue
+                else:
+                    ready, _, _ = select.select([fd, wake_r], [], [], timeout)
+                    if wake_r in ready:
+                        try:
+                            os.read(wake_r, 1024)
+                        except OSError:
+                            pass
+                    if fd not in ready:
+                        continue
+            if handle_event(ui, state, read_key_or_mouse(console or fd, inbuf)):
                 break
     except KeyboardInterrupt:
         pass
     finally:
         forget_board(env)
         leave()
-        signal.set_wakeup_fd(old_wakeup)
-        os.close(wake_r)
-        os.close(wake_w)
+        if posix:
+            signal.set_wakeup_fd(old_wakeup)
+            os.close(wake_r)
+            os.close(wake_w)
     return 0
 
 
@@ -1596,7 +1662,7 @@ def state_file(block_id, kind="json", env=None):
 
 def read_state(path):
     try:
-        with open(path, encoding="utf-8") as handle:
+        with _platform.retry_sharing(open, path, encoding="utf-8") as handle:
             data = json.load(handle)
     except (OSError, ValueError):
         return {}
@@ -1712,6 +1778,8 @@ def board_file_from_command(cmd):
 
 def viewer_file_from_command(cmd, option, subcommands):
     """Return the optional path from a long-running ah01 viewer, excluding its CLI subcommands."""
+    if _platform.IS_WINDOWS:
+        return _viewer_file_from_windows_command(cmd, option, subcommands)
     # ps prints flattened argv. Consume the launcher and options, leaving the file (including spaces) intact.
     env = r"(?:(?:\S*/)?env\s+(?:[A-Za-z_]\w*=\S*\s+)*)?"
     python = r"(?:\S*/)?(?i:python)(?:\d+(?:\.\d+)*)?\s+(?:-[bBdEIOPqRsSuvx]+\s+)*"
@@ -1729,7 +1797,40 @@ def viewer_file_from_command(cmd, option, subcommands):
     return os.path.expanduser(rest)
 
 
+def _viewer_file_from_windows_command(cmd, option, subcommands):
+    """viewer_file_from_command for a Windows command line, where the arguments are quoted: ah01.exe itself or
+    python.exe with the launcher, -m ah01 or ah01\\__main__.py."""
+    args = _win_console.split_cmdline(cmd or "")
+
+    def is_script(arg):
+        return _program_name(arg) == "ah01" or arg.replace("\\", "/").lower().endswith("ah01/__main__.py")
+
+    if args and _program_name(args[0]) == "env":
+        args = args[1:]
+        while args and re.match(r"[A-Za-z_]\w*=", args[0]):
+            args = args[1:]
+    if args and re.fullmatch(r"python(?:\d+(?:\.\d+)*)?", _program_name(args[0])):
+        args = args[1:]
+        while args and re.fullmatch(r"-[bBdEIOPqRsSuvx]+", args[0]):
+            args = args[1:]
+        if args[:1] == ["-m"]:
+            args = args[1:] if args[1:2] == ["ah01"] else []
+    if not args or not is_script(args[0]):
+        return None
+    args = args[1:]
+    while args and (args[0] == "--lang" or args[0].startswith("--lang=")):
+        args = args[2 if args[0] == "--lang" else 1:]
+    if args[:1] != [option]:
+        return None
+    rest = args[1:]
+    if rest and (rest[0] in subcommands or rest[0].startswith("-")):
+        return None
+    return os.path.expanduser(" ".join(rest))
+
+
 def _board_argument(pid, run):
+    if _platform.IS_WINDOWS:
+        return board_file_from_command(_win_console.process_cmdline(pid))
     try:
         result = run(["ps", "-ww", "-o", "args=", "-p", str(int(pid))], capture_output=True, text=True, timeout=2.0)
     except (OSError, ValueError, TypeError, subprocess.SubprocessError):
@@ -1753,7 +1854,7 @@ def board_program(host, ctx, block_id, run=subprocess.run):
     if not isinstance(foreground, dict):
         return None, None
     script = str(foreground.get("script") or "").replace(os.sep, "/")
-    names = {os.path.basename(str(foreground.get(key) or "")).lower()
+    names = {_program_name(str(foreground.get(key) or ""))
              for key in ("script", "name", "argv0", "invoked_path")}
     pid = foreground.get("pid")
     recognised = "ah01" in names or script.endswith("ah01/__main__.py")
@@ -1798,8 +1899,6 @@ def open_or_toggle_pane_rex(toggle=False, explicit_file=None, launcher=None, hos
         print(message, file=err)
         return 1
 
-    if _platform.IS_WINDOWS:
-        return fail(no_live_board())   # its block would end at once
     try:
         if ctx is None:
             # Rex sets both variables in every block. Outside of a block Rex is not asked at all: the

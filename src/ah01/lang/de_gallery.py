@@ -1,7 +1,7 @@
 """German messages for the media gallery."""
 MESSAGES = {
-    "The gallery view on Windows follows in the next step. Until then: ah01 --gallery list":
-        "Die Galerie-Ansicht unter Windows folgt im nächsten Schritt. Bis dahin: ah01 --gallery list",
+    "This terminal shows no images. Press o to open the file.":
+        "Dieses Terminal zeigt keine Bilder. Mit o öffnest du die Datei.",
     "Refused: ah01 {action} cannot be run from an ah01 worker ({worker}). Only the "
     "conductor fills and tidies the gallery; name the checked image paths in your report.":
         "Abgelehnt: ah01 {action} ist aus einem ah01-Worker ({worker}) gesperrt. Nur der Dirigent "

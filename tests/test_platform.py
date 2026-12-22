@@ -843,27 +843,51 @@ with contextlib.ExitStack() as stack:
     assert memory_legacy._directory(stack, os.path.join(home, "new", "stage"), create=True).path
 """)
 
-    def test_board_and_gallery_say_that_their_view_is_missing(self):
+    def test_board_and_gallery(self):
         done = self.simulate(r"""
-from ah01 import board, gallery, updater
+from ah01 import _win_console, board, gallery, updater
+
+
+class Console(_win_console.ConsoleSession):    # somebody presses q
+    def __init__(self):
+        self.closed = False
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        pass
+
+    def resume(self):
+        pass
+
+    suspend = resume
+
+    def read_bytes(self, timeout_s):
+        return b"q", False
+
+
+_win_console.ConsoleSession = Console
 assert board.main(["add", "First item"]) == 0
 assert board.main(["check", "First"]) == 0
 assert board.main(["list"]) == 0
-assert board.main([]) == 1
-assert board.main(["--open-pane"]) == 1
+assert board.main([]) == 0
+assert board.main(["--open-pane"]) == 1        # not in a Rex window
 image = os.path.abspath("a.png")
 open(image, "wb").write(b"x")
 assert gallery.main("--show", [image]) == 0
 assert gallery.main("--gallery", ["list"]) == 0
-assert gallery.main("--gallery", []) == 1
-assert gallery.main("--gallery", ["--open-pane"]) == 1
+assert gallery.main("--gallery", []) == 2      # not in a terminal
+assert gallery.main("--gallery", ["--open-pane"]) == 2
 assert [argv[0] for argv in gallery.conversion_commands("a.jpg", "b.png", False)] == ["magick", "ffmpeg"]
 assert updater.maybe_auto_update("claude") == "off"
 updater.write_entry("claude", {"last_outcome": "updated"})
 assert updater.read_state()["claude"]["last_outcome"] == "updated"
 """)
-        self.assertEqual(done.stderr.count("The live board on Windows follows in the next step."), 2, done.stderr)
-        self.assertEqual(done.stderr.count("The gallery view on Windows follows in the next step."), 2, done.stderr)
+        self.assertIn("\x1b[?1049h", done.stdout)
+        self.assertIn("\x1b[?1049l", done.stdout)
+        self.assertEqual(done.stderr.count("No active Rex window"), 2, done.stderr)
+        self.assertIn("Open the gallery in a terminal.", done.stderr)
         self.assertNotIn("Traceback", done.stderr)
 
 
