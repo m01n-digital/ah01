@@ -7406,17 +7406,8 @@ Examples:
 """, prog=prog)
 
 
-def utf8_streams():
-    """Windows: a pipe gets its text as UTF-8 and not as cp1252, which has no ▶ and ends the command with an
-    error. Agents read every command through a pipe. A console is UTF-8 already."""
-    for stream in (sys.stdin, sys.stdout, sys.stderr) if _platform.IS_WINDOWS else ():
-        encoding = (getattr(stream, "encoding", None) or "").lower().replace("-", "")
-        if encoding != "utf8" and hasattr(stream, "reconfigure"):
-            stream.reconfigure(**_platform.UTF8_SUBPROCESS)
-
-
 def main(argv=None, prog="ah01", adapter=None):
-    utf8_streams()
+    _platform.utf8_streams()
     argv = list(sys.argv[1:] if argv is None else argv)
     try:
         return _main(argv, prog, adapter)

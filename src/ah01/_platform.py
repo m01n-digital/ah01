@@ -31,6 +31,21 @@ else:
 # For every subprocess whose output is read as text: Windows would otherwise decode it as cp1252.
 UTF8_SUBPROCESS = {"encoding": "utf-8", "errors": "replace"}
 
+
+def utf8_streams():
+    """Windows: a pipe gets its text as UTF-8 and not as cp1252, which has no ▶ and ends the command with an
+    error. Agents read every command through a pipe. A console is UTF-8 already."""
+    for stream in (sys.stdin, sys.stdout, sys.stderr) if IS_WINDOWS else ():
+        encoding = (getattr(stream, "encoding", None) or "").lower().replace("-", "")
+        if not hasattr(stream, "reconfigure"):
+            continue
+        if stream is sys.stdout and not stream.isatty():
+            # Redirected Markdown (including migration prompts) must match the saved UTF-8 bytes.
+            stream.reconfigure(newline="\n", **UTF8_SUBPROCESS)
+        elif encoding != "utf8":
+            stream.reconfigure(**UTF8_SUBPROCESS)
+
+
 # Flags that Windows does not know count as 0 there.
 _NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
 _SAFE_FLAGS = _NOFOLLOW | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0)

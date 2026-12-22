@@ -6,6 +6,7 @@ import json
 import os
 import subprocess
 import sys
+import unittest
 from pathlib import Path
 from unittest import mock
 
@@ -24,28 +25,28 @@ class Migration(MemoryCase):
         daily, projects, topics, concepts = legacy.LAYOUT[lang]
         for folder in (daily, projects, topics, concepts, ".git", ".obsidian", "media"):
             (self.root / folder).mkdir(parents=True)
-        (self.root / "_Start.md").write_text("---\ntype: start\n---\n# Notes\n")
+        (self.root / "_Start.md").write_text("---\ntype: start\n---\n# Notes\n", encoding="utf-8")
         (self.root / ".git" / "config").write_bytes(b"\xff\0")
-        (self.root / ".obsidian" / "app.json").write_text("{}")
+        (self.root / ".obsidian" / "app.json").write_text("{}", encoding="utf-8")
         (self.root / "media" / "picture.png").write_bytes(b"\0\x01\xff")
         (self.root / daily / "2026-02-01.md").write_text(
             f"# 2026-02-01\n## 10:45 · Note · Route\n- Project: [[{projects}/Pilot|Pilot]]\n"
             "Walk past the library.\n### Detail\nThe path is open.\n"
             "## 11:15 · Handover · Shift · Übergabe-Sync\nnoise one\n"
             "## 11:20 · Handover · Shift · Archive sync\nnoise two\n"
-            "## 11:21 · Note · Shift\n<!-- ah01:sync run=demo items=123 -->\n")
+            "## 11:21 · Note · Shift\n<!-- ah01:sync run=demo items=123 -->\n", encoding="utf-8")
         hub = ("Notes of your own are welcome anywhere outside the two lists.\n"
                "## Entries\n- [[2026-02-01]] (10:45): Route\n## Related\n- [[Pilot]]\n")
-        (self.root / topics / "Empty.md").write_text("---\ntype: topic\n---\n# Empty\n" + hub)
+        (self.root / topics / "Empty.md").write_text("---\ntype: topic\n---\n# Empty\n" + hub, encoding="utf-8")
         (self.root / projects / "Pilot.md").write_text(
             "---\ntype: project\n---\n# Pilot\n## My section\nQuiet streets.\n"
-            "<!-- ah01:auto:start -->\nnoise\n<!-- ah01:auto:end -->\n" + hub + "Late addition.\n")
+            "<!-- ah01:auto:start -->\nnoise\n<!-- ah01:auto:end -->\n" + hub + "Late addition.\n", encoding="utf-8")
         (self.root / topics / "Footpaths.md").write_text(
             "---\ntype: topic\n---\n# Footpaths\n## Einträge\n- [[2026-02-01]] (10:45): Route\n"
-            "Leave this paragraph in place.\n## Verwandt\n- [[Pilot]]\n")
+            "Leave this paragraph in place.\n## Verwandt\n- [[Pilot]]\n", encoding="utf-8")
         (self.root / concepts / "Library.md").write_text(
             "---\ntype: concept\nstatus: parked\nupdated: 2026-01-31\ncustom:\n  - item\n---\n\n"
-            f"# Library\n\nWay home. [[{projects}/Pilot|Pilot]] and [[Empty]]\n")
+            f"# Library\n\nWay home. [[{projects}/Pilot|Pilot]] and [[Empty]]\n", encoding="utf-8")
 
     def test_reads_and_writes_on_old_vault(self):
         self.populate()
@@ -88,11 +89,11 @@ class Migration(MemoryCase):
         result = self.real("migrate", *self.args, "--json")
         self.assertEqual(result.returncode, 0, result.stdout)
         self.assertEqual(self.files(), before)
-        manifest = json.loads((self.backup / "migration-manifest.json").read_text())
-        self.assertEqual(set(manifest["sha256"]), set(map(str, before)))
+        manifest = json.loads((self.backup / "migration-manifest.json").read_text(encoding="utf-8"))
+        self.assertEqual(set(manifest["sha256"]), {p.as_posix() for p in before})
         for path, (data, _) in before.items():
             self.assertEqual((self.backup / "vault" / path).read_bytes(), data)
-            self.assertEqual(manifest["sha256"][str(path)], hashlib.sha256(data).hexdigest())
+            self.assertEqual(manifest["sha256"][path.as_posix()], hashlib.sha256(data).hexdigest())
         self.assertEqual(len(manifest["imported"]), 3)
         self.assertEqual(manifest["project_variants"], ["Pilot"])
         self.assertIn("The path is open.", manifest["entries"][0]["text"])
@@ -102,15 +103,15 @@ class Migration(MemoryCase):
         self.assertFalse((self.stage / topics).exists())
         self.assertFalse((self.stage / "migration-prompt.md").exists())
         self.assertEqual((self.stage / "Attachments/media/picture.png").read_bytes(), b"\0\x01\xff")
-        project = (self.stage / projects / "Pilot.md").read_text()
+        project = (self.stage / projects / "Pilot.md").read_text(encoding="utf-8")
         self.assertIn("Quiet streets.", project)
         self.assertIn("Late addition.", project)
         self.assertNotIn("noise", project)
         self.assertNotIn("## Entries", project)
         knowledge = self.stage / ("Wissen" if lang == "de" else "Knowledge")
-        self.assertIn("Leave this paragraph", (knowledge / "Footpaths.md").read_text())
+        self.assertIn("Leave this paragraph", (knowledge / "Footpaths.md").read_text(encoding="utf-8"))
         self.assertFalse((knowledge / "Empty.md").exists())
-        concept = (self.stage / concepts / "Library.md").read_text()
+        concept = (self.stage / concepts / "Library.md").read_text(encoding="utf-8")
         for value in ("Way home.", "custom:\n  - item", "status: parked", "updated: 2026-01-31", "summary:"):
             self.assertIn(value, concept)
         prompt = self.real("migrate", "--prompt", *self.args)
@@ -135,7 +136,7 @@ class Migration(MemoryCase):
         second = "Wir vergleichen zwei Wege anhand der Skizze.png!"
         for name, gap in (("Route", " "), ("Wege", "\n\n")):
             (self.root / f"Konzepte/{name}.md").write_text(
-                f"# {name}\n\n{first}{gap}{second} Eine dritte Aussage bleibt im Text.")
+                f"# {name}\n\n{first}{gap}{second} Eine dritte Aussage bleibt im Text.", encoding="utf-8")
         self.invoke("migrate", *self.args)
         self.vault = str(self.stage)
         for name in ("Route", "Wege"):
@@ -147,7 +148,7 @@ class Migration(MemoryCase):
         self.populate()
         original = "A description written by the author before the route was tested."
         (self.root / "Concepts/Route.md").write_text(
-            f"---\nstatus: active # checked\nsummary: {original}\n---\n# Route\n\nFollow the path.")
+            f"---\nstatus: active # checked\nsummary: {original}\n---\n# Route\n\nFollow the path.", encoding="utf-8")
         self.invoke("migrate", *self.args)
         self.vault = str(self.stage)
         data = self.invoke("read", "Route")
@@ -162,14 +163,14 @@ class Migration(MemoryCase):
             (self.root / "Concepts" / (name + ".md")).write_bytes(body.encode())
         self.invoke("migrate", *self.args)
         self.assertEqual(len(list((self.stage / "Concepts").glob("*.md"))), 4)
-        self.assertIn("legacy_status: pending", (self.stage / "Concepts/Quotes.md").read_text())
+        self.assertIn("legacy_status: pending", (self.stage / "Concepts/Quotes.md").read_text(encoding="utf-8"))
 
     def test_attachments_and_colliding_titles(self):
         self.populate()
         original = "# Pilot\n\n![[picture.png]] and [file](../media/picture.png)\n"
-        (self.root / "Topics/Pilot.md").write_text(original)
+        (self.root / "Topics/Pilot.md").write_text(original, encoding="utf-8")
         self.invoke("migrate", *self.args)
-        text = (self.stage / "Knowledge/Pilot (Knowledge).md").read_text()
+        text = (self.stage / "Knowledge/Pilot (Knowledge).md").read_text(encoding="utf-8")
         self.assertIn("![picture.png](../Attachments/media/picture.png)", text)
         self.assertIn("[file](../Attachments/media/picture.png)", text)
         self.assertIn("## Pilot", text)
@@ -179,15 +180,15 @@ class Migration(MemoryCase):
         self.populate()
         body = ("# First\n\nA paragraph.\n# Second\n\nSecond thought.\n"
                 "~~~markdown\n# Sample\n~~~\n    # Indented\n<!--\n# Hidden\n-->\n  # Third\n")
-        (self.root / "Concepts/Thinking.md").write_text(body)
+        (self.root / "Concepts/Thinking.md").write_text(body, encoding="utf-8")
         broken = "# Broken\n# Extra\n[[Unclosed\n"
-        (self.root / "Concepts/Broken.md").write_text(broken)
+        (self.root / "Concepts/Broken.md").write_text(broken, encoding="utf-8")
         self.invoke("migrate", *self.args)
-        text = (self.stage / "Concepts/Thinking.md").read_text()
+        text = (self.stage / "Concepts/Thinking.md").read_text(encoding="utf-8")
         self.assertIn(body.replace("# Second", "## Second").replace("# Third", "## Third"), text)
         self.assertEqual(text.count("~~~markdown"), 1)
-        self.assertEqual((self.backup / "vault/Concepts/Thinking.md").read_text(), body)
-        self.assertIn("~~~markdown\n" + broken, (self.stage / "Concepts/Broken.md").read_text())
+        self.assertEqual((self.backup / "vault/Concepts/Thinking.md").read_text(encoding="utf-8"), body)
+        self.assertIn("~~~markdown\n" + broken, (self.stage / "Concepts/Broken.md").read_text(encoding="utf-8"))
 
     def test_sync_only_projects_across_days_plan_manifest_and_prompt(self):
         self.populate("de")
@@ -195,17 +196,17 @@ class Migration(MemoryCase):
             (self.root / f"Tagebuch/2026-02-{day}.md").write_text(
                 f"## 07:10 · Übergabe · Nacht · {marker}\n- Projekt: [[Projekte/Nacht|Nacht]]\n"
                 "Nicht den gesamten Sync-Text übernehmen.\n"
-                "## 07:12 · Übergabe · Früh · Handover sync\n- Project: [[pilot]]\n")
-        (self.root / "Projekte/Nacht.md").write_text("# Nacht\n")
+                "## 07:12 · Übergabe · Früh · Handover sync\n- Project: [[pilot]]\n", encoding="utf-8")
+        (self.root / "Projekte/Nacht.md").write_text("# Nacht\n", encoding="utf-8")
         expected = {"Nacht": ["Projekte/Nacht.md", "Tagebuch/2026-02-02.md", "Tagebuch/2026-02-03.md"]}
         plan = self.invoke("migrate", "--plan")
         self.assertEqual(plan["sync_only_projects"], expected)
         self.assertIn("Nacht", plan["project_variants"])
         self.invoke("migrate", *self.args)
-        manifest = (self.backup / "migration-manifest.json").read_text()
+        manifest = (self.backup / "migration-manifest.json").read_text(encoding="utf-8")
         self.assertEqual(json.loads(manifest)["sync_only_projects"], expected)
         self.assertNotIn("gesamten Sync-Text", manifest)
-        prompt = (self.backup / "migration-prompt.md").read_text()
+        prompt = (self.backup / "migration-prompt.md").read_text(encoding="utf-8")
         self.assertIn("(sync_only_projects).\n- Nacht · ", prompt)
         for item in ("Nacht", *expected["Nacht"]):
             self.assertIn(item, plan["text"])
@@ -216,7 +217,7 @@ class Migration(MemoryCase):
     def test_compact_plan_and_details(self):
         self.populate()
         for i in range(12):
-            (self.root / f"Topics/Hub{i:02}.md").write_text(f"# Hub{i:02}\n")
+            (self.root / f"Topics/Hub{i:02}.md").write_text(f"# Hub{i:02}\n", encoding="utf-8")
         plan = self.invoke("migrate", "--plan")
         self.assertEqual(len(plan["empty_hubs"]), 13)
         self.assertIn("Automatic hubs (13)", plan["text"])
@@ -237,7 +238,7 @@ class Migration(MemoryCase):
         (self.root / "_Start.md").unlink()
         (self.root / ".git/config").write_bytes(b"\0\xff")
         (self.root / "media/added.bin").write_bytes(b"\x01")
-        (self.root / "Daily/new.md").write_text("new")
+        (self.root / "Daily/new.md").write_text("new", encoding="utf-8")
         before = self.files()
         backup = {p: p.read_bytes() for p in self.backup.rglob("*") if p.is_file()}
         diff = self.invoke(*args, code=3)
@@ -256,14 +257,14 @@ class Migration(MemoryCase):
         self.invoke("migrate", *self.args)
         path = self.backup / "migration-manifest.json"
         args = ("migrate", "--diff", "--backup", str(self.backup))
-        manifest = json.loads(path.read_text())
+        manifest = json.loads(path.read_text(encoding="utf-8"))
         symlink = self.root / ".git/link"
         symlink.symlink_to(self.home)
         self.invoke(*args, code=1)
         symlink.unlink()
         for invalid in ("{", "[]", json.dumps(dict(manifest, source="other")),
                         json.dumps(dict(manifest, sha256={"_Start.md": "bad"}))):
-            path.write_text(invalid)
+            path.write_text(invalid, encoding="utf-8")
             self.assertIn("manifest", self.invoke(*args, code=1)["message"])
         path.unlink()
         path.symlink_to(self.root / "_Start.md")
@@ -306,6 +307,7 @@ class Migration(MemoryCase):
             self.invoke("migrate", "--stage", str(stage), "--backup", str(self.backup), code=1)
             self.assertFalse(self.backup.exists())
 
+    @unittest.skipIf(sys.platform == "win32", "requires POSIX uid checks")
     def test_wrong_owner(self):
         self.populate()
         self.stage.mkdir()
@@ -320,9 +322,10 @@ class Migration(MemoryCase):
         self.assertIn("external", self.invoke("migrate", *self.args, code=1)["message"])
         self.assertFalse(self.stage.exists())
         link.unlink()
-        os.mkfifo(link)
-        self.invoke("migrate", "--stage", str(self.stage), "--backup", str(self.backup)+"2", code=1)
-        self.assertFalse(self.stage.exists())
+        if hasattr(os, "mkfifo"):
+            os.mkfifo(link)
+            self.invoke("migrate", "--stage", str(self.stage), "--backup", str(self.backup)+"2", code=1)
+            self.assertFalse(self.stage.exists())
 
     def test_mixed_vault_never_claimed(self):
         self.populate()

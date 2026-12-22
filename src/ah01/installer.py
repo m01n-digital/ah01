@@ -382,7 +382,8 @@ def _keep_skill_copy(target, name, old, shipped):
             return first
     for backup in [first] + [f"{first}.{number}" for number in range(1, SKILL_BACKUP_LIMIT + 1)]:
         try:
-            fd = os.open(backup, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            # Check for a dangling link as well: O_EXCL alone is insufficient on Windows.
+            fd = _platform.open_file(backup, os.O_WRONLY | os.O_CREAT | os.O_EXCL)
         except FileExistsError:
             continue                    # taken, also by a symlink or a folder: it stays as it is
         try:

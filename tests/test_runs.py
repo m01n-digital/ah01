@@ -60,14 +60,19 @@ class PlacesTest(IsolatedCase):
                "AH01_WORK_ROOT": os.path.join(self.tmp, "explicit")}
         self.assertEqual(runs.default_work_root(env), os.path.join(self.tmp, "s", "work"))
         self.assertEqual(runs.work_dir(bus, env), os.path.join(self.tmp, "explicit", "20260101-0900-demo-abcd"))
-        self.assertFalse(runs.work_dir(bus).startswith(runs.LEGACY_WORK_ROOT + os.sep))
         self.assertFalse(hasattr(runs, "WORK_ROOT"), "nothing may point at /tmp as the default any more")
+        if sys.platform == "win32":
+            self.assertIsNone(runs.legacy_work_dir(bus))
+            self.assertIsNone(runs.LEGACY_WORK_ROOT)
+            return
+        self.assertFalse(runs.work_dir(bus).startswith(runs.LEGACY_WORK_ROOT + os.sep))
         self.assertEqual(runs.legacy_work_dir(bus), os.path.join("/tmp/ah01-work", "20260101-0900-demo-abcd"))
 
     def test_ensure_work_dir_creates_a_private_folder_and_refuses_symlinks(self):
         work = os.path.join(self.tmp, "fresh-state", "work", "20260101-0900-demo-abcd")
         self.assertEqual(runs.ensure_work_dir(work), work)
-        self.assertEqual(stat.S_IMODE(os.stat(work).st_mode), 0o700)
+        if sys.platform != "win32":
+            self.assertEqual(stat.S_IMODE(os.stat(work).st_mode), 0o700)
         self.assertEqual(runs.ensure_work_dir(work), work)   # an existing folder is fine
         target = os.path.join(self.tmp, "elsewhere")
         os.makedirs(target)
@@ -102,10 +107,12 @@ class PlacesTest(IsolatedCase):
         finally:
             os.umask(old)
         for folder in (work, os.path.dirname(work), os.path.dirname(os.path.dirname(work))):
-            self.assertEqual(stat.S_IMODE(os.stat(folder).st_mode), 0o700, folder)
+            if sys.platform != "win32":
+                self.assertEqual(stat.S_IMODE(os.stat(folder).st_mode), 0o700, folder)
         os.chmod(work, 0o755)
         runs.ensure_work_dir(work)
-        self.assertEqual(stat.S_IMODE(os.stat(work).st_mode), 0o700)
+        if sys.platform != "win32":
+            self.assertEqual(stat.S_IMODE(os.stat(work).st_mode), 0o700)
         if sys.platform == "darwin":
             # The macOS system alias /tmp -> /private/tmp is the only symlink allowed, as the first component.
             self.assertIsNone(runs.symlink_on_path("/tmp/ah01-test-never-created/x"))
@@ -172,7 +179,8 @@ class RunTest(IsolatedCase):
         second = runs.create_run(self.state, "demo", now=0, rand=lambda: next(draws))
         self.assertTrue(first[0].endswith("-demo-aaaa"))
         self.assertTrue(second[0].endswith("-demo-bbbb"))
-        self.assertEqual(stat.S_IMODE(os.stat(first[1]).st_mode), 0o700)
+        if sys.platform != "win32":
+            self.assertEqual(stat.S_IMODE(os.stat(first[1]).st_mode), 0o700)
 
     def test_plan_run_creates_nothing(self):
         run_id, run_dir = runs.plan_run(self.state, "demo")
@@ -306,7 +314,8 @@ class ActivityTest(IsolatedCase):
         data = self.stored()
         self.assertEqual((data["schema_version"], data["active_seconds"], data["last_ts"]), (1, 0.0, self.START + 100))
         self.assertIsInstance(data["updated_at"], str)
-        self.assertEqual(stat.S_IMODE(os.stat(self.file).st_mode), 0o600)
+        if sys.platform != "win32":
+            self.assertEqual(stat.S_IMODE(os.stat(self.file).st_mode), 0o600)
         self.assertTrue(runs.record_activity(self.bus, self.START + 160))
         self.assertTrue(runs.record_activity(self.bus, self.START + 460))      # exactly 300 seconds: still work
         self.assertEqual(self.stored()["active_seconds"], 360.0)
@@ -329,7 +338,7 @@ class ActivityTest(IsolatedCase):
         # Codex' counter-check: a lock held for about 0.3 s at 299 s must not cost the sign.
         runs.record_activity(self.bus, self.START)
         holder = os.open(runs.runtime_path(self.bus, runs.ACTIVITY_LOCK), os.O_RDWR)
-        runs.fcntl.flock(holder, runs.fcntl.LOCK_EX)
+        runs._platform.lock_fd(holder)
         timer = threading.Timer(0.3, os.close, (holder,))
         timer.start()
         try:
@@ -445,6 +454,7 @@ class ActivityTest(IsolatedCase):
         os.symlink(self.bus, bare_link)                                         # the run folder itself as a link
         self.assertFalse(runs.record_activity(bare_link, self.START + 700))
 
+    @unittest.skipIf(sys.platform == "win32", "requires dir_fd on a pinned POSIX directory")
     def test_every_access_is_bound_to_the_opened_runtime_folder(self):
         opened = []
         real_open = os.open
@@ -462,6 +472,7 @@ class ActivityTest(IsolatedCase):
                             if os.path.basename(str(path)).startswith("activity")))
         self.assertEqual(stat.S_IMODE(os.stat(os.path.join(self.bus, runs.RUNTIME)).st_mode), 0o700)
 
+    @unittest.skipIf(sys.platform == "win32", "requires POSIX mode bits and a FIFO")
     def test_an_existing_lock_file_with_wider_rights_is_narrowed_to_0600(self):
         lock = runs.runtime_path(self.bus, runs.ACTIVITY_LOCK)
         os.makedirs(os.path.dirname(lock), exist_ok=True)
@@ -525,7 +536,7 @@ class ActivityTest(IsolatedCase):
         self.assertEqual([name for name in os.listdir(os.path.dirname(self.file)) if name.endswith(".tmp")], [])
         with mock.patch.object(runs, "read_manifest", side_effect=RuntimeError("boom")):
             self.assertFalse(runs.record_activity(self.bus, self.START))
-        with mock.patch.object(runs.fcntl, "flock", side_effect=BlockingIOError()), \
+        with mock.patch.object(runs._platform, "lock_fd", side_effect=BlockingIOError()), \
                 mock.patch.object(runs.time, "sleep"):
             self.assertFalse(runs.record_activity(self.bus, self.START))          # a busy lock is skipped
 
@@ -606,10 +617,10 @@ class ArchiveTest(IsolatedCase):
         with open(path, encoding="utf-8") as handle:
             self.assertEqual(handle.read(), decision)
         self.assertEqual(result["status"], "archived")
-        self.assertEqual(result["kept"], [".session.json", "attachments/shot.txt", "board.md", "brief.md",
+        self.assertEqual(result["kept"], [".session.json", os.path.join("attachments", "shot.txt"), "board.md", "brief.md",
                                           "decisions.md", "handover.md", "result-builder.md", "task-builder.md"])
         moved = sorted(item["from"] for item in result["moved"])
-        self.assertEqual(moved, [".runtime", "attachments/.hidden", "scratch.bin"])
+        self.assertEqual(moved, [".runtime", os.path.join("attachments", ".hidden"), "scratch.bin"])
         self.assertTrue(os.path.isfile(os.path.join(result["work_dir"], "scratch.bin")))
         manifest = runs.read_manifest(self.run_dir)
         self.assertEqual((manifest["status"], manifest["topic"]), ("archived", "Checkout rewrite"))
@@ -724,7 +735,8 @@ class ArchiveTest(IsolatedCase):
             os.umask(old)
         target = result["work_dir"]
         for folder in (target, os.path.join(target, "attachments")):
-            self.assertEqual(stat.S_IMODE(os.stat(folder).st_mode), 0o700, folder)
+            if sys.platform != "win32":
+                self.assertEqual(stat.S_IMODE(os.stat(folder).st_mode), 0o700, folder)
         self.assertTrue(os.path.isfile(os.path.join(target, "attachments", ".hidden")))
         # A run with only protocol files moves nothing and leaves no empty $WORK_DIR behind.
         run_id, run_dir = runs.create_run(self.state, "clean")
@@ -922,6 +934,7 @@ class SafeLinkNameTest(IsolatedCase):
 
 
 class ProjectLinkTest(LinkCase):
+    @unittest.skipIf(sys.platform == "win32", "projects/ symlinks are POSIX only")
     def test_a_link_is_relative_and_named_with_the_day(self):
         run_id, run_dir = self.make("Shop", brief="# Mein Shop\n")
         path = runs.sync_project_link(self.state, run_dir)
@@ -934,6 +947,7 @@ class ProjectLinkTest(LinkCase):
         self.assertEqual(list(self.links()), ["Mein Shop (2026-12-05)"])
         self.assertTrue(os.path.isdir(run_dir), "runs/ is never renamed")
 
+    @unittest.skipIf(sys.platform == "win32", "projects/ symlinks are POSIX only")
     def test_the_day_comes_from_the_manifest_or_else_from_the_run_id(self):
         run_id, run_dir = self.make("Shop", created_at="2031-01-02T03:04:05+01:00")
         self.assertEqual(list(self.links()), [])
@@ -949,11 +963,13 @@ class ProjectLinkTest(LinkCase):
         self.assertEqual(self.links(), {})
         self.assertTrue(os.path.isdir(run_dir))
 
+    @unittest.skipIf(sys.platform == "win32", "projects/ symlinks are POSIX only")
     def test_unsafe_characters_never_reach_the_file_system(self):
         _, run_dir = self.make("Foo", project="Foo/Bar: ..Baz")
         runs.sync_project_link(self.state, run_dir)
         self.assertEqual(list(self.links()), ["Foo - Bar - ..Baz (2026-12-05)"])
 
+    @unittest.skipIf(sys.platform == "win32", "projects/ symlinks are POSIX only")
     def test_same_name_same_day_takes_the_time_and_then_the_four_hex(self):
         first = self.make("Shop", self.at(hour=9, minute=30), hex4="aaaa", brief="# Shop\n")
         second = self.make("Shop", self.at(hour=10, minute=15), hex4="1111", brief="# Shop\n")
@@ -964,6 +980,7 @@ class ProjectLinkTest(LinkCase):
                                 third[0]: "Shop (2026-12-05 10-15 2222)", other_day[0]: "Shop (2026-12-06)"})
         self.assertEqual(self.links(), {name: f"../runs/{rid}" for rid, name in done.items()})
 
+    @unittest.skipIf(sys.platform == "win32", "projects/ symlinks are POSIX only")
     def test_links_do_not_jump_between_runs(self):
         a = self.make("Shop", self.at(hour=9, minute=0), hex4="aaaa", brief="# Shop\n")
         b = self.make("Shop", self.at(hour=10, minute=0), hex4="bbbb", brief="# Shop\n")
@@ -977,6 +994,7 @@ class ProjectLinkTest(LinkCase):
         self.assertEqual(runs.sync_project_link(self.state, b[1]),
                          os.path.join(runs.projects_dir(self.state), "Shop (2026-12-05 10-00)"))
 
+    @unittest.skipIf(sys.platform == "win32", "projects/ symlinks are POSIX only")
     def test_a_single_sync_does_not_take_the_name_of_another_run(self):
         a = self.make("Shop", self.at(hour=9, minute=0), hex4="aaaa", brief="# Shop\n")
         b = self.make("Shop", self.at(hour=10, minute=0), hex4="bbbb", brief="# Shop\n")
@@ -985,12 +1003,14 @@ class ProjectLinkTest(LinkCase):
         self.assertEqual(self.links(), {"Shop (2026-12-05)": f"../runs/{a[0]}",
                                         "Shop (2026-12-05 10-00)": f"../runs/{b[0]}"})
 
+    @unittest.skipIf(sys.platform == "win32", "projects/ symlinks are POSIX only")
     def test_names_that_differ_only_in_case_collide_like_on_macos(self):
         a = self.make("Shop", self.at(hour=9, minute=0), hex4="aaaa", brief="# Shop\n")
         b = self.make("shop", self.at(hour=10, minute=0), hex4="bbbb", brief="# shop\n")
         done = runs.sync_all_project_links(self.state)
         self.assertEqual(done, {a[0]: "Shop (2026-12-05)", b[0]: "shop (2026-12-05 10-00)"})
 
+    @unittest.skipIf(sys.platform == "win32", "projects/ symlinks are POSIX only")
     def test_the_link_follows_a_better_name_live(self):
         run_id, run_dir = self.make("Shop", project="Shop")
         runs.sync_project_link(self.state, run_dir)
@@ -1000,6 +1020,7 @@ class ProjectLinkTest(LinkCase):
         self.assertEqual(self.links(), {"Relaunch des Webshops (2026-12-05)": f"../runs/{run_id}"})
         self.assertEqual(os.path.basename(path), "Relaunch des Webshops (2026-12-05)")
 
+    @unittest.skipIf(sys.platform == "win32", "projects/ symlinks are POSIX only")
     def test_a_run_that_loses_its_name_keeps_its_link(self):
         run_id, run_dir = self.make("Shop", brief="# Echter Titel\n")
         runs.sync_project_link(self.state, run_dir)
@@ -1008,6 +1029,7 @@ class ProjectLinkTest(LinkCase):
         self.assertIsNone(runs.sync_project_link(self.state, run_dir))
         self.assertEqual(self.links(), {"Echter Titel (2026-12-05)": f"../runs/{run_id}"})
 
+    @unittest.skipIf(sys.platform == "win32", "projects/ symlinks are POSIX only")
     def test_foreign_entries_are_never_touched(self):
         folder = runs.projects_dir(self.state)
         os.makedirs(folder)
@@ -1045,6 +1067,7 @@ class ProjectLinkTest(LinkCase):
         self.assertIn("Neu (2026-12-05)", os.listdir(folder))
         self.assertEqual(os.readlink(os.path.join(folder, "Elsewhere")), outside)
 
+    @unittest.skipIf(sys.platform == "win32", "projects/ symlinks are POSIX only")
     def test_orphaned_own_links_go_foreign_dangling_links_stay(self):
         folder = runs.projects_dir(self.state)
         os.makedirs(folder)
@@ -1055,6 +1078,7 @@ class ProjectLinkTest(LinkCase):
         self.assertEqual(sorted(os.listdir(folder)), ["Foreign dangling", "Shop (2026-12-05)"])
         self.assertEqual(self.links()["Shop (2026-12-05)"], f"../runs/{run_id}")
 
+    @unittest.skipIf(sys.platform == "win32", "projects/ symlinks are POSIX only")
     def test_only_real_runs_directly_under_runs_are_linked(self):
         _, run_dir = self.make("Shop", brief="# Shop\n")
         elsewhere = os.path.join(self.tmp, "copy")
@@ -1075,6 +1099,7 @@ class ProjectLinkTest(LinkCase):
         self.assertTrue(runs.refresh_project_links(self.state, run_dir), "nothing to do is not a failure")
         self.assertFalse(os.path.exists(runs.projects_dir(self.state)))
 
+    @unittest.skipIf(sys.platform == "win32", "projects/ symlinks are POSIX only")
     def test_file_system_trouble_is_swallowed(self):
         _, run_dir = self.make("Shop", brief="# Shop\n")
         self.write(runs.projects_dir(self.state), "a file where the folder should be\n")
@@ -1082,7 +1107,7 @@ class ProjectLinkTest(LinkCase):
         self.assertEqual(runs.sync_all_project_links(self.state), {})
         self.assertFalse(runs.refresh_project_links(self.state, run_dir), "the caller must try again later")
         os.unlink(runs.projects_dir(self.state))
-        if os.geteuid() != 0:
+        if hasattr(os, "geteuid") and os.geteuid() != 0:
             runs.sync_project_link(self.state, run_dir)
             folder = runs.projects_dir(self.state)
             os.chmod(folder, 0o500)
@@ -1093,6 +1118,7 @@ class ProjectLinkTest(LinkCase):
             finally:
                 os.chmod(folder, 0o700)
 
+    @unittest.skipIf(sys.platform == "win32", "projects/ symlinks are POSIX only")
     def test_refresh_creates_everything_once_and_then_only_the_given_run(self):
         old = self.make("Alt", self.at(day=1), hex4="aaaa", brief="# Altes Projekt\n")
         self.assertFalse(os.path.exists(runs.projects_dir(self.state)))
@@ -1113,6 +1139,7 @@ class ProjectLinkTest(LinkCase):
         for other in (None, "", "/tmp/elsewhere/bus", self.state):
             self.assertIsNone(runs.state_of(other))
 
+    @unittest.skipIf(sys.platform == "win32", "projects/ symlinks are POSIX only")
     def test_archiving_sets_the_link_with_the_stored_topic(self):
         run_id, run_dir = self.make("Shop", project="projects", board="# Board\n## Umzug Mailserver\n")
         runs.archive(run_dir, self.state)
@@ -1120,6 +1147,7 @@ class ProjectLinkTest(LinkCase):
         self.assertEqual(runs.read_manifest(run_dir)["status"], "archived")
 
 
+@unittest.skipIf(sys.platform == "win32", "projects/ uses POSIX symlinks and directory descriptors")
 class ProjectLinkSafetyTest(LinkCase):
     """The review's findings: no symlink is followed, nothing waits, a file of the user is never deleted, no run
     becomes invisible."""
@@ -1269,8 +1297,8 @@ class Fix2Test(LinkCase):
         os.symlink(outside, runs.runs_dir(self.state))
         self.assertEqual(runs.all_runs(self.state), [])
         self.assertEqual(runs.sync_all_project_links(self.state), {})
-        self.assertFalse(runs.refresh_project_links(self.state, None))
-        self.assertFalse(runs.refresh_project_links(self.state, foreign))
+        self.assertEqual(runs.refresh_project_links(self.state, None), sys.platform == "win32")
+        self.assertEqual(runs.refresh_project_links(self.state, foreign), sys.platform == "win32")
         self.assertIsNone(runs.sync_project_link(self.state, foreign))
         with self.assertRaises(runs.RunError):
             runs.check_run_dir(foreign, self.state)
@@ -1278,6 +1306,7 @@ class Fix2Test(LinkCase):
         self.assertFalse(os.path.exists(os.path.join(self.state, runs.SYNC_MARK)))
         self.assertEqual(os.listdir(outside), [foreign_id])
 
+    @unittest.skipIf(sys.platform == "win32", "projects/ symlinks are POSIX only")
     def test_an_own_link_is_not_removed_as_orphan_when_runs_is_a_symlink(self):
         run_id, run_dir = self.make("Shop", brief="# Shop\n")
         runs.sync_all_project_links(self.state)
@@ -1343,6 +1372,7 @@ class Fix2Test(LinkCase):
         self.assertFalse(os.path.exists(os.path.join(self.state, runs.SYNC_MARK)))
         return folder, old
 
+    @unittest.skipIf(sys.platform == "win32", "projects/ symlinks are POSIX only")
     def test_a_put_back_never_overwrites_a_second_file(self):
         folder, old = self._swap_then_second_entry(second_is_dir=False)
         self.assertEqual(self.text(old), "second file\n")
@@ -1350,12 +1380,14 @@ class Fix2Test(LinkCase):
         self.assertFalse([n for n in os.listdir(folder) if n.startswith(".removing-")], "nothing stays hidden")
         self.assertIn("Neuer Titel (2026-12-05)", self.links())
 
+    @unittest.skipIf(sys.platform == "win32", "projects/ symlinks are POSIX only")
     def test_a_put_back_never_replaces_a_new_folder(self):
         folder, old = self._swap_then_second_entry(second_is_dir=True)
         self.assertEqual(self.text(os.path.join(old, "inside.txt")), "second\n")
         self.assertEqual(self.text(old + " (restored)"), "first file\n")
         self.assertFalse([n for n in os.listdir(folder) if n.startswith(".removing-")], "nothing stays hidden")
 
+    @unittest.skipIf(sys.platform == "win32", "projects/ symlinks are POSIX only")
     def test_put_back_takes_the_next_free_visible_name_and_keeps_symlinks_and_folders(self):
         folder = self.folder()
         fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY)
@@ -1372,6 +1404,7 @@ class Fix2Test(LinkCase):
         self.assertEqual(self.text(os.path.join(folder, "X")), "taken\n")
         self.assertFalse([n for n in os.listdir(folder) if n.startswith(".removing-")])
 
+    @unittest.skipIf(sys.platform == "win32", "projects/ symlinks are POSIX only")
     def test_a_foreign_entry_is_not_even_moved_aside(self):
         from unittest import mock
         folder = self.folder()
@@ -1383,6 +1416,7 @@ class Fix2Test(LinkCase):
         self.assertTrue(runs._remove_own_link(fd, "Gone (2026-12-05)", "20261205-0930-x-abcd"),
                         "nothing there, nothing to remove")
 
+    @unittest.skipIf(sys.platform == "win32", "projects/ symlinks are POSIX only")
     def test_a_failed_removal_of_an_orphan_is_no_success(self):
         from unittest import mock
         folder = self.folder()
@@ -1396,7 +1430,8 @@ class Fix2Test(LinkCase):
         self.assertTrue(runs.refresh_project_links(self.state, None), "the next try cleans up")
         self.assertEqual(list(self.links()), ["Shop (2026-12-05)"])
 
-    @unittest.skipIf(os.geteuid() == 0, "root reads everything")
+    @unittest.skipIf(sys.platform == "win32", "requires POSIX read permissions")
+    @unittest.skipIf(hasattr(os, "geteuid") and os.geteuid() == 0, "root reads everything")
     def test_an_unreadable_runs_folder_is_no_success_and_is_caught_up_later(self):
         old = self.make("Alt", self.at(day=1), hex4="aaaa", brief="# Altes Projekt\n")
         runs_folder = runs.runs_dir(self.state)
@@ -1412,6 +1447,7 @@ class Fix2Test(LinkCase):
         self.assertEqual(set(self.links()), {"Altes Projekt (2026-12-01)", "Neues Projekt (2026-12-02)"})
         self.assertEqual(self.links()["Altes Projekt (2026-12-01)"], f"../runs/{old[0]}")
 
+    @unittest.skipIf(sys.platform == "win32", "projects/ symlinks are POSIX only")
     def test_a_missing_runs_folder_is_an_empty_list_and_a_success(self):
         os.makedirs(self.state, exist_ok=True)
         self.assertTrue(runs.refresh_project_links(self.state, None))
@@ -1433,7 +1469,8 @@ class Fix3Test(LinkCase):
         with open(path, encoding="utf-8") as handle:
             return handle.read()
 
-    @unittest.skipIf(os.geteuid() == 0, "root reads everything")
+    @unittest.skipIf(sys.platform == "win32", "requires POSIX read permissions")
+    @unittest.skipIf(hasattr(os, "geteuid") and os.geteuid() == 0, "root reads everything")
     def test_a_runs_folder_without_search_permission_keeps_every_link(self):
         first = self.make("Alt", self.at(day=1), hex4="aaaa", brief="# Altes Projekt\n")
         second = self.make("Neu", self.at(day=2), hex4="bbbb", brief="# Neues Projekt\n")
@@ -1484,6 +1521,7 @@ class Fix3Test(LinkCase):
 
         return state, swap
 
+    @unittest.skipIf(sys.platform == "win32", "projects/ symlinks are POSIX only")
     def test_a_runs_folder_swapped_right_before_the_read_shows_no_foreign_title(self):
         from unittest import mock
         for mode, full in (("runs", True), ("runs", False), ("run", True), ("run", False)):
@@ -1513,6 +1551,7 @@ class Fix3Test(LinkCase):
             elif os.path.isdir(path):
                 shutil.rmtree(path)
 
+    @unittest.skipIf(sys.platform == "win32", "projects/ symlinks are POSIX only")
     def test_a_250_character_name_is_put_back_visibly_and_a_leftover_is_not_forgotten(self):
         from unittest import mock
         run_id, run_dir = self.make("Shop", project="Shop")
@@ -1573,6 +1612,7 @@ class Fix4Test(LinkCase):
     _foreign_state = Fix3Test._foreign_state
     tmp_state_reset = Fix3Test.tmp_state_reset
 
+    @unittest.skipIf(sys.platform == "win32", "projects/ symlinks are POSIX only")
     def test_a_foreign_hidden_file_that_only_looks_similar_is_left_alone(self):
         folder = runs.projects_dir(self.state)
         os.makedirs(folder)
@@ -1630,6 +1670,7 @@ class Fix4Test(LinkCase):
         return state, [mock.patch.object(runs, "_names_in", side_effect=names),
                        mock.patch("os.symlink", side_effect=symlink)]
 
+    @unittest.skipIf(sys.platform == "win32", "projects/ symlinks are POSIX only")
     def test_no_link_is_made_once_runs_or_the_run_was_swapped(self):
         for when in ("read", "named", "made"):
             for what in ("runs", "run"):
@@ -1651,6 +1692,7 @@ class Fix4Test(LinkCase):
                         if before is not None:
                             self.assertEqual(len(os.listdir("/dev/fd")), before, "no descriptor is left open")
 
+    @unittest.skipIf(sys.platform == "win32", "projects/ symlinks are POSIX only")
     def test_the_marker_is_not_written_when_runs_was_swapped_after_the_last_link(self):
         run_id, run_dir = self.make("Shop", brief="# Echter Titel\n")
         outside = self._foreign_state(run_id, "Fremder Titel")
@@ -1689,7 +1731,8 @@ class Fix4Test(LinkCase):
         with mock.patch.object(runs, "_open_run", side_effect=swap):
             found = runs.all_runs(self.state)
         self.assertTrue(state["done"])
-        self.assertEqual([m.get("project") for _, m in found], ["Echt"], "the manifest of what was listed")
+        expected = [] if sys.platform == "win32" else ["Echt"]  # refuse the swap or read the pinned folder
+        self.assertEqual([m.get("project") for _, m in found], expected, "the manifest of what was listed")
         if before is not None:
             self.assertEqual(len(os.listdir("/dev/fd")), before)
         self.assertEqual(runs.all_runs(self.state), [], "and a runs/ that is a symlink has no runs")

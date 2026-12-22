@@ -310,11 +310,11 @@ def folder_of(pwd, proc, home):
         if isinstance(value, str) and value:
             if value.startswith("file://"):
                 value = urllib.parse.unquote(urllib.parse.urlparse(value).path)
-            if value.startswith("/"):
+            if os.path.isabs(value):
                 return value
     proc = proc if isinstance(proc, dict) else {}
     for part in [proc.get("foreground"), proc.get("child")] + list(proc.get("ancestors") or []):
-        if isinstance(part, dict) and isinstance(part.get("cwd"), str) and part["cwd"].startswith("/"):
+        if isinstance(part, dict) and isinstance(part.get("cwd"), str) and os.path.isabs(part["cwd"]):
             return part["cwd"]
     return home
 

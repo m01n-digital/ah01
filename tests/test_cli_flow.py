@@ -5,6 +5,7 @@ AH01_DRY_RUN=1 or read only, so no block is ever created, prompted or closed, an
 """
 import json
 import os
+import sys
 import time
 import unittest
 
@@ -97,7 +98,7 @@ class ConductorStartTest(FlowCase):
         self.assertEqual(plan["role_env"]["AH01_CONDUCTOR"], "1")
         self.assertIsNone(plan["role_env"]["AH01_WORKER"])
         self.assertEqual(plan["board_file"], os.path.join(plan["bus_dir"], "board.md"))
-        self.assertTrue(plan["agent_argv"][0].endswith("claude"))
+        self.assertTrue(plan["agent_argv"][0].endswith("claude.cmd" if os.name == "nt" else "claude"))
         # No hook is registered in this HOME: the launcher hands Claude Code the role card out of sight,
         # as an appended system prompt, and the first prompt stays as short as it was typed.
         self.assertEqual((plan["card_delivery"], plan["card_inlined"]), ("system_prompt", False))
@@ -131,6 +132,7 @@ class ConductorStartTest(FlowCase):
         german = self.cli("--lang", "de", "--claude", "--name", "zsh", env=self.rex_env(AH01_DRY_RUN="1"))
         self.assertIn("braucht einen echten Namen", german.stderr)
 
+    @unittest.skipIf(sys.platform == "win32", "requires the executable /bin/sh Rex stub and its process output")
     def test_a_home_or_projects_start_takes_the_tab_name_a_repo_start_the_repo_name(self):
         projects = os.path.join(self.home, "Projects")
         repo = os.path.join(projects, "my-repo")
@@ -168,6 +170,7 @@ class ConductorStartTest(FlowCase):
         self.assertEqual(plan["agent_argv"][-1], plan["initial_prompt"])
         self.assertNotIn("--append-system-prompt", plan["agent_argv"])
 
+    @unittest.skipIf(sys.platform == "win32", "requires the executable /bin/sh Rex stub and its process output")
     def test_start_takes_its_place_from_the_block_when_the_tab_has_moved(self):
         # The tab moved to another session after the shell got its environment: REX_SESSION and
         # REX_WINDOW_ID are left over, REX_BLOCK still names the block. The start asks Rex once.
@@ -265,6 +268,7 @@ class BoardCommandTest(FlowCase):
         self.assertEqual((data["config"]["board_auto_open"], data["config"]["board_editor_command"]),
                          (False, ["nvim"]))
 
+    @unittest.skipIf(sys.platform == "win32", "requires the executable /bin/sh Rex stub and its process output")
     def test_doctor_knows_a_rex_terminal_by_its_block_and_never_starts_a_server(self):
         def rex_session(**env):
             result = self.cli("--doctor", "--json", env=dict({"FAKE_REX_DIR": self.fake, "FAKE_REX_LOG": self.log},
@@ -292,6 +296,7 @@ class BoardCommandTest(FlowCase):
 
 
 class WorkerVerbTest(FlowCase):
+    @unittest.skipIf(sys.platform == "win32", "requires the executable /bin/sh Rex stub and its process output")
     def test_spawn_dry_run_builds_the_split_and_the_worker_command(self):
         bus = self.make_run()
         result = self.cli("--spawn", "builder", "--kind", "codex", "--effort", "high", "--prompt", "▶ Build the cart",
@@ -366,6 +371,7 @@ class WorkerVerbTest(FlowCase):
         reserved = self.cli("--spawn", "board", "--kind", "codex", env=self.rex_env(AH01_DRY_RUN="1"))
         self.assertEqual(reserved.returncode, 2)
 
+    @unittest.skipIf(sys.platform == "win32", "requires the executable /bin/sh Rex stub and its process output")
     def test_list_read_and_watch_see_a_registered_worker(self):
         bus = self.make_run()
         self.set_blocks([{"block_id": CONDUCTOR, "label": "ah01 · demo"}, {"block_id": WORKER, "label": "builder"}],
@@ -391,6 +397,7 @@ class WorkerVerbTest(FlowCase):
         self.assertEqual(event["outcome"], "event")
         self.assertEqual([(tr["name"], tr["type"]) for tr in event["triggers"]], [("builder", "question")])
 
+    @unittest.skipIf(sys.platform == "win32", "requires the executable /bin/sh Rex stub and its process output")
     def test_old_handover_record_of_a_closed_block_is_cleared_by_one_command(self):
         # A run from before the fix: previous-conductor.json still names a conductor block the user closed
         # long ago. One --handover-check, --close or --watch clears it without an error; a Rex that does
@@ -491,6 +498,7 @@ class WorkerVerbTest(FlowCase):
         self.assertEqual(runs.read_manifest(bus)["mode"], "solo")
         self.assertFalse(os.path.exists(runs.runtime_path(bus, "previous-conductor.json")))
 
+    @unittest.skipIf(sys.platform == "win32", "requires the executable /bin/sh Rex stub and its process output")
     def test_successor_after_a_tab_move_splits_in_the_session_and_run_of_today(self):
         # The case of the review: the tab moved, REX_SESSION and REX_WINDOW_ID are left over, the old
         # and the new window each have a binding of their own, and no BUS_DIR is inherited. The
@@ -526,6 +534,7 @@ class WorkerVerbTest(FlowCase):
         command = argv[argv.index("--") + 1:]
         self.assertEqual((argv[argv.index("-s") + 1], command[command.index("--bus") + 1]), ("session:before", old))
 
+    @unittest.skipIf(sys.platform == "win32", "requires the executable /bin/sh Rex stub and its process output")
     def test_list_after_a_tab_move_names_the_window_and_the_run_of_today(self):
         # The case of the recheck: two bindings, left-over REX_SESSION and REX_WINDOW_ID, no BUS_DIR.
         # `--list` answered with exit 0 and named the old window and the old run.
@@ -562,6 +571,7 @@ class WorkerVerbTest(FlowCase):
             self.assertFalse(check["needs_takeover"])
             self.assertEqual(check["takeover_note"], "")
 
+    @unittest.skipIf(sys.platform == "win32", "requires the executable /bin/sh Rex stub and its process output")
     def test_park_and_resume_dry_run_never_stop_or_send(self):
         self.make_run()
         self.fake_bin("ps", "#!/bin/sh\nexit 0\n")
@@ -670,6 +680,7 @@ class ConductorModelLockTest(FlowCase):
         self.assertEqual(command[1:5], ["--agent", "agy", "--model", "gemini-4-neon-xhigh"])
         self.assertNotIn("--effort", command)
 
+    @unittest.skipIf(sys.platform == "win32", "requires the executable /bin/sh Rex stub and its process output")
     def test_fresh_conductor_gets_the_configured_model_and_a_worker_does_not(self):
         self.write(self.config_file, 'enabled_agents = ["agy", "claude", "codex"]\n[quota]\nfetch_claude_usage = false\n'
                                      '[conductor_models]\nagy = "gemini-4-neon-xhigh"\nclaude = "opus"\n'

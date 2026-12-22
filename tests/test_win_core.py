@@ -128,6 +128,10 @@ class RexAdapterTest(IsolatedCase):
         for field in ("name", "invoked_path", "argv0"):     # each one is enough
             foreground = {"foreground": {field: CODEX["foreground"][field]}}
             self.assertEqual(host_rex.RexHost._foreground_agent(foreground), "codex", field)
+            from ah01 import web
+            host = mock.Mock()
+            host.query.return_value = ({"process": foreground}, [])
+            self.assertEqual(web.live_state(host, mock.Mock())[0], "codex", field)
 
     def test_status_of_the_measured_answers(self):
         info = self.assess(CLAUDE, status_answer("idle", "claude-code", 9060, "claude.exe"))
@@ -433,15 +437,22 @@ class ClaudeFolderTest(IsolatedCase):
 
 
 class OutputTest(unittest.TestCase):
+    def test_setup_command_uses_utf8_before_dispatch(self):
+        from ah01 import cli
+        stream = io.TextIOWrapper(io.BytesIO(), encoding="cp1252")
+        with as_windows(), mock.patch.object(sys, "stdout", stream):
+            self.assertEqual(cli.main(["--version"]), 0)
+            self.assertEqual(stream.encoding, "utf-8")
+
     def test_a_pipe_is_utf8(self):
         raw = io.BytesIO()
         stream = io.TextIOWrapper(raw, encoding="cp1252")
         with mock.patch.object(sys, "stdout", stream):
             with mock.patch.object(_platform, "IS_WINDOWS", False):
-                core.utf8_streams()
+                _platform.utf8_streams()
             self.assertEqual(stream.encoding, "cp1252", "nothing changes elsewhere")
             with as_windows():
-                core.utf8_streams()
+                _platform.utf8_streams()
             print("▶ Grüße", end="")
             stream.flush()
         self.assertEqual(raw.getvalue(), "▶ Grüße".encode())

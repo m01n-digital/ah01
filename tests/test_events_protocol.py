@@ -112,8 +112,9 @@ Details"""
         link.symlink_to(path)
         self.assertIsNone(p.read_report(link))
         fifo = Path(self.tmp, "fifo")
-        os.mkfifo(fifo)
-        self.assertIsNone(p.read_report(fifo))
+        if hasattr(os, "mkfifo"):
+            os.mkfifo(fifo)
+            self.assertIsNone(p.read_report(fifo))
         self.assertIsNone(p.read_report(self.tmp))
 
 
@@ -135,7 +136,8 @@ class Journal(IsolatedCase):
         self.assertEqual([e["seq"] for e in records], list(range(1, 41)))
         self.assertEqual([e["id"] for e in records], [f"Q{i}" for i in range(1, 41)])
         self.assertEqual(len({e["actor"] for e in records}), 40)
-        self.assertEqual(stat.S_IMODE(self.path.stat().st_mode), 0o600)
+        if sys.platform != "win32":
+            self.assertEqual(stat.S_IMODE(self.path.stat().st_mode), 0o600)
         self.assertEqual(events.read_events(self.bus, since_seq=3, limit=2), records[3:5])
         self.assertEqual(events.read_events(self.bus, limit=0), [])
         self.assertIsNone(events.find_answer(self.bus, "Q4"))
@@ -184,8 +186,10 @@ class Journal(IsolatedCase):
     def test_refuse_unsafe_files(self):
         other = Path(self.tmp, "other")
         other.write_bytes(b"untouched")
-        for create in (lambda: self.path.symlink_to(other), lambda: os.link(other, self.path),
-                       lambda: os.mkfifo(self.path)):
+        cases = [lambda: self.path.symlink_to(other), lambda: os.link(other, self.path)]
+        if hasattr(os, "mkfifo"):
+            cases.append(lambda: os.mkfifo(self.path))
+        for create in cases:
             create()
             with self.assertRaises((ValueError, OSError)):
                 self.add("spawn")

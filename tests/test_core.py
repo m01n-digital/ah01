@@ -9,6 +9,7 @@ import json
 import os
 import shutil
 import signal
+import sys
 import sqlite3
 import stat
 import tempfile
@@ -21,6 +22,10 @@ from tests.helpers import IsolatedCase, worker_grid
 
 from ah01 import config, core, protocol, runs
 from ah01.host_rex import RexHost
+
+
+# Intercept the last handoff before the agent starts. Windows keeps the current process.
+LAUNCH = "ah01.core.pty_main" if sys.platform == "win32" else "os.execv"
 
 
 class FakeAdapter:
@@ -466,7 +471,8 @@ class ClaudeCatalog(CoreCase):
         self.catalog("large.json", [{"id": "large", "name": "x" * core.MODELS_CACHE_MAX_BYTES}], 9)
         target = self.catalog("target.txt", [{"id": "linked"}], 9)
         os.symlink(target, os.path.join(self.folder, "linked-cc.json"))
-        os.mkfifo(os.path.join(self.folder, "fifo.json"))
+        if hasattr(os, "mkfifo"):
+            os.mkfifo(os.path.join(self.folder, "fifo.json"))
         self.assertEqual(core.claude_catalog()[0][0]["slug"], "latest")
 
     def test_invalid_fetch_times_and_unusable_catalogs_fall_back_to_aliases(self):
@@ -908,15 +914,16 @@ class AgentCommand(CoreCase):
             self.assertEqual(core.agy_models(bus, live=False)[1], "fallback")
             os.unlink(cache_path)
             # Symlink to a FIFO and a direct FIFO must neither follow nor block.
-            fifo = os.path.join(bus, "cache.fifo")
-            os.mkfifo(fifo)
-            os.symlink(fifo, cache_path)
-            self.assertIsNone(core.agy_cached_models(bus))
-            self.assertEqual(core.agy_models(bus, live=False)[1], "fallback")
-            os.unlink(cache_path)
-            os.mkfifo(cache_path)
-            self.assertIsNone(core.agy_cached_models(bus))
-            self.assertEqual(core.agy_models(bus, live=False)[1], "fallback")
+            if hasattr(os, "mkfifo"):
+                fifo = os.path.join(bus, "cache.fifo")
+                os.mkfifo(fifo)
+                os.symlink(fifo, cache_path)
+                self.assertIsNone(core.agy_cached_models(bus))
+                self.assertEqual(core.agy_models(bus, live=False)[1], "fallback")
+                os.unlink(cache_path)
+                os.mkfifo(cache_path)
+                self.assertIsNone(core.agy_cached_models(bus))
+                self.assertEqual(core.agy_models(bus, live=False)[1], "fallback")
 
     def test_agy_model_slug_uses_models_and_cache_never_agy(self):
         with mock.patch.object(core.subprocess, "run", side_effect=AssertionError("no subprocess")):
@@ -1597,7 +1604,6 @@ class SessionQuota(CoreCase):
     def test_reader_that_finds_the_cache_locked_still_reads_what_is_in_it(self):
         # The case of the recheck: two `--quota` at the same moment. The second one found the cache
         # locked and answered without it: session_percent None, although 96 percent stood in the file.
-        import fcntl
         reset = self.now + 3600
         path = self.own_cache(weeklyUsage=55, weeklyResetAt=self.stamp(self.now - 120), observedAt=self.now - 600,
                               sessionUsage=96, sessionResetAt=self.stamp(reset))
@@ -1608,7 +1614,7 @@ class SessionQuota(CoreCase):
             self.configure('enabled_agents = ["claude"]\n' + limits)
             with self.no_request(), mock.patch("subprocess.run", side_effect=AssertionError("no keychain")):
                 with open(path, "r+", encoding="utf-8") as holder:        # the other poller, mid-request
-                    fcntl.flock(holder, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    core._platform.lock_fd(holder.fileno(), blocking=False)
                     busy = core.quota_report()["claude"]
                     self.assertEqual(core.claude_usage()["session_percent"], 96)
                     self.assertEqual(core.claude_session(), (96, float(int(reset))))
@@ -1624,7 +1630,7 @@ class SessionQuota(CoreCase):
         # A locked cache that holds nothing readable (the holder is just writing it) is no error.
         self.write(path, '{"sessionUsage": 9')
         with self.no_request(), open(path, "r+", encoding="utf-8") as holder:
-            fcntl.flock(holder, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            core._platform.lock_fd(holder.fileno(), blocking=False)
             self.assertEqual(core.claude_usage(), {"weekly_percent": None, "weekly_reset_at": None,
                                                    "session_percent": None, "session_reset_at": None})
         # The status line cache still counts next to it, and the newer of the two wins per window.
@@ -1633,7 +1639,7 @@ class SessionQuota(CoreCase):
         self.own_cache(weeklyUsage=10, weeklyResetAt=self.stamp(self.now + 3 * 86400), observedAt=self.now - 900,
                        sessionUsage=92, sessionResetAt=self.stamp(reset), sessionObservedAt=self.now - 300)
         with self.no_request(), open(path, "r+", encoding="utf-8") as holder:
-            fcntl.flock(holder, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            core._platform.lock_fd(holder.fileno(), blocking=False)
             usage = core.claude_usage()
         self.assertEqual((usage["weekly_percent"], usage["session_percent"]), (37, 92))
 
@@ -3288,6 +3294,7 @@ class HandoverClose(HandoverSetup):
                 self.assertEqual((code, out["late_messages"][0]["text"]), (0, "also fix the footer"))
                 self.assertFalse(os.path.exists(self.record()))
 
+    @unittest.skipIf(sys.platform == "win32", "requires POSIX read permissions")
     def test_team_successor_without_the_run_lock_stops_before_anything_changes(self):
         # Rest finding 1: the run lock cannot be opened (no read right on the run directory, the runtime
         # directory stays writable). The team writer must neither swap the record unlocked nor start a
@@ -3356,6 +3363,7 @@ class HandoverClose(HandoverSetup):
         self.assertTrue(stored["closed_at"], "marked closed: nothing reminds of the window")
         self.assertIsNone(runs.open_previous_conductor(self.bus, "block:new", "session:1"))
 
+    @unittest.skipIf(sys.platform == "win32", "requires POSIX read permissions")
     def test_first_direct_check_with_an_unreadable_transcript_keeps_the_record(self):
         # Rest finding 2, direct first call: --handover-check while the transcript is unreadable.
         self.two_late_messages()
@@ -3368,6 +3376,7 @@ class HandoverClose(HandoverSetup):
         self.readable()
         self.assert_delivered_then_cleared()
 
+    @unittest.skipIf(sys.platform == "win32", "requires POSIX read permissions")
     def test_close_with_an_unreadable_transcript_keeps_the_record(self):
         self.two_late_messages()
         self.unreadable()
@@ -3604,6 +3613,7 @@ class HandoverWatch(HandoverSetup):
                 self.assertFalse(os.path.exists(record))
                 self.adapter.gone.clear()
 
+    @unittest.skipIf(sys.platform == "win32", "requires POSIX read permissions")
     def test_a_read_error_after_the_late_wake_up_keeps_the_record_until_delivery(self):
         # Rest finding 2: watch reports handover_late_messages and marks closed_at; the direct check then
         # cannot read the transcript for a moment. The record stays, the read error is visible; once the file
@@ -3636,6 +3646,7 @@ class HandoverWatch(HandoverSetup):
         self.assertEqual(check["last_exchange"]["question"], "and a bigger font")
         self.assertFalse(os.path.exists(record))
 
+    @unittest.skipIf(sys.platform == "win32", "requires POSIX read permissions")
     def test_a_read_error_in_the_watch_marks_but_never_wakes(self):
         # The watch itself meets the read error first: the record is marked closed (no reminder of the
         # window), but neither a misleading handover_late_messages nor a close trigger fires.
@@ -4121,7 +4132,8 @@ class Spawn(CoreCase):
         del os.environ["AH01_DRY_RUN"]
         self.assertEqual(self.spawned_cwd(), work)
         self.assertTrue(os.path.isdir(work))
-        self.assertEqual(os.stat(work).st_mode & 0o777, 0o700)
+        if sys.platform != "win32":
+            self.assertEqual(os.stat(work).st_mode & 0o777, 0o700)
         # Home reached through a symlink is still home.
         link = os.path.join(self.tmp, "home-link")
         os.symlink(self.home, link)
@@ -4158,7 +4170,7 @@ class Spawn(CoreCase):
         self.assertEqual(os.path.realpath(self.spawned_cwd()), home)
         os.environ["AH01_WORK_ROOT"] = root
         os.unlink(work)
-        if os.geteuid() != 0:
+        if hasattr(os, "geteuid") and os.geteuid() != 0:
             # The work root cannot be written to, and an existing work folder cannot be entered.
             os.chmod(root, 0o500)
             try:
@@ -4171,7 +4183,8 @@ class Spawn(CoreCase):
             os.chmod(work, 0o600)
             try:
                 self.assertEqual(self.spawned_cwd(), work)
-                self.assertEqual(stat.S_IMODE(os.stat(work).st_mode), 0o700)
+                if sys.platform != "win32":
+                    self.assertEqual(stat.S_IMODE(os.stat(work).st_mode), 0o700)
             finally:
                 os.chmod(work, 0o700)
         self.assertEqual(self.spawned_cwd(), work, "a usable folder is taken again")
@@ -4189,7 +4202,7 @@ class Spawn(CoreCase):
         self.write(root, "not a folder\n")
         self.assertEqual(os.path.realpath(self.spawned_cwd()), home)
         os.unlink(root)
-        if os.geteuid() != 0:
+        if hasattr(os, "geteuid") and os.geteuid() != 0:
             # The nearest existing ancestor cannot be written to.
             os.makedirs(root, mode=0o500)
             try:
@@ -4202,7 +4215,8 @@ class Spawn(CoreCase):
             os.makedirs(work, mode=0o600)
             try:
                 self.assertEqual(self.spawned_cwd(), work)
-                self.assertEqual(stat.S_IMODE(os.stat(work).st_mode), 0o600)
+                if sys.platform != "win32":
+                    self.assertEqual(stat.S_IMODE(os.stat(work).st_mode), 0o600)
             finally:
                 os.chmod(work, 0o700)
         self.assertEqual(self.spawned_cwd(), work)
@@ -4239,7 +4253,7 @@ class Spawn(CoreCase):
         self.write(os.path.join(self.bus, "task-builder.md"), "# Build\n")
         kind, opts = core.parse_start(["--worker", "builder", "--kind", "claude", "--bus", self.bus, "--", "▶ go"],
                                       "ah01")
-        with mock.patch("os.execv", side_effect=SystemExit(0)):
+        with mock.patch(LAUNCH, side_effect=SystemExit(0)):
             self.assertEqual(self.run_json(core.start, self.adapter, "ah01", opts)[0], 0)
         self.assertEqual(os.environ["WORK_DIR"], cwd)
         self.assertEqual(os.listdir(cwd), [], "no nested work/<run> inside the work folder")
@@ -4251,7 +4265,7 @@ class Spawn(CoreCase):
         self.write(os.path.join(self.bus, "task-builder.md"), "# Build\n")
         order = []
 
-        def execv(*args):
+        def execv(*args, **kwargs):
             order.append(("execv",))
             raise SystemExit(0)
 
@@ -4259,7 +4273,7 @@ class Spawn(CoreCase):
                                       "ah01")
         with mock.patch.object(updater, "maybe_auto_update",
                                side_effect=lambda kind, cfg=None, env=None: order.append(("update", kind, cfg))) as auto, \
-                mock.patch("os.execv", side_effect=execv):
+                mock.patch(LAUNCH, side_effect=execv):
             self.assertEqual(self.run_json(core.start, self.adapter, "ah01", opts)[0], 0)
             self.assertEqual(auto.call_count, 1)
         self.assertEqual([step[0] for step in order], ["update", "execv"])
@@ -4271,6 +4285,7 @@ class Spawn(CoreCase):
             self.assertEqual(self.run_json(core.start, self.adapter, "ah01", opts)[0], 0)
             auto.assert_not_called()
 
+    @unittest.skipIf(sys.platform == "win32", "automatic updates require the POSIX process table")
     def test_a_failing_update_never_stops_the_start(self):
         from ah01 import updater
         self.configure('[quota]\nfetch_claude_usage = false\n[updates]\nauto_update = true\n')
@@ -4279,7 +4294,7 @@ class Spawn(CoreCase):
         kind, opts = core.parse_start(["--worker", "builder", "--kind", "claude", "--bus", self.bus, "--", "▶ go"],
                                       "ah01")
         with mock.patch.object(updater, "_auto_update", side_effect=OSError("disk full")), \
-                mock.patch("os.execv", side_effect=SystemExit(0)) as execv:
+                mock.patch(LAUNCH, side_effect=SystemExit(0)) as execv:
             code, _, err = self.run_json(core.start, self.adapter, "ah01", opts)
         self.assertEqual(code, 0)
         execv.assert_called_once()
@@ -4384,11 +4399,11 @@ class SoloHandover(CoreCase):
         return self.run_json(core.main, list(args), "ah01", adapter)
 
     def launch(self, *args):
-        with mock.patch("os.execv", side_effect=SystemExit(0)) as launch, \
+        with mock.patch(LAUNCH, side_effect=SystemExit(0)) as launch, \
                 mock.patch.object(core, "hook_active", return_value=False):
             code, _, error = self.invoke(self.next, "--bus", self.bus, "--handover", self.handover, *args)
             self.assertEqual(code, 0, error)
-            return json.loads(launch.call_args.args[1][-1])
+            return json.loads(launch.call_args.args[0] if sys.platform == "win32" else launch.call_args.args[1][-1])
 
     def test_only_split_target_can_take_over_once(self):
         self.assertEqual(self.invoke(self.old, "--successor")[0], 0)
@@ -4631,7 +4646,7 @@ class Solo(CoreCase):
             with self.subTest(listing=listing), mock.patch.dict(os.environ, self.clean_env(), clear=True), \
                     mock.patch.object(adapter, "block_gone", lambda *args: host.block_gone(*args), create=True), \
                     mock.patch.object(host, "call") as call, \
-                    mock.patch("os.execv", side_effect=SystemExit(0)) as launch:
+                    mock.patch(LAUNCH, side_effect=SystemExit(0)) as launch:
                 if isinstance(listing, Exception):
                     call.side_effect = listing
                 else:
@@ -4668,14 +4683,14 @@ class Solo(CoreCase):
         self.configure("[board]\nauto_open = false\n[quota]\nfetch_claude_usage = false\n")
         with mock.patch("sys.stdin.isatty", return_value=True), mock.patch("sys.stdout.isatty", return_value=True), \
                 mock.patch("builtins.input", return_value="codex") as ask, \
-                mock.patch("os.execv", side_effect=SystemExit(0)) as launch:
+                mock.patch(LAUNCH, side_effect=SystemExit(0)) as launch:
             self.assertEqual(self.invoke("--solo")[0], 0)
             ask.assert_not_called()
             with self.assertRaises(SystemExit) as launched:
                 core.main(["--solo"], adapter=FakeAdapter())
             self.assertEqual(launched.exception.code, 0)
             ask.assert_called_once()
-            payload = json.loads(launch.call_args.args[1][-1])
+            payload = json.loads(launch.call_args.args[0] if sys.platform == "win32" else launch.call_args.args[1][-1])
             self.assertEqual((payload["mode"], payload["kind"]), ("solo", "codex"))
         bus = os.environ["BUS_DIR"]
         self.assertEqual(runs.read_manifest(bus)["mode"], "solo")
@@ -4765,7 +4780,7 @@ class Start(CoreCase):
         os.environ.pop("BUS_DIR", None)
         self.fake_bin("claude")
         self.configure('[board]\nauto_open = false\n[quota]\nfetch_claude_usage = false\n')
-        with mock.patch("os.execv", side_effect=SystemExit(0)):
+        with mock.patch(LAUNCH, side_effect=SystemExit(0)):
             self.assertEqual(self.start(*argv)[0], 0)
         return os.environ["BUS_DIR"]
 
@@ -4789,7 +4804,7 @@ class Start(CoreCase):
                          ("Mein Finder-Projekt: Teil/1", "mein-finder-projekt-teil-1"))
         self.assertIn("-mein-finder-projekt-teil-1-", os.path.basename(bus))
         day = manifest["created_at"][:10]
-        self.assertEqual(self.projects(),
+        self.assertEqual(self.projects(), {} if sys.platform == "win32" else
                          {f"Mein Finder-Projekt - Teil - 1 ({day})": "../runs/" + os.path.basename(bus)})
 
     def test_without_name_the_folder_name_of_a_project_stays_and_the_tab_is_ignored(self):
@@ -4833,17 +4848,18 @@ class Start(CoreCase):
         manifest = runs.read_manifest(bus)
         self.assertEqual((manifest["project"], manifest["project_slug"], manifest["project_root"]),
                          ("Server / Backup Plan", "server-backup-plan", None))
-        self.assertEqual(list(self.projects()), [f"Server - Backup Plan ({manifest['created_at'][:10]})"])
+        self.assertEqual(list(self.projects()), [] if sys.platform == "win32" else [f"Server - Backup Plan ({manifest['created_at'][:10]})"])
 
     def test_name_is_only_for_a_new_run(self):
         bus = self.real_start("--claude")
-        with mock.patch("os.execv", side_effect=SystemExit(0)):
+        with mock.patch(LAUNCH, side_effect=SystemExit(0)):
             code, _, err = self.start("--claude", "--handover", "--name", "Neuer Name")
         self.assertEqual(code, 0)
         self.assertEqual(os.environ["BUS_DIR"], bus)
         self.assertIn("--name only names a new run", err)
         self.assertEqual(runs.read_manifest(bus)["project"], "demo-project")
 
+    @unittest.skipIf(sys.platform == "win32", "projects/ symlinks are POSIX only")
     def test_the_first_real_start_links_all_older_runs_and_later_starts_only_their_own(self):
         old = self.make_run("Alt", project="Altes Projekt")
         older_day = runs.read_manifest(old[1])["created_at"][:10]
@@ -4860,12 +4876,13 @@ class Start(CoreCase):
         self.assertNotIn(f"Spaeter ({day})", self.projects(), "projects/ exists: only the started run is linked")
         self.assertTrue(os.path.isdir(later[1]) and os.path.isdir(bus_two))
 
+    @unittest.skipIf(sys.platform == "win32", "projects/ symlinks are POSIX only")
     def test_a_handover_start_updates_the_link_of_its_run(self):
         bus = self.real_start("--claude")
         day = runs.read_manifest(bus)["created_at"][:10]
         self.write(os.path.join(bus, "brief.md"), "# Der echte Titel\n")
         os.environ.pop("BUS_DIR", None)
-        with mock.patch("os.execv", side_effect=SystemExit(0)):
+        with mock.patch(LAUNCH, side_effect=SystemExit(0)):
             self.assertEqual(self.start("--claude", "--handover")[0], 0)
         self.assertEqual(self.projects(), {f"Der echte Titel ({day})": "../runs/" + os.path.basename(bus)})
 
@@ -4879,7 +4896,7 @@ class Start(CoreCase):
         os.chdir(self.home)
         self.fake_bin("claude")
         self.configure('[board]\nauto_open = false\n[quota]\nfetch_claude_usage = false\n')
-        with mock.patch("os.execv", side_effect=SystemExit(0)):
+        with mock.patch(LAUNCH, side_effect=SystemExit(0)):
             self.assertEqual(self.start("--claude")[0], 0)
             first = os.environ["BUS_DIR"]
             self.assertIsNone(runs.read_manifest(first)["project_root"])
@@ -4902,7 +4919,7 @@ class Start(CoreCase):
         del os.environ["AH01_DRY_RUN"]
         self.fake_bin("claude")
         self.configure('[board]\nauto_open = false\n[quota]\nfetch_claude_usage = false\n')
-        with mock.patch("os.execv", side_effect=SystemExit(0)):
+        with mock.patch(LAUNCH, side_effect=SystemExit(0)):
             self.assertEqual(self.start("--claude", "--no-memory")[0], 0)
             bus = os.environ["BUS_DIR"]
             self.assertTrue(runs.read_manifest(bus)["memory_disabled"])
@@ -4915,7 +4932,7 @@ class Start(CoreCase):
         self.fake_bin("claude")
         self.fake_bin("agy")
         self.configure('[board]\nauto_open = false\n[quota]\nfetch_claude_usage = false\n')
-        with mock.patch("os.execv", side_effect=SystemExit(0)):
+        with mock.patch(LAUNCH, side_effect=SystemExit(0)):
             code, _, _ = self.start("--claude", "--model", "fable", "--effort", "high")
             self.assertEqual(code, 0)
             bus = os.environ["BUS_DIR"]
@@ -5032,11 +5049,12 @@ class Start(CoreCase):
         self.write(os.path.join(bus, "task-scout.md"), "# Look around\n")
         seen = []
 
-        def execv(path, argv):
-            seen.append((argv[0], os.environ.get("CLAUDE_CODE_DISABLE_AUTO_MEMORY")))
+        def execv(path, argv=None, **kwargs):
+            kind = json.loads(path)["kind"] if argv is None else argv[0]
+            seen.append((kind, os.environ.get("CLAUDE_CODE_DISABLE_AUTO_MEMORY")))
             raise SystemExit(0)
 
-        with mock.patch("os.execv", side_effect=execv):
+        with mock.patch(LAUNCH, side_effect=execv):
             self.assertEqual(self.start("--worker", "scout", "--kind", "claude", "--bus", bus, "--", "▶ go")[0], 0)
             os.environ.pop("CLAUDE_CODE_DISABLE_AUTO_MEMORY")
             self.assertEqual(self.start("--claude", "--continue")[0], 0)
@@ -5105,7 +5123,7 @@ class Start(CoreCase):
             bus, out = self.codex_reviewer("check", task, hooks_line)
             prompt = out["initial_prompt"]
             self.assertIs(out["card_inlined"], True, repr(hooks_line))
-            self.assertTrue(prompt.startswith(f"[WORKER check | Task: {bus}/task-check.md | "), repr(hooks_line))
+            self.assertTrue(prompt.startswith(f"[WORKER check | Task: {bus}{os.sep}task-check.md | "), repr(hooks_line))
             self.assertIn("[REVIEW MODE]", prompt, repr(hooks_line))
             self.assertIn("against the user's verbatim task, brief.md, task-cart.md and decisions.md", prompt, repr(hooks_line))
             self.assertIn("line 1 reads exactly STATUS: APPROVED or STATUS: REVISION NEEDED,", prompt, repr(hooks_line))
@@ -5671,11 +5689,11 @@ class PiStart(PiCase):
         os.environ.update(env or {})
         seen = {}
 
-        def execv(path, argv):
+        def execv(path, argv=None, **kwargs):
             seen["status"] = os.environ.get("PI_PROGRAM_STATUS")
             raise SystemExit(0)
 
-        with mock.patch("os.execv", side_effect=execv):
+        with mock.patch(LAUNCH, side_effect=execv):
             code, _, err = self.start("--worker", "w", "--pi", "--bus", bus, "--", "▶ go")
         return code, seen, err
 
@@ -5685,7 +5703,8 @@ class PiStart(PiCase):
         code, seen, _ = self.real_start(bus)
         self.assertEqual((code, seen["status"]), (0, "1"))
         folder = os.path.join(bus, ".runtime", "pi-sessions")
-        self.assertEqual(os.stat(folder).st_mode & 0o777, 0o700)
+        if sys.platform != "win32":
+            self.assertEqual(os.stat(folder).st_mode & 0o777, 0o700)
         entry = runs.read_ctx(bus, runs.ctx_key("worker", "w", "block:7"))
         self.assertEqual((entry["agent"], entry["role"], entry["name"], entry["block_id"], entry["limit"]),
                          ("pi", "worker", "w", "block:7", 65536))
@@ -5704,7 +5723,7 @@ class PiStart(PiCase):
         os.makedirs(elsewhere)
         os.symlink(elsewhere, os.path.join(bus, ".runtime", "pi-sessions"))
         os.environ.pop("AH01_DRY_RUN", None)
-        with mock.patch("os.execv", side_effect=AssertionError("Pi must not start")):
+        with mock.patch(LAUNCH, side_effect=AssertionError("Pi must not start")):
             with self.assertRaises(core.HostError) as caught:
                 core.start(self.adapter, "ah01", core.parse_start(["--worker", "w", "--pi", "--bus", bus], "ah01")[1])
         self.assertIn("Pi session", str(caught.exception))
@@ -5727,7 +5746,7 @@ class PiStartGuards(PiStart):
     def refused(self, bus, *argv):
         os.environ.pop("AH01_DRY_RUN", None)
         opts = core.parse_start(["--worker", "w", "--pi", "--bus", bus, *argv], "ah01")[1]
-        with mock.patch("os.execv", side_effect=AssertionError("Pi must not start")) as execv:
+        with mock.patch(LAUNCH, side_effect=AssertionError("Pi must not start")) as execv:
             with self.assertRaises(core.HostError) as caught:
                 core.start(self.adapter, "ah01", opts)
         execv.assert_not_called()
@@ -5797,11 +5816,11 @@ class PiStartGuards(PiStart):
         os.environ.pop("AH01_DRY_RUN")
         seen = {}
 
-        def execv(path, argv):
-            seen["payload"] = json.loads(argv[-1])
+        def execv(path, argv=None, **kwargs):
+            seen["payload"] = json.loads(path if argv is None else argv[-1])
             raise SystemExit(0)
 
-        with mock.patch("os.execv", side_effect=execv):
+        with mock.patch(LAUNCH, side_effect=execv):
             code, _, _ = self.start("--worker", "w", "--pi", "--bus", real_bus)
         self.assertEqual(code, 0)
         self.assertEqual((seen["payload"]["prompt"], seen["payload"]["system_prompt"]),

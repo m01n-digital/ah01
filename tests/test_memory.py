@@ -75,18 +75,18 @@ class LayoutTest(MemoryCase):
             for kind, folder in folders.items():
                 self.assertEqual(self.add(folder, kind=kind)["path"], f"{folder}/{folder}.md")
             self.assertEqual(self.invoke("status")["pages"], dict.fromkeys(folders, 1))
-            self.assertIn(self.vault, Path(self.config_file).read_text())
+            self.assertIn(json.dumps(self.vault), Path(self.config_file).read_text(encoding="utf-8"))
             self.assertEqual(self.init()["created"], [])
             shutil.rmtree(self.root)
 
     def test_git(self):
         self.init(git=True)
         self.assertTrue((self.root / ".git").is_dir())
-        self.assertIn(store.LOCK, (self.root / ".gitignore").read_text())
+        self.assertIn(store.LOCK, (self.root / ".gitignore").read_text(encoding="utf-8"))
 
     def test_foreign_vault_never_claimed(self):
         self.root.mkdir()
-        (self.root / "_Start.md").write_text("private")
+        (self.root / "_Start.md").write_text("private", encoding="utf-8")
         before = self.files()
         self.invoke("init", code=1)
         self.invoke("save", "Quiet routes", "--new", "--stdin", text=page(), code=1)
@@ -151,13 +151,13 @@ class ObsidianTest(MemoryCase):
         self.assertEqual(before, self.files())
 
     def test_root_note(self):
-        (self.root / "Unbenannt.md").write_text("unpublished")
+        (self.root / "Unbenannt.md").write_text("unpublished", encoding="utf-8")
         self.check_skipped("Unbenannt.md")
         self.assertIn("Unbenannt.md", self.invoke("read", "Unbenannt", code=1)["message"])
 
     def test_root_folder(self):
         (self.root / "Bilder").mkdir()
-        (self.root / "Bilder/unpublished.md").write_text(page("Private"))
+        (self.root / "Bilder/unpublished.md").write_text(page("Private"), encoding="utf-8")
         self.check_skipped("Bilder/")
 
     def test_missing_front_matter(self):
@@ -177,7 +177,7 @@ class ObsidianTest(MemoryCase):
         (self.root / store.SCHEMA).unlink()
         for marker in (None, "<!-- ah01:wiki v=1 lang=xx -->"):
             if marker:
-                (self.root / store.SCHEMA).write_text(marker)
+                (self.root / store.SCHEMA).write_text(marker, encoding="utf-8")
             before = self.files()
             for args in (("init",), ("status",), ("index",), ("search", "Signal"), ("reindex",)):
                 self.invoke(*args, code=1)
@@ -203,19 +203,19 @@ class ObsidianTest(MemoryCase):
 
     def test_raw_cannot_bypass_decoded_secret_check(self):
         value = "abc1" * 8
-        (self.root / "Ideas/Hidden.md").write_text(page("Hidden", extra='aliases: ["\\u0067hp_'+value+'"]\n'))
+        (self.root / "Ideas/Hidden.md").write_text(page("Hidden", extra='aliases: ["\\u0067hp_'+value+'"]\n'), encoding="utf-8")
         raw = self.real("read", "Hidden", "--raw")
         self.assertEqual(raw.returncode, 1)
         self.assertIn(b"Ideas/Hidden.md", raw.stderr)
         self.assertNotIn(value.encode(), raw.stdout + raw.stderr)
 
     def test_incomplete_graph_never_resolves_an_ambiguous_link(self):
-        (self.root / "Ideas/Signal.md").write_text("unpublished")
+        (self.root / "Ideas/Signal.md").write_text("unpublished", encoding="utf-8")
         walk = self.invoke("read", "Walk")
         self.assertEqual(walk["outgoing"], [])
         self.assertIn("Ideas/Signal.md", str(walk["warnings"]))
-        (self.root / "Ideas/Signal.md").write_text(page("Signal"))
-        (self.root / "Projects/Other.md").write_text(page("Signal", kind="project"))
+        (self.root / "Ideas/Signal.md").write_bytes(page("Signal").encode())
+        (self.root / "Projects/Other.md").write_text(page("Signal", kind="project"), encoding="utf-8")
         self.invoke("read", "Signal", code=1)
         self.assertEqual(self.invoke("read", "Ideas/Signal.md")["text"], page("Signal"))
         self.assertEqual(self.invoke("links", "Walk")["outgoing"], [])
@@ -235,8 +235,9 @@ class ObsidianTest(MemoryCase):
         path.symlink_to(self.root / "Ideas/Signal.md")
         self.invoke("index", code=1)
         path.unlink()
-        os.mkfifo(path)
-        self.invoke("status", code=1)
+        if hasattr(os, "mkfifo"):
+            os.mkfifo(path)
+            self.invoke("status", code=1)
 
 
 class PageTest(MemoryCase):
@@ -311,7 +312,8 @@ class PageTest(MemoryCase):
         self.assertIn(b"# keep this\r\n", updated)
         self.assertIn(b"# fixed", updated)
         self.assertNotIn(b"\n", updated.replace(b"\r\n", b""))
-        self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o640)
+        if sys.platform != "win32":
+            self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o640)
         self.invoke("save", "Routes", "--base", sha, "--stdin", text=text, code=3)
         self.assertEqual(updated, path.read_bytes())
 
@@ -345,7 +347,7 @@ class PageTest(MemoryCase):
     def test_real_file_and_dry_run(self):
         self.init()
         source = Path(self.tmp) / "in.md"
-        source.write_text(page())
+        source.write_text(page(), encoding="utf-8")
         before = self.files()
         cmd = ("save", "Routes", "--new", "--file", str(source))
         self.assertIn(b"+# Quiet routes", self.real(*cmd, "--dry-run").stdout)
@@ -462,7 +464,7 @@ class GraphTest(MemoryCase):
             text = page(name, status="superseded" if target else "active",
                         extra=f"superseded_by: {target}\n" if target else "",
                         body=BODY + (f" [[{link}]]" if link else ""))
-            (self.root / "Ideas" / (name + ".md")).write_text(text)
+            (self.root / "Ideas" / (name + ".md")).write_text(text, encoding="utf-8")
 
         write("Alpha", link="Bravo")
         write("Bravo", link="Alpha")
@@ -551,7 +553,7 @@ class GraphTest(MemoryCase):
 
     def test_move_rewrites_only_actual_links_and_keeps_old_alias(self):
         source = self.root / "Ideas/Signal.md"
-        source.write_bytes(source.read_text().replace("type: idea", "type: idea # retain").replace(
+        source.write_bytes(source.read_text(encoding="utf-8").replace("type: idea", "type: idea # retain").replace(
             "status:", "aliases:\n  - 'Beacon'\ncustom: 17\nstatus:").replace("\n", "\r\n").encode())
         source.chmod(0o640)
         body = (BODY + "\nUse [[Signal#North|north]] or [[Ideas/Signal.md]].\n"
@@ -566,7 +568,8 @@ class GraphTest(MemoryCase):
         self.invoke(*args)
         self.assertFalse(source.exists())
         path = self.root / "Knowledge/Measurement.md"
-        self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o640)
+        if sys.platform != "win32":
+            self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o640)
         self.assertIn(b"type: knowledge # retain\r\n", path.read_bytes())
         self.assertIn(b"custom: 17\r\n", path.read_bytes())
         self.assertEqual(set(self.invoke("read", "Beacon")["aliases"]), {"Signal", "Beacon"})
@@ -601,9 +604,9 @@ class GraphTest(MemoryCase):
         replace = os.replace
 
         def fail_index(src, dst, **kw):
-            if dst == store.INDEX:
+            if os.path.basename(dst) == store.INDEX:
                 self.assertFalse((self.root / "Ideas/Signal.md").exists())
-                self.assertIn("[[Change]]", (self.root / "Ideas/Linked.md").read_text())
+                self.assertIn("[[Change]]", (self.root / "Ideas/Linked.md").read_text(encoding="utf-8"))
                 raise OSError("index failure")
             return replace(src, dst, **kw)
 
@@ -612,10 +615,10 @@ class GraphTest(MemoryCase):
         self.assertEqual(before, self.files())
 
     def test_ambiguous_names_and_wrong_type(self):
-        (self.root / "Projects/Other.md").write_text(page("Signal", kind="project"))
+        (self.root / "Projects/Other.md").write_text(page("Signal", kind="project"), encoding="utf-8")
         self.invoke("lint", code=1)
         self.invoke("save", "Broken", "--stdin", "--new", text=page("Broken", body=BODY+" [[Signal]]"), code=1)
-        (self.root / "Projects/Other.md").write_text(page("Elsewhere", kind="concept"))
+        (self.root / "Projects/Other.md").write_text(page("Elsewhere", kind="concept"), encoding="utf-8")
         self.invoke("lint", code=1)
 
     def test_lint_index_hashes_and_hand_edits(self):
@@ -624,23 +627,23 @@ class GraphTest(MemoryCase):
         self.add("Walk", body=BODY+" [[Signal]]")
         self.invoke("lint", "--strict")
         path = self.root / store.INDEX
-        marker, body = path.read_text().split("\n", 1)
+        marker, body = path.read_text(encoding="utf-8").split("\n", 1)
         self.assertIn("body="+hashlib.sha256(body.encode()).hexdigest(), marker)
         self.assertRegex(marker, r"source=[0-9a-f]{64}")
         self.assertNotIn("[[", body)
         self.assertIn("→ `Signal`", body)
         schema = self.root / store.SCHEMA
-        schema.write_text(schema.read_text()+"Custom section\n")
-        (self.root / "Ideas/Walk.md").write_text(page("Walk", body=BODY+" [[Signal]] Manualedit"))
+        schema.write_text(schema.read_text(encoding="utf-8")+"Custom section\n", encoding="utf-8")
+        (self.root / "Ideas/Walk.md").write_text(page("Walk", body=BODY+" [[Signal]] Manualedit"), encoding="utf-8")
         self.assertEqual(self.invoke("search", "Manualedit")["index"], "stale")
         self.invoke("reindex")
-        self.assertTrue(schema.read_text().endswith("Custom section\n"))
+        self.assertTrue(schema.read_text(encoding="utf-8").endswith("Custom section\n"))
         self.assertFalse(self.invoke("reindex")["index"])
-        path.write_text(path.read_text()+"manual notes")
+        path.write_text(path.read_text(encoding="utf-8")+"manual notes", encoding="utf-8")
         error = self.invoke("reindex", code=3)["message"]
         self.assertIn("_Index.md", error)
         self.assertIn("ah01 --memory reindex", error)
-        self.assertTrue(path.read_text().endswith("manual notes"))
+        self.assertTrue(path.read_text(encoding="utf-8").endswith("manual notes"))
 
 
 class SearchTest(MemoryCase):
@@ -755,7 +758,7 @@ class SafetyTest(MemoryCase):
             self.assertNotIn(value[1:].encode(), result.stdout+result.stderr)
             self.assertNotIn(b"private123", result.stdout+result.stderr)
         self.assertEqual(before, self.files())
-        (self.root / "Ideas/Test.md").write_text(page(body=BODY+value))
+        (self.root / "Ideas/Test.md").write_text(page(body=BODY+value), encoding="utf-8")
         for cmd in (("lint",), ("read", "Test", "--raw"), ("search", "weather"), ("index",)):
             result = self.real(*cmd)
             self.assertEqual(result.returncode, 0 if cmd == ("index",) else 1)
@@ -764,12 +767,12 @@ class SafetyTest(MemoryCase):
 
     def test_file_symlinks_and_fifos(self):
         victim = Path(self.tmp) / "outside"
-        victim.write_text(page())
+        victim.write_text(page(), encoding="utf-8")
         for path in (self.root / "Ideas/Other.md", self.root / store.INDEX, self.root / store.LOCK,
                      self.root / store.SCHEMA, Path(self.tmp) / "input"):
             original = path.read_bytes() if path.exists() else None
             path.unlink(missing_ok=True)
-            for fifo in (True, False):
+            for fifo in ((True, False) if hasattr(os, "mkfifo") else (False,)):
                 if fifo:
                     os.mkfifo(path)
                 else:
@@ -777,7 +780,7 @@ class SafetyTest(MemoryCase):
                 source = path if path.name == "input" else victim
                 self.assertEqual(self.real("save", "Test", "--new", "--file", str(source)).returncode, 1)
                 path.unlink()
-                self.assertEqual(victim.read_text(), page())
+                self.assertEqual(victim.read_text(encoding="utf-8"), page())
             if original is not None:
                 path.write_bytes(original)
 
@@ -809,23 +812,23 @@ class SafetyTest(MemoryCase):
         path = self.root / "Ideas/Quiet routes.md"
         manual = page(body=BODY+" Manual edit.")
         with store.opened(self.root, write=True) as vault:
-            path.write_text(manual)
+            path.write_text(manual, encoding="utf-8")
             with self.assertRaises(VaultError):
                 vault.save("Quiet routes", page(body=BODY+" Changed."), base)
-        self.assertEqual(path.read_text(), manual)
+        self.assertEqual(path.read_text(encoding="utf-8"), manual)
         base = self.invoke("read", "Quiet routes")["revision"]
         replace = os.replace
 
         def intervene(src, dst, **kw):
-            if dst == store.INDEX:
-                path.write_text(manual+" Further changes.")
+            if os.path.basename(dst) == store.INDEX:
+                path.write_text(manual+" Further changes.", encoding="utf-8")
                 raise OSError("index failure")
             return replace(src, dst, **kw)
 
         with mock.patch.object(os, "replace", side_effect=intervene):
             result = self.invoke("save", "Quiet routes", "--base", base, "--stdin", text=page(), code=1)
         self.assertIn("Rollback incomplete", result["message"])
-        self.assertEqual(path.read_text(), manual+" Further changes.")
+        self.assertEqual(path.read_text(encoding="utf-8"), manual+" Further changes.")
 
     def test_invalid_existing_utf8_and_limits(self):
         corrupt = self.root / "Ideas/Other.md"
@@ -833,7 +836,7 @@ class SafetyTest(MemoryCase):
         before = self.files()
         self.invoke("save", "New page", "--new", "--stdin", text=page(), code=1)
         self.assertEqual(before, self.files())
-        corrupt.write_text(page())
+        corrupt.write_text(page(), encoding="utf-8")
         for field in ("MAX_NOTES", "MAX_TOTAL"):
             with mock.patch.object(store, field, 0):
                 self.invoke("index", code=1)

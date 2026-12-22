@@ -119,7 +119,7 @@ SKILL_PATH_BUDGET = 95          # the handbook path is measured as if it were th
 # A realistic header: a bus of a real run and the quota of three agents.
 BUS = "/home/user/.local/state/ah01/runs/20261130-2044-project-f35b"
 QUOTA = "claude 37% (limit 70) · codex 40% (limit 85) · agy 12% (limit 85)"
-VAULT = "/home/user/Documents/ah01-Vault"
+VAULT = os.path.abspath("/home/user/Documents/ah01-Vault")
 # A regular run of a project with the longest slug runs.slug keeps (28 characters) under a long state
 # directory: the bus path in the header is 114 characters long.
 LONG_SLUG = runs.slug("reviewtools-and-release-checks-for-everyone")

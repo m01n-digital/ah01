@@ -5,21 +5,23 @@ Rex is always a FakeRex or a fake `rex` executable in the private test directory
 in a pseudo terminal of its own.
 """
 import contextlib
-import fcntl
 import io
 import json
 import os
-import pty
 import select
 import stat
 import struct
 import subprocess
 import sys
-import termios
 import threading
 import time
 import unittest
 from unittest import mock
+
+if sys.platform != "win32":
+    import fcntl
+    import pty
+    import termios
 
 from tests.helpers import Completed, FakeRex, IsolatedCase
 
@@ -47,6 +49,12 @@ class BoardCase(IsolatedCase):
     def read(self, path):
         with open(path, encoding="utf-8", newline="") as handle:
             return handle.read()
+
+    @staticmethod
+    def marker_script(marker, index):
+        if sys.platform == "win32":
+            return f'@echo off\n>"{marker}" <nul set /p "=%~{index}"\n'
+        return f'#!/bin/sh\nprintf "%s" "${index}" > "{marker}"\n'
 
     def german(self):
         os.environ["AH01_LANG"] = "de"
@@ -136,7 +144,8 @@ class ResolvePathTest(BoardCase):
         os.chmod(os.path.dirname(path), 0o755)
         self.assertEqual(board.resolve_path(create=True, cwd=self.cwd), path)
         self.assertEqual(self.read(path), "# Board\n")
-        self.assertEqual(stat.S_IMODE(os.stat(os.path.dirname(path)).st_mode), 0o700)
+        if sys.platform != "win32":
+            self.assertEqual(stat.S_IMODE(os.stat(os.path.dirname(path)).st_mode), 0o700)
 
 
 # ---------------------------------------------------------------------------
@@ -248,7 +257,8 @@ class ToggleTest(BoardCase):
         self.assertIsNotNone(board.toggle_item_in_file(link, 1))
         self.assertTrue(os.path.islink(link))
         self.assertEqual(self.read(real), "## A\r\n- [x] open\r\n")
-        self.assertEqual(stat.S_IMODE(os.stat(real).st_mode), 0o640)
+        if sys.platform != "win32":
+            self.assertEqual(stat.S_IMODE(os.stat(real).st_mode), 0o640)
         self.assertEqual(os.listdir(os.path.dirname(real)), ["board.md"])  # no temp file is left
 
     def test_item_is_found_again_when_the_file_changed_since_the_parse(self):
@@ -311,6 +321,14 @@ class ToggleTest(BoardCase):
 
 class LockTest(BoardCase):
     """Every change holds the lock of the board around its whole read, change and replace."""
+
+    def test_windows_lock_ignores_extended_path_prefix(self):
+        import ntpath
+        with mock.patch.object(board._platform, "IS_WINDOWS", True), \
+                mock.patch.object(board.os, "path", ntpath), mock.patch.object(ntpath, "realpath", lambda p: p):
+            for plain, extended in ((r"C:\Work\board.md", r"\\?\c:\work\board.md"),
+                                    (r"\\host\share\board.md", r"\\?\UNC\host\share\board.md")):
+                self.assertEqual(board.lock_file(plain), board.lock_file(extended))
 
     def big_board(self, count=250):
         lines = ["# Big\n", "## Work\n"] + [f"- [ ] Point {number:03d}.\n" for number in range(count)]
@@ -378,8 +396,9 @@ class LockTest(BoardCase):
             self.assertTrue(board.add_item_to_file(real, "more"))
         finally:
             os.umask(old_umask)
-        self.assertEqual(stat.S_IMODE(os.stat(lock).st_mode), 0o600)
-        self.assertEqual(stat.S_IMODE(os.stat(folder).st_mode), 0o700)
+        if sys.platform != "win32":
+            self.assertEqual(stat.S_IMODE(os.stat(lock).st_mode), 0o600)
+            self.assertEqual(stat.S_IMODE(os.stat(folder).st_mode), 0o700)
         self.assertEqual(sorted(os.listdir(os.path.dirname(real))), ["board.md", "other.md"])
         self.assertEqual(sorted(os.listdir(self.tmp)), sorted(["bin", "home", "link.md", "project", "state"]))
 
@@ -989,18 +1008,21 @@ class ReadKeyTest(unittest.TestCase):
         self.assertEqual(board.read_key_or_mouse(self.read_fd, buffer), ("mouse", (0, 4, 3, "M")))
         self.assertFalse(buffer.pending())
 
+    @unittest.skipIf(sys.platform == "win32", "select on POSIX pipes")
     def test_a_single_escape_is_the_escape_key_after_a_short_wait(self):
         os.write(self.write_fd, b"\x1b")
         started = time.monotonic()
         self.assertEqual(board.read_key_or_mouse(self.read_fd, board.InputBuffer()), ("key", "ESC"))
         self.assertLess(time.monotonic() - started, 0.25)
 
+    @unittest.skipIf(sys.platform == "win32", "select on POSIX pipes")
     def test_a_sequence_that_arrives_in_pieces_stays_one_event(self):
         os.write(self.write_fd, b"\x1b[")
         self.later(b"<65;7;", 0.06)     # later than the wait for a single ESC
         self.later(b"9M", 0.13)
         self.assertEqual(board.read_key_or_mouse(self.read_fd, board.InputBuffer()), ("mouse", (65, 7, 9, "M")))
 
+    @unittest.skipIf(sys.platform == "win32", "select on POSIX pipes")
     def test_an_unfinished_sequence_is_given_up_after_the_deadline(self):
         os.write(self.write_fd, b"\x1b[<0;1")
         started = time.monotonic()
@@ -1590,7 +1612,7 @@ class EditorTest(BoardCase):
     def test_visual_wins_over_editor_and_both_are_split_like_a_shell_would(self):
         self.assertEqual(self.command(VISUAL="code --wait", EDITOR="vim"), (["code", "--wait", "/b/board.md"], False))
         self.assertEqual(self.command(EDITOR="'/opt/My Editor/bin/edit it' -n"),
-                         (["/opt/My Editor/bin/edit it", "-n", "/b/board.md"], False))
+                         ([os.path.normpath("/opt/My Editor/bin/edit it"), "-n", "/b/board.md"], False))
         self.assertEqual(self.command(EDITOR="vim -u NONE"), (["vim", "-u", "NONE", "/b/board.md"], True))
         self.assertEqual(self.command(EDITOR="~/bin/nano")[0][0], os.path.join(self.home, "bin", "nano"))
 
@@ -1604,6 +1626,7 @@ class EditorTest(BoardCase):
         self.assertFalse(board.is_terminal_editor(["emacsclient", "f"]))
         self.assertFalse(board.is_terminal_editor(["emacs", "f"], env={"DISPLAY": ":0"}))
 
+    @unittest.skipIf(sys.platform == "win32", "macOS open and Linux xdg-open")
     def test_system_default_when_nothing_is_set(self):
         platform = sys.platform
         self.addCleanup(setattr, sys, "platform", platform)
@@ -1626,7 +1649,7 @@ class EditorTest(BoardCase):
     def test_background_editor_is_started_detached_with_the_file(self):
         path = self.board()
         marker = os.path.join(self.tmp, "opened.txt")
-        script = self.fake_bin("my-editor", f'#!/bin/sh\nprintf "%s" "$1" > "{marker}"\n')
+        script = self.fake_bin("my-editor", self.marker_script(marker, 1))
         self.command(EDITOR=script)
         self.assertEqual(board.open_in_editor(path), ("background", script))
         deadline = time.time() + 5
@@ -1641,7 +1664,7 @@ class EditorTest(BoardCase):
     def test_terminal_editor_runs_inside_the_handover_and_is_waited_for(self):
         path = self.board()
         marker = os.path.join(self.tmp, "edited.txt")
-        script = self.fake_bin("nano", f'#!/bin/sh\nprintf "%s" "$1" > "{marker}"\n')
+        script = self.fake_bin("nano", self.marker_script(marker, 1))
         self.command(EDITOR=script)
         steps = []
 
@@ -1661,7 +1684,7 @@ class EditorTest(BoardCase):
         self.command(EDITOR="/does/not/exist/editor")
         status, detail = board.open_in_editor(self.board())
         self.assertEqual(status, "error")
-        self.assertIn("/does/not/exist/editor", detail)
+        self.assertIn(os.path.normpath("/does/not/exist/editor"), detail)
         self.command(EDITOR="/does/not/exist/vim")
         steps = []
 
@@ -1687,7 +1710,7 @@ class EditorTest(BoardCase):
 # ---------------------------------------------------------------------------
 
 def dead_pid():
-    proc = subprocess.Popen(["/bin/sh", "-c", "exit 0"])
+    proc = subprocess.Popen([sys.executable, "-c", "pass"])
     proc.wait()
     return proc.pid
 
@@ -1709,8 +1732,9 @@ class StateFileTest(BoardCase):
                                                                          "block:b/1"))
         self.assertIsInstance(state["updated_at"], float)
         self.assertNotIn("editing", state)
-        self.assertEqual(stat.S_IMODE(os.stat(self.json).st_mode), 0o600)
-        self.assertEqual(stat.S_IMODE(os.stat(os.path.dirname(self.json)).st_mode), 0o700)
+        if sys.platform != "win32":
+            self.assertEqual(stat.S_IMODE(os.stat(self.json).st_mode), 0o600)
+            self.assertEqual(stat.S_IMODE(os.stat(os.path.dirname(self.json)).st_mode), 0o700)
         board.report_board(path, editing=True)
         self.assertTrue(board.read_state(self.json)["editing"])
 
@@ -1718,7 +1742,8 @@ class StateFileTest(BoardCase):
         os.makedirs(os.path.dirname(self.json), mode=0o755)
         os.chmod(os.path.dirname(self.json), 0o755)
         board.report_board(self.board())
-        self.assertEqual(stat.S_IMODE(os.stat(os.path.dirname(self.json)).st_mode), 0o700)
+        if sys.platform != "win32":
+            self.assertEqual(stat.S_IMODE(os.stat(os.path.dirname(self.json)).st_mode), 0o700)
 
     def test_nothing_is_written_outside_of_a_rex_block(self):
         del os.environ["REX_BLOCK"]
@@ -1772,7 +1797,8 @@ class StateFileTest(BoardCase):
 
         self.assertTrue(board.request_switch("block:b/1", new, sleep=board_reacts))
         self.assertEqual(board.read_state(self.target)["file"], os.path.realpath(new))
-        self.assertEqual(stat.S_IMODE(os.stat(self.target).st_mode), 0o600)
+        if sys.platform != "win32":
+            self.assertEqual(stat.S_IMODE(os.stat(self.target).st_mode), 0o600)
         os.environ["AH01_BOARD_SWITCH_TIMEOUT"] = "0.05"
         started = time.time()
         self.assertFalse(board.request_switch("block:b/1", self.board("# C\n", "other.md"),
@@ -1838,7 +1864,7 @@ BOARD_RUNS = {"child": {"pid": 10, "name": "zsh"},
 SHELL = {"child": {"pid": 10, "name": "zsh"}, "foreground": {"pid": 10, "name": "zsh"}}
 
 
-class PaneTest(BoardCase):
+class PaneCase(BoardCase):
     def setUp(self):
         super().setUp()
         self.file = self.board()
@@ -1873,6 +1899,23 @@ class PaneTest(BoardCase):
     def closes(self):
         return [argv[-1] for argv in self.fake.sent("block", "close")]
 
+
+class BoardProgramTest(PaneCase):
+    def test_board_program_reads_the_foreground(self):
+        host = host_rex.RexHost(env=os.environ, run=self.rex([CONDUCTOR], {
+            ("block", "call", "block:1", "process"): BOARD_RUNS,
+            ("block", "call", "block:2", "process"): {"foreground": {"pid": 3, "name": "python3",
+                                                                     "script": "/lib/ah01/__main__.py"}},
+            ("block", "call", "block:3", "process"): SHELL,
+            ("block", "call", "block:4", "process"): Completed("", 1, "boom")}))
+        self.assertEqual(board.board_program(host, self.ctx, "block:1"), (True, 4711))
+        self.assertEqual(board.board_program(host, self.ctx, "block:2"), (True, 3))
+        self.assertEqual(board.board_program(host, self.ctx, "block:3"), (False, 10))
+        self.assertEqual(board.board_program(host, self.ctx, "block:4"), (None, None))
+
+
+@unittest.skipIf(sys.platform == "win32", "live board requires POSIX terminal support")
+class PaneTest(PaneCase):
     def test_first_board_goes_right_of_a_lone_conductor(self):
         self.assertEqual(self.open(self.rex([("block:c", "ah01 · demo", [0, 0, 1, 1])])), 0)
         self.assertEqual(self.splits(), [[
@@ -2047,18 +2090,6 @@ class PaneTest(BoardCase):
         self.assertEqual(self.open(fake), 1)
         self.assertIn("server gone", self.err.getvalue())
         self.assertEqual(self.splits(), [])
-
-    def test_board_program_reads_the_foreground(self):
-        host = host_rex.RexHost(env=os.environ, run=self.rex([CONDUCTOR], {
-            ("block", "call", "block:1", "process"): BOARD_RUNS,
-            ("block", "call", "block:2", "process"): {"foreground": {"pid": 3, "name": "python3",
-                                                                     "script": "/lib/ah01/__main__.py"}},
-            ("block", "call", "block:3", "process"): SHELL,
-            ("block", "call", "block:4", "process"): Completed("", 1, "boom")}))
-        self.assertEqual(board.board_program(host, self.ctx, "block:1"), (True, 4711))
-        self.assertEqual(board.board_program(host, self.ctx, "block:2"), (True, 3))
-        self.assertEqual(board.board_program(host, self.ctx, "block:3"), (False, 10))
-        self.assertEqual(board.board_program(host, self.ctx, "block:4"), (None, None))
 
 
 # ---------------------------------------------------------------------------
@@ -2251,8 +2282,8 @@ class CommandLineTest(BoardCase):
 
     def test_edit_starts_the_configured_editor(self):
         marker = os.path.join(self.tmp, "opened.txt")
-        editor = self.fake_bin("my-editor", f'#!/bin/sh\nprintf "%s" "$2" > "{marker}"\n')
-        self.write(self.config_file, f'[board]\neditor_command = ["{editor}", "--goto", "{{file}}"]\n')
+        editor = self.fake_bin("my-editor", self.marker_script(marker, 2))
+        self.write(self.config_file, f'[board]\neditor_command = [{json.dumps(editor)}, "--goto", "{{file}}"]\n')
         self.write(self.file, "# Local\n")
         result = self.run_board("edit", env={"EDITOR": "/does/not/exist"})
         self.assertEqual((result.returncode, result.stderr), (0, ""))
@@ -2281,6 +2312,7 @@ class CommandLineTest(BoardCase):
         with open(self.log, encoding="utf-8") as handle:
             return handle.read().splitlines()
 
+    @unittest.skipIf(sys.platform == "win32", "live board requires POSIX terminal support")
     def test_open_pane_and_toggle_pane_against_a_fake_rex(self):
         env = self.rex_env([{"block_id": "block:c", "label": "ah01 · demo"}],
                            {"block_id": "block:c", "rect": [0, 0, 1, 1]})
@@ -2311,6 +2343,7 @@ class CommandLineTest(BoardCase):
         self.assertTrue(calls[2].endswith(f"--board {named}"))
         self.assertTrue(calls[3].startswith("block close") and calls[3].endswith("block:b"))
 
+    @unittest.skipIf(sys.platform == "win32", "live board requires POSIX terminal support")
     def test_open_pane_outside_of_rex_never_calls_rex(self):
         called = os.path.join(self.tmp, "rex-was-called")
         self.fake_bin("rex", f"#!/bin/sh\necho \"$*\" >> '{called}'\necho '{{}}'\n")
@@ -2321,6 +2354,7 @@ class CommandLineTest(BoardCase):
         self.assertFalse(os.path.exists(called))    # asking could start a server that is not running
         self.assertFalse(os.path.exists(os.path.join(self.state, "boards")))
 
+    @unittest.skipIf(sys.platform == "win32", "live board requires POSIX terminal support")
     def test_open_pane_finds_its_window_through_rex_inside_a_block(self):
         env = self.rex_env([{"block_id": "block:c", "label": "ah01 · demo"}],
                            {"block_id": "block:c", "rect": [0, 0, 1, 1]})
@@ -2333,6 +2367,7 @@ class CommandLineTest(BoardCase):
         self.assertTrue(calls[-1].startswith("split -s session:1 -b block:c --split=right"), calls)
 
 
+@unittest.skipIf(sys.platform == "win32", "requires a POSIX controlling terminal and termios")
 class TerminalTest(BoardCase):
     """The TUI in a pseudo terminal of its own, started through the real entry point."""
 
@@ -2535,6 +2570,7 @@ class ConfigAndCoreTest(BoardCase):
 
     CTX = {"host": "rex", "session_id": "session:1", "window_id": "window:1", "block_id": "block:c", "bus_dir": None}
 
+    @unittest.skipIf(sys.platform == "win32", "live board requires POSIX terminal support")
     def test_built_in_board_opens_by_default(self):
         path = self.board()
         self.assertTrue(core.show_board(path, self.cfg(), ctx=self.CTX, launcher="/venv/bin/ah01", host=self.host()))
@@ -2555,9 +2591,9 @@ class ConfigAndCoreTest(BoardCase):
     def test_own_viewer_replaces_the_built_in_board(self):
         path = self.board()
         marker = os.path.join(self.tmp, "viewed.txt")
-        viewer = self.fake_bin("viewer", f'#!/bin/sh\nprintf "%s" "$1" > "{marker}"\n')
+        viewer = self.fake_bin("viewer", self.marker_script(marker, 1))
         host = self.host()
-        cfg = self.cfg(f'[board]\nviewer_command = ["{viewer}", "{{file}}"]\n')
+        cfg = self.cfg(f'[board]\nviewer_command = [{json.dumps(viewer)}, "{{file}}"]\n')
         self.assertTrue(core.show_board(path, cfg, ctx=self.CTX, launcher="/x", host=host))
         self.assertEqual(self.read(marker), path)
         self.assertEqual(self.fake.calls, [])
@@ -2568,6 +2604,7 @@ class ConfigAndCoreTest(BoardCase):
         self.assertFalse(core.show_board(path, missing, ctx=self.CTX, launcher="/x", host=host))
         self.assertEqual(self.fake.calls, [])
 
+    @unittest.skipIf(sys.platform == "win32", "live board requires POSIX terminal support")
     def test_successor_keeps_the_open_board_and_never_opens_a_second_one(self):
         path = self.board()
         self.write(board.state_file("block:b"), json.dumps({"pid": os.getpid(), "file": path}))
@@ -2578,6 +2615,7 @@ class ConfigAndCoreTest(BoardCase):
         self.assertEqual(self.fake.sent("split"), [])
         self.assertEqual(self.fake.sent("block", "close"), [])
 
+    @unittest.skipIf(sys.platform == "win32", "live board requires POSIX terminal support")
     def test_successor_never_reopens_a_board_the_user_closed(self):
         path = self.board()
         host = self.host([CONDUCTOR, ("block:s", "", [0, 0.5, 0.65, 0.5])])
@@ -2587,6 +2625,7 @@ class ConfigAndCoreTest(BoardCase):
         self.assertTrue(core.show_board(path, self.cfg(), ctx=successor, launcher="/x", host=host))
         self.assertEqual(len(self.fake.sent("split")), 1)   # a fresh start opens it
 
+    @unittest.skipIf(sys.platform == "win32", "live board requires POSIX terminal support")
     def test_successor_still_replaces_a_dead_board_in_its_block(self):
         path = self.board()
         host = self.host([CONDUCTOR, ("block:b", "board", [0.65, 0, 0.35, 1])])

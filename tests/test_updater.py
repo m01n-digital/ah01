@@ -6,8 +6,10 @@ import io
 import json
 import os
 import stat
+import sys
 import threading
 import time
+import unittest
 from unittest import mock
 
 from tests.helpers import IsolatedCase
@@ -38,7 +40,7 @@ class UpdaterCase(IsolatedCase):
         own = self.bin
 
         def only_fakes(kind, env=None):
-            path = os.path.join(own, kind)
+            path = os.path.join(own, kind + ".cmd" if sys.platform == "win32" else kind)
             return path if os.path.isfile(path) else None
 
         # Never the real CLIs: binaries only from self.bin, and no real process table.
@@ -49,11 +51,18 @@ class UpdaterCase(IsolatedCase):
 
     def agent(self, kind, version, update="exit 0"):
         self.write(os.path.join(self.data, f"{kind}.version"), version + "\n")
+        if sys.platform == "win32":
+            self.fake_bin(kind, f'@echo off\nset "D={self.data}"\n>>"%D%\\{kind}.calls" echo %*\n'
+                          f'if "%1"=="update" goto update\nset /p V=<"%D%\\{kind}.version"\n'
+                          f'echo {PREFIX[kind]}%V%{SUFFIX[kind]}\nexit /b 0\n:update\n{update}\n')
+            return
         self.fake_bin(kind, FAKE.format(data=self.data, kind=kind, prefix=PREFIX[kind], suffix=SUFFIX[kind],
                                         update=update))
 
     def bump(self, version):
         """An update command that installs `version`."""
+        if sys.platform == "win32":
+            return f'>"%D%\\%~n0.version" echo {version}\n>"%D%\\%~n0.out" echo Updated to {version}\nexit /b 0'
         return f'echo "{version}" > "$D/$(basename "$0").version"; echo "Updated to {version}"; exit 0'
 
     def calls(self, kind):
@@ -133,6 +142,7 @@ class GuardTest(UpdaterCase):
         self.assertEqual(self.auto("pi")[0], "off")
         self.assertEqual(self.calls("pi"), [])
 
+    @unittest.skipIf(sys.platform == "win32", "automatic updates require the POSIX process table")
     def test_never_raises(self):
         with mock.patch.object(updater, "_auto_update", side_effect=RuntimeError("boom")):
             outcome, err = self.auto("claude")
@@ -140,6 +150,7 @@ class GuardTest(UpdaterCase):
         self.assertIn("update of claude skipped (RuntimeError: boom)", err)
 
 
+@unittest.skipIf(sys.platform == "win32", "automatic updates require POSIX ps and shell agents")
 class CodexTest(UpdaterCase):
     def test_newer_version_is_installed_and_then_quiet(self):
         self.agent("codex", "0.172.0", self.bump("0.177.1"))
@@ -151,9 +162,10 @@ class CodexTest(UpdaterCase):
         entry = self.entries()["codex"]
         self.assertEqual((entry["last_outcome"], entry["from_version"], entry["to_version"], entry["cooldown_until"]),
                          ("updated", "0.172.0", "0.177.1", None))
-        self.assertEqual(stat.S_IMODE(os.stat(self.state_dir()).st_mode), 0o700)
-        self.assertEqual(stat.S_IMODE(os.stat(os.path.join(self.state_dir(), "state.json")).st_mode), 0o600)
-        self.assertEqual(stat.S_IMODE(os.stat(os.path.join(self.state_dir(), "codex.lock")).st_mode), 0o600)
+        if sys.platform != "win32":
+            self.assertEqual(stat.S_IMODE(os.stat(self.state_dir()).st_mode), 0o700)
+            self.assertEqual(stat.S_IMODE(os.stat(os.path.join(self.state_dir(), "state.json")).st_mode), 0o600)
+            self.assertEqual(stat.S_IMODE(os.stat(os.path.join(self.state_dir(), "codex.lock")).st_mode), 0o600)
         # The next start: the cache names no newer version, nothing runs but --version.
         self.assertEqual(self.auto("codex"), ("up_to_date", ""))
         self.assertEqual(len(self.updates("codex")), 1)
@@ -218,6 +230,7 @@ class CodexTest(UpdaterCase):
         self.assertEqual(self.auto("codex", table=broken)[0], "skipped_active")
         self.assertEqual(self.updates("codex"), [])
 
+    @unittest.skipIf(sys.platform == "win32", "requires POSIX process groups and signals")
     def test_timeout_ends_the_whole_process_group(self):
         pidfile = os.path.join(self.data, "grandchild.pid")
         self.agent("codex", "0.172.0", f'sleep 60 & echo $! > "{pidfile}"; sleep 60')
@@ -266,6 +279,7 @@ class ProcessTest(IsolatedCase):
         self.assertEqual(updater.active_processes("claude", table, own_pid=99), [])
 
 
+@unittest.skipIf(sys.platform == "win32", "automatic updates require POSIX ps and shell agents")
 class ClaudeAndAgyTest(UpdaterCase):
     def test_claude_checks_once_per_interval(self):
         self.agent("claude", "2.1.345", "echo 'Claude Code is up to date (2.1.345)'; exit 0")
@@ -326,6 +340,7 @@ class ClaudeAndAgyTest(UpdaterCase):
                 os.unlink(os.path.join(self.state_dir(), "state.json"))
 
 
+@unittest.skipIf(sys.platform == "win32", "automatic updates require POSIX ps and shell agents")
 class SafetyTest(UpdaterCase):
     def test_symlinked_or_broken_caches_are_ignored(self):
         self.agent("codex", "0.172.0", self.bump("0.177.1"))
@@ -338,8 +353,9 @@ class SafetyTest(UpdaterCase):
             self.write(os.path.join(self.home, ".codex", "version.json"), text)
             self.assertEqual(self.auto("codex")[0], "no_hint")
         os.unlink(os.path.join(self.home, ".codex", "version.json"))
-        os.mkfifo(os.path.join(self.home, ".codex", "version.json"))
-        self.assertEqual(self.auto("codex")[0], "no_hint", "a FIFO never blocks the start")
+        if hasattr(os, "mkfifo"):
+            os.mkfifo(os.path.join(self.home, ".codex", "version.json"))
+            self.assertEqual(self.auto("codex")[0], "no_hint", "a FIFO never blocks the start")
         self.assertEqual(self.updates("codex"), [])
 
     def test_symlinked_update_folder_is_refused_fail_open(self):
@@ -371,6 +387,7 @@ class SafetyTest(UpdaterCase):
         self.assertEqual(sorted(self.entries()), ["claude", "codex"])
 
 
+@unittest.skipIf(sys.platform == "win32", "automatic updates require POSIX ps and shell agents")
 class LockTest(UpdaterCase):
     def test_a_held_lock_is_waited_for_and_then_skipped(self):
         self.agent("codex", "0.172.0", self.bump("0.177.1"))
@@ -448,7 +465,7 @@ class CommandTest(UpdaterCase):
         self.three()
         code, out, _ = self.run_cmd("--dry-run", "--agent", "codex")
         self.assertEqual(code, 0)
-        self.assertIn(f"codex: would run: {os.path.join(self.bin, 'codex')} update", out)
+        self.assertIn(f"codex: would run: {os.path.join(self.bin, 'codex.cmd' if sys.platform == 'win32' else 'codex')} update", out)
         self.assertEqual(self.updates("codex"), [])
         self.assertFalse(os.path.exists(self.state_dir()))
 
@@ -571,6 +588,7 @@ class ReviewFixTest(UpdaterCase):
                 with self.assertRaises(OSError):
                     updater.active_processes("codex", REAL_PROCESS_TABLE)
 
+    @unittest.skipIf(sys.platform == "win32", "automatic updates require the POSIX process table")
     def test_failing_ps_skips_the_codex_update_before_a_start_and_by_hand(self):
         self.fake_bin("ps", "#!/bin/sh\necho 'ps: broken' >&2\nexit 1\n")
         self.agent("codex", "0.172.0", self.bump("0.177.1"))
@@ -585,6 +603,7 @@ class ReviewFixTest(UpdaterCase):
         code, out, _ = self.run_cmd("--agent", "codex", "--check", table=REAL_PROCESS_TABLE)
         self.assertIn("running: unknown (process list failed)", out)
 
+    @unittest.skipIf(sys.platform == "win32", "requires a POSIX shell stub with its own update script")
     def test_force_warns_on_stderr_before_the_update_runs(self):
         self.agent("codex", "0.172.0", self.bump("0.177.1"))
         self.codex_cache("0.177.1")
@@ -612,6 +631,7 @@ class ReviewFixTest(UpdaterCase):
                 self.assertIn(expected, seen[0])
 
     # 2. The timeout ends the whole process group, also a child that ignores SIGTERM.
+    @unittest.skipIf(sys.platform == "win32", "requires POSIX process groups and signals")
     def test_timeout_kills_a_child_that_ignores_sigterm(self):
         pidfile = os.path.join(self.data, "stubborn.pid")
         script = os.path.join(self.bin, "stubborn-update")
@@ -638,6 +658,7 @@ class ReviewFixTest(UpdaterCase):
                 pass
             self.fail("a child that ignores SIGTERM survived the timeout")
 
+    @unittest.skipIf(sys.platform == "win32", "requires POSIX process groups and signals")
     def test_end_group_waits_for_the_group_not_only_its_leader(self):
         proc = mock.Mock(pid=4321)
         proc.poll.return_value = 0                        # the leader is gone at once, a child is not
@@ -658,6 +679,7 @@ class ReviewFixTest(UpdaterCase):
         self.addCleanup(updater.release, fd)
         return fd
 
+    @unittest.skipIf(sys.platform == "win32", "automatic updates require the POSIX process table")
     def test_start_with_auto_update_off_waits_for_a_running_update(self):
         self.agent("codex", "0.172.0", self.bump("0.177.1"))
         fd = updater.acquire(os.path.join(updater.ensure_updates_dir(), "codex.lock"), 0)
@@ -675,6 +697,7 @@ class ReviewFixTest(UpdaterCase):
         self.assertIn("an update of codex is running right now, waiting up to 125 s", err)
         self.assertEqual(self.calls("codex"), [])
 
+    @unittest.skipIf(sys.platform == "win32", "automatic updates require the POSIX process table")
     def test_fast_path_reasons_wait_too_and_time_out_fail_open(self):
         self.agent("codex", "0.172.0", self.bump("0.177.1"))
         self.hold_codex_lock()
@@ -688,6 +711,7 @@ class ReviewFixTest(UpdaterCase):
                     self.assertIn("still runs after 1 s, starting anyway", err)
         self.assertEqual(self.updates("codex"), [])
 
+    @unittest.skipIf(sys.platform == "win32", "automatic updates require the POSIX process table")
     def test_waiting_only_reads_and_skips_guarded_or_unsafe_folders(self):
         self.agent("codex", "0.172.0")
         with mock.patch("time.sleep") as sleep:
@@ -718,6 +742,7 @@ class ReviewFixTest(UpdaterCase):
         second.join(30)
         return [json.loads(out)["agents"]["codex"] | {"code": code} for code, out, _ in results]
 
+    @unittest.skipIf(sys.platform == "win32", "requires a POSIX shell stub with its own update script")
     def test_parallel_manual_update_respects_the_cooldown_just_set(self):
         self.agent("codex", "0.172.0", "sleep 1; exit 4")
         self.codex_cache("0.177.1")
@@ -726,6 +751,7 @@ class ReviewFixTest(UpdaterCase):
         self.assertEqual((second["status"], second["code"]), ("skipped_cooldown", 0))
         self.assertEqual(len(self.updates("codex")), 1)
 
+    @unittest.skipIf(sys.platform == "win32", "requires a POSIX shell stub with its own update script")
     def test_parallel_manual_update_does_not_repeat_a_finished_one(self):
         self.agent("codex", "0.172.0", "sleep 1; " + self.bump("0.177.1"))
         self.codex_cache("0.177.1")
@@ -736,6 +762,7 @@ class ReviewFixTest(UpdaterCase):
         self.assertIn("updated meanwhile by another run (0.177.1)",
                       updater._line("codex", dict(second, status="done_by_other"), {}))
 
+    @unittest.skipIf(sys.platform == "win32", "requires a POSIX shell stub with its own update script")
     def test_binary_gone_under_the_lock_is_not_installed(self):
         self.agent("claude", "2.1.345", "exit 0")
         info = updater.status("claude", os.environ, self.cfg(), time.time(), {}, lambda: [])
@@ -746,6 +773,7 @@ class ReviewFixTest(UpdaterCase):
         self.assertEqual((status, info["installed"]), ("not_installed", False))
 
     # 5. Exit codes of --version and the real outcome of an update.
+    @unittest.skipIf(sys.platform == "win32", "requires a POSIX shell stub with its own update script")
     def test_failing_version_command_is_no_version(self):
         for body, expected in (('echo "Error 127: launcher failed"; exit 127', None),
                                ('echo "Error 127: launcher failed"; exit 0', None),
@@ -759,6 +787,7 @@ class ReviewFixTest(UpdaterCase):
             self.assertIsNone(updater.parse_version(text), text)
             self.assertIsNone(updater.version_text(text), text)
 
+    @unittest.skipIf(sys.platform == "win32", "requires a POSIX shell stub with its own update script")
     def test_binary_gone_after_the_update_is_failed(self):
         self.agent("claude", "2.1.345", 'rm -f "$0"; exit 0')
         code, out, _ = self.run_cmd("--agent", "claude", "--json")
@@ -769,6 +798,7 @@ class ReviewFixTest(UpdaterCase):
         self.assertEqual(updater.outcome_of(0, "2.1.345", None, None), "failed")
         self.assertEqual(updater.outcome_of(0, None, None, None), "failed")
 
+    @unittest.skipIf(sys.platform == "win32", "requires a POSIX shell stub with its own update script")
     def test_unchanged_codex_target_is_not_updated_by_hand(self):
         self.agent("codex", "0.172.0", "exit 0")
         self.codex_cache("0.177.1")
@@ -787,6 +817,7 @@ class ReviewFixTest(UpdaterCase):
         self.assertEqual(outcome, "unchanged")
         self.assertIn("Next try in 60 minutes at the earliest", err)
 
+    @unittest.skipIf(sys.platform == "win32", "automatic updates require the POSIX process table")
     def test_timeout_and_repeated_failure_name_the_real_cooldown(self):
         self.agent("codex", "0.172.0", "exit 0")
         self.codex_cache("0.177.1")
@@ -802,6 +833,7 @@ class ReviewFixTest(UpdaterCase):
         self.assertIn("stopped after 1 s, starting the installed version. Next try in 60 minutes at the earliest", err)
 
     # 6. Reading also refuses a symlink anywhere on the way and folders of others.
+    @unittest.skipIf(sys.platform == "win32", "automatic updates require the POSIX process table")
     def test_state_behind_a_symlinked_parent_is_not_read(self):
         self.agent("codex", "0.172.0", self.bump("0.177.1"))
         self.codex_cache("0.177.1")
@@ -839,6 +871,7 @@ class ReviewFixTest(UpdaterCase):
         self.assertFalse(updater.claude_fresh({"CLAUDE_CONFIG_DIR": os.path.join(link, "claude")}, "2.1.345", 3600,
                                               time.time()))
 
+    @unittest.skipIf(sys.platform == "win32", "requires POSIX ownership checks")
     def test_folders_of_another_user_are_not_read(self):
         self.write(os.path.join(self.state_dir(), "state.json"), json.dumps({"agents": {"codex": {
             "cooldown_until": time.time() + 9999}}}))
@@ -857,6 +890,7 @@ class ReviewFixTest(UpdaterCase):
             self.assertFalse(updater.private_folder(self.state_dir()))
 
 
+@unittest.skipIf(sys.platform == "win32", "Homebrew symlinks, executable bits and /bin/sh")
 class CodexSymlinkTest(UpdaterCase):
     """codex behind a symlink chain (Homebrew cask) is updated through the resolved file."""
 

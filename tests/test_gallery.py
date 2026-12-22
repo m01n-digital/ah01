@@ -1,20 +1,23 @@
 """Gallery storage, conversion, graphics, terminal lifecycle and Rex pane integration."""
 import base64
 from concurrent.futures import ThreadPoolExecutor
-import fcntl
 import io
 import json
 import os
 from pathlib import Path
-import pty
 import select
 import struct
 import subprocess
 import sys
-import termios
 import time
+import unittest
 from unittest import mock
 import zlib
+
+if sys.platform != "win32":
+    import fcntl
+    import pty
+    import termios
 
 from tests.helpers import IsolatedCase
 from ah01 import gallery, host_rex, runs
@@ -34,8 +37,9 @@ class ManifestTests(IsolatedCase):
             list(workers.map(lambda i: gallery.update_manifest(path, {f"/draft/{i}.png": "image"}), range(32)))
         data = gallery.read_manifest(path)
         self.assertEqual((data["revision"], len(data["items"])), (32, 32))
-        self.assertEqual(Path(path).stat().st_mode & 0o777, 0o600)
-        self.assertEqual(Path(path).parent.stat().st_mode & 0o777, 0o700)
+        if sys.platform != "win32":
+            self.assertEqual(Path(path).stat().st_mode & 0o777, 0o600)
+            self.assertEqual(Path(path).parent.stat().st_mode & 0o777, 0o700)
 
     def test_directory_dedupe_order_and_manifest_updates(self):
         root = Path(self.tmp).resolve()
@@ -287,7 +291,8 @@ class ViewerTests(IsolatedCase):
                     raise subprocess.CalledProcessError(1, argv)
                 Path(argv[-1].removeprefix("png:")).write_bytes(png())
 
-            with mock.patch.object(gallery.sys, "platform", "linux"), mock.patch("shutil.which", side_effect=lambda x: x), \
+            with mock.patch.object(gallery.sys, "platform", "linux"), \
+                    mock.patch.object(gallery._platform, "IS_WINDOWS", False), mock.patch("shutil.which", side_effect=lambda x: x), \
                     mock.patch("subprocess.run", side_effect=convert):
                 result = cache.preview(item, (1, 2))
                 self.assertEqual(Path(result).read_bytes(), png())
@@ -300,7 +305,7 @@ class ViewerTests(IsolatedCase):
 
     def test_empty_missing_and_video_placeholder_are_safe_and_clipped(self):
         cache = gallery.PreviewCache(self.tmp)
-        path = Path(self.tmp) / "film\x1b[2J\x7f.mkv"
+        path = Path(self.tmp) / ("film.mkv" if sys.platform == "win32" else "film\x1b[2J\x7f.mkv")
         path.touch()
         item = {"kind": "video", "caption": "\n\x85tab\t", "path": str(path)}
         selection = gallery.Selection()
@@ -332,6 +337,7 @@ class ViewerTests(IsolatedCase):
         for stream in ("stdin", "stdout", "stderr"):
             self.assertEqual(kwargs[stream], subprocess.DEVNULL)
 
+    @unittest.skipIf(sys.platform == "win32", "requires pty.openpty and termios")
     def test_live_pty_selection_revision_image_replacement_and_exit(self):
         a, b = [Path(self.tmp).resolve() / name for name in ("first.png", "second.png")]
         for path in (a, b):
@@ -398,6 +404,7 @@ class ViewerTests(IsolatedCase):
         self.assertFalse(Path(gallery.state_file("block:test")).exists())
 
 
+@unittest.skipIf(sys.platform == "win32", "requires pty.openpty and termios")
 class NoteModeTests(IsolatedCase):
     """The open note prompt (c) must never block new manifests, target switches or resizes."""
     DISCARDED = b"Gallery updated; unsaved note discarded."
@@ -664,6 +671,7 @@ class QuitTests(IsolatedCase):
             code = gallery.view(manifest, host=host, env=env)
         return code, host, draw, script
 
+    @unittest.skipIf(sys.platform == "win32", "requires pty.openpty and termios")
     def test_esc_keeps_gallery_open_and_clears_message_then_q_closes_pane(self):
         keys = [("key", "ESC"), ("key", "x"), ("key", "ESC"), ("key", "ESC"), ("key", "q")]
         code, host, draw, script = self.run_view(keys)
@@ -674,10 +682,12 @@ class QuitTests(IsolatedCase):
         self.assertEqual(messages[-1], "")
         host.close.assert_called_once_with(host.context.return_value, "g")
 
+    @unittest.skipIf(sys.platform == "win32", "requires pty.openpty and termios")
     def test_ctrl_c_closes_own_gallery_pane_once(self):
         _, host, _, _ = self.run_view([("key", "\x03")])
         host.close.assert_called_once_with(host.context.return_value, "g")
 
+    @unittest.skipIf(sys.platform == "win32", "requires pty.openpty and termios")
     def test_foreign_label_or_no_rex_never_closes(self):
         for label in ("shell", "", "ah01 · topic", "ah01"):
             with self.subTest(label=label):
@@ -687,11 +697,13 @@ class QuitTests(IsolatedCase):
         host.close.assert_not_called()
         host.context.assert_not_called()
 
+    @unittest.skipIf(sys.platform == "win32", "requires pty.openpty and termios")
     def test_eof_never_closes(self):
         code, host, _, _ = self.run_view([("eof", None)])
         self.assertEqual(code, 0)
         host.close.assert_not_called()
 
+    @unittest.skipIf(sys.platform == "win32", "requires pty.openpty and termios")
     def test_sigterm_never_closes(self):
         import signal
 
@@ -710,6 +722,7 @@ class QuitTests(IsolatedCase):
             self.assertEqual(gallery.view(manifest, host=host, env={"REX_BLOCK": "g"}), 0)
         host.close.assert_not_called()
 
+    @unittest.skipIf(sys.platform == "win32", "requires pty.openpty and termios")
     def test_close_failure_is_silent(self):
         for error in (gallery.core.HostError("busy"), OSError("gone")):
             with self.subTest(error=error):
@@ -819,6 +832,7 @@ class PaneTests(IsolatedCase):
             with mock.patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 0, cmd)):
                 self.assertFalse(gallery.viewer_running(host, {}, "g", os.environ))
 
+    @unittest.skipIf(sys.platform == "win32", "gallery viewer requires POSIX terminal support")
     def test_split_at_worker_limit_reuse_switch_and_toggle(self):
         host = mock.Mock()
         env = dict(os.environ, REX_BLOCK="c", BUS_DIR=self.tmp)
@@ -856,6 +870,7 @@ class PaneTests(IsolatedCase):
         return gallery.open_or_toggle_pane_rex(host=host, env=dict(os.environ, REX_BLOCK="c"),
                                                explicit_file=str(Path(self.tmp) / "gallery.json"), **kwargs)
 
+    @unittest.skipIf(sys.platform == "win32", "gallery viewer requires POSIX terminal support")
     def test_replace_two_orphans_in_place_without_wait(self):
         host = self.pane_host(("old", " GALLERY "), ("extra", "gallery"))
         with mock.patch.object(gallery, "wait_for_viewer") as wait:
@@ -866,6 +881,7 @@ class PaneTests(IsolatedCase):
                                 "--label", "gallery"])
         self.assertEqual([call.args[1] for call in host.close.call_args_list], ["extra", "old"])
 
+    @unittest.skipIf(sys.platform == "win32", "gallery viewer requires POSIX terminal support")
     def test_replace_failure_closes_only_new_pane(self):
         host = self.pane_host(("old", "gallery"))
         host.close.side_effect = [gallery.core.HostError("busy"), None]
@@ -873,6 +889,7 @@ class PaneTests(IsolatedCase):
             self.open_pane(host)
         self.assertEqual([call.args[1] for call in host.close.call_args_list], ["old", "new"])
 
+    @unittest.skipIf(sys.platform == "win32", "gallery viewer requires POSIX terminal support")
     def test_toggle_orphan_and_protect_self(self):
         host = self.pane_host(("old", "gallery"))
         host.context.return_value["block_id"] = "old"
@@ -885,6 +902,7 @@ class PaneTests(IsolatedCase):
             wait.assert_not_called()
         host.close.assert_called_once_with(host.context.return_value, "old")
 
+    @unittest.skipIf(sys.platform == "win32", "gallery viewer requires POSIX terminal support")
     def test_duplicate_prefers_live_viewer_in_either_order(self):
         self.write(gallery.state_file("live"), json.dumps({"file": "previous", "pid": os.getpid()}))
         for order in (("old", "live"), ("live", "old")):
@@ -896,6 +914,7 @@ class PaneTests(IsolatedCase):
             host.close.assert_called_once_with(host.context.return_value, "old")
             host.rex_json.assert_not_called()
 
+    @unittest.skipIf(sys.platform == "win32", "gallery viewer requires POSIX terminal support")
     def test_starting_viewer_gets_mailbox_and_unresponsive_viewer_is_replaced(self):
         host = self.pane_host(("old", "gallery"))
         host.block_call.return_value = {"foreground": {"pid": 123}}
@@ -907,6 +926,7 @@ class PaneTests(IsolatedCase):
             self.open_pane(host)
         host.close.assert_called_once_with(host.context.return_value, "old")
 
+    @unittest.skipIf(sys.platform == "win32", "gallery viewer requires POSIX terminal support")
     def test_worker_resizing_is_best_effort(self):
         from tests.helpers import worker_grid
         host = self.pane_host(("w1", "one"), ("w2", "two"))

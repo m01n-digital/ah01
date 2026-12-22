@@ -117,7 +117,8 @@ def subagent_source(source):
 
 def claude_subagent(payload):
     # Claude also sets agent_type in main sessions started with a named agent.
-    return bool(f"{os.sep}subagents{os.sep}" in str(payload.get("transcript_path") or "")
+    path = os.path.normcase(str(payload.get("transcript_path") or ""))
+    return bool(f"{os.sep}subagents{os.sep}" in path
                 or payload.get("isSidechain") is True or payload.get("agent_id"))
 
 

@@ -245,7 +245,15 @@ class StaleItem(Exception):
 def lock_file(path, env=None):
     """The lock file of a board. It is in the state directory and carries the hash of the real path of
     the board, so a link and its target share one lock and nothing is ever put into a project folder."""
-    digest = hashlib.sha256(os.fsencode(os.path.realpath(path))).hexdigest()
+    real = os.path.realpath(path)
+    if _platform.IS_WINDOWS:
+        # A concurrent replace can make realpath return the extended spelling of the same path.
+        real = os.path.normcase(real)
+        if real.startswith("\\\\?\\unc\\"):
+            real = "\\\\" + real[8:]
+        elif real.startswith("\\\\?\\") and real[5:7] == ":\\":
+            real = real[4:]
+    digest = hashlib.sha256(os.fsencode(real)).hexdigest()
     return os.path.join(boards_dir(env), f"lock-{digest}.lock")
 
 
@@ -1090,6 +1098,8 @@ _started = []   # editors started in the background, collected again by reap()
 def is_terminal_editor(argv, env=None):
     env = os.environ if env is None else env
     name = os.path.basename(argv[0]).lower() if argv else ""
+    if _platform.IS_WINDOWS:
+        name = _platform.strip_exe(name)
     if name in ("emacs", "emacsclient"):
         if any(arg in EMACS_TERMINAL_FLAGS for arg in argv[1:]):
             return True
@@ -1110,7 +1120,15 @@ def editor_command(path, cfg=None, env=None):
     argv = list(cfg.board_editor)
     if not argv:
         try:
-            argv = shlex.split(env.get("VISUAL") or env.get("EDITOR") or "")
+            command = env.get("VISUAL") or env.get("EDITOR") or ""
+            if _platform.IS_WINDOWS:
+                # A backslash in a Windows executable path is a separator, not an escape.
+                lexer = shlex.shlex(command, posix=True)
+                lexer.whitespace_split = True
+                lexer.commenters = lexer.escape = ""
+                argv = list(lexer)
+            else:
+                argv = shlex.split(command)
         except ValueError:
             argv = []
     if argv:
@@ -1119,6 +1137,8 @@ def editor_command(path, cfg=None, env=None):
         else:
             argv.append(path)
         argv[0] = os.path.expanduser(argv[0])
+        if _platform.IS_WINDOWS:
+            argv[0] = os.path.normpath(argv[0])
         return argv, is_terminal_editor(argv, env)
     if sys.platform == "darwin":
         return ["open", path], False
@@ -1148,7 +1168,7 @@ def open_in_editor(path, cfg=None, env=None, handover=None):
             return "terminal", argv[0]
         reap()
         _started.append(subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                         stderr=subprocess.DEVNULL, start_new_session=True))
+                                         stderr=subprocess.DEVNULL, **_platform.detached_popen_kwargs()))
         return "background", argv[0]
     except OSError as exc:
         return "error", f"{argv[0]}: {exc.strerror or exc}"

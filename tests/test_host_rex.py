@@ -2,6 +2,7 @@
 import json
 import os
 import subprocess
+import sys
 import unittest
 
 from tests.helpers import Completed, FakeRex, IsolatedCase, worker_grid
@@ -28,7 +29,7 @@ def session(*windows):
 
 
 def dead_pid():
-    proc = subprocess.Popen(["/usr/bin/true"])
+    proc = subprocess.Popen([sys.executable, "-c", "pass"])
     proc.wait()
     return proc.pid
 
@@ -1753,6 +1754,7 @@ class StatusTest(HostCase):
         status.close()
         self.assertTrue(status.stop.is_set())
 
+    @unittest.skipIf(sys.platform == "win32", "projects/ uses POSIX symlinks and flock")
     def test_status_keeps_the_project_link_up_to_date_without_scanning_every_beat(self):
         from unittest import mock
         self.write(os.path.join(self.bus, ".session.json"), json.dumps(
@@ -1830,6 +1832,7 @@ class StatusTest(HostCase):
         folder = runs.projects_dir(self.state)
         return sorted(os.listdir(folder)) if os.path.isdir(folder) else []
 
+    @unittest.skipIf(sys.platform == "win32", "projects/ uses POSIX symlinks and flock")
     def test_a_long_title_change_beyond_48_characters_still_moves_the_link(self):
         status = self.link_state("# " + "x" * 60 + "A\n")
         status.sync_once()
@@ -1843,6 +1846,7 @@ class StatusTest(HostCase):
         self.assertNotEqual(first, second)
         status.close()
 
+    @unittest.skipIf(sys.platform == "win32", "projects/ uses POSIX symlinks and flock")
     def test_a_failed_first_attempt_is_made_again_and_then_links_all_runs(self):
         status = self.link_state()
         folder = runs.projects_dir(self.state)
@@ -1858,6 +1862,7 @@ class StatusTest(HostCase):
         self.assertEqual(self.links(), ["Altes Projekt (2025-12-01)", "Release 2.0 (2026-01-01)"])
         status.close()
 
+    @unittest.skipIf(sys.platform == "win32", "projects/ uses POSIX symlinks and flock")
     def test_an_empty_projects_folder_does_not_count_as_the_first_sync(self):
         status = self.link_state()
         os.makedirs(runs.projects_dir(self.state))
@@ -1865,6 +1870,7 @@ class StatusTest(HostCase):
         self.assertEqual(self.links(), ["Altes Projekt (2025-12-01)", "Release 2.0 (2026-01-01)"])
         status.close()
 
+    @unittest.skipIf(sys.platform == "win32", "projects/ uses POSIX symlinks and flock")
     def test_a_busy_projects_lock_is_not_cached_as_done(self):
         import fcntl
         status = self.link_state()
@@ -1881,6 +1887,7 @@ class StatusTest(HostCase):
         self.assertEqual(len(self.links()), 2)
         status.close()
 
+    @unittest.skipIf(sys.platform == "win32", "projects/ uses POSIX symlinks and flock")
     def test_the_link_sync_never_holds_the_run_lock(self):
         import fcntl
         from unittest import mock

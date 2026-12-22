@@ -610,8 +610,8 @@ def live_state(host, target):
     data, errors = host.query(target.ctx, target.block_id)
     proc = data.get("process")
     foreground = (proc or {}).get("foreground") or {}
-    agent = next((core.AGENT_MAP[name] for field in ("name", "invoked_path", "argv0")
-                  if (name := os.path.basename(foreground.get(field) or "").lower()) in core.AGENT_MAP), None)
+    agent = next((kind for field in ("name", "invoked_path", "argv0")
+                  if (kind := agents.agent_of_program(foreground.get(field)))), None)
     records = (data.get("program_status") or {}).get("records") or []
     record = records[0] if records and isinstance(records[0], dict) else {}
     status = record.get("state")
@@ -1668,6 +1668,15 @@ class Handler(BaseHTTPRequestHandler):
             if post:
                 self.close_connection = True  # a refused body may still be unread
             self.reply(exc.status, {"error": exc.message})
+            if post and _platform.IS_WINDOWS:
+                # Closing a socket with unread data can reset the connection before the
+                # client receives the rejection. Finish sending, then discard queued bytes only.
+                try:
+                    self.connection.shutdown(socket.SHUT_WR)
+                    self.connection.setblocking(False)
+                    self.connection.recv(65536)
+                except OSError:
+                    pass
         except (BrokenPipeError, ConnectionResetError, TimeoutError):
             self.close_connection = True
         except (core.HostError, OSError):

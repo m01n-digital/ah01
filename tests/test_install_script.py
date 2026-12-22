@@ -54,6 +54,7 @@ exit 0
 """
 
 
+@unittest.skipIf(sys.platform == "win32", "executes the POSIX install.sh script")
 class InstallScriptCase(IsolatedCase):
     def setUp(self):
         super().setUp()
@@ -324,6 +325,7 @@ class VenvFallbackTest(InstallScriptCase):
 
 
 class ShippedFilesTest(unittest.TestCase):
+    @unittest.skipIf(sys.platform == "win32", "checks POSIX executable mode bits")
     def test_install_script_is_executable(self):
         self.assertTrue(os.access(SCRIPT, os.X_OK))
 
@@ -498,6 +500,7 @@ class RemovalInstructionsTest(IsolatedCase):
         self.assertEqual(commands, ["ah01 --uninstall-hooks", "ah01 --uninstall-skill", "uv tool uninstall ah01"])
         self.assertIsNone(re.search(r"\b(rm|rmdir|find|xargs)\b", removal_instructions()))
 
+    @unittest.skipIf(sys.platform == "win32", "runs the documented /bin/sh removal commands")
     def test_identical_copy_under_an_agent_ah01_never_installed_for_stays(self):
         # Installed for Codex only. Under Claude lies a copy put there by hand that is byte for byte the
         # packaged SKILL.md: the same content, but not installed by ah01 for that agent.
@@ -526,11 +529,13 @@ class RemovalInstructionsTest(IsolatedCase):
         self.assertFalse(os.path.exists(self.installer.receipt_file()))
         self.assertEqual(self.read(self.uv_log), "uv tool uninstall ah01\n")
 
+    @unittest.skipIf(sys.platform == "win32", "runs the documented /bin/sh removal commands")
     def test_removal_without_any_installed_skill_still_runs_through(self):
         result = self.remove()
         self.assertIn("nothing was removed", result.stdout)
         self.assertEqual(self.read(self.uv_log), "uv tool uninstall ah01\n")
 
+    @unittest.skipIf(sys.platform == "win32", "runs the documented /bin/sh removal commands")
     def test_handbook_of_an_agent_ah01_never_installed_for_stays(self):
         # The skill was installed for Codex only. Claude has a handbook somebody wrote by hand in a
         # folder of the same name: the removal must not take it for ah01's.
@@ -544,6 +549,7 @@ class RemovalInstructionsTest(IsolatedCase):
         self.assertFalse(os.path.exists(self.folder("agy")), "nothing is created for an agent without a skill")
         self.assertEqual(self.read(self.uv_log), "uv tool uninstall ah01\n")
 
+    @unittest.skipIf(sys.platform == "win32", "runs the documented /bin/sh removal commands")
     def test_installed_copies_go_in_both_languages_and_edited_ones_stay(self):
         self.assertEqual(self.cli("--install-skill", "--target", "claude").returncode, 0)
         self.assertEqual(self.cli("--lang", "de", "--install-skill", "--target", "codex").returncode, 0)
@@ -559,6 +565,7 @@ class RemovalInstructionsTest(IsolatedCase):
         self.assertEqual(os.listdir(self.folder("agy")), ["SKILL.md"], "the edited handbook stays, the copy goes")
         self.assertTrue(self.read(edited).endswith("\nA local addition.\n"))
 
+    @unittest.skipIf(sys.platform == "win32", "runs the documented /bin/sh removal commands")
     def test_linked_skill_folder_and_backups_are_left_alone(self):
         elsewhere = os.path.join(self.tmp, "maintained-elsewhere")
         self.assertEqual(self.cli("--install-skill", "--dir", elsewhere).returncode, 0)
@@ -573,6 +580,7 @@ class RemovalInstructionsTest(IsolatedCase):
         self.assertEqual(os.listdir(self.folder("codex")), ["SKILL.md.bak"])
         self.assertEqual(self.read(os.path.join(self.folder("codex"), "SKILL.md.bak")), "an older handbook\n")
 
+    @unittest.skipIf(sys.platform == "win32", "runs the documented /bin/sh removal commands")
     def test_hooks_are_removed_and_other_client_locations_are_honoured(self):
         codex_home = os.path.join(self.tmp, "codex-home")
         os.environ["CODEX_HOME"] = codex_home

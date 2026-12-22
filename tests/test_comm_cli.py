@@ -7,6 +7,7 @@ Rex is never called: every test passes the FakeAdapter of test_core or uses the 
 import io
 import json
 import os
+import unittest
 import subprocess
 import sys
 import threading
@@ -1449,6 +1450,8 @@ class CheckGate(JournalCase):
 
     def counting(self, exit_code):
         """A shell command that appends one line to the marker file per run and exits with exit_code."""
+        if sys.platform == "win32":
+            return f'echo run >> "{self.marker}" & echo make: *** [test] Error & exit {exit_code}'
         return f"echo run >> '{self.marker}'; echo 'make: *** [test] Error'; exit {exit_code}"
 
     def runs_seen(self):
@@ -1499,11 +1502,11 @@ class CheckGate(JournalCase):
         self.assertEqual(self.gate_state(), {"other": {"task": "other@1", "attempts": 1}})
 
     def test_the_same_check_given_by_the_worker_is_not_doubled(self):
-        self.bind("true")
-        code, _, err = self.done("--check", "true::0::ran it", "--check", "make lint::0")
+        self.bind("exit 0")
+        code, _, err = self.done("--check", "exit 0::0::ran it", "--check", "make lint::0")
         self.assertEqual(code, 0, err)
         checks = protocol.read_report(self.result_path("builder"))["header"]["checks"]
-        self.assertEqual([c["cmd"] for c in checks], ["true", "make lint"])
+        self.assertEqual([c["cmd"] for c in checks], ["exit 0", "make lint"])
         self.assertEqual(self.journal("report")[0]["data"]["checks"], 2)
 
     def test_three_failures_then_a_question_goes_through(self):
@@ -1553,7 +1556,7 @@ class CheckGate(JournalCase):
         self.assertEqual((code, out["attempt"], out["exit_code"]), (2, 1, 4))
 
     def test_a_timeout_is_a_failure(self):
-        self.bind("sleep 30")
+        self.bind(f'"{sys.executable}" -c "import time; time.sleep(30)"')
         started = time.monotonic()
         with mock.patch.object(core, "CHECK_GATE_TIMEOUT_S", 0.5):
             code, out, err = self.done("--check", "m::0")
@@ -1561,6 +1564,7 @@ class CheckGate(JournalCase):
         self.assertEqual((code, out["timed_out"], out["exit_code"], out["attempt"]), (2, True, None, 1), err)
         self.assert_nothing_written()
 
+    @unittest.skipIf(sys.platform == "win32", "tests POSIX shell jobs and process groups")
     def test_a_timeout_kills_the_whole_process_group(self):
         late = os.path.join(self.tmp, "late.txt")
         self.bind(f"(sleep 1; touch '{late}') & sleep 30")
@@ -1572,7 +1576,8 @@ class CheckGate(JournalCase):
     def test_secrets_of_the_output_are_redacted(self):
         secret = "ghp_" + "a" * 36
         leak = self.write(os.path.join(self.tmp, "leak.txt"), f"token {secret}\n")
-        self.bind(f"echo 'all fine'; cat '{leak}' >&2; exit 1")
+        self.bind(f'echo all fine & type "{leak}" >&2 & exit 1' if sys.platform == "win32" else
+                  f"echo 'all fine'; cat '{leak}' >&2; exit 1")
         code, out, err = self.main("--report", "--summary", "x", "--check", "m::0", "--json", worker_name="builder")
         self.assertEqual(code, 2)
         self.assertNotIn(secret, out + err)
@@ -1584,7 +1589,8 @@ class CheckGate(JournalCase):
         self.assertIn("all fine", err)
 
     def test_long_output_is_cut_to_its_end(self):
-        self.bind("i=0; while [ $i -lt 400 ]; do echo line-$i; i=$((i+1)); done; exit 1")
+        self.bind("(for /l %i in (0,1,399) do @echo line-%i) & exit 1" if sys.platform == "win32" else
+                  "i=0; while [ $i -lt 400 ]; do echo line-$i; i=$((i+1)); done; exit 1")
         _, out, _ = self.done("--check", "m::0")
         self.assertLessEqual(len(out["output"]), core.CHECK_GATE_OUTPUT_LIMIT + 1)
         self.assertIn("line-399", out["output"])
@@ -1593,7 +1599,8 @@ class CheckGate(JournalCase):
     def test_a_secret_at_the_cut_is_redacted_whole(self):
         secret = "ghp_" + "c" * 36
         leak = self.write(os.path.join(self.tmp, "leak.txt"), f"x token {secret} " + "y" * 1490 + "\n")
-        self.bind(f"cat '{leak}'; exit 1")
+        self.bind(f'type "{leak}" & exit 1' if sys.platform == "win32" else
+                  f"cat '{leak}'; exit 1")
         _, out, _ = self.done("--check", "m::0")
         self.assertNotIn("c" * 20, out["output"])
         self.assertIn("redacted", out["output"])
@@ -1628,6 +1635,7 @@ class CheckGate(JournalCase):
         self.assertEqual(code, 2)
         self.assertIn("Unknown option --check-cmd", err)
 
+    @unittest.skipIf(sys.platform == "win32", "uses a POSIX flock probe")
     def test_the_check_runs_outside_the_run_lock(self):
         probe = ("import fcntl, os, sys\nfd = os.open(sys.argv[1], os.O_RDONLY)\n"
                  "fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)\n")
@@ -1638,7 +1646,8 @@ class CheckGate(JournalCase):
 
     def test_a_changed_command_during_the_check_writes_nothing(self):
         task = os.path.join(self.bus, "task-builder.md")
-        self.bind(f"printf '# Build\\nROLE: builder\\nCHECK_CMD: true\\n' > '{task}'")
+        self.bind(f'echo CHECK_CMD: exit 0 > "{task}"' if sys.platform == "win32" else
+                  f"printf '# Build\\nROLE: builder\\nCHECK_CMD: true\\n' > '{task}'")
         code, _, err = self.main("--report", "--summary", "x", "--check", "m::0", worker_name="builder")
         self.assertEqual(code, 2)
         self.assertIn("changed while the check gate ran", err)
@@ -1646,12 +1655,12 @@ class CheckGate(JournalCase):
         self.assertFalse(os.path.exists(self.state_file))
 
     def test_a_new_binding_during_the_check_writes_nothing(self):
-        self.bind("true")
+        self.bind("exit 0")
         real = core.run_check_gate
 
         def rebind(cmd):
             result = real(cmd)
-            self.bind("true", file="task-builder-2.md")
+            self.bind("exit 0", file="task-builder-2.md")
             return result
 
         with mock.patch.object(core, "run_check_gate", rebind):
@@ -1670,7 +1679,7 @@ class CheckGate(JournalCase):
         for _ in range(2):
             code, _, err = self.main("--report", "--summary", "x", "--check", "m::0", worker_name="builder")
         self.assertIn("Melde die Blockade mit ah01 --ask oder ah01 --report --status question", err)
-        self.bind("true", key="PRÜFBEFEHL", file="task-builder-2.md")
+        self.bind("exit 0", key="PRÜFBEFEHL", file="task-builder-2.md")
         self.assertEqual(self.main("--report", "--summary", "x", worker_name="builder")[0], 0)
         with open(self.result_path("builder"), encoding="utf-8") as handle:
             text = handle.read()
@@ -1738,7 +1747,8 @@ class CheckGate(JournalCase):
 
     def assert_pem_hidden(self, fixture_text):
         fixture = self.write(os.path.join(self.tmp, "pem.txt"), fixture_text)
-        self.bind(f"echo 'before key'; cat '{fixture}' >&2; exit 1")
+        self.bind(f'echo before key & type "{fixture}" >&2 & exit 1' if sys.platform == "win32" else
+                  f"echo 'before key'; cat '{fixture}' >&2; exit 1")
         code, out, err = self.main("--report", "--summary", "x", "--check", "m::0", "--json", worker_name="builder")
         self.assertEqual(code, 2, err)
         data = json.loads(out)

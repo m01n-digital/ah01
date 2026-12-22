@@ -610,6 +610,7 @@ class ReadingTest(ProgressCase):
         self.append(path, claude_tool(1, "Read", file_path="/a/x.py"))
         self.assertEqual(progress._advance(feed, path, "claude")["turn"]["tools"], 1)
 
+    @unittest.skipIf(sys.platform == "win32", "requires POSIX FIFO and SIGALRM")
     def test_nothing_but_a_regular_file_is_opened(self):
         fifo = os.path.join(self.tmp, "pipe")
         os.mkfifo(fifo)
@@ -707,8 +708,10 @@ class WorkersTest(ProgressCase):
             self.poll(tracker)                                      # unchanged file: no access at all
         rollout = [entry for entry in opened if entry[1] == path]
         self.assertEqual([entry[0] for entry in rollout], ["os.open"], rollout)
-        self.assertTrue(rollout[0][2] & os.O_NONBLOCK and rollout[0][2] & getattr(os, "O_CLOEXEC", 0), rollout)
+        if sys.platform != "win32":
+            self.assertTrue(rollout[0][2] & os.O_NONBLOCK and rollout[0][2] & getattr(os, "O_CLOEXEC", 0), rollout)
 
+    @unittest.skipIf(sys.platform == "win32", "requires POSIX FIFO and SIGALRM")
     def test_a_pipe_in_place_of_the_rollout_is_never_waited_for_in_the_fallback(self):
         fifo = os.path.join(self.tmp, "rollout.pipe")
         os.mkfifo(fifo)

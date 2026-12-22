@@ -299,7 +299,7 @@ class ClientRoleTests(HookCase):
     def test_worker_card_names_task_and_report(self):
         self.worker()
         text = context(hook.run_client(self.prompt(), "codex"))
-        self.assertIn(f"[WORKER builder | Task: {self.bus}/task-builder.md | Report: {self.bus}/result-builder.md]",
+        self.assertIn(f"[WORKER builder | Task: {self.bus}{os.sep}task-builder.md | Report: {self.bus}{os.sep}result-builder.md]",
                       text)
         self.assertIn("write the report and pane replies in English", text)
         self.assertNotIn("[REVIEW MODE]", text)
@@ -691,7 +691,7 @@ class HandoverTests(HookCase):
     def test_explicit_handover_prompt_falls_back_to_the_bus_file(self):
         self.conductor()
         text = context(hook.run_client(self.prompt(protocol.HANDOVER_PROMPTS["de"]), "claude"))
-        self.assertIn(f"Read {self.bus}/handover.md now", text)
+        self.assertIn(f"Read {self.bus}{os.sep}handover.md now", text)
 
     def test_no_handover_without_a_signal(self):
         self.conductor()
@@ -860,14 +860,14 @@ class ThresholdTests(HookCase):
         self.ctx("conductor", "", 80)
         text = context(hook.run_client(self.prompt("next"), "claude"))
         self.assertIn("[SYSTEM INSTRUCTION (AH01 HANDOVER AT ~80% / 160k TOKENS)]", text)
-        self.assertIn(f"{os.environ['AH01_EXECUTABLE']} --successor --handover {self.bus}/handover.md",
+        self.assertIn(f"{os.environ['AH01_EXECUTABLE']} --successor --handover {self.bus}{os.sep}handover.md",
                       text)
         self.assertNotIn("SYSTEM WARNING", text)
         self.assertEqual(context(hook.run_client(self.prompt("next"), "claude")), cards.language_reminder("en"))
 
     def test_handover_notice_keeps_the_client_in_both_languages(self):
         launcher = os.environ["AH01_EXECUTABLE"]
-        command = f"`{launcher} --successor --handover {self.bus}/handover.md`"
+        command = f"`{launcher} --successor --handover {self.bus}{os.sep}handover.md`"
         for lang, settings, restriction in (
                 ("en", "same conductor client, model and effort",
                  "Change the client or model only if the user explicitly requests it"),
@@ -910,7 +910,7 @@ class ThresholdTests(HookCase):
         self.ctx("worker", "builder", 75)
         text = context(hook.run_client(self.prompt("next"), "claude"))
         self.assertIn("[WORKER CONTEXT ~75% / 150k TOKENS]", text)
-        self.assertIn(f"write {self.bus}/result-builder.md in time", text)
+        self.assertIn(f"write {self.bus}{os.sep}result-builder.md in time", text)
         self.write(self.config_file, "[context]\nworker_rotation_percent = 50\n")
         self.worker("second")
         self.ctx("worker", "second", 52, session="s9")
@@ -1542,7 +1542,7 @@ class AgyTests(HookCase):
         path = self.transcript(self.USER, {"type": "PLANNER_RESPONSE", "input_tokens": 409600})
         text = message(hook.run_agy(self.call(transcriptPath=path)))
         self.assertIn("[WORKER CONTEXT ~80% / 410k TOKENS]", text)
-        self.assertIn(f"{self.bus}/result-builder.md", text)
+        self.assertIn(f"{self.bus}{os.sep}result-builder.md", text)
         self.assertIn('"[Context: ~80%', text)
         self.assertNotIn("[WORKER builder", text)
         self.assertFalse(os.path.exists(self.pane_file()))

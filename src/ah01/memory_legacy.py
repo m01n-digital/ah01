@@ -650,7 +650,7 @@ def migrate(path, opts):
             sections = {p: manual[p] for p in plan["projects"] + plan["topics"]}
             return dict(plan, manual_sections=sections, text=_report(plan, opts.details))
         stage, backup = map(_canonical, (opts.stage, opts.backup))
-        paths = [key(p) + "/" for p in (source, stage, backup)]
+        paths = [key(p.rstrip(os.sep)) + os.sep for p in (source, stage, backup)]
         if any(a.startswith(b) for i, a in enumerate(paths) for j, b in enumerate(paths) if i != j):
             raise VaultError(t("The source, stage and backup must be separate, non-nested folders."))
         for path in (stage, backup):

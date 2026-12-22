@@ -14,7 +14,7 @@ import json
 import os
 import sys
 
-from . import __version__, i18n
+from . import __version__, _platform, i18n
 from .i18n import t
 
 INIT_USAGE = ("ah01 --init [--lang en|de] [--agents a,b,c] [--conductor auto|agy|claude|codex] "
@@ -439,6 +439,7 @@ def disabled_memory(args):
 
 
 def main(argv=None):
+    _platform.utf8_streams()
     argv = list(sys.argv[1:] if argv is None else argv)
     first = argv[0] if argv else ""
     # Called by the agent CLIs on every prompt or redraw: no option parsing, no extra imports.

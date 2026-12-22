@@ -306,7 +306,7 @@ def mark_previous_conductor_closed(bus_dir, block, caller, expected=None):
 
 
 def iso(ts):
-    return datetime.datetime.fromtimestamp(ts).astimezone().isoformat(timespec="seconds")
+    return datetime.datetime.fromtimestamp(ts, datetime.timezone.utc).astimezone().isoformat(timespec="seconds")
 
 
 def epoch(value):

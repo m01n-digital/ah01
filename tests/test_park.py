@@ -5,8 +5,11 @@ import io
 import json
 import os
 import re
+import shlex
 import stat
+import sys
 import time
+import unittest
 from unittest import mock
 
 from tests.helpers import REPO, Completed, FakeRex, IsolatedCase
@@ -429,7 +432,7 @@ class InventoryTests(ParkCase):
             self.assertIsNone(park.run_problem(block, self.state))
             cmd = park.start_command(situation, block, "ah01")
             self.assertIn("ah01 --solo --agent claude", cmd)
-            self.assertIn(f"--no-memory --bus {bus} --resume-session conv-123", cmd)
+            self.assertIn(f"--no-memory --bus {shlex.quote(bus)} --resume-session conv-123", cmd)
             empty = dict(block, conversation_id="")
             self.assertTrue(park.start_command(situation, empty, "ah01").endswith("--fresh"))
         self.assertTrue(park.run_problem(dict(entry, kind="worker"), self.state))
@@ -508,7 +511,7 @@ class InventoryTests(ParkCase):
         cmd = self.BOARD_PS.replace("--board", "--gallery").format(path="/draft/gallery one.json")
         fake = self.board_rex(cmd, label="preview")
         _, block = self.board_block(fake)
-        self.assertEqual((block["kind"], block["gallery_path"]), ("gallery", "/draft/gallery one.json"))
+        self.assertEqual((block["kind"], block["gallery_path"]), ("gallery", os.path.realpath("/draft/gallery one.json")))
         self.write(gallery.state_file("block:2"), json.dumps({"file": "/draft/two.json"}))
         manifest, block = self.board_block(fake)
         self.assertEqual(block["gallery_path"], "/draft/two.json")
@@ -530,7 +533,7 @@ class InventoryTests(ParkCase):
 
     def test_board_block_with_the_file_from_its_command_line(self):
         _, block = self.board_block(self.board_rex(self.BOARD_PS.format(path="/runs/r1/board.md")))
-        self.assertEqual((block["kind"], block["board_path"]), ("board", "/runs/r1/board.md"))
+        self.assertEqual((block["kind"], block["board_path"]), ("board", os.path.realpath("/runs/r1/board.md")))
         _, block = self.board_block(self.board_rex(self.BOARD_PS.format(path="notes/TODO.md"), label="notes"))
         self.assertEqual((block["kind"], block["board_path"]),          # relative to the folder of the block
                          ("board", os.path.realpath(os.path.join(self.tmp, "notes", "TODO.md"))))
@@ -577,7 +580,7 @@ class InventoryTests(ParkCase):
         self.assertEqual((block["conversation_id"], block["conversation_source"]), ("", ""))
         # Resume therefore starts the client fresh and types neither of the two ids.
         command = park.start_command(situation, block, "/venv/bin/ah01")
-        self.assertEqual(command, f"cd {self.tmp} && claude")
+        self.assertEqual(command, f"cd {shlex.quote(self.tmp)} && claude")
         self.assertNotIn("conv-", command)
         self.assertEqual(park.count({"sessions": [{"windows": [{"blocks": [block]}]}]})["without_id"], 1)
 
@@ -630,7 +633,7 @@ class InventoryTests(ParkCase):
                 self.assertEqual((block["model"], block["effort"]), (None, None), command)
                 self.assertEqual((block["conversation_id"], block["conversation_source"]), ("", ""), command)
                 self.assertNotIn(word, json.dumps(block, ensure_ascii=False), command)
-                self.assertEqual(park.start_command(situation, block, "/venv/bin/ah01"), f"cd {self.tmp} && claude")
+                self.assertEqual(park.start_command(situation, block, "/venv/bin/ah01"), f"cd {shlex.quote(self.tmp)} && claude")
 
     def test_ah01_block_that_only_rex_knows_never_gets_the_conversation_recorded_before(self):
         # The pid Rex names is not in the process table: the start of the process is unknown, so what
@@ -648,7 +651,7 @@ class InventoryTests(ParkCase):
             self.assertEqual((block["kind"], block["agent"], block["start"]), ("conductor", "claude", None))
             self.assertEqual((block["conversation_id"], block["conversation_source"]), ("", ""))
             command = park.start_command(situation, block, "/venv/bin/ah01")
-            self.assertEqual(command, f"cd {self.tmp} && /venv/bin/ah01 --agent claude --bus {block['bus_dir']}")
+            self.assertEqual(command, f"cd {shlex.quote(self.tmp)} && /venv/bin/ah01 --agent claude --bus {shlex.quote(block['bus_dir'])}")
             self.assertNotIn("--resume-session", command)
 
     def test_block_of_the_starter_takes_model_and_effort_from_its_payload_only(self):
@@ -871,11 +874,13 @@ class ParkCommandTests(ParkCase):
         self.assertEqual(code, 0)
         self.assertIn("--no-stop", out)
         path = park.park_file(self.state)
-        self.assertEqual(stat.S_IMODE(os.stat(path).st_mode), 0o600)
-        self.assertEqual(stat.S_IMODE(os.stat(park.park_dir(self.state)).st_mode), 0o700)
+        if sys.platform != "win32":
+            self.assertEqual(stat.S_IMODE(os.stat(path).st_mode), 0o600)
+            self.assertEqual(stat.S_IMODE(os.stat(park.park_dir(self.state)).st_mode), 0o700)
         copies = [n for n in os.listdir(park.park_dir(self.state)) if park.COPY.match(n)]
         self.assertEqual(len(copies), 1)
-        self.assertEqual(stat.S_IMODE(os.stat(os.path.join(park.park_dir(self.state), copies[0])).st_mode), 0o600)
+        if sys.platform != "win32":
+            self.assertEqual(stat.S_IMODE(os.stat(os.path.join(park.park_dir(self.state), copies[0])).st_mode), 0o600)
         self.assertEqual(load(path)["sessions"][0]["session_id"], "session:1")
         self.assertFalse(fake.sent("server", "stop"))
 
@@ -1100,6 +1105,7 @@ class TmpWorkWarningTests(ParkCase):
                              [{"path": os.path.join(xdg, "ah01", "work"), "entries": 1, "kind": "work_root",
                                "run_id": None}])
 
+    @unittest.skipIf(sys.platform == "win32", "requires POSIX read permissions")
     def test_unreadable_temporary_work_root_gives_no_exception(self):
         run_id, bus = self.make_run()
         root = os.path.join(self.tmp, "work")
@@ -1168,12 +1174,12 @@ class StartCommandTests(ParkCase):
         conductor = {"kind": "conductor", "agent": "claude", "model": "opus", "effort": "high", "bus_dir": bus,
                      "conversation_id": "conv-1", "cwd": self.tmp}
         self.assertEqual(park.start_command(situation, conductor, "/venv/bin/ah01"),
-                         f"cd {self.tmp} && /venv/bin/ah01 --agent claude --model opus --effort high "
-                         f"--bus {bus} --resume-session conv-1")
+                         f"cd {shlex.quote(self.tmp)} && /venv/bin/ah01 --agent claude --model opus --effort high "
+                         f"--bus {shlex.quote(bus)} --resume-session conv-1")
         worker = {"kind": "worker", "agent": "codex", "worker_name": "scout", "bus_dir": bus, "effort": "bogus",
                   "conversation_id": "", "cwd": "/does/not/exist"}
         self.assertEqual(park.start_command(situation, worker, "/venv/bin/ah01"),
-                         f"/venv/bin/ah01 --worker scout --kind codex --bus {bus}")
+                         f"/venv/bin/ah01 --worker scout --kind codex --bus {shlex.quote(bus)}")
         solo = park.start_command(situation, {"kind": "solo_agent", "agent": "claude", "conversation_id": "s-1",
                                               "cwd": ""}, "/venv/bin/ah01")
         self.assertTrue(solo.endswith("--resume s-1"), solo)
@@ -1261,10 +1267,10 @@ class ResumeTests(ParkCase):
         self.assertTrue(data["dry_run"])
         by_block = {entry["parked_as"]: entry for entry in data["blocks"]}
         self.assertEqual(by_block["block:1"]["status"], "resumed")
-        self.assertIn(f"--agent claude --model opus --effort high --bus {bus} --resume-session conv-1",
+        self.assertIn(f"--agent claude --model opus --effort high --bus {shlex.quote(bus)} --resume-session conv-1",
                       by_block["block:1"]["text"])
         self.assertEqual(by_block["block:2"]["status"], "resumed")
-        self.assertIn(f"--worker scout --kind codex --bus {bus} --resume-session {UUID}", by_block["block:2"]["text"])
+        self.assertIn(f"--worker scout --kind codex --bus {shlex.quote(bus)} --resume-session {UUID}", by_block["block:2"]["text"])
         self.assertTrue(by_block["block:2"]["block_id"].startswith("block:new"))  # a planned block, not a real one
         self.assertEqual(by_block["block:3"]["status"], "untouched")
         self.assertFalse(fake.sent("send"))
@@ -1487,7 +1493,7 @@ class ResumeTests(ParkCase):
         code, out = self.run_resume(fake)
         self.assertEqual(code, 0, out)
         sends = [(call[call.index("-b") + 1], call[-1]) for call in fake.sent("send")]
-        self.assertEqual(sends[0], ("block:2", f"/venv/bin/ah01 --board {bus}/board.md"))   # the board first
+        self.assertEqual(sends[0], ("block:2", f"/venv/bin/ah01 --board {shlex.quote(os.path.join(bus, 'board.md'))}"))   # the board first
         self.assertEqual(sends[1][0], "block:1")
         self.assertIn("1 conductors, 0 workers, 0 solo agents and 1 boards resumed, 0 were already running", out)
         self.assertIn("work / main / board: Board resumed", out)
@@ -1561,7 +1567,7 @@ class ResumeTests(ParkCase):
         self.assertEqual(split[split.index("--label") + 1], "board")
         self.assertIn("--focus=false", split)
         self.assertEqual([call[-1] for call in fake.sent("send", "block:new")],
-                         [f"/venv/bin/ah01 --board {bus}/board.md"])
+                         [f"/venv/bin/ah01 --board {shlex.quote(os.path.join(bus, 'board.md'))}"])
 
     def test_german_resume_report_names_the_boards(self):
         _, bus = self.make_run(conversation=None)
@@ -1581,7 +1587,7 @@ class ResumeTests(ParkCase):
         self.assertEqual(code, 0)
         self.assertEqual(json.loads(out)["blocks"][0]["status"], "cd")
         sends = fake.sent("send", "block:3")
-        self.assertEqual([call[-1] for call in sends], [f"cd {self.home}"])
+        self.assertEqual([call[-1] for call in sends], [f"cd {shlex.quote(self.home)}"])
         self.assertFalse(any("rm -rf" in " ".join(call) for call in fake.calls))
 
     def test_busy_block_and_missing_run(self):
@@ -1655,7 +1661,7 @@ class ResumeTests(ParkCase):
         self.assertEqual(entries["block:1"]["conversation_id"], "conv-123")
         self.assertIn("--worker builder --kind claude --model sonnet --effort medium", entries["w"]["text"])
         self.assertEqual(entries["w"]["conversation_id"], "worker-id")
-        self.assertTrue(entries["w"]["text"].startswith(f"cd {self.tmp} && "))
+        self.assertTrue(entries["w"]["text"].startswith(f"cd {shlex.quote(self.tmp)} && "))
         self.assertIn("codex resume ", entries["solo"]["text"])
         self.assertTrue(entries["solo"]["text"].endswith(UUID))
         self.assertEqual(entries["busy"]["status"], "busy")
@@ -1779,11 +1785,11 @@ class ResumeTests(ParkCase):
         entries = {b["block_id"]: b for b in json.loads(out)["blocks"]}
         self.assertEqual(code, 0)
         self.assertEqual(entries["a"]["conversation_id"], "ctx-id")
-        self.assertTrue(entries["a"]["text"].startswith(f"cd {project} && "))
+        self.assertTrue(entries["a"]["text"].startswith(f"cd {shlex.quote(project)} && "))
         self.assertEqual((entries["b"]["conversation_id"], entries["b"]["status"]), ("", "started_fresh"))
         c = entries["block:1"]
         self.assertEqual((c["agent"], c["conversation_id"]), ("claude", "conductor-hook"))
-        self.assertTrue(c["text"].startswith(f"cd {self.tmp} && "))
+        self.assertTrue(c["text"].startswith(f"cd {shlex.quote(self.tmp)} && "))
 
     def test_only_the_calling_process_may_queue_in_its_own_busy_shell(self):
         self.make_run()

@@ -322,8 +322,9 @@ class WebTest(IsolatedCase):
         image.symlink_to(secret)
         self.request(media, status=404)
         image.unlink()
-        os.mkfifo(image)
-        self.request(media, status=404)
+        if hasattr(os, "mkfifo"):
+            os.mkfifo(image)
+            self.request(media, status=404)
         alias = image.parent / "alias"
         alias.symlink_to(image.parent, target_is_directory=True)
         data = json.loads(path.read_bytes())
@@ -430,8 +431,8 @@ class WebTest(IsolatedCase):
         locations = patch.dict(web.agents._CANDIDATES, {agent: () for agent in web.agents.VALID_AGENTS})
         locations.start()
         self.addCleanup(locations.stop)
-        self.fake_bin("agy")
-        self.fake_bin("claude")
+        self.agy = Path(self.fake_bin("agy"))
+        self.claude = Path(self.fake_bin("claude"))
         self.server.launcher = "/opt/example/ah01"
         self.server.ready_timeout = 0
         self.server.model_loader = Mock(return_value=dict(
@@ -479,7 +480,7 @@ class WebTest(IsolatedCase):
         self.assertEqual(self.server.model_loader.call_count, 2)
         self.write(self.config_file, 'enabled_agents = ["claude", "codex"]\n')
         self.assertEqual([a["id"] for a in self.request(url)[0]["agents"]], ["claude"])
-        Path(self.bin, "claude").unlink()
+        self.claude.unlink()
         self.assertEqual(self.request(url)[0]["default_agent"], "")
         self.assertEqual(self.request(url)[0]["agents"], [])
 
@@ -523,9 +524,10 @@ class WebTest(IsolatedCase):
 
     def test_claude_discovery_outside_path(self):
         self.start_fixture()
-        Path(self.bin, "claude").unlink()
+        self.claude.unlink()
         self.write(self.config_file, 'enabled_agents = ["claude"]\n')
-        executable = Path(self.home, ".local/share/claude/versions/1.2.3")
+        executable = Path(self.home, ".local/bin/claude.exe" if sys.platform == "win32" else
+                          ".local/share/claude/versions/1.2.3")
         executable.parent.mkdir(parents=True)
         executable.touch(mode=0o700)
         self.assertIsNone(shutil.which("claude"))
@@ -565,7 +567,7 @@ class WebTest(IsolatedCase):
             for value in values:
                 with self.subTest(key=key, value=value):
                     self.json_post("/api/conductors", {key: value}, 400)
-        Path(self.bin, "agy").unlink()
+        self.agy.unlink()
         self.json_post("/api/conductors", {"agent": "agy"}, 400)
         self.write(self.config_file, 'enabled_agents = ["codex"]\n')
         self.json_post("/api/conductors", {}, 400)
@@ -992,6 +994,7 @@ class WebTest(IsolatedCase):
                 self.assertIn("no authentication", err.getvalue())
                 self.assertIn("tailscale serve", err.getvalue())
 
+    @unittest.skipIf(sys.platform == "win32", "sends POSIX SIGINT and SIGTERM")
     def test_cli_lifecycle(self):
         for sig in (signal.SIGINT, signal.SIGTERM):
             proc = subprocess.Popen([sys.executable, "-m", "ah01", "--web", "--port", "0"],
@@ -1175,8 +1178,9 @@ assert.strictEqual(listPreviewSource({ role: "user", text: "Kurz.\nDetails:\nlan
                                     size=len(image)))
         self.assertNotIn(self.tmp, json.dumps(data))
         folder = self.bus / "uploads"
-        self.assertEqual(stat.S_IMODE(folder.stat().st_mode), 0o700)
-        self.assertEqual(stat.S_IMODE((folder / name).stat().st_mode), 0o600)
+        if sys.platform != "win32":
+            self.assertEqual(stat.S_IMODE(folder.stat().st_mode), 0o700)
+            self.assertEqual(stat.S_IMODE((folder / name).stat().st_mode), 0o600)
         self.assertEqual(sorted(os.listdir(folder)), [name])  # no temporary file left behind
         body, headers = self.request(data["url"])
         self.assertEqual((body, headers.get_content_type()), (image, "image/png"))
@@ -1275,6 +1279,7 @@ assert.strictEqual(listPreviewSource({ role: "user", text: "Kurz.\nDetails:\nlan
         self.fake_bin("sips", f'#!/bin/sh\nif [ "$1" = "-g" ]; then printf "{size_text}"; exit 0; fi\n'
                               f"for last; do :; done\n{convert}\n")
 
+    @unittest.skipIf(sys.platform == "win32", "macOS sips with a POSIX shell stub")
     def test_failed_sips_never_keeps_a_picture(self):
         image, folder = png_bytes(3, 2), self.bus / "uploads"
         with patch.object(web.sys, "platform", "darwin"), patch.dict(os.environ, PATH=self.bin):
@@ -1341,7 +1346,8 @@ assert.strictEqual(listPreviewSource({ role: "user", text: "Kurz.\nDetails:\nlan
         name = "20250101-120000-0123abcd.png"
         (folder / name).symlink_to(secret)
         fifo = "20250101-120000-0123abce.png"
-        os.mkfifo(folder / fifo)
+        if hasattr(os, "mkfifo"):
+            os.mkfifo(folder / fifo)
         for item in (name, fifo, "..%2Fsecret.png", "%2e%2e", "secret.png", "20250101-120000-0123ABCD.png",
                      "20250101-120000-0123abcd.svg", "20250101-120000-0123abcd.png.html", "a" * 5000):
             with self.subTest(item=item[:40]):
@@ -1373,6 +1379,7 @@ assert.strictEqual(listPreviewSource({ role: "user", text: "Kurz.\nDetails:\nlan
             self.upload(image, 413)
         self.assertEqual(len(os.listdir(self.bus / "uploads")), 2)
 
+    @unittest.skipIf(sys.platform == "win32", "mock ImageMagick uses /bin/sh, cp and ln -s")
     def test_heic_without_converter_and_with_a_fallback_tool(self):
         with patch.object(web.sys, "platform", "linux"):
             self.assertIn("HEIC", self.upload(HEIC, 415)["error"])
@@ -1431,9 +1438,9 @@ assert.strictEqual(listPreviewSource({ role: "user", text: "Kurz.\nDetails:\nlan
         self.send(dict(text="plain", uploads=[]))
         self.send(dict(text="null list", uploads=None))
         self.assertEqual(self.pasted(), [
-            f"[Uploaded image] {folder}/{first}",
-            f"[Uploaded image] {folder}/{first}\n[Uploaded image] {folder}/{second}",
-            f"  Look at these\n\n[Uploaded image] {folder}/{first}\n[Uploaded image] {folder}/{second}",
+            f"[Uploaded image] {os.path.join(folder, first)}",
+            f"[Uploaded image] {os.path.join(folder, first)}\n[Uploaded image] {os.path.join(folder, second)}",
+            f"  Look at these\n\n[Uploaded image] {os.path.join(folder, first)}\n[Uploaded image] {os.path.join(folder, second)}",
             "plain", "null list"])
         for body, status in [
             (dict(text=""), 400), (dict(text="", uploads=[]), 400), (dict(uploads=[]), 400), ({}, 400),
@@ -1467,12 +1474,12 @@ assert.strictEqual(listPreviewSource({ role: "user", text: "Kurz.\nDetails:\nlan
         foreign.mkdir(parents=True)
         (foreign / first).write_bytes(b"x")
         texts = [
-            f"[Uploaded image] {folder}/{first}",
-            f"Look\n\n[Uploaded image] {folder}/{first}\n[Uploaded image] {real}/{second}\n"
-            f"[Uploaded image] {folder}/{gone}\n[Uploaded image] {folder}/{first}",
-            f"Mixed\n[Uploaded image] {foreign}/{first}\n[Uploaded image] {folder}/../uploads/{first}\n"
+            f"[Uploaded image] {os.path.join(folder, first)}",
+            f"Look\n\n[Uploaded image] {os.path.join(folder, first)}\n[Uploaded image] {os.path.join(real, second)}\n"
+            f"[Uploaded image] {os.path.join(folder, gone)}\n[Uploaded image] {os.path.join(folder, first)}",
+            f"Mixed\n[Uploaded image] {os.path.join(foreign, first)}\n[Uploaded image] {folder}/../uploads/{first}\n"
             f"[Uploaded image] {folder}/secret.txt\n[Uploaded image] relative/{first}\n"
-            f"Not a marker: [Uploaded image] {folder}/{first}",
+            f"Not a marker: [Uploaded image] {os.path.join(folder, first)}",
         ]
         base = self.chat + "uploads/"
         for agent in ("agy", "claude", "codex"):
@@ -1481,9 +1488,9 @@ assert.strictEqual(listPreviewSource({ role: "user", text: "Kurz.\nDetails:\nlan
                 messages = self.request(self.chat + "messages")[0]["messages"]
                 self.assertEqual([m["text"] for m in messages], [
                     "", "Look",
-                    f"Mixed\n[Uploaded image] {foreign}/{first}\n[Uploaded image] {folder}/../uploads/{first}\n"
+                    f"Mixed\n[Uploaded image] {os.path.join(foreign, first)}\n[Uploaded image] {folder}/../uploads/{first}\n"
                     f"[Uploaded image] {folder}/secret.txt\n[Uploaded image] relative/{first}\n"
-                    f"Not a marker: [Uploaded image] {folder}/{first}", ""])
+                    f"Not a marker: [Uploaded image] {os.path.join(folder, first)}", ""])
                 self.assertEqual(messages[0]["attachments"], [dict(name=first, url=base + first, missing=False)])
                 self.assertEqual(messages[1]["attachments"], [dict(name=first, url=base + first, missing=False),
                                                               dict(name=second, url=base + second, missing=False),

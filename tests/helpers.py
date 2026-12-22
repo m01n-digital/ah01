@@ -25,6 +25,7 @@ if SRC not in sys.path:
 
 from ah01 import _platform
 
+GIT = shutil.which("git.exe") if sys.platform == "win32" else None
 TMP_ROOT = tempfile.gettempdir()
 TMP_PREFIX = "ah01-public-test-"
 
@@ -110,6 +111,8 @@ class IsolatedCase(unittest.TestCase):
                 if key in self._saved_env:
                     env[key] = self._saved_env[key]
             env.update(USERPROFILE=self.home, PYTHONUTF8="1", PATH=self.bin)
+            if GIT:
+                env["PATH"] += os.pathsep + os.path.dirname(GIT)
             if env.get("SYSTEMROOT"):
                 env["PATH"] += os.pathsep + os.path.join(env["SYSTEMROOT"], "System32")
         env.update(extra)
@@ -133,7 +136,7 @@ class IsolatedCase(unittest.TestCase):
 
     def write(self, path, text):
         os.makedirs(os.path.dirname(path), exist_ok=True)
-        with open(path, "w", encoding="utf-8") as handle:
+        with open(path, "w", encoding="utf-8", newline="") as handle:
             handle.write(text)
         return path
 

@@ -45,8 +45,8 @@ class AgentDirTest(PiCase):
         self.assertEqual(pi_agent.models_path(), os.path.join(self.agent_dir, "models.json"))
         os.environ["PI_CODING_AGENT_DIR"] = "~/elsewhere"
         self.assertEqual(pi_agent.agent_dir(), os.path.join(self.home, "elsewhere"))
-        self.assertEqual(pi_agent.agent_dir({"HOME": "/h", "PI_CODING_AGENT_DIR": "/opt/pi"}), "/opt/pi")
-        self.assertEqual(pi_agent.agent_dir({"HOME": "/h", "PI_CODING_AGENT_DIR": "  "}), "/h/.pi/agent")
+        self.assertEqual(pi_agent.agent_dir({"HOME": "/h", "PI_CODING_AGENT_DIR": "/opt/pi"}), os.path.abspath("/opt/pi"))
+        self.assertEqual(pi_agent.agent_dir({"HOME": "/h", "PI_CODING_AGENT_DIR": "  "}), os.path.join("/h", ".pi", "agent"))
 
 
 class ReadModelsTest(PiCase):
@@ -93,9 +93,10 @@ class ReadModelsTest(PiCase):
 
     def test_a_fifo_or_an_oversized_file_is_refused_without_waiting(self):
         path = os.path.join(self.agent_dir, "models.json")
-        os.mkfifo(path)
-        self.assertEqual(pi_agent.read_models(), ([], "unreadable"))
-        os.remove(path)
+        if hasattr(os, "mkfifo"):
+            os.mkfifo(path)
+            self.assertEqual(pi_agent.read_models(), ([], "unreadable"))
+            os.remove(path)
         with open(path, "w", encoding="utf-8") as handle:
             handle.write('{"providers": {}, "pad": "' + "x" * pi_agent.MODELS_MAX_BYTES + '"}')
         self.assertEqual(pi_agent.read_models(), ([], "unreadable"))

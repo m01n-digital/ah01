@@ -8,8 +8,10 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import threading
 import time
+import unittest
 from unittest import mock
 
 from tests.helpers import IsolatedCase
@@ -78,7 +80,8 @@ class Create(GitCase):
         self.assertIn(path, self.git_worktrees())
         self.assertIn("ah01/builder", self.branches())
         self.assertEqual(wt.load(self.bus)["builder"]["path"], path)
-        self.assertEqual(os.stat(self.work).st_mode & 0o777, 0o700)
+        if sys.platform != "win32":
+            self.assertEqual(os.stat(self.work).st_mode & 0o777, 0o700)
         self.assertEqual(wt.compact(rec), {"path": path, "branch": "ah01/builder", "repo": self.repo,
                                            "base_commit": self.head()})
 
@@ -943,6 +946,7 @@ class ReviewStatus(GitCase):
         self.assertNotIn("ah01/dup", self.branches())
 
     # Finding 11 -----------------------------------------------------------------------------------
+    @unittest.skipIf(sys.platform == "win32", "newline in a filename is legal on POSIX only")
     def test_finding11_newline_in_the_work_path_is_recognised(self):
         os.environ["AH01_WORK_ROOT"] = os.path.join(self.tmp, "work\nroot")
         rec = wt.create(self.bus, "newline", self.repo)
@@ -1406,6 +1410,7 @@ class RereviewCore(CoreWorktreeBase):
         self.assertTrue(wt.load(self.bus)["builder"]["spawn_uncertain"], "marked before the start already")
 
     # Finding D ------------------------------------------------------------------------------------
+    @unittest.skipIf(sys.platform == "win32", "requires POSIX directory permissions")
     def test_findingD_run_lock_that_cannot_be_taken_stops_every_removal(self):
         if hasattr(os, "geteuid") and os.geteuid() == 0:
             self.skipTest("root ignores folder permissions")
@@ -1459,7 +1464,7 @@ class RereviewCore(CoreWorktreeBase):
             return fd
 
         with mock.patch.object(core.os, "open", tracking_open), \
-                mock.patch.object(core.fcntl, "flock", side_effect=OSError(37, "No locks available")), \
+                mock.patch.object(core._platform, "lock_fd", side_effect=OSError(37, "No locks available")), \
                 self.assertRaises(core.RunLockError):
             with core.spawn_lock(self.bus, strict=True):
                 self.fail("entered the protected section without the lock")
@@ -1554,6 +1559,7 @@ class FinalReviewCore(CoreWorktreeBase):
     def worktree_json(self, *verb):
         return self.run_json(core.main, ["--worktree", *verb, "--json"], adapter=self.adapter)
 
+    @unittest.skipIf(sys.platform == "win32", "requires POSIX directory permissions")
     def test_findingC_unclear_start_with_a_read_only_runtime_stays_protected(self):
         if hasattr(os, "geteuid") and os.geteuid() == 0:
             self.skipTest("root ignores file permissions")
@@ -1652,7 +1658,8 @@ class PersistentWorkDir(GitCase):
         work = os.path.realpath(os.path.join(self.state, "work", os.path.basename(self.bus)))
         self.assertEqual(rec["path"], os.path.join(work, "wt-builder"))
         self.assertTrue(os.path.isdir(rec["path"]))
-        self.assertEqual(os.stat(work).st_mode & 0o777, 0o700)
+        if sys.platform != "win32":
+            self.assertEqual(os.stat(work).st_mode & 0o777, 0o700)
         self.assertFalse(os.path.exists(self.legacy_base))
         self.assertEqual(wt.remove(self.bus, "builder", active=set())["status"], "removed")
 
@@ -1741,6 +1748,7 @@ class PersistentWorkDir(GitCase):
         self.assertEqual(wt.remove(self.bus, "builder", active=set())["status"], "removed")
         self.assertFalse(os.path.exists(rec["path"]))
 
+    @unittest.skipIf(sys.platform == "win32", "requires POSIX uid checks")
     def test_legacy_root_of_another_user_is_refused(self):
         rec = self.legacy_worktree()
         real_lstat = os.lstat

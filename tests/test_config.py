@@ -2,6 +2,7 @@
 import json
 import os
 import stat
+import sys
 import unittest
 from unittest import mock
 
@@ -613,6 +614,7 @@ class InitTest(IsolatedCase):
         with open(path, "rb") as handle:
             return handle.read()
 
+    @unittest.skipIf(sys.platform == "win32", "requires POSIX umask and mode bits")
     def test_private_config_and_its_backup_stay_private_under_an_open_umask(self):
         old_umask = os.umask(0o022)
         self.addCleanup(os.umask, old_umask)
@@ -633,6 +635,7 @@ class InitTest(IsolatedCase):
         self.assertEqual(shown.returncode, 0, shown.stderr)
         self.assertEqual((self.mode(self.config_file), self.mode(self.config_file + ".bak")), (0o600, 0o600))
 
+    @unittest.skipIf(sys.platform == "win32", "requires POSIX umask and mode bits")
     def test_backup_is_owner_only_and_never_reopened_through_an_older_copy(self):
         old_umask = os.umask(0o022)
         self.addCleanup(os.umask, old_umask)
@@ -654,6 +657,7 @@ class InitTest(IsolatedCase):
             self.assertEqual(self.mode(backup), expected, (config_mode, old_backup_mode))
             self.assertEqual(self.raw(backup), before)
 
+    @unittest.skipIf(sys.platform == "win32", "requires POSIX umask and mode bits")
     def test_backup_never_appears_with_wider_bits_on_its_way(self):
         # The copy is created owner-only and renamed into place: no moment in which it is readable by others.
         old_umask = os.umask(0o022)
@@ -679,9 +683,11 @@ class InitTest(IsolatedCase):
         result = config.init(language="de")
         self.assertTrue(result["changed"])
         self.assertEqual(self.raw(self.config_file + ".bak"), b'language = "de"  # ge\xe4ndert\n')
-        self.assertEqual((self.mode(self.config_file), self.mode(self.config_file + ".bak")), (0o600, 0o600))
+        if sys.platform != "win32":
+            self.assertEqual((self.mode(self.config_file), self.mode(self.config_file + ".bak")), (0o600, 0o600))
 
-    @unittest.skipIf(os.geteuid() == 0, "root reads every file")
+    @unittest.skipIf(sys.platform == "win32", "requires POSIX read permissions")
+    @unittest.skipIf(hasattr(os, "geteuid") and os.geteuid() == 0, "root reads every file")
     def test_config_that_cannot_be_read_is_never_replaced(self):
         config.init()
         before = self.raw(self.config_file)

@@ -239,11 +239,10 @@ class FolderTest(FolderCase):
             os.mkdir(self.path("runs"))
             self.assertFalse(_platform.same_dir(parent, "runs", folder))
 
-    @unittest.skipUnless(POSIX, "symlinks need special rights on Windows")
     def test_links_are_never_followed(self):
         os.mkdir(self.path("real"))
         self.write("real/secret", "secret")
-        os.symlink(self.path("real"), self.path("dirlink"))
+        os.symlink(self.path("real"), self.path("dirlink"), target_is_directory=True)
         os.symlink(self.path("real", "secret"), self.path("link"))
         with self.assertRaises(OSError):
             _platform.open_dir(self.path("dirlink"))

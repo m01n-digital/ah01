@@ -10,6 +10,7 @@ import re
 import shutil
 import stat
 import subprocess
+import sys
 import unittest
 from unittest import mock
 
@@ -113,7 +114,10 @@ class DoctorTest(NoSystemAgents):
         """A `rex` that answers `whoami --json` with this text and logs how it was called."""
         log = os.path.join(self.tmp, "rex-calls.log")
         reply = self.write(os.path.join(self.tmp, "whoami.json"), answer)
-        self.fake_bin("rex", f'#!/bin/sh\necho "$*" >> "{log}"\ncat "{reply}"\nexit {code}\n')
+        if sys.platform == "win32":
+            self.fake_bin("rex", f'@echo off\n>>"{log}" echo %*\ntype "{reply}"\nexit /b {code}\n')
+        else:
+            self.fake_bin("rex", f'#!/bin/sh\necho "$*" >> "{log}"\ncat "{reply}"\nexit {code}\n')
         return log
 
     def rex_check(self, **env):
@@ -660,8 +664,10 @@ class SkillTest(IsolatedCase):
         self.assertEqual((data["status"], data["files"]),
                          ("updated", list(installer.INSTALLED_FILES)))
         self.assertEqual(self.raw(target + ".bak"), self.WINDOWS_1252)            # not one byte is lost
-        self.assertEqual(self.mode(target + ".bak"), 0o600)
-        self.assertEqual(self.mode(target), 0o600)
+        if sys.platform != "win32":
+            self.assertEqual(self.mode(target + ".bak"), 0o600)
+        if sys.platform != "win32":
+            self.assertEqual(self.mode(target), 0o600)
         self.assertEqual(self.raw(target), self.packaged())
         self.assertEqual(sorted(os.listdir(folder)),
                          ["DESIGN_AND_CONTENT.md", "REVIEW_PROFILES.md", "SKILL.md", "SKILL.md.bak",
@@ -680,10 +686,12 @@ class SkillTest(IsolatedCase):
         self.assertEqual(self.raw(target), self.packaged(lang="de"))
         self.assertNotEqual(self.packaged(lang="de"), self.packaged())
         self.assertEqual(self.raw(target + ".bak"), self.WINDOWS_1252)     # still my text, not the English handbook
-        self.assertEqual(self.mode(target + ".bak"), 0o600)
+        if sys.platform != "win32":
+            self.assertEqual(self.mode(target + ".bak"), 0o600)
         self.assertEqual(self.cli("--install-skill", "--target", "claude").returncode, 0)   # and back again
         self.assertEqual(self.raw(target + ".bak"), self.WINDOWS_1252)
-        self.assertEqual(self.mode(target + ".bak"), 0o600)
+        if sys.platform != "win32":
+            self.assertEqual(self.mode(target + ".bak"), 0o600)
         # The other files had no copy yet: there the English text ah01 replaced is kept, as before.
         self.assertEqual(sorted(os.listdir(folder)),
                          ["DESIGN_AND_CONTENT.md", "DESIGN_AND_CONTENT.md.bak",
@@ -718,7 +726,7 @@ class SkillTest(IsolatedCase):
             os.chmod(target, 0)
 
         cases = [("codex", blocked_backup), ("agy", a_folder), ("claude", a_dangling_link)]
-        if os.geteuid() != 0:                       # root reads every file
+        if hasattr(os, "geteuid") and os.geteuid() != 0:                       # root reads every file
             cases.append(("claude", unreadable))
         for kind, prepare in cases:
             folder = installer.skill_dir(kind)
@@ -777,13 +785,15 @@ class SkillTest(IsolatedCase):
         self.assertEqual(installer.receipt_file(), path)
         self.assertEqual(self.receipt(), {"schema_version": 1,
                                           "skills": {installer.skill_dir("codex"): {"agent": "codex"}}})
-        self.assertEqual(self.mode(path), 0o600)
+        if sys.platform != "win32":
+            self.assertEqual(self.mode(path), 0o600)
         self.assertEqual(self.cli("--install-skill", "--dir", os.path.join(self.tmp, "anywhere")).returncode, 0)
         self.assertEqual(self.cli("--install-skill", "--target", "codex").returncode, 0)       # unchanged
         self.assertEqual(installer.read_receipt(), {installer.skill_dir("codex"): "codex"})
         self.assertEqual(self.cli("--init", "--agents", "claude,agy", "--install-skill").returncode, 0)
         self.assertEqual(installer.read_receipt(), {installer.skill_dir(kind): kind for kind in ("agy", "claude", "codex")})
-        self.assertEqual(self.mode(path), 0o600)
+        if sys.platform != "win32":
+            self.assertEqual(self.mode(path), 0o600)
 
     def test_broken_receipt_counts_as_nothing_noted(self):
         for text in ("{ not json", "[]", json.dumps({"skills": {"relative/path": {"agent": "claude"},
@@ -1262,9 +1272,11 @@ class SkillTest(IsolatedCase):
             with self.subTest(name=name):
                 self.assertEqual(self.raw(path), self.packaged(name))
                 self.assertEqual(self.raw(path + ".bak"), earlier[name], "the copy that was there is untouched")
-                self.assertEqual(self.mode(path + ".bak"), 0o644)
+                if sys.platform != "win32":
+                    self.assertEqual(self.mode(path + ".bak"), 0o644)
                 self.assertEqual(self.raw(path + ".bak.1"), edits[name], "the local edit is kept byte for byte")
-                self.assertEqual(self.mode(path + ".bak.1"), 0o600, "never more open than the edited file")
+                if sys.platform != "win32":
+                    self.assertEqual(self.mode(path + ".bak.1"), 0o600, "never more open than the edited file")
                 self.assertIn(f"{name} -> {name}.bak.1", data["note"])
         # The plain report names the copies too.
         target = os.path.join(folder, "DESIGN_AND_CONTENT.md")
@@ -1292,12 +1304,13 @@ class SkillTest(IsolatedCase):
         target = self.raw(os.path.join(folder, "SKILL.md"), b"my own handbook\n")
         os.symlink(elsewhere, target + ".bak")
         os.symlink(os.path.join(self.tmp, "gone.md"), target + ".bak.1")           # a dangling link
+        links = [target + ".bak", target + ".bak.1"]
+        destinations = [os.readlink(link) for link in links]
         result = installer.install_skill_to(folder)
         self.assertEqual(result["backups"]["SKILL.md"], target + ".bak.2")
         self.assertEqual(self.raw(target + ".bak.2"), b"my own handbook\n")
         self.assertEqual(self.raw(elsewhere), b"a file somewhere else\n", "the link was not followed")
-        self.assertEqual(os.readlink(target + ".bak"), elsewhere)
-        self.assertEqual(os.readlink(target + ".bak.1"), os.path.join(self.tmp, "gone.md"))
+        self.assertEqual([os.readlink(link) for link in links], destinations)
         self.assertFalse(os.path.lexists(os.path.join(self.tmp, "gone.md")))
         self.assertEqual(self.raw(target), self.packaged())
         # No free name left: the call ends before the file is replaced.
@@ -1779,6 +1792,16 @@ class SkillTest(IsolatedCase):
 
 class HookInstallTest(IsolatedCase):
     LAUNCHER = "/opt/tools/bin/ah01"
+    STATUS_LAUNCHER = f'"{LAUNCHER}"' if sys.platform == "win32" else LAUNCHER
+
+    def hook_command(self, kind):
+        if sys.platform == "win32":
+            if kind == "claude":
+                return self.LAUNCHER  # the client receives args separately
+            if kind == "codex":
+                return "ah01 --hook --client codex"
+            return f'"{self.LAUNCHER}" --hook --client agy'
+        return self.LAUNCHER + " --hook --client " + kind
 
     def test_claude_settings_keep_everything_else(self):
         path = installer.hook_file("claude")
@@ -1791,9 +1814,11 @@ class HookInstallTest(IsolatedCase):
             data = json.load(handle)
         self.assertEqual(data["model"], "opus")
         commands = [h["command"] for group in data["hooks"]["UserPromptSubmit"] for h in group["hooks"]]
-        self.assertEqual(commands, ["date", f"{self.LAUNCHER} --hook --client claude"])
+        self.assertEqual(commands, ["date", self.hook_command("claude")])
         self.assertEqual(len(data["hooks"]["SessionStart"]), 1)
-        self.assertEqual(data["statusLine"]["command"], f"{self.LAUNCHER} --statusline")
+        if sys.platform == "win32":
+            self.assertEqual(data["hooks"]["SessionStart"][0]["hooks"][0]["args"], ["--hook", "--client", "claude"])
+        self.assertEqual(data["statusLine"]["command"], f"{self.STATUS_LAUNCHER} --statusline")
         self.assertTrue(os.path.isfile(path + ".bak-ah01"))
         self.assertTrue(installer.hook_registered("claude"))
         self.assertEqual(installer.install_hooks_for("claude", launcher=self.LAUNCHER)["status"], "unchanged")
@@ -1801,6 +1826,7 @@ class HookInstallTest(IsolatedCase):
     def mode(self, path):
         return stat.S_IMODE(os.stat(path).st_mode)
 
+    @unittest.skipIf(sys.platform == "win32", "requires POSIX umask or file mode bits")
     def test_private_config_stays_private_and_so_does_its_backup(self):
         old_umask = os.umask(0o022)
         self.addCleanup(os.umask, old_umask)
@@ -1815,6 +1841,7 @@ class HookInstallTest(IsolatedCase):
         self.assertEqual(self.mode(path), 0o600)
         self.assertEqual([name for name in os.listdir(os.path.dirname(path)) if name.endswith(".tmp")], [])
 
+    @unittest.skipIf(sys.platform == "win32", "requires POSIX umask or file mode bits")
     def test_backup_of_an_open_config_is_still_owner_only(self):
         old_umask = os.umask(0o022)
         self.addCleanup(os.umask, old_umask)
@@ -1824,6 +1851,7 @@ class HookInstallTest(IsolatedCase):
         self.assertEqual(self.mode(path), 0o644, "the config keeps the bits it had")
         self.assertEqual(self.mode(path + ".bak-ah01"), 0o600)
 
+    @unittest.skipIf(sys.platform == "win32", "requires POSIX umask or file mode bits")
     def test_new_config_follows_the_umask(self):
         old_umask = os.umask(0o077)
         self.addCleanup(os.umask, old_umask)
@@ -1838,9 +1866,11 @@ class HookInstallTest(IsolatedCase):
         os.symlink(real, link)
         installer.install_hooks_for("claude", launcher=self.LAUNCHER)
         self.assertTrue(os.path.islink(link))
-        self.assertEqual(self.mode(real), 0o600)
+        if sys.platform != "win32":
+            self.assertEqual(self.mode(real), 0o600)
         self.assertTrue(installer.hook_registered("claude"))
 
+    @unittest.skipIf(sys.platform == "win32", "requires POSIX umask or file mode bits")
     def test_skill_backup_is_not_more_open_than_the_file(self):
         folder = os.path.join(self.tmp, "skill")
         target = self.write(os.path.join(folder, "SKILL.md"), "my own notes\n")
@@ -1863,10 +1893,11 @@ class HookInstallTest(IsolatedCase):
         os.chmod(backup, 0o644)
         return path, backup
 
+    @unittest.skipIf(sys.platform == "win32", "checks tightening of POSIX permissions on an existing backup")
     def test_open_backup_of_an_older_version_is_closed_and_keeps_its_content(self):
         # Three runs that all meet the old 0644 copy: a change, a run without a change, a removal.
         own = json.dumps({"hooks": {"UserPromptSubmit": [{"hooks": [
-            {"type": "command", "command": f"{self.LAUNCHER} --hook --client codex", "timeout": 5}]}]}})
+            {"type": "command", "command": self.hook_command("codex"), "timeout": 5}]}]}})
         cases = (("changing install", "{}", lambda: installer.install_hooks_for("codex", launcher=self.LAUNCHER),
                   "installed"),
                  ("unchanged install", own, lambda: installer.install_hooks_for("codex", launcher=self.LAUNCHER),
@@ -1895,9 +1926,11 @@ class HookInstallTest(IsolatedCase):
         os.makedirs(os.path.dirname(link))
         os.symlink(real, link)
         installer.install_hooks_for("claude", launcher=self.LAUNCHER)
-        self.assertEqual(self.mode(backup), 0o600)
+        if sys.platform != "win32":
+            self.assertEqual(self.mode(backup), 0o600)
         self.assertEqual(self.read(backup), '{"first": true}')
 
+    @unittest.skipIf(sys.platform == "win32", "requires POSIX umask or file mode bits")
     def test_owner_only_backup_and_unparsable_config_are_left_as_they_are(self):
         path, backup = self.legacy_backup("codex", "{ not json")
         os.chmod(backup, 0o400)
@@ -1922,10 +1955,13 @@ class HookInstallTest(IsolatedCase):
         # The earlier copy is somebody's own text: it stays, the private notes get a name of their own.
         self.assertEqual(self.read(backup), "copy of an earlier update\n")
         self.assertEqual(self.read(backup + ".1"), "private local notes\n")
-        self.assertEqual(self.mode(backup + ".1"), 0o600, "the 0644 of the old copy must not win over the 0600 file")
-        self.assertEqual(self.mode(target), 0o600)
+        if sys.platform != "win32":
+            self.assertEqual(self.mode(backup + ".1"), 0o600, "the 0644 of the old copy must not win over the 0600 file")
+        if sys.platform != "win32":
+            self.assertEqual(self.mode(target), 0o600)
         self.assertEqual([name for name in os.listdir(folder) if name.endswith(".tmp")], [])
 
+    @unittest.skipIf(sys.platform == "win32", "requires POSIX umask or file mode bits")
     def test_write_enforces_the_stricter_of_existing_and_requested_mode(self):
         old_umask = os.umask(0o022)
         self.addCleanup(os.umask, old_umask)
@@ -1970,7 +2006,7 @@ class HookInstallTest(IsolatedCase):
         self.assertEqual(installer.uninstall_hooks_for("claude")["status"], "unchanged")
         self.assertEqual(json.loads(self.read(path)), data)
         self.assertEqual(installer.install_hooks_for("claude", launcher=self.LAUNCHER)["status"], "installed")
-        own = f"{self.LAUNCHER} --hook --client claude"
+        own = self.hook_command("claude")
         self.assertEqual(self.commands(path), [[mention["command"]], [alone["command"]], [own]])
         self.assertEqual(self.commands(path, "SessionStart"), [[mention["command"]], [own]])
         self.assertEqual(installer.install_hooks_for("claude", launcher=self.LAUNCHER)["status"], "unchanged")
@@ -1988,7 +2024,7 @@ class HookInstallTest(IsolatedCase):
             path = self.write(installer.hook_file(kind),
                               json.dumps({"hooks": {"UserPromptSubmit": [{"hooks": [mention, own]}]}}))
             installer.install_hooks_for(kind, launcher=self.LAUNCHER)
-            self.assertEqual(self.commands(path), [[mention["command"]], [f"{self.LAUNCHER} --hook --client {kind}"]])
+            self.assertEqual(self.commands(path), [[mention["command"]], [self.hook_command(kind)]])
             installer.uninstall_hooks_for(kind)
             self.assertEqual(self.commands(path), [[mention["command"]]])
 
@@ -2027,7 +2063,7 @@ class HookInstallTest(IsolatedCase):
             path, other = self.shared_group(kind)
             self.assertEqual(installer.install_hooks_for(kind, launcher=self.LAUNCHER)["status"], "installed")
             self.assertEqual(self.commands(path), [[other["command"]], ["date"],
-                                                   [f"{self.LAUNCHER} --hook --client {kind}"]], kind)
+                                                   [self.hook_command(kind)]], kind)
             with open(path, encoding="utf-8") as handle:
                 group = json.load(handle)["hooks"]["UserPromptSubmit"][0]
             self.assertEqual(group, {"matcher": "*", "hooks": [other]}, "matcher and member stay as they were")
@@ -2054,7 +2090,7 @@ class HookInstallTest(IsolatedCase):
         self.assertEqual(data["mine"], {"PreInvocation": [other], "PostInvocation": [other]})
         self.assertEqual(data["ah01"]["PostInvocation"], [other], "other events under ah01's key are kept")
         self.assertEqual([e["command"] for e in data["ah01"]["PreInvocation"]],
-                         [f"{self.LAUNCHER} --hook --client agy"])
+                         [self.hook_command("agy")])
         installer.uninstall_hooks_for("agy")
         with open(path, encoding="utf-8") as handle:
             self.assertEqual(json.load(handle), {"mine": {"PreInvocation": [other], "PostInvocation": [other]},
@@ -2065,7 +2101,9 @@ class HookInstallTest(IsolatedCase):
         installer.install_hooks_for("codex", launcher=self.LAUNCHER)
         with open(installer.hook_file("codex"), encoding="utf-8") as handle:
             groups = json.load(handle)["hooks"]["UserPromptSubmit"]
-        self.assertEqual([g["hooks"][0]["command"] for g in groups], [f"{self.LAUNCHER} --hook --client codex"])
+        self.assertEqual([g["hooks"][0]["command"] for g in groups], [self.hook_command("codex")])
+        if sys.platform == "win32":
+            self.assertEqual(groups[0]["hooks"][0]["commandWindows"], f"& '{self.LAUNCHER}' --hook --client codex")
 
     def test_existing_statusline_is_only_wrapped_on_request(self):
         path = installer.hook_file("claude")
@@ -2077,7 +2115,7 @@ class HookInstallTest(IsolatedCase):
         with open(path, encoding="utf-8") as handle:
             line = json.load(handle)["statusLine"]
         self.assertEqual(line, {"type": "command", "padding": 0,
-                                "command": f"{self.LAUNCHER} --statusline --pass-to 'my-line --fancy'"})
+                                "command": f"{self.STATUS_LAUNCHER} --statusline --pass-to 'my-line --fancy'"})
         self.assertEqual(installer.statusline_state(), "ours")
         installer.uninstall_hooks_for("claude")
         with open(path, encoding="utf-8") as handle:
@@ -2091,7 +2129,7 @@ class HookInstallTest(IsolatedCase):
         installer.install_hooks_for("agy", launcher=self.LAUNCHER)
         with open(path, encoding="utf-8") as handle:
             data = json.load(handle)
-        self.assertEqual(data["ah01"]["PreInvocation"][0]["command"], f"{self.LAUNCHER} --hook --client agy")
+        self.assertEqual(data["ah01"]["PreInvocation"][0]["command"], self.hook_command("agy"))
         self.assertTrue(installer.hook_registered("agy"))
         self.assertFalse(installer.hook_registered("codex"))
         self.assertEqual(installer.uninstall_hooks_for("agy")["status"], "removed")
@@ -2274,7 +2312,8 @@ class StatuslineTest(IsolatedCase):
         self.assertIsNone(statusline.transcript_stamp(self.tmp))                    # a folder is no transcript
 
     def test_pass_to_runs_the_other_command(self):
-        result = self.cli("--statusline", "--pass-to", "cat; exit 3", stdin=json.dumps(self.PAYLOAD))
+        command = f'"{sys.executable}" -c "import sys; print(sys.stdin.read()); sys.exit(3)"'
+        result = self.cli("--statusline", "--pass-to", command, stdin=json.dumps(self.PAYLOAD))
         self.assertEqual(result.returncode, 3)
         self.assertEqual(json.loads(result.stdout), self.PAYLOAD)
 
