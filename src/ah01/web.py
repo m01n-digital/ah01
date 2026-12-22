@@ -1124,8 +1124,9 @@ def prepare_image(path, kind):
     # Windows convert.exe is a filesystem utility.
     tools = ("magick",) if _platform.IS_WINDOWS else ("magick", "convert")
     for tool in tools:
-        if shutil.which(tool):
-            commands.append([tool, path + "[0]", "-auto-orient", "-resize",
+        binary = _platform.find_exe(tool)
+        if binary:
+            commands.append([binary, path + "[0]", "-auto-orient", "-resize",
                              f"{UPLOAD_MAX_SIDE}x{UPLOAD_MAX_SIDE}>", "-quality", "85", "jpg:" + out])
     for command in commands:
         if tool_output(command) is not None and converted(out, "jpeg"):
@@ -1246,7 +1247,7 @@ def start_sessions(host, roots):
 def start_options(server, with_models=True):
     cfg = config.load()
     available = [kind for kind in agents.RECOMMENDED_CONDUCTORS
-                 if cfg.is_enabled(kind) and (agents.find_agent_binary(kind) or shutil.which(kind))]
+                 if cfg.is_enabled(kind) and (agents.find_agent_binary(kind) or _platform.find_exe(kind))]
     preferred = config.default_conductor(cfg)
     default = preferred if preferred in available else next(iter(available), "")
     catalog = {}
@@ -1694,6 +1695,7 @@ class Handler(BaseHTTPRequestHandler):
 def create_server(address, port, roots, host=None, assets=ASSETS, theme_loader=rex_theme, *,
                   model_loader=core.models_report, launcher=None, ready_timeout=5):
     class Server(ThreadingHTTPServer):
+        allow_reuse_address = not _platform.IS_WINDOWS
         address_family = socket.AF_INET6 if ":" in address else socket.AF_INET
 
     server = Server((address, port), Handler)

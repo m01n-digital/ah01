@@ -54,6 +54,15 @@ def window(window_id, blocks, label="main"):
 
 
 class ParkCase(IsolatedCase):
+    def setUp(self):
+        super().setUp()
+        # This Rex fixture supplies flattened ps/lsof output and zsh prompts on every OS.
+        # Keep the real filesystem and locks. Windows Rex fixtures live in test_win_ops.
+        if sys.platform == "win32":
+            patch = mock.patch.object(park, "_platform", mock.Mock(wraps=park._platform, IS_WINDOWS=False))
+            patch.start()
+            self.addCleanup(patch.stop)
+
     def situation(self, fake, now=NOW):
         host = host_rex.RexHost(env=os.environ, run=fake, sleep=lambda seconds: None, now=lambda: now)
         return park.Situation(host=host, env=os.environ, now=lambda: now, home=self.home)

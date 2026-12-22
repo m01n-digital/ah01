@@ -142,7 +142,6 @@ class GuardTest(UpdaterCase):
         self.assertEqual(self.auto("pi")[0], "off")
         self.assertEqual(self.calls("pi"), [])
 
-    @unittest.skipIf(sys.platform == "win32", "automatic updates require the POSIX process table")
     def test_never_raises(self):
         with mock.patch.object(updater, "_auto_update", side_effect=RuntimeError("boom")):
             outcome, err = self.auto("claude")
@@ -150,7 +149,6 @@ class GuardTest(UpdaterCase):
         self.assertIn("update of claude skipped (RuntimeError: boom)", err)
 
 
-@unittest.skipIf(sys.platform == "win32", "automatic updates require POSIX ps and shell agents")
 class CodexTest(UpdaterCase):
     def test_newer_version_is_installed_and_then_quiet(self):
         self.agent("codex", "0.172.0", self.bump("0.177.1"))
@@ -200,7 +198,7 @@ class CodexTest(UpdaterCase):
         self.assertGreater(self.entries()["codex"]["cooldown_until"], time.time() + 6 * 3600 - 60)
 
     def test_failure_is_fail_open_with_cooldown(self):
-        self.agent("codex", "0.172.0", "echo broken >&2; exit 3")
+        self.agent("codex", "0.172.0", "exit /b 3" if sys.platform == "win32" else "echo broken >&2; exit 3")
         self.codex_cache("0.177.1")
         outcome, err = self.auto("codex")
         self.assertEqual(outcome, "failed")
@@ -214,7 +212,7 @@ class CodexTest(UpdaterCase):
         table = lambda: [(4242, "/opt/homebrew/Caskroom/codex/0.172.0/bin/codex resume x"), (os.getpid(), "codex")]
         outcome, err = self.auto("codex", table=table)
         self.assertEqual(outcome, "skipped_active")
-        self.assertIn("another Codex session is running", err)
+        self.assertIn("update of codex skipped (running: 1)" if sys.platform == "win32" else "another Codex session is running", err)
         self.assertEqual(self.updates("codex"), [])
         entry = self.entries()["codex"]
         self.assertEqual((entry["last_outcome"], entry.get("cooldown_until")), ("skipped_active", None))
@@ -253,6 +251,7 @@ class CodexTest(UpdaterCase):
             self.fail("the background child of the update survived")
         self.assertEqual(self.entries()["codex"]["last_outcome"], "timeout")
 
+    @unittest.skipIf(sys.platform == "win32", "uses a POSIX shell script with read")
     def test_update_runs_without_input(self):
         self.agent("codex", "0.172.0", 'read answer && echo "$answer" > "$D/answer"; '
                                        'echo "$NONINTERACTIVE" > "$D/noninteractive"; exit 1')
@@ -275,14 +274,16 @@ class ProcessTest(IsolatedCase):
             (16, "codex <defunct>"),
             (99, "codex"),
         ]
-        self.assertEqual(updater.active_processes("codex", table, own_pid=99), [10, 11, 12])
+        # Windows does not use the ps zombie marker. A prompt containing it still counts.
+        expected = [10, 11, 12, 16] if sys.platform == "win32" else [10, 11, 12]
+        self.assertEqual(updater.active_processes("codex", table, own_pid=99), expected)
         self.assertEqual(updater.active_processes("claude", table, own_pid=99), [])
 
 
-@unittest.skipIf(sys.platform == "win32", "automatic updates require POSIX ps and shell agents")
 class ClaudeAndAgyTest(UpdaterCase):
     def test_claude_checks_once_per_interval(self):
-        self.agent("claude", "2.1.345", "echo 'Claude Code is up to date (2.1.345)'; exit 0")
+        self.agent("claude", "2.1.345", "exit /b 0" if sys.platform == "win32" else
+                   "echo 'Claude Code is up to date (2.1.345)'; exit 0")
         self.assertEqual(self.auto("claude")[0], "up_to_date")
         self.assertEqual(len(self.updates("claude")), 1)
         before = len(self.calls("claude"))
@@ -580,6 +581,13 @@ class ReviewFixTest(UpdaterCase):
 
     # 1. A failing ps is an unknown process table, and --force warns before the update starts.
     def test_failing_ps_is_unknown_and_never_reads_as_nothing_runs(self):
+        if sys.platform == "win32":
+            with mock.patch.object(updater._win_procs, "process_table", side_effect=OSError("snapshot failed")):
+                with self.assertRaises(OSError):
+                    REAL_PROCESS_TABLE()
+                with self.assertRaises(OSError):
+                    updater.active_processes("codex", REAL_PROCESS_TABLE)
+            return
         for script in ("#!/bin/sh\nexit 1\n", "#!/bin/sh\nexit 0\n"):
             with self.subTest(script=script):
                 self.fake_bin("ps", script)
@@ -679,7 +687,6 @@ class ReviewFixTest(UpdaterCase):
         self.addCleanup(updater.release, fd)
         return fd
 
-    @unittest.skipIf(sys.platform == "win32", "automatic updates require the POSIX process table")
     def test_start_with_auto_update_off_waits_for_a_running_update(self):
         self.agent("codex", "0.172.0", self.bump("0.177.1"))
         fd = updater.acquire(os.path.join(updater.ensure_updates_dir(), "codex.lock"), 0)
@@ -697,7 +704,6 @@ class ReviewFixTest(UpdaterCase):
         self.assertIn("an update of codex is running right now, waiting up to 125 s", err)
         self.assertEqual(self.calls("codex"), [])
 
-    @unittest.skipIf(sys.platform == "win32", "automatic updates require the POSIX process table")
     def test_fast_path_reasons_wait_too_and_time_out_fail_open(self):
         self.agent("codex", "0.172.0", self.bump("0.177.1"))
         self.hold_codex_lock()

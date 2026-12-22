@@ -13,7 +13,9 @@ layout and the conversation ids, and never a command line: what runs in a block 
 any block.
 """
 import json
+import ntpath
 import os
+from pathlib import Path
 import re
 import shlex
 import sqlite3
@@ -23,11 +25,12 @@ import sys
 import tempfile
 import time
 import urllib.parse
+import urllib.request
 import uuid
 
 from . import board as board_pane
 from . import gallery
-from . import core, host_rex, protocol, runs
+from . import _platform, _win_procs, core, host_rex, protocol, runs
 from .agents import SKILL_HOOK_AGENTS, WORKER_ONLY_AGENTS
 from .core import HostError, UsageError
 from .i18n import t
@@ -41,7 +44,8 @@ COPY = re.compile(r"^rex-park-\d{8}-\d{6}(?:-\d+)?\.json$")
 TERMINAL = "com.superlogical.terminal"
 AGENTS = dict(core.AGENT_MAP)
 INTERPRETERS = ("python", "node", "bun", "deno", "ruby", "perl", "env", "sudo", "caffeinate", "nice")
-SHELLS = {"zsh", "bash", "fish", "sh", "dash", "ksh", "tcsh", "csh", "nu", "xonsh", "elvish", "pwsh"}
+SHELLS = {"zsh", "bash", "fish", "sh", "dash", "ksh", "tcsh", "csh", "nu", "xonsh", "elvish",
+          "cmd", "cmd.exe", "powershell", "powershell.exe", "pwsh", "pwsh.exe"}
 UUID = r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"
 ROLLOUT = re.compile(r"rollout-.*-(" + UUID + r")\.jsonl$")
 FRESH_TOLERANCE_S = 5.0   # evidence may be this much older than the process start (ps has second resolution)
@@ -74,7 +78,7 @@ def safe(value):
 
 
 def _canonical(path):
-    return os.path.realpath(os.path.abspath(os.path.expanduser(path))) if path else ""
+    return os.path.normcase(os.path.realpath(os.path.abspath(os.path.expanduser(path)))) if path else ""
 
 
 def _same_path(path_a, path_b):
@@ -107,7 +111,7 @@ class Situation:
         self.host = host or host_rex.RexHost(env=self.env)
         self.run = self.host._run
         self.now = now or time.time
-        self.home = home or self.env.get("HOME") or os.path.expanduser("~")
+        self.home = home or _platform.user_home(self.env)
         self.state = runs.state_dir(self.env)
 
     def path(self, *parts):
@@ -140,7 +144,12 @@ def elapsed_seconds(etime):
 
 
 def process_table(run, now):
-    """{pid: {"ppid", "start", "cmd"}} from a single ps call. Empty if ps cannot be run."""
+    """Take a single snapshot. A failed Windows query must never authorize a server stop."""
+    if _platform.IS_WINDOWS and (run is host_rex.run_program or run is subprocess.run or run is None):
+        try:
+            return _win_procs.process_table(now)
+        except OSError as exc:
+            raise HostError(str(exc)) from exc
     try:
         proc = run(["ps", "-axo", "pid=,ppid=,etime=,command="], capture_output=True, text=True, timeout=10)
     except (OSError, subprocess.SubprocessError):
@@ -174,24 +183,80 @@ def descendants(table, roots):
     return order
 
 
+def _words(cmd):
+    # ps has already flattened argv. A Windows command line still contains its quoting.
+    return _win_procs.split_win_cmdline(cmd) if _platform.IS_WINDOWS else cmd.split()
+
+
+def _basename(word):
+    if _platform.IS_WINDOWS:
+        return _platform.strip_exe(ntpath.basename(word)).lower()
+    return os.path.basename(word)
+
+
+def _program_args(cmd):
+    words = _words(cmd)
+    paths = ntpath if _platform.IS_WINDOWS else os.path
+    for index, word in enumerate(words[:5]):
+        if word.startswith("-") or ("=" in word and not paths.isabs(word)):
+            continue
+        path = word.lower().replace("\\", "/") if _platform.IS_WINDOWS else word
+        name = "claude" if "/claude/versions/" in path else _basename(word)
+        if not name.lower().startswith(INTERPRETERS):
+            return name, words[index + 1:]
+    return "", []
+
+
 def program(cmd):
     """Name of the program of a command line, without a leading interpreter (python, node, sudo ...)."""
-    for word in cmd.split()[:5]:
-        if word.startswith("-") or ("=" in word and not word.startswith("/")):
-            continue  # option of an interpreter, login shell ("-zsh") or VAR=value after env
-        if "/claude/versions/" in word:
-            return "claude"  # ~/.local/share/claude/versions/<x.y.z> is the real Claude binary
-        name = os.path.basename(word)
-        if name.lower().startswith(INTERPRETERS):
-            continue
-        return name
-    return ""
+    return _program_args(cmd)[0]
+
+
+def _win_launcher(cmd):
+    """Windows keeps the ah01 starter alive, with its original argv, above the actual client."""
+    from . import cli
+    words = _words(cmd)
+    if words and _basename(words[0]).startswith("python"):
+        words.pop(0)
+        while words and re.fullmatch(r"-[bBdEIOPqRsSuvx]+", words[0]):
+            words.pop(0)
+        if words[:1] == ["-m"]:
+            words.pop(0)
+    if not words or (_basename(words[0]) != "ah01" and
+                     not words[0].lower().replace("\\", "/").endswith("/ah01/__main__.py")):
+        return None
+    try:
+        args, _ = cli._take_lang(words[1:])
+        if args[:1] in (["--board"], ["--gallery"]):
+            kind = args[0][2:]
+            commands = board_pane.CLI_WORDS if kind == "board" else gallery.GALLERY_COMMANDS
+            path = args[1] if len(args) > 1 else ""
+            if path.startswith("-") or path in commands:
+                return None
+            return dict(type=kind, agent=None, payload={"file": _platform.expand_home(path)})
+        verb, opts = core.parse_start(args, "ah01")
+    except (UsageError, cli.CliError, ValueError):
+        return None
+    if verb != "start":
+        return None
+    # Without an explicit selection only the actual client can identify the agent.
+    agent = opts["kind"] if opts["explicit_kind"] else None
+    fields = {key: opts[key] for key in ("worker", "model", "effort", "resume")}
+    if opts["solo"]:
+        fields["mode"] = "solo"
+    return dict(type="launcher", agent=agent, payload=fields)
 
 
 def recognize(cmd):
     """Classifies a command line. Returns dict(type, agent, payload) with type 'launcher' (ah01's PTY
     starter), 'agent' (agy, claude or codex itself), 'board' (the live board, `ah01 --board`, also as
     `python -m ah01 --board`) or None."""
+    if _platform.IS_WINDOWS:
+        launcher = _win_launcher(cmd)
+        if launcher:
+            return launcher
+        agent = AGENTS.get(program(cmd))
+        return dict(type="agent" if agent else None, agent=agent, payload={})
     if " --pty-run " in cmd:
         head, rest = cmd.split(" --pty-run ", 1)
         try:
@@ -212,6 +277,9 @@ def recognize(cmd):
 
 
 def gallery_file_from_command(cmd):
+    if _platform.IS_WINDOWS:
+        viewer = _win_launcher(cmd)
+        return viewer["payload"]["file"] if viewer and viewer["type"] == "gallery" else None
     return board_pane.viewer_file_from_command(cmd, "--gallery", gallery.GALLERY_COMMANDS)
 
 
@@ -221,18 +289,24 @@ def recognize_rex(entry):
     arguments (argv, args, cmdline or command) with `--board` in them."""
     entry = entry if isinstance(entry, dict) else {}
     script = str(entry.get("script") or "")
-    is_launcher = (os.path.basename(script).lower() == "ah01"
-                   or script.replace(os.sep, "/").endswith("ah01/__main__.py"))
+    is_launcher = (_basename(script).lower() == "ah01"
+                   or script.replace("\\", "/").endswith("ah01/__main__.py"))
     names = [str(entry.get("argv0") or ""), str(entry.get("name") or ""), str(entry.get("invoked_path") or "")]
-    agent = next((AGENTS[program(n).lower()] for n in names if program(n).lower() in AGENTS), None)
+    if _platform.IS_WINDOWS:
+        is_launcher = is_launcher or any(_basename(n) == "ah01" for n in names)
+        agent = next((AGENTS[_basename(n)] for n in names if _basename(n) in AGENTS), None)
+    else:
+        agent = next((AGENTS[program(n).lower()] for n in names if program(n).lower() in AGENTS), None)
     if is_launcher and agent:
         return {"type": "launcher", "agent": agent, "payload": {}}
     if is_launcher:
         for field in ("argv", "args", "cmdline", "command"):
             args = entry.get(field)
-            words = args.split() if isinstance(args, str) else args
+            words = _words(args) if isinstance(args, str) else args
             if isinstance(words, list) and "--gallery" in words:
-                named = gallery_file_from_command("ah01 " + " ".join(words[words.index("--gallery"):]))
+                args = ["ah01", *words[words.index("--gallery"):]]
+                named = gallery_file_from_command(subprocess.list2cmdline(args) if _platform.IS_WINDOWS
+                                                  else " ".join(args))
                 if named is not None:
                     return {"type": "gallery", "agent": None, "payload": {"file": named}}
     if is_launcher and any(_is_board_arguments(entry.get(field)) for field in ("argv", "args", "cmdline", "command")):
@@ -242,7 +316,7 @@ def recognize_rex(entry):
 
 def _is_board_arguments(words):
     """True if these arguments of the ah01 launcher (a list or one string) start the live board."""
-    words = words.split() if isinstance(words, str) else [str(word) for word in words] if isinstance(words, list) else []
+    words = _words(words) if isinstance(words, str) else [str(word) for word in words] if isinstance(words, list) else []
     if "--board" not in words:
         return False
     rest = words[words.index("--board") + 1:]
@@ -265,6 +339,13 @@ def block_processes(proc, table):
         info = recognize(table[pid]["cmd"])
         if info["type"]:
             found.append(dict(info, pid=pid, cmd=table[pid]["cmd"], start=table[pid]["start"]))
+    if _platform.IS_WINDOWS:
+        for item in found:
+            if item["type"] == "launcher" and not item["agent"]:
+                children = set(descendants(table, [item["pid"]]))
+                item["agent"] = next((p["agent"] for p in found
+                                      if p["type"] == "agent" and p["pid"] in children), None)
+        found = [p for p in found if p["type"] != "launcher" or p["agent"]]
     if found:
         return found
     seen = set()
@@ -278,7 +359,7 @@ def block_processes(proc, table):
 
 def is_shell(entry):
     entry = entry if isinstance(entry, dict) else {}
-    return any(os.path.basename(str(entry.get(field) or "")).lstrip("-").lower() in SHELLS
+    return any(_basename(str(entry.get(field) or "")).lstrip("-").lower() in SHELLS
                for field in ("name", "argv0"))
 
 
@@ -301,20 +382,37 @@ def block_state(proc, table):
     return "dead"
 
 
+def _file_path(value):
+    url = urllib.parse.urlsplit(value)
+    if not _platform.IS_WINDOWS:
+        return urllib.parse.unquote(url.path)
+    # url2pathname uses nturl2path on Windows. Use the same rules in cross-platform tests.
+    if os.name == "nt":
+        convert = urllib.request.url2pathname
+    else:
+        from nturl2path import url2pathname as convert
+    unc = "//" + url.netloc if url.netloc and url.netloc.lower() != "localhost" else ""
+    return convert(unc + url.path)
+
+
 def folder_of(pwd, proc, home):
     """Working directory of a block: the answer of `pwd`, otherwise the directory of the foreground
     process, of the block's child or of an ancestor, last the home directory."""
+    paths = ntpath if _platform.IS_WINDOWS else os.path
     pwd = pwd if isinstance(pwd, dict) else {}
     for field in ("pwd", "cwd", "path", "dir", "url"):
         value = pwd.get(field)
         if isinstance(value, str) and value:
             if value.startswith("file://"):
-                value = urllib.parse.unquote(urllib.parse.urlparse(value).path)
-            if os.path.isabs(value):
+                try:
+                    value = _file_path(value)
+                except (ValueError, OSError):
+                    continue
+            if paths.isabs(value):
                 return value
     proc = proc if isinstance(proc, dict) else {}
     for part in [proc.get("foreground"), proc.get("child")] + list(proc.get("ancestors") or []):
-        if isinstance(part, dict) and isinstance(part.get("cwd"), str) and os.path.isabs(part["cwd"]):
+        if isinstance(part, dict) and isinstance(part.get("cwd"), str) and paths.isabs(part["cwd"]):
             return part["cwd"]
     return home
 
@@ -411,19 +509,9 @@ def client_arguments(agent, cmd):
     """The words after the client's own program word, or None if the command line is not this client.
     The program word is found as in program(): interpreters and their options are skipped.
 
-    The line is split at blanks only. ps shows the arguments as the process got them, after the
-    shell: a quote in that line is a character of an argument, never shell syntax. A prompt that
-    begins with a quoted option name (`"--model" means what?`) thus begins with a word that is no
-    option, and the reading of options ends there."""
-    words = cmd.split()
-    for index, word in enumerate(words[:5]):
-        if word.startswith("-") or ("=" in word and not word.startswith("/")):
-            continue
-        name = "claude" if "/claude/versions/" in word else os.path.basename(word)
-        if name.lower().startswith(INTERPRETERS):
-            continue
-        return words[index + 1:] if AGENTS.get(name.lower()) == agent else None
-    return None
+    On POSIX a quote is a literal part of the argument. On Windows decode the original argv first."""
+    name, args = _program_args(cmd)
+    return args if AGENTS.get(name.lower()) == agent else None
 
 
 def client_options(agent, cmd):
@@ -511,6 +599,8 @@ def conversation_from_argv(agent, cmd, payload=None):
 
 def codex_rollout(situation, pid):
     """Conversation id from the rollout file a Codex process currently holds open (lsof), or None."""
+    if _platform.IS_WINDOWS:
+        return None
     try:
         proc = situation.run(["lsof", "-Fn", "-p", str(int(pid))], capture_output=True, text=True, timeout=5)
     except (OSError, ValueError, TypeError, subprocess.SubprocessError):
@@ -579,7 +669,7 @@ def sqlite_read(path, sql, values=()):
     if not os.path.isfile(path):
         return []
     try:
-        con = sqlite3.connect("file:" + urllib.parse.quote(path) + "?mode=ro", uri=True, timeout=2.0)
+        con = sqlite3.connect(Path(path).absolute().as_uri() + "?mode=ro", uri=True, timeout=2.0)
     except sqlite3.Error:
         return []
     try:
@@ -612,7 +702,12 @@ def conversation_guess(situation, agent, cwd, start, taken):
             except ValueError:
                 uris = []
             uris = [str(uri).rstrip("/") for uri in uris] if isinstance(uris, list) else []
-            if "file://" + cwd.rstrip("/") in uris or "file://" + urllib.parse.quote(cwd.rstrip("/")) in uris:
+            if _platform.IS_WINDOWS:
+                folders = (folder_of({"url": uri}, {}, "") for uri in uris if uri.startswith("file://"))
+                matches = any(ntpath.normcase(p) == ntpath.normcase(cwd) for p in folders)
+            else:
+                matches = "file://" + cwd.rstrip("/") in uris or "file://" + urllib.parse.quote(cwd.rstrip("/")) in uris
+            if matches:
                 candidates.append((core.timestamp(modified), conversation))
         source = "agy-history"
     elif agent == "claude":
@@ -693,7 +788,8 @@ def board_path(situation, block_id, process, cwd, run):
     shown = board_pane.read_state(board_pane.state_file(block_id, "json", situation.env)).get("file")
     if isinstance(shown, str) and os.path.isabs(shown):
         return shown
-    named = board_pane.board_file_from_command((process or {}).get("cmd") or "")
+    named = ((process or {}).get("payload", {}).get("file") if _platform.IS_WINDOWS
+             else board_pane.board_file_from_command((process or {}).get("cmd") or ""))
     if named:
         return os.path.realpath(named if os.path.isabs(named) else os.path.join(cwd or situation.home, named))
     return protocol.bus_file(run["bus_dir"], protocol.BOARD_FILE) if run else ""
@@ -1088,16 +1184,16 @@ def write_manifest(state, manifest, target=None):
 
 def _temp_roots():
     """Folders the system may empty on a restart: /tmp, /private/tmp and the temp folder of Python."""
-    roots = {"/tmp", "/private/tmp"}
+    roots = set() if _platform.IS_WINDOWS else {"/tmp", "/private/tmp"}
     try:
         roots.add(tempfile.gettempdir())
     except (OSError, RuntimeError):
         pass
-    return sorted({os.path.realpath(root) for root in roots})
+    return sorted({_canonical(root) for root in roots})
 
 
 def _in_temp(path, roots):
-    real = os.path.realpath(path)
+    real = _canonical(path)
     return any(real == root or real.startswith(root.rstrip(os.sep) + os.sep) for root in roots)
 
 
@@ -1553,24 +1649,22 @@ def _choose_anchor(present, axis, anchor_is_before):
     return max(present, key=lambda p: (-round(p[1][1], 3), round(p[1][2], 3), -p[1][0]))[2]
 
 
-def start_command(situation, block, launcher):
-    """The line that is sent into the block, or None (shell, other, a board without a known file)."""
+def _start_argv(situation, block, launcher):
+    """The argv for a launch, or None (shell, other, a board without a known file)."""
     kind, conversation = block["kind"], core.valid_conversation_id(block.get("conversation_id"))
     if kind in ("board", "gallery"):
         path = block.get(kind + "_path")
-        return shlex.join([launcher, "--" + kind, path]) if path else None
+        return [launcher, "--" + kind, path] if path else None
     if kind not in AGENT_KINDS:
         return None
-    cwd = block.get("cwd") or ""
-    prefix = f"cd {shlex.quote(cwd)} && " if cwd and os.path.isdir(cwd) else ""
     effort = block.get("effort") if block.get("effort") in core.EFFORTS else None
     if kind == "solo_agent":
         if block.get("agent") in WORKER_ONLY_AGENTS:
             # Pi opened by hand: nothing proves its provider and model, and it may not even be enabled. It is
             # never started automatically (and build_agent_argv refuses Pi without provider/model anyway).
             return None
-        return prefix + shlex.join(core.build_agent_argv(block["agent"], "", block.get("model"), effort,
-                                                         resume_id=conversation))
+        return core.build_agent_argv(block["agent"], "", block.get("model"), effort,
+                                     resume_id=conversation)
     solo = kind == "conductor" and block.get("mode") == "solo"
     argv = [launcher, "--solo"] if solo else [launcher]
     argv += (["--worker", block["worker_name"], "--kind", block["agent"]] if kind == "worker"
@@ -1583,7 +1677,75 @@ def start_command(situation, block, launcher):
         argv += ["--resume-session", conversation]
     elif solo or block.get("live"):
         argv.append("--fresh")  # keep an older park manifest from supplying a different conversation
-    return prefix + shlex.join(argv)
+    return argv
+
+
+def _windows_argv(argv, env):
+    """Do not leave executable lookup to a project's working directory."""
+    if not ntpath.isabs(argv[0]):
+        binary = _platform.find_exe(_basename(argv[0]), env)
+        if not binary:
+            raise HostError(f"{argv[0]}: " + t("not installed"))
+        argv = [binary, *argv[1:]]
+    error = core.windows_agent_error(argv)
+    if error:
+        raise HostError(error)
+    return argv
+
+
+def _shell(proc):
+    for part in (proc.get("foreground"), proc.get("child"), *(proc.get("ancestors") or [])):
+        if isinstance(part, dict):
+            for field in ("name", "argv0"):
+                name = _basename(str(part.get(field) or "")).lstrip("-").lower()
+                if name in SHELLS:
+                    return name
+    return ""
+
+
+def _windows_line(shell, cwd, argv):
+    """Only for existing shells. Pass one CRT argument string through PowerShell 5.1 unchanged."""
+    if any(re.search(r"[\x00-\x1f]", arg) for arg in [cwd, *argv]):
+        raise HostError("Cannot type control characters into a shell.")
+    if shell == "cmd":
+        # cmd expands environment variables even in double quotes. Never interpolate such input.
+        if any(re.search(r'["%!]', arg) for arg in [cwd, *argv]):
+            raise HostError("Cannot pass these arguments safely through cmd.exe.")
+        parts = [f'cd /d "{cwd}"'] if cwd else []
+        if argv:
+            def quote(arg):
+                return '"' + arg + "\\" * (len(arg) - len(arg.rstrip("\\"))) + '"'
+            parts.append(" ".join(map(quote, argv)))
+        return " && ".join(parts)
+    if shell not in ("pwsh", "powershell"):
+        raise HostError("Cannot identify a PowerShell or cmd.exe prompt.")
+
+    def literal(value):
+        # PowerShell also treats typographic apostrophes as delimiters.
+        if re.search(r"[\u2018-\u201b]", value):
+            raise HostError("Cannot type typographic quotes into PowerShell.")
+        return "'" + value.replace("'", "''") + "'"
+
+    if not argv:
+        return "Set-Location -LiteralPath " + literal(cwd)
+    line = "Start-Process -NoNewWindow -Wait -FilePath " + literal(argv[0])
+    if cwd:
+        line += " -WorkingDirectory " + literal(cwd)
+    if len(argv) > 1:
+        line += " -ArgumentList " + literal(subprocess.list2cmdline(argv[1:]))
+    return line
+
+
+def start_command(situation, block, launcher, shell="powershell"):
+    """Line for an existing shell. A new Windows split instead takes _start_argv directly."""
+    argv = _start_argv(situation, block, launcher)
+    if not argv:
+        return None
+    cwd = block.get("cwd") if block["kind"] in AGENT_KINDS else ""
+    cwd = cwd if cwd and os.path.isdir(cwd) else ""
+    if _platform.IS_WINDOWS:
+        return _windows_line(shell, cwd, _windows_argv(argv, situation.env))
+    return (f"cd {shlex.quote(cwd)} && " if cwd else "") + shlex.join(argv)
 
 
 def agy_user_inputs(situation, conv_id):
@@ -1665,7 +1827,10 @@ def bind_run(situation, block, session_id, window_id, block_id, old_window):
             "name": block["worker_name"], "agent": block["agent"], "model": block.get("model"),
             "effort": block.get("effort"), "created_at": situation.now()}
         entry.update(block_id=block_id, window_id=window_id)
-        entry.pop("pid", None)  # the old pid belongs to a finished process, the worker reports its new one
+        entry.pop("pid", None)
+        # A direct split can report its new PID before the parent receives the Rex response.
+        if _platform.IS_WINDOWS and old_block != block_id and isinstance(reg.get(block_id), dict):
+            entry.update(reg[block_id])
         reg[block_id] = entry
 
     core.registry_update(bus_dir, move)
@@ -1686,6 +1851,7 @@ class Resume:
         self.block_map = {}      # parked block id -> today's block id
         self.launcher = core.launcher_path()
         self.table = {}
+        self.direct = {}    # new Windows split id -> argv already started by Rex
         self.instance = ""
         self.source = "park"
         self.source_note = ""
@@ -1735,18 +1901,38 @@ class Resume:
 
     def new_block(self, session_id, anchor, block, direction, ratio=50):
         """Creates a missing block as a split next to the anchor, in the parked folder, with label and --ratio."""
+        command = None
+        if _platform.IS_WINDOWS and block["kind"] in ORDER:
+            problem = run_problem(block, self.situation.state)
+            if problem:
+                raise HostError(problem)
+            command = _start_argv(self.situation, block, self.launcher)
+            if command:
+                command = _windows_argv(command, self.situation.env)
+                # The actual target id only exists after Rex starts the command. Reserve the
+                # parked split before that call too, so two simultaneous restores cannot start it.
+                if not self.claim_start("split:" + block["block_id"]):
+                    raise HostError(t("Just started, the agent is still coming up."))
         if self.dry:
-            return self.placeholder("block")
-        args = ["split", "-s", session_id, "-b", anchor, f"--split={direction}", "--focus=false"]
-        if ratio is not None:
-            args += ["--ratio", str(split_ratio(ratio))]
-        args += (["--label", block["label"]] if block.get("label") else []) + ["-c", self.folder(block.get("cwd"))]
-        answer = self.rex(args)
-        try:
-            return answer["block_ids"][0]
-        except (KeyError, IndexError, TypeError):
-            raise HostError(t("rex split for block {label!r} returned no id.",
-                              label=block.get("label") or block["block_id"]))
+            target = self.placeholder("block")
+        else:
+            args = ["split", "-s", session_id, "-b", anchor, f"--split={direction}", "--focus=false"]
+            if ratio is not None:
+                args += ["--ratio", str(split_ratio(ratio))]
+            if block.get("label"):
+                args += ["--label", block["label"]]
+            args += ["-c", self.folder(block.get("cwd"))]
+            if command:
+                args.append("--shell=none")
+            answer = self.rex(args, command or ())
+            try:
+                target = answer["block_ids"][0]
+            except (KeyError, IndexError, TypeError):
+                raise HostError(t("rex split for block {label!r} returned no id.",
+                                  label=block.get("label") or block["block_id"]))
+        if command:
+            self.direct[target] = command
+        return target
 
     def folder(self, cwd):
         return cwd if cwd and os.path.isdir(cwd) else self.situation.home
@@ -1934,13 +2120,15 @@ class Resume:
             if block["kind"] == "conductor":
                 pane, ctx = {}, {}  # the conductor's fallback is the run's project directory
             block["cwd"] = live_cwd(self.situation.home, folder_of(pwd, proc, ""), block["agent"], manifest, pane, ctx)
-        command = start_command(self.situation, block, self.launcher)
+        command = start_command(self.situation, block, self.launcher, _shell(proc))
         if not command:
             return self.report(session, window, block, "untouched", t("no command known"))
         if not self.dry:
-            _, state = self.live_block_state(sid, bid)
+            current, state = self.live_block_state(sid, bid)
             if state != "shell":
                 return self.skip_occupied(session, window, block, state)
+            if _platform.IS_WINDOWS and _shell(current) != _shell(proc):
+                raise HostError("The shell changed before resume.")
         if not self.claim_start(bid):
             return self.report(session, window, block, "already_running", t("Just started, the agent is still coming up."))
         if not self.dry:
@@ -2132,6 +2320,11 @@ class Resume:
         kind = block["kind"]
         if kind == "other":
             return self.report(session, window, block, "untouched", "", target)
+        if target in self.direct:
+            if not self.claim_start(target):
+                return self.report(session, window, block, "already_running", "", target)
+            return self.finish_start(session, sid, window, wid, block, target,
+                                     subprocess.list2cmdline(self.direct[target]))
         planned = self.dry and new  # in a dry run the new block does not exist yet
         proc, state = ({}, "shell") if planned else self.block_state(sid, target, wait=kind in ORDER)
         if new and state in ("dead", "busy"):
@@ -2151,9 +2344,11 @@ class Resume:
                 pwd = {}
             current, wanted = folder_of(pwd, proc, ""), block.get("cwd") or ""
             if wanted and current and os.path.isdir(wanted) and os.path.realpath(current) != os.path.realpath(wanted):
+                change = (_windows_line(_shell(proc), wanted, []) if _platform.IS_WINDOWS
+                          else f"cd {shlex.quote(wanted)}")
                 if not self.dry:
-                    self.send(sid, target, f"cd {shlex.quote(wanted)}")
-                return self.report(session, window, block, "cd", f"cd {shlex.quote(wanted)}", target)
+                    self.send(sid, target, change)
+                return self.report(session, window, block, "cd", change, target)
             return self.report(session, window, block, "untouched", "", target)
         if state == "agent" or (state in ("board", "gallery") and kind == state):
             resumed = read_state(self.situation.state, self.manifest)
@@ -2173,7 +2368,8 @@ class Resume:
                             raise HostError(t("No replacement block received for the solo autostart."))
                         if not self.claim_start(replacement):
                             return self.report(session, window, block, "already_running", "", replacement)
-                        self.send(sid, replacement, command)
+                        if replacement not in self.direct:
+                            self.send(sid, replacement, command)
                         self.block_map[block["block_id"]] = replacement
                         now = self.situation.now()
                         instance = self.instance if self.server_new else ""
@@ -2197,7 +2393,8 @@ class Resume:
         problem = run_problem(block, self.situation.state)
         if problem:
             return self.report(session, window, block, "refused", problem, target)
-        command = start_command(self.situation, block, self.launcher)
+        shell = "powershell" if planned or state == "dead" else _shell(proc)
+        command = start_command(self.situation, block, self.launcher, shell)
         if not command:
             return self.report(session, window, block, "untouched", t("no command known"), target)
         # Honor successful starts recorded by earlier versions during this same server instance.
@@ -2221,10 +2418,15 @@ class Resume:
             self.warnings.append(t("{location}: block {old} has no shell any more, the conversation continues "
                                    "in the new block {new}. The old block stays.",
                                    location=where, old=old, new=target))
+        return self.finish_start(session, sid, window, wid, block, target, command)
+
+    def finish_start(self, session, sid, window, wid, block, target, command):
+        kind = block["kind"]
         if not self.dry:
             if kind in ("conductor", "worker"):
                 bind_run(self.situation, block, sid, wid, target, window["window_id"])
-            self.send(sid, target, command)
+            if target not in self.direct:
+                self.send(sid, target, command)
             now = self.situation.now()
             instance = self.instance if self.server_new else ""
             note_state(self.situation.state, self.manifest, block["block_id"], "resumed", now,
