@@ -487,8 +487,40 @@ class ClaudeCatalog(CoreCase):
         report = core.models_report()["claude"]
         self.assertEqual([m["slug"] for m in report["models"]], ["first", "next", "opus", "fable", "sonnet", "haiku"])
         self.assertEqual(report["aliases"], {"opus": "next"})
-        self.assertEqual(report["models"][0]["efforts"], list(core.EFFORTS))
+        self.assertEqual(report["models"][0]["efforts"], ["high"])
         self.assertEqual(report["models"][1]["efforts"], ["low"])
+
+    def test_unknown_effort_levels_only_fall_back_when_none_are_known(self):
+        self.catalog("account-cc.json", [
+            {"id": "mixed", "runtime": {"effort_levels": ["xhigh", "new", "low"]}},
+            {"id": "unknown", "runtime": {"effort_levels": ["new"]}},
+        ])
+        models, _ = core.claude_catalog()
+        self.assertEqual(models[0]["efforts"], ["low", "xhigh", "ultra"])
+        self.assertEqual(models[1]["efforts"], list(core.EFFORTS))
+
+    def test_settings_symlink_preserves_defaults_and_model_effort(self):
+        self.catalog("account-cc.json", [{"id": "claude-opus-5-6", "runtime": {"default_effort": "medium"}}])
+        settings = os.path.join(self.config_dir, "settings.json")
+        target = os.path.join(self.tmp, "dotfiles", "settings.json")
+        os.makedirs(os.path.dirname(target))
+        os.rename(settings, target)
+        os.symlink(target, settings)
+        report = core.models_report()["claude"]
+        self.assertEqual(report["default_model"], "opus")
+        self.assertEqual(report["default_effort"], "xhigh")
+        self.assertEqual(report["models"][0]["default_effort"], "high")
+
+    def test_config_dir_symlink_preserves_catalog_and_settings(self):
+        self.catalog("account-cc.json", [{"id": "claude-opus-5-6", "runtime": {"family": "opus"}}])
+        link = os.path.join(self.tmp, "linked-config")
+        os.symlink(self.config_dir, link)
+        with mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": link}):
+            report = core.models_report()["claude"]
+        self.assertEqual(report["source"], "model-catalog")
+        self.assertEqual(report["aliases"]["opus"], "claude-opus-5-6")
+        self.assertEqual(report["models"][0]["default_effort"], "high")
+        self.assertEqual(report["default_model"], "opus")
 
     def test_catalog_directory_links_are_not_followed(self):
         self.catalog("real.json", [{"id": "linked"}])

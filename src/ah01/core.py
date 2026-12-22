@@ -1978,12 +1978,11 @@ def _claude_models(catalog):
             continue
         runtime = model.get("runtime") if isinstance(model.get("runtime"), dict) else {}
         levels = runtime.get("effort_levels")
-        if isinstance(levels, list) and levels and all(level in EFFORTS for level in levels):
-            efforts = [level for level in EFFORTS if level in levels]
-            if "xhigh" in efforts and "ultra" not in efforts:
-                efforts.append("ultra")
-        else:
+        efforts = [level for level in EFFORTS if level in levels] if isinstance(levels, list) else []
+        if not efforts:
             efforts = list(EFFORTS)
+        elif "xhigh" in efforts and "ultra" not in efforts:
+            efforts.append("ultra")
         name = model.get("name")
         display = name.strip() if isinstance(name, str) else ""
         entry = {"slug": slug, "display_name": display or slug, "efforts": efforts}
@@ -2016,7 +2015,8 @@ def claude_catalog(config_dir=None):
     try:
         with contextlib.ExitStack() as stack:
             folder = None
-            for path in (config_dir, "cache", "model-catalog"):
+            # The configuration root may be a dotfiles link. Keep links out of the cache tree.
+            for path in (os.path.realpath(config_dir), "cache", "model-catalog"):
                 folder = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=folder)
                 stack.callback(os.close, folder)
             for file in stack.enter_context(os.scandir(folder)):
@@ -2045,7 +2045,7 @@ def claude_catalog(config_dir=None):
 
 def _claude_report(cfg):
     config_dir = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude")
-    settings = _claude_json(os.path.join(config_dir, "settings.json"))
+    settings = _claude_json(os.path.realpath(os.path.join(config_dir, "settings.json")))
     catalog = claude_catalog(config_dir)
     models, aliases = catalog or ([], {})
     active = {model["slug"]: model for model in models}
