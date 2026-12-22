@@ -6289,8 +6289,9 @@ def check_solo_options(argv):
     return True
 
 
-def parse_start(argv, prog):
+def parse_start(argv, prog, *, check_role=True):
     """Options of a start. Returns ('start', opts), ('help', None), ('quota', None) or ('watch', rest)."""
+    # Inspecting another process must not apply our role or our default agent.
     solo = check_solo_options(argv)
     first_word = None
     selected = set()
@@ -6310,7 +6311,7 @@ def parse_start(argv, prog):
         elif a == "--dry-run":
             opts["dry_run"], i = True, i + 1
         elif a == "--worker" or a.startswith("--worker="):
-            if os.environ.get("AH01_SOLO") == "1":
+            if check_role and os.environ.get("AH01_SOLO") == "1":
                 require_team(None)
             if a == "--worker=" or (a == "--worker" and (i + 1 >= len(argv) or not argv[i + 1])):
                 raise UsageError(t("Error: --worker expects a worker name."), 1)
@@ -6383,7 +6384,7 @@ def parse_start(argv, prog):
         raise UsageError(t("Error: --name names a run, so it belongs to a conductor start, not to --worker."), 1)
     if len(selected) > 1:
         opts["conflicting_clients"] = True
-    if opts["kind"] is None:
+    if check_role and opts["kind"] is None:
         opts["kind"] = default_kind()
     if not opts["worker"]:
         require_conductor_agent(opts["kind"], 2 if solo else 1)   # `ah01 --pi`: Pi never conducts

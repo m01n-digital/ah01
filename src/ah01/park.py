@@ -171,6 +171,12 @@ def descendants(table, roots):
     """Pids of the roots and all their children, breadth first: the process nearest to the block comes first."""
     children = {}
     for pid, entry in table.items():
+        if _platform.IS_WINDOWS:
+            # A reused parent PID can point at a process newer than its supposed child.
+            parent = table.get(entry["ppid"], {}).get("start")
+            child = entry.get("start")
+            if parent is not None and child is not None and child < parent - 1:
+                continue
         children.setdefault(entry["ppid"], []).append(pid)
     order, pending, seen = [], [root for root in roots if root], set()
     while pending:
@@ -234,7 +240,7 @@ def _win_launcher(cmd):
             if path.startswith("-") or path in commands:
                 return None
             return dict(type=kind, agent=None, payload={"file": _platform.expand_home(path)})
-        verb, opts = core.parse_start(args, "ah01")
+        verb, opts = core.parse_start(args, "ah01", check_role=False)
     except (UsageError, cli.CliError, ValueError):
         return None
     if verb != "start":
@@ -1923,7 +1929,7 @@ class Resume:
                 args += ["--label", block["label"]]
             args += ["-c", self.folder(block.get("cwd"))]
             if command:
-                args.append("--shell=none")
+                args += ["--shell=none", "--keep-open"]
             answer = self.rex(args, command or ())
             try:
                 target = answer["block_ids"][0]
@@ -2233,6 +2239,20 @@ class Resume:
                 unassigned.remove(target)
             if target is not None:
                 assigned[bid] = (target, False)
+
+        # Windows starts commands at split time. A refused run cannot anchor its neighbours.
+        if _platform.IS_WINDOWS:
+            refused = set()
+            for block in blocks:
+                if block["block_id"] not in assigned:
+                    problem = run_problem(block, self.situation.state)
+                    if problem:
+                        self.report(session, window, block, "refused", problem)
+                        refused.add(block["block_id"])
+            if refused:
+                with_rect = [(b, r) for b, r in with_rect if b["block_id"] not in refused]
+                valid_rect = [(b, r) for b, r in with_rect if r is not None]
+                tree = _build_split_tree(valid_rect) if valid_rect else None
 
         # Recreate missing blocks that have a valid rectangle along the reconstructed binary split tree:
         def fill_tree(node):

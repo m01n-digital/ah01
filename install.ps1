@@ -42,6 +42,7 @@ if ($env:OS -ne 'Windows_NT') {
     exit 1
 }
 
+$IsWindowsPlatform = [Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT
 $here = $PSScriptRoot
 $userHome = $env:USERPROFILE
 if (-not $userHome) { $userHome = $HOME }
@@ -65,7 +66,8 @@ function Join-Folder([string]$Base, [string[]]$Parts) {
 function Get-PathFolder {
     foreach ($entry in ([string]$env:PATH).Split([IO.Path]::PathSeparator)) {
         $folder = [Environment]::ExpandEnvironmentVariables($entry.Trim().Trim('"'))
-        if ($folder -match '^([A-Za-z]:[\\/]|\\\\|/)') { $folder }
+        if ($folder -match '^([A-Za-z]:[\\/]|\\\\)' -or
+            (-not $IsWindowsPlatform -and $folder.StartsWith('/'))) { $folder }
     }
 }
 

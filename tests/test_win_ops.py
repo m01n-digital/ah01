@@ -174,7 +174,34 @@ class ParkTest(WindowsCase):
         chain = park.block_processes({"child": {"pid": 11}}, table)
         self.assertEqual([(p["type"], p["agent"]) for p in chain], [("launcher", "claude"), ("agent", "claude")])
 
+    def test_launcher_ignores_callers_role_and_default_agent(self):
+        cmd = "ah01.exe --worker scan --kind codex"
+        info = park.recognize(cmd)
+        self.assertEqual((info["type"], info["payload"]["worker"]), ("launcher", "scan"))
+        with mock.patch.dict(os.environ, AH01_SOLO="1", AH01_AGENT="invalid"):
+            with self.assertRaises(core.UsageError):
+                core.parse_start(cmd.split()[1:], "ah01")
+            self.assertEqual(park.recognize(cmd), info)
+            self.assertEqual(park.recognize("ah01.exe --worker scan")["type"], "launcher")
+
+    def test_reused_parent_pid_does_not_attach_an_older_agent(self):
+        proc = {"child": {"name": "powershell.exe", "pid": 10}}
+        table = {10: dict(ppid=1, start=10, cmd="powershell.exe"),
+                 11: dict(ppid=10, start=8, cmd="codex.exe"),
+                 12: dict(ppid=11, start=12, cmd="claude.exe")}
+        self.assertEqual(park.block_state(proc, table), "shell")
+        for start in (9, None, 11):
+            table[11]["start"] = start
+            self.assertEqual(park.descendants(table, [10]), [10, 11, 12])
+
+    def test_park_windows_worker_from_solo(self):
+        with mock.patch.dict(os.environ, AH01_SOLO="1"):
+            self.check_park_worker()
+
     def test_park_windows_worker_with_fresh_context(self):
+        self.check_park_worker()
+
+    def check_park_worker(self):
         now = time.time()
         run_id, bus = runs.create_run(self.state, "demo", now=now - 100)
         ctx = dict(session_id="s", window_id="w", block_id="main")
@@ -204,11 +231,15 @@ class ParkTest(WindowsCase):
                 self.assertFalse(data["stops"])
                 self.assertNotIn("private prompt", out.getvalue())
                 block = data["manifest"]["sessions"][0]["windows"][0]["blocks"][0]
-                self.assertEqual((block["kind"], block["worker_name"], block["agent"], block["cwd"]),
+                self.assertEqual((block["kind"], block.get("worker_name"), block["agent"], block["cwd"]),
                                  ("worker", "scan", "codex", r"C:\Work Space"))
+                self.assertEqual((block["run_id"], block["bus_dir"]), (run_id, bus))
                 self.assertEqual((block["conversation_id"], block["conversation_source"]), ("conv-123", "ctx"))
                 self.assertEqual(os.path.isfile(park.park_file(self.state)), flag == "--no-stop")
         self.assertFalse(fake.sent("server", "stop"))
+        fake.answers["api", "call", "server.status"] = {"instance_id": "next"}
+        self.assertEqual(park.parked_conversation(situation.host, self.state, dict(ctx, block_id="b"),
+                                                  "codex", "scan", bus), "conv-123")
 
     def test_direct_worker_start_preserves_early_pid_and_rejects_missing_run(self):
         fake = FakeRex({("split",): {"block_ids": ["new"]}})
@@ -234,6 +265,23 @@ class ParkTest(WindowsCase):
         with self.assertRaises(core.HostError):
             resume.new_block("s", "a", block, "right")
         self.assertEqual(len(fake.sent("split")), 1)
+
+    def test_missing_run_does_not_block_adjacent_board(self):
+        fake = FakeRex({("split",): {"block_ids": ["new"]}})
+        resume = park.Resume(park.Situation(host=host_rex.RexHost(run=fake)), {"parked_ts": time.time()})
+        resume.instance = "now"
+        resume.launcher = r"C:\Tools\ah01.exe"
+        blocks = [dict(block_id="a", label="", kind="other", rect=dict(x=0, y=0, w=1, h=2)),
+                  dict(block_id="b", label="scan", kind="worker", worker_name="scan", agent="codex",
+                       bus_dir=os.path.join(self.tmp, "missing"), rect=dict(x=1, y=0, w=1, h=1)),
+                  dict(block_id="c", label="board", kind="board", board_path="board.md",
+                       rect=dict(x=1, y=1, w=1, h=1))]
+        resume.window({"session_id": "s"}, "s", dict(window_id="w", blocks=blocks), "w", ["a"],
+                      dict(ids={"a"}, parked={"a", "b", "c"}, labels={}), False)
+        self.assertCountEqual([(e["parked_as"], e["status"]) for e in resume.entries],
+                              [("a", "untouched"), ("b", "refused"), ("c", "resumed")])
+        split, = fake.sent("split")
+        self.assertEqual(split[-3:], [resume.launcher, "--board", "board.md"])
 
     def test_existing_shell(self):
         launcher = r"C:\Tool's Path\ah01.exe"
@@ -277,7 +325,7 @@ class ParkTest(WindowsCase):
                     self.assertFalse(fake.sent("split"))
                     self.assertFalse(os.path.exists(park.park_dir(self.state)))
         split, = fake.sent("split")
-        self.assertEqual(split[split.index("-c"):], ["-c", self.tmp, "--shell=none", "--json", "--",
+        self.assertEqual(split[split.index("-c"):], ["-c", self.tmp, "--shell=none", "--keep-open", "--json", "--",
                                                      launcher, "--board", path])
         self.assertFalse(fake.sent("send"))
         self.assertFalse(fake.sent("send-key"))

@@ -232,8 +232,9 @@ class InstallPs1Case(IsolatedCase):
             self.skipTest(f"no symbolic links: {exc}")
         return path
 
-    def assert_refused(self, result, path, text="already exists and is not an earlier installation"):
+    def assert_refused(self, path, text="already exists and is not an earlier installation", *, folders=None):
         before = read(path)
+        result = self.install(path=folders)
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         flat = " ".join(result.stderr.split())
         self.assertIn(text, flat)
@@ -274,16 +275,13 @@ class WithUvTest(InstallPs1Case):
                     # The target folder is not on PATH here.
                     folder = os.path.join(self.tmp, f"other{number}") if where == "path" else self.user_bin
                     path = self.foreign(os.path.join(folder, name))
-                    content = read(path)
-                    result = self.install(path=[self.bin, folder] if where == "path" else None)
-                    self.assert_refused(result, path)
-                    self.assertEqual(read(path), content)
+                    self.assert_refused(path, folders=[self.bin, folder] if where == "path" else None)
                     os.unlink(path)
 
     def test_foreign_command_behind_an_own_one_on_path_is_found(self):
         self.installed()
         path = self.foreign(os.path.join(self.tmp, "later", "ah01.cmd"))
-        self.assert_refused(self.install(path=[self.bin, self.user_bin, os.path.dirname(path)]), path)
+        self.assert_refused(path, folders=[self.bin, self.user_bin, os.path.dirname(path)])
 
     def test_force_installs_over_a_foreign_command(self):
         self.foreign(self.target)
@@ -305,8 +303,8 @@ class WithUvTest(InstallPs1Case):
             with self.subTest(path=path):
                 self.installed()
                 write(path, LAUNCHER + b"print('local patch')\n")
-                self.assert_refused(self.install(), path, "belongs to an earlier installation of this package, "
-                                                          "but its launcher file")
+                self.assert_refused(path, "belongs to an earlier installation of this package, "
+                                          "but its launcher file")
         self.assertEqual(self.install("-Force").returncode, 0)
         self.assertEqual(read(path), LAUNCHER)
 
@@ -317,7 +315,7 @@ class WithUvTest(InstallPs1Case):
             with self.subTest(record=record):
                 self.installed()
                 build_environment(self.environment, record=record)
-                self.assert_refused(self.install(), self.target, "but its launcher file")
+                self.assert_refused(self.target, "but its launcher file")
 
     def test_both_spellings_of_the_path_in_the_record(self):
         for path in ("..\\..\\Scripts\\ah01.exe", "../../../Scripts/ah01.exe"):
@@ -331,12 +329,12 @@ class WithUvTest(InstallPs1Case):
             with self.subTest(**change):
                 shutil.rmtree(self.environment, ignore_errors=True)
                 write(self.target, read(build_environment(self.environment, **change)))
-                self.assert_refused(self.install(), self.target)
+                self.assert_refused(self.target)
 
     def test_launcher_without_pyvenv_cfg_is_not_ours(self):
         self.installed()
         os.unlink(os.path.join(self.environment, "pyvenv.cfg"))
-        self.assert_refused(self.install(), self.target)
+        self.assert_refused(self.target)
 
     def test_launcher_inside_its_own_environment_on_path_is_ours(self):
         launcher = build_environment(os.path.join(self.tmp, "dev [env]"))  # brackets are wildcards in PowerShell
@@ -344,7 +342,7 @@ class WithUvTest(InstallPs1Case):
         self.assertEqual(result.returncode, 0, result.stderr)
         write(launcher, b"MZ something else")
         os.unlink(self.log)
-        self.assert_refused(self.install(path=[self.bin, os.path.dirname(launcher)]), launcher, "but its launcher file")
+        self.assert_refused(launcher, "but its launcher file", folders=[self.bin, os.path.dirname(launcher)])
 
     def test_earlier_installation_with_pipx_or_venv_is_recognised(self):
         for environment in (os.path.join(self.pipx_venvs, "ah01"), self.venv):
@@ -369,7 +367,7 @@ class WithUvTest(InstallPs1Case):
         path = self.foreign(os.path.join(self.tmp, "tools", "ah01.exe"))
         content = read(path)
         self.link(path, self.target)
-        self.assert_refused(self.install(), self.target)
+        self.assert_refused(self.target)
         self.assertEqual(self.install("-Force").returncode, 0)
         self.assertEqual(read(path), content, "-Force replaces the link, not the file behind it")
         os.unlink(self.log)
@@ -382,7 +380,10 @@ class WithUvTest(InstallPs1Case):
         folder = os.path.join(self.tmp, "downloads")
         self.foreign(os.path.join(folder, "ah01.exe"))
         self.foreign(os.path.join(folder, "uv.cmd" if WINDOWS else "uv.exe"))
-        result = self.install(path=["", ".", self.bin], cwd=folder)
+        relative = ["", "."]
+        if WINDOWS:
+            relative.append(os.path.splitdrive(folder)[1].replace("\\", "/"))  # current drive only
+        result = self.install(path=[*relative, self.bin], cwd=folder)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.calls(), [["uv", "tool", "install", REPO]])
         self.assertFalse(os.path.exists(self.marker), "a program from the current directory was started")
@@ -450,7 +451,7 @@ class WithPipxTest(InstallPs1Case):
         self.assertEqual(self.calls(), [["pipx", "install", REPO], ["pipx", "install", "--force", "--editable", REPO]])
         os.unlink(self.log)
         path = self.foreign(os.path.join(self.user_bin, "ah01.cmd"))
-        self.assert_refused(self.install(), path)
+        self.assert_refused(path)
 
 
 class VenvFallbackTest(InstallPs1Case):
@@ -479,7 +480,7 @@ class VenvFallbackTest(InstallPs1Case):
 
     def test_foreign_file_at_the_target_is_refused_before_anything_is_created(self):
         self.foreign(self.target)
-        self.assert_refused(self.install(), self.target)
+        self.assert_refused(self.target)
         self.assertFalse(os.path.exists(self.venv), "no venv is created for a refused installation")
         self.assertEqual(self.install("-Force").returncode, 0)
         self.assertEqual(read(self.target), LAUNCHER)
@@ -488,7 +489,7 @@ class VenvFallbackTest(InstallPs1Case):
         self.assertEqual(self.install().returncode, 0)
         os.unlink(self.log)
         launcher = self.foreign(os.path.join(self.venv, "Scripts", "ah01.exe"))
-        self.assert_refused(self.install(), launcher, "but its launcher file")
+        self.assert_refused(launcher, "but its launcher file")
         self.assertEqual(self.install("-Force").returncode, 0)
         self.assertEqual(read(launcher), LAUNCHER)
 
