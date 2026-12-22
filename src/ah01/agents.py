@@ -45,7 +45,6 @@ _WINDOWS_CANDIDATES = {
     "agy": (("LOCALAPPDATA", ("AppData", "Local"), ("agy", "bin", "agy.exe")),),
     "codex": (("LOCALAPPDATA", ("AppData", "Local"), ("Programs", "OpenAI", "Codex", "bin", "codex.exe")),),
 }
-_WINDOWS_PROGRAMS = (".com", ".exe", ".bat", ".cmd")   # what a process can be started from
 _VERSION = re.compile(r"^(\d+)\.(\d+)\.(\d+)$")
 
 
@@ -62,18 +61,10 @@ def agent_of_program(name):
 
 
 def _find_on_windows(kind, env, home):
-    """Like shutil.which with PATHEXT, but never from the current directory, which Windows searches first:
-    a program in the folder of some project must not run as the agent."""
-    known = [ext.strip().lower() for ext in (env.get("PATHEXT") or "").split(";")]
-    extensions = [ext for ext in known if ext in _WINDOWS_PROGRAMS] or _WINDOWS_PROGRAMS
-    for folder in (env.get("PATH") or "").split(os.pathsep):
-        folder = folder.strip().strip('"')
-        if not os.path.isabs(folder):
-            continue
-        for extension in extensions:
-            candidate = os.path.join(folder, kind + extension)
-            if os.path.isfile(candidate):
-                return os.path.abspath(candidate)
+    """PATH without the current directory (see _platform.find_on_windows_path), then the install locations."""
+    found = _platform.find_on_windows_path(kind, env)
+    if found:
+        return found
     places = (*_WINDOWS_CANDIDATES.get(kind, ()),
               ("", (), (".local", "bin", kind + ".exe")),
               ("APPDATA", ("AppData", "Roaming"), ("npm", kind + ".cmd")))

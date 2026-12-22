@@ -6,7 +6,6 @@ On Windows, directory checks briefly create a temporary file. The same facts are
 import json
 import os
 import platform
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -76,7 +75,7 @@ def collect(env=None):
                          t("Python {version} ({path})", version=python["version"], path=sys.executable),
                          "" if python_ok else t("ah01 needs Python 3.10 or newer.")))
 
-    rex_path = shutil.which("rex", path=env.get("PATH"))
+    rex_path = _platform.find_exe("rex", env)
     # Rex names the place of a block through REX_BLOCK, the stable id, and through REX_SESSION. Either
     # one says that this is a Rex terminal (the board reads it the same way).
     in_session = bool((env.get("REX_SESSION") or "").strip() or (env.get("REX_BLOCK") or "").strip())

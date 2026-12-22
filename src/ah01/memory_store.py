@@ -252,8 +252,8 @@ def init_vault(path, git=False, *, root_fd=None):
                 if not _stat(root, ".gitignore"):
                     journal.change(root, ".gitignore", None, LOCK + "\n.obsidian/workspace*.json\n.trash/\n.DS_Store\n")
                 env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
-                result = subprocess.run(["git", "init", "-q", os.path.abspath(path)], env=env,
-                                        capture_output=True, timeout=30)
+                result = subprocess.run(_platform.program_argv(["git", "init", "-q", os.path.abspath(path)]),
+                                        env=env, capture_output=True, timeout=30)
                 if result.returncode:
                     raise VaultError(t("Git initialization failed."))
         except BaseException:

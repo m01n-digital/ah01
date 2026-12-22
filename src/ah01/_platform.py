@@ -550,6 +550,85 @@ def pread(fd, size, offset):
 
 
 # ---------------------------------------------------------------------------
+# Programs and command lines
+# ---------------------------------------------------------------------------
+
+WINDOWS_PROGRAMS = (".com", ".exe", ".bat", ".cmd")   # what a process can be started from
+# Where an installer puts a program that it does not always add to PATH: (environment variable, folders).
+_WINDOWS_PLACES = {"git": ("PROGRAMFILES", ("Git", "cmd"))}
+_PLAIN_WORD = re.compile(r"[\w./:~+@-]+")    # needs no quotes in Git Bash, PowerShell and cmd.exe
+
+
+def find_on_windows_path(name, env):
+    """Like shutil.which with PATHEXT, but only from the absolute folders on PATH and never from the current
+    directory, which Windows searches first: a program in the folder of some project must not run instead."""
+    known = [ext.strip().lower() for ext in (env.get("PATHEXT") or "").split(";")]
+    extensions = [ext for ext in known if ext in WINDOWS_PROGRAMS] or WINDOWS_PROGRAMS
+    for folder in (env.get("PATH") or "").split(os.pathsep):
+        folder = folder.strip().strip('"')
+        if not os.path.isabs(folder):
+            continue
+        for extension in extensions:
+            candidate = os.path.join(folder, name + extension)
+            if os.path.isfile(candidate):
+                return os.path.abspath(candidate)
+    return None
+
+
+def find_exe(name, env=None, *, system=False):
+    """The path of a program (its name without .exe), or None. POSIX: shutil.which. Windows: PATH without the
+    current directory (find_on_windows_path), then its usual folder. system=True: a program of Windows itself,
+    always the one in System32, whether it is there or not."""
+    env = os.environ if env is None else env
+    if not IS_WINDOWS:
+        return shutil.which(name, path=env.get("PATH"))
+    if system:
+        return ntpath.join(env.get("SYSTEMROOT") or "C:\\Windows", "System32", name + ".exe")
+    found = find_on_windows_path(name, env)
+    variable, folders = _WINDOWS_PLACES.get(name, ("", ()))
+    if not found and env.get(variable):
+        candidate = os.path.join(env[variable], *folders, name + ".exe")
+        found = candidate if os.path.isfile(candidate) else None
+    return found
+
+
+def program_argv(argv):
+    """`argv` as it may be started. On Windows a bare program name becomes its absolute path, because
+    CreateProcess would take a rex.exe or git.exe from the current directory first. If it is not found the
+    start fails here (FileNotFoundError) and is never left to Windows. On POSIX nothing changes."""
+    argv = list(argv)
+    if IS_WINDOWS and not re.search(r"[\\/:]", argv[0]):
+        found = find_exe(argv[0])
+        if not found:
+            raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), argv[0])
+        argv[0] = found
+    return argv
+
+
+def shell_path(path):
+    """A path as one argument of a command line that an agent is told to run. Which shell that is on Windows
+    depends on the agent, so the text has to work in Git Bash, PowerShell and cmd.exe: forward slashes (Git
+    Bash drops a bare backslash) and double quotes only where a character needs them. POSIX: unchanged."""
+    if not IS_WINDOWS:
+        return path
+    path = path.replace("\\", "/")
+    return path if _PLAIN_WORD.fullmatch(path) else f'"{path}"'
+
+
+def shell_program(path):
+    """The program at the start of such a command line. PowerShell takes a quoted path there for a mere string
+    and wants `& ` before it, which the other two do not know. So on Windows: the short name if PATH leads to
+    this very .exe, otherwise shell_path. Only a path with a blank or the like that is not on PATH comes back
+    in quotes. The caller then has to mention the `& `."""
+    if IS_WINDOWS and path.lower().endswith(".exe"):
+        name = strip_exe(ntpath.basename(path))
+        found = find_exe(name) if _PLAIN_WORD.fullmatch(name) else None
+        if found and os.path.normcase(found) == os.path.normcase(os.path.abspath(path)):
+            return name
+    return shell_path(path)
+
+
+# ---------------------------------------------------------------------------
 # Processes
 # ---------------------------------------------------------------------------
 
@@ -604,9 +683,9 @@ def terminate_tree(proc, grace_s=1.0):
     if IS_WINDOWS:
         if proc.poll() is None:
             with contextlib.suppress(OSError, subprocess.SubprocessError):
-                subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], stdin=subprocess.DEVNULL,
-                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10,
-                               creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000))
+                subprocess.run([find_exe("taskkill", system=True), "/T", "/F", "/PID", str(proc.pid)],
+                               stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                               timeout=10, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000))
             if not _ended(proc, grace_s):
                 proc.kill()
                 _ended(proc, grace_s)

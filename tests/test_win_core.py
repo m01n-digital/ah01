@@ -18,7 +18,7 @@ import types
 import unittest
 from unittest import mock
 
-from ah01 import _platform, agents, core, host_rex, park, runs, worktree
+from ah01 import _platform, agents, core, doctor, host_rex, memory_store, park, runs, worktree
 from tests import test_core, test_platform
 from tests.helpers import Completed, FakeRex, IsolatedCase
 
@@ -169,6 +169,47 @@ class RexAdapterTest(IsolatedCase):
         self.assertEqual({key: seen[0].get(key) for key in ("encoding", "errors")}, _platform.UTF8_SUBPROCESS)
         script = "import sys; sys.stdout.buffer.write('Grüße ▶'.encode() + b'\\xff')"
         self.assertEqual(host_rex.RexHost(env={}).call([sys.executable, "-c", script], timeout=30), "Grüße ▶\ufffd")
+
+    def test_programs_are_started_by_their_path(self):
+        project, tools = os.path.join(self.tmp, "project"), os.path.join(self.tmp, "tools")
+        for name in ("rex.exe", "git.exe"):
+            self.write(os.path.join(project, name), "planted")
+        os.chdir(project)
+        rex, git = (os.path.join(tools, name) for name in ("rex.exe", "git.exe"))
+        ctx, vault = dict(self.CTX), os.path.join(self.tmp, "vault")
+
+        def calls():
+            host = host_rex.RexHost(env={})
+            host.autostart = False
+            with contextlib.suppress(core.HostError):
+                host.rex_json(["whoami"])
+            with contextlib.suppress(core.HostError):
+                host.send_keys(ctx, "block:w", ["enter"])
+            host_rex.RexCollector(host, ctx)._maintain_stream(100.0)
+            with contextlib.suppress(worktree.WorktreeError):
+                worktree.git(["status"], project)
+            with contextlib.suppress(OSError):
+                memory_store.init_vault(vault, git=True)
+            return doctor.collect(dict(os.environ, REX_BLOCK="block:own"))["rex"]["path"]
+
+        proc = mock.Mock(pid=5, stdout=io.BytesIO(b""))
+        proc.poll.return_value = 0
+        with mock.patch.dict(os.environ, PATH=tools, PROGRAMFILES=""), \
+                mock.patch.object(_platform, "_win_lock"), \
+                mock.patch.object(subprocess, "run", return_value=Completed("{}")) as run, \
+                mock.patch.object(subprocess, "Popen", return_value=proc) as popen:
+            self.assertIsNone(calls())
+            run.assert_not_called()         # nothing on PATH: the planted ones stay untouched
+            popen.assert_not_called()
+            self.write(rex, "real"), self.write(git, "real")
+            self.assertEqual(calls(), rex)
+            started = [call.args[0] for call in run.call_args_list]
+            self.assertEqual([argv[0] for argv in started], [rex, rex, git, git, rex])
+            self.assertEqual(popen.call_args.args[0][:3], [rex, "--autostart=false", "events"])
+        for argv in started:
+            if argv[0] == rex:
+                self.assertEqual(argv[1], "--autostart=false", "the path does not switch the guard off")
+        self.assertEqual(host_rex.rex_argv(["ls"]), ["rex", "ls"])
 
     def test_process_ids(self):
         with mock.patch.object(_platform, "pid_alive", return_value=False) as alive:

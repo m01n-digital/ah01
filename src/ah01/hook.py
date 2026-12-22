@@ -96,7 +96,6 @@ import json
 import ntpath
 import os
 import re
-import shutil
 import stat
 import sys
 import time
@@ -180,7 +179,7 @@ def launcher_info():
     """(short name for the card, path for the handover instruction) of the launcher."""
     exe = env("AH01_EXECUTABLE")
     name = _platform.strip_exe(ntpath.basename(exe)) or "ah01"
-    return name, exe or shutil.which("ah01") or "ah01"
+    return name, exe or _platform.find_exe("ah01") or "ah01"
 
 
 def core_module():

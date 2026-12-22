@@ -6,6 +6,7 @@ It is no proof for the real Win32 calls: RealWindowsTest and the platform indepe
 import ctypes
 import errno
 import os
+import shlex
 import signal
 import stat
 import subprocess
@@ -94,6 +95,7 @@ def alive(pid):
 assert _platform.IS_WINDOWS
 _platform._win_lock, _platform._win_pid_alive = flock, alive
 _platform.ntpath = posixpath        # the paths of this system
+_platform.WINDOWS_PROGRAMS = ("",)   # and its programs, which have no .exe
 """
 
 
@@ -566,15 +568,94 @@ class ProcessTest(unittest.TestCase):
     def test_windows_ends_the_tree_before_the_process(self):
         proc = mock.Mock(pid=77)
         proc.poll.side_effect = [None, None, None, 1]
-        with as_windows(), mock.patch.object(_platform.subprocess, "run") as run:
+        with as_windows(), mock.patch.object(_platform.subprocess, "run") as run, \
+                mock.patch.dict(os.environ, SYSTEMROOT="D:\\Windows"):
             _platform.terminate_tree(proc, 0)
-        self.assertEqual(run.call_args.args[0], ["taskkill", "/T", "/F", "/PID", "77"])
+        self.assertEqual(run.call_args.args[0], ["D:\\Windows\\System32\\taskkill.exe", "/T", "/F", "/PID", "77"])
         proc.kill.assert_called_once_with()
         proc = mock.Mock(pid=77)
         proc.poll.return_value = 0
         with as_windows(), mock.patch.object(_platform.subprocess, "run") as run:
             _platform.terminate_tree(proc)
         run.assert_not_called()     # its number may belong to another process by now
+
+
+class ProgramTest(FolderCase):
+    """Which program is started: on Windows never one from the current directory."""
+
+    def setUp(self):
+        super().setUp()
+        for folder in ("project", "tools", "Programs/Git/cmd"):
+            os.makedirs(self.path(*folder.split("/")))
+        for name in ("rex.exe", "git.exe", "taskkill.exe"):      # planted in the project
+            self.write(os.path.join("project", name))
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(self.path("project"))
+
+    def test_windows_skips_the_current_directory(self):
+        rex = self.write(os.path.join("tools", "rex.exe"))
+        path = os.pathsep.join(["", ".", self.path("tools")])
+        with as_windows():
+            self.assertEqual(_platform.find_exe("rex", {"PATH": path}), rex)
+            for empty in ({}, {"PATH": ""}, {"PATH": "." + os.pathsep}):
+                self.assertIsNone(_platform.find_exe("rex", empty))
+                self.assertIsNone(_platform.find_exe("git", empty))
+
+    def test_git_in_its_usual_folder(self):
+        git = self.write(os.path.join("Programs", "Git", "cmd", "git.exe"))
+        env = {"PATH": self.path("tools"), "PROGRAMFILES": self.path("Programs")}
+        with as_windows():
+            self.assertEqual(_platform.find_exe("git", env), git)
+            self.assertIsNone(_platform.find_exe("rex", env))
+            on_path = self.write(os.path.join("tools", "git.exe"))
+            self.assertEqual(_platform.find_exe("git", env), on_path)
+
+    def test_programs_of_windows_itself(self):
+        with as_windows():
+            self.assertEqual(_platform.find_exe("taskkill", {"PATH": self.path("tools")}, system=True),
+                             "C:\\Windows\\System32\\taskkill.exe")
+
+    def test_start_arguments(self):
+        rex = self.write(os.path.join("tools", "rex.exe"))
+        with mock.patch.dict(os.environ, PATH=self.path("tools"), PROGRAMFILES=""), as_windows():
+            self.assertEqual(_platform.program_argv(["rex", "ls"]), [rex, "ls"])
+            self.assertEqual(_platform.program_argv(["C:\\x\\git.exe", "ls"]), ["C:\\x\\git.exe", "ls"])
+            with self.assertRaises(FileNotFoundError):       # not the planted one either
+                _platform.program_argv(["git", "status"])
+        with as_posix():
+            self.assertEqual(_platform.program_argv(["git", "status"]), ["git", "status"])
+
+    def test_posix_asks_shutil_which(self):
+        with as_posix(), mock.patch.object(_platform.shutil, "which", return_value="/x/rex") as which:
+            self.assertEqual(_platform.find_exe("rex", {"PATH": "/x"}), "/x/rex")
+        which.assert_called_once_with("rex", path="/x")
+
+
+class ShellTest(FolderCase):
+    def test_paths_in_a_command_line(self):
+        with as_windows():
+            for path, word in (("C:\\Users\\demo\\run-1\\handover.md", "C:/Users/demo/run-1/handover.md"),
+                               ("C:\\Users\\Jörg\\PROGRA~1\\x.md", "C:/Users/Jörg/PROGRA~1/x.md"),
+                               ("C:\\Users\\A B\\handover.md", '"C:/Users/A B/handover.md"'),
+                               ("C:\\R&D (x)\\O'Brien.md", '"C:/R&D (x)/O\'Brien.md"'), ("ah01", "ah01")):
+                self.assertEqual(_platform.shell_path(path), word)
+                self.assertEqual(shlex.split(word), [path.replace("\\", "/")], "one word in Git Bash")
+        with as_posix():
+            for path in ("/Users/a b/handover.md", "/x/a\\b"):
+                self.assertEqual(_platform.shell_path(path), path)
+                self.assertEqual(_platform.shell_program(path), path)
+
+    def test_the_short_name_only_for_the_very_program_on_path(self):
+        for folder in ("a b", "other"):
+            os.mkdir(self.path(folder))
+        own, other = (self.write(os.path.join(folder, "ah01-test.exe")) for folder in ("a b", "other"))
+        with as_windows():
+            with mock.patch.dict(os.environ, PATH=os.path.dirname(own)):
+                self.assertEqual(_platform.shell_program(own), "ah01-test")
+            with mock.patch.dict(os.environ, PATH=os.path.dirname(other) + os.pathsep + os.path.dirname(own)):
+                self.assertEqual(_platform.shell_program(own), '"' + own.replace("\\", "/") + '"')
+            with mock.patch.dict(os.environ, PATH=""):
+                self.assertEqual(_platform.shell_program("C:\\bin\\ah01.exe"), "C:/bin/ah01.exe")
 
 
 @unittest.skipUnless(POSIX, "the real calls run on Windows")

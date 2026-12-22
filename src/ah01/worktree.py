@@ -81,7 +81,7 @@ def git(args, cwd, timeout=GIT_TIMEOUT_S, *, object_dirs=None):
     if object_dirs:
         env["GIT_OBJECT_DIRECTORY"], env["GIT_ALTERNATE_OBJECT_DIRECTORIES"] = object_dirs
     try:
-        return subprocess.run(["git", "-C", cwd, *args], capture_output=True, timeout=timeout,
+        return subprocess.run(_platform.program_argv(["git", "-C", cwd, *args]), capture_output=True, timeout=timeout,
                               env=env, stdin=subprocess.DEVNULL, **_platform.UTF8_SUBPROCESS)
     except FileNotFoundError:
         raise WorktreeError(t("git was not found on this machine. Install Git to use --worktree."))

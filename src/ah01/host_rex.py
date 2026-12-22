@@ -91,13 +91,25 @@ def rex_argv(args, command=(), json_output=False):
     """Builds a Rex call. Our own options always come before the separator `--`, never after the command.
 
     args     subcommand and options for Rex
-    command  the command Rex starts in the new block (put unchanged after `--`)"""
+    command  the command Rex starts in the new block (put unchanged after `--`)
+
+    The program stays the plain name "rex", also on Windows: autostart, dry runs and messages rely on it.
+    Its path is looked up at the start itself (run_program, popen_program)."""
     argv = ["rex", *args]
     if json_output:
         argv.append("--json")
     if command:
         argv += ["--", *command]
     return argv
+
+
+def run_program(argv, **kwargs):
+    """subprocess.run, on Windows never with a program from the current directory (program_argv)."""
+    return subprocess.run(_platform.program_argv(argv), **kwargs)
+
+
+def popen_program(argv, **kwargs):
+    return subprocess.Popen(_platform.program_argv(argv), **kwargs)
 
 
 def pid_alive(pid):
@@ -377,10 +389,10 @@ class RexHost:
 
     def __init__(self, env=None, run=None, sleep=None, now=None, popen=None):
         self.env = os.environ if env is None else env
-        self._run = run or subprocess.run
+        self._run = run or run_program
         self._sleep = sleep or time.sleep
         self._now = now or time.time
-        self._popen = popen or subprocess.Popen
+        self._popen = popen or popen_program
         # False: no call of this host may start a Rex server. Every `rex` call then carries
         # --autostart=false, whichever method builds it (a preview such as --resume-all --dry-run).
         self.autostart = True

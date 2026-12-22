@@ -18,7 +18,7 @@ import os
 import re
 import time
 
-from . import agents, config, i18n, protocol, runs
+from . import _platform, agents, config, i18n, protocol, runs
 
 REVIEWER_SUFFIXES = ("-reviewer", "-auditor", "-check")
 TASK_REF_RE = re.compile(r"task-[A-Za-z0-9._-]+?\.md")
@@ -953,15 +953,28 @@ def solo_compaction_notice(lang=None, launcher="ah01"):
             f"For a solo handover update handover.md and run `{launcher} --successor`.")
 
 
+def _successor_command(launcher_path, lang, handover=None):
+    """The command of a handover notice in backticks, written so that it runs in the shell of every agent, on
+    Windows in Git Bash, PowerShell and cmd.exe alike (_platform.shell_program and shell_path)."""
+    program = _platform.shell_program(launcher_path)
+    command = f"{program} --successor" + (f" --handover {_platform.shell_path(handover)}" if handover else "")
+    if not program.startswith('"'):
+        return f"`{command}`"
+    # No spelling of a program path with a blank suits all three: PowerShell needs the call operator.
+    hint = "in PowerShell mit `& ` davor" if _lang(lang) == "de" else "in PowerShell with `& ` in front"
+    return f"`{command}` ({hint})"
+
+
 def solo_handover_notice(pct, lang=None, launcher_path="ah01"):
+    command = _successor_command(launcher_path, lang)
     if _lang(lang) == "de":
         return (f"Solo · Kontext {pct}%. Beantworte offene Fragen. Aktualisiere decisions.md und board.md. "
                 "Schreibe im Bus eine knappe handover.md mit Fokus, Stand, offenen Punkten, letzter Frage samt "
-                f"Antwort und $REX_BLOCK. Starte jetzt `{launcher_path} --successor` (bleibt Solo). "
+                f"Antwort und $REX_BLOCK. Starte jetzt {command} (bleibt Solo). "
                 "Beende den Turn ohne Timer. Der Nachfolger schließt deinen Block.")
     return (f"Solo · Context {pct}%. Answer open questions. Update decisions.md and board.md. "
             "Write a short handover.md in the bus with focus, progress, open items, last question and answer "
-            f"and $REX_BLOCK. Run `{launcher_path} --successor` now (stays solo). "
+            f"and $REX_BLOCK. Run {command} now (stays solo). "
             "End your turn without a timer. The successor closes your block.")
 
 
@@ -1068,6 +1081,7 @@ def conductor_handover_notice(k, pct, bus_dir, launcher_path="ah01", lang=None):
     """The instruction to hand over, sent once when the conductor crosses the handover threshold."""
     handover = os.path.join(bus_dir, protocol.HANDOVER_FILE)
     brief = protocol.bus_file(bus_dir, protocol.BRIEF_FILE)
+    command = _successor_command(launcher_path, lang, handover)
     if _lang(lang) == "de":
         return (f"[SYSTEM-ANWEISUNG (AH01-HANDOVER BEI {_header_position(k, pct)})]: Leite jetzt die Ablösung ein "
                 "(Handbuch, Kontext-Hygiene). Beantworte offene Fragen zuerst sichtbar im aktuellen Chat. "
@@ -1078,7 +1092,7 @@ def conductor_handover_notice(k, pct, bus_dir, launcher_path="ah01", lang=None):
                 "(was der Nutzer schon gesehen oder erklärt bekam, was ihm noch nicht erklärt wurde, letzte "
                 "Nutzerfrage wörtlich mit Kernaussage deiner Antwort und nächstem Schritt). "
                 f"Kopiere weder {brief} noch {protocol.DECISIONS_FILE}. Ersetze oder streiche Veraltetes in {brief} nur bei Projektänderungen. "
-                f"2) Starte den Nachfolger mit Fokus: `{launcher_path} --successor --handover {handover}`. "
+                f"2) Starte den Nachfolger mit Fokus: {command}. "
                 "Der Nachfolger übernimmt automatisch denselben Dirigenten-Client samt Modell und Denkstufe. "
                 "Wechsle Client oder Modell nur auf ausdrücklichen Wunsch des Nutzers. "
                 "3) Beende deinen Turn; kein Timer und kein Selbst-Schließen. Den alten Dirigenten-Block schließt "
@@ -1094,7 +1108,7 @@ def conductor_handover_notice(k, pct, bus_dir, launcher_path="ah01", lang=None):
             "core of your answer and the next step). "
             f"Do not copy {brief} or {protocol.DECISIONS_FILE}. "
             f"Update {brief} only when the project changes, replacing or removing outdated details. "
-            f"2) Start the successor with focus: `{launcher_path} --successor --handover {handover}`. "
+            f"2) Start the successor with focus: {command}. "
             "The successor automatically keeps the same conductor client, model and effort. "
             "Change the client or model only if the user explicitly requests it. "
             "3) End your turn; no timer and no closing of your own block. The successor closes the old "

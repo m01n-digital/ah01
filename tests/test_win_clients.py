@@ -9,7 +9,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from tests.helpers import IsolatedCase
-from ah01 import _platform, doctor, hook, installer, statusline, web
+from ah01 import _platform, cards, config, doctor, hook, installer, statusline, web
 
 
 @patch.object(_platform, "IS_WINDOWS", True)
@@ -120,6 +120,35 @@ class WindowsClientsTest(IsolatedCase):
         self.assertEqual(hook.recognize_client("claude", {"transcript_path": r"C:\.codex\session"}), "codex")
         self.assertEqual(installer.agy_config_dir({"USERPROFILE": self.home}),
                          os.path.join(self.home, ".gemini", "config"))
+
+    def test_handover_command_for_every_shell(self):
+        """Git Bash drops a bare backslash, PowerShell needs `& ` before a quoted program, cmd.exe knows no
+        single quotes. The hook brings the command exactly like this."""
+        plain, blank = r"C:\Users\demo\.local\bin\ah01.exe", r"C:\Users\A B\.local\bin\ah01.exe"
+        on_path = os.path.join(self.bin, "ah01.exe")
+        self.write(on_path, "")
+        for launcher, program in ((plain, "C:/Users/demo/.local/bin/ah01.exe"),
+                                  (blank, '"C:/Users/A B/.local/bin/ah01.exe"'), (on_path, "ah01")):
+            for bus, handover in ((r"C:\Users\demo\runs\r-1", "C:/Users/demo/runs/r-1/handover.md"),
+                                  (r"C:\Users\A B\runs\r-1", '"C:/Users/A B/runs/r-1/handover.md"')):
+                for lang, hint in (("de", "in PowerShell mit `& ` davor"), ("en", "in PowerShell with `& ` in front")):
+                    conductor = cards.conductor_handover_notice(160, 80, bus, launcher, lang)
+                    solo = cards.solo_handover_notice(80, lang, launcher)
+                    for notice, command in ((conductor, f"{program} --successor --handover {handover}"),
+                                            (solo, f"{program} --successor")):
+                        self.assertIn(f"`{command}`", notice)
+                        self.assertEqual(hint in notice, program.startswith('"'))
+                        self.assertEqual(shlex.split(command)[0], program.strip('"'))
+
+    def test_hook_brings_the_handover_command(self):
+        info = {"role": "conductor", "bus_dir": self.home, "agent_name": ""}
+        entry = {"status": "ok", "percent_used": 85, "used": 170000, "limit": 200000}
+        with patch.dict(os.environ, AH01_EXECUTABLE=r"C:\bin\ah01.exe"):
+            for role, command in (("conductor", "`C:/bin/ah01.exe --successor --handover "),
+                                  ("solo", "`C:/bin/ah01.exe --successor`")):
+                text = "\n".join(hook.context_notices(dict(info, role=role), entry, {}, config.load()))
+                self.assertIn(command, text)
+                self.assertNotIn(r"C:\bin", text)
 
     def test_agy_transcript_in_user_profile(self):
         del os.environ["HOME"]
