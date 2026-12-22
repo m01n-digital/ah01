@@ -3,7 +3,6 @@ import contextlib
 import datetime
 import difflib
 import errno
-import fcntl
 import json
 import os
 import re
@@ -12,7 +11,7 @@ import stat
 import subprocess
 import time
 
-from . import config, i18n, runs
+from . import _platform, config, i18n, runs
 from .i18n import t
 from .memory_graph import Snapshot, invalid_page, safe_path, similar
 from .memory_model import (FOLDERS, MAX_NOTE_BYTES, WIKI, Conflict, VaultError, check_name,
@@ -24,7 +23,6 @@ LOCK = ".ah01-memory.lock"
 MAX_NOTES = 20000
 MAX_TOTAL = 128 * 1024 * 1024
 LOCK_TIMEOUT_S = 10
-DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 MARKER = re.compile(r"<!-- ah01:wiki v=1 lang=(de|en) -->")
 INDEX_MARKER = re.compile(r"<!-- ah01:index v=1 source=[a-f0-9]{64} body=([a-f0-9]{64}) -->")
 
@@ -69,7 +67,7 @@ Use move for renames and type changes. After manual edits run lint and reindex.
 
 def vault_path(explicit=None, env=None):
     if explicit:
-        return os.path.abspath(os.path.expanduser(explicit))
+        return os.path.abspath(os.path.expanduser(_platform.expand_home(explicit, env)))
     return config.memory_vault_path(env=env)
 
 
@@ -84,7 +82,7 @@ def decode(data):
 
 def _stat(fd, name):
     try:
-        return os.stat(name, dir_fd=fd, follow_symlinks=False)
+        return _platform.stat_entry(fd, name)
     except FileNotFoundError:
         return None
 
@@ -107,11 +105,11 @@ def _read(fd, name):
 
 @contextlib.contextmanager
 def locked(root_fd, write=False, create=False, timeout=None):
-    flags = (os.O_RDWR if write else os.O_RDONLY) | os.O_NOFOLLOW | os.O_NONBLOCK
+    flags = os.O_RDWR if write else os.O_RDONLY
     if create:
         flags |= os.O_CREAT
     try:
-        fd = os.open(LOCK, flags, 0o600, dir_fd=root_fd)
+        fd = _platform.open_in_dir(root_fd, LOCK, flags)
     except FileNotFoundError:
         if write:
             raise VaultError(t("Missing wiki lock. Run init on this wiki first.")) from None
@@ -123,7 +121,7 @@ def locked(root_fd, write=False, create=False, timeout=None):
         deadline = time.monotonic() + (LOCK_TIMEOUT_S if timeout is None else timeout)
         while True:
             try:
-                fcntl.flock(fd, (fcntl.LOCK_EX if write else fcntl.LOCK_SH) | fcntl.LOCK_NB)
+                _platform.lock_fd(fd, shared=not write, blocking=False)
                 break
             except OSError as exc:
                 if exc.errno not in (errno.EAGAIN, errno.EACCES, errno.EINTR):
@@ -140,28 +138,33 @@ def _publish(fd, name, expected, value, mode):
     """Exclusive creation even on case-insensitive volumes. Check again immediately before replace."""
     tmp = ".ah01-" + secrets.token_hex(12) + ".tmp"
     if value is not None:
-        out = os.open(tmp, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o600, dir_fd=fd)
+        out = _platform.open_in_dir(fd, tmp, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
     try:
         if value is not None:
             with os.fdopen(out, "wb") as stream:
-                os.fchmod(out, mode)
+                _platform.fchmod_if_supported(out, mode)
                 stream.write(value.encode())
                 stream.flush()
                 os.fsync(out)
         if _read(fd, name) != expected:
             raise Conflict(t("The vault changed. Read the page again."))
         if value is None:
-            os.unlink(name, dir_fd=fd)
+            _platform.unlink_in_dir(fd, name)
         elif expected is None:
-            if any(key(n) == key(name) for n in os.listdir(fd)):
+            if any(key(n) == key(name) for n in _platform.listdir(fd)):
                 raise Conflict(t("This name already exists."))
-            os.link(tmp, name, src_dir_fd=fd, dst_dir_fd=fd, follow_symlinks=False)
+            # Never over an existing page. On Windows the rename refuses that itself and, unlike a hard
+            # link, also works on FAT and exFAT.
+            if _platform.IS_WINDOWS:
+                _platform.rename_in_dir(fd, tmp, name)
+            else:
+                _platform.link_in_dir(fd, tmp, name)
         else:
-            os.replace(tmp, name, src_dir_fd=fd, dst_dir_fd=fd)
+            _platform.replace_in_dir(fd, tmp, name)
     finally:
         if value is not None:
             with contextlib.suppress(FileNotFoundError):
-                os.unlink(tmp, dir_fd=fd)
+                _platform.unlink_in_dir(fd, tmp)
 
 
 class Journal:
@@ -203,12 +206,12 @@ def _root(path, init=False):
     path = os.path.abspath(path)
     if init:
         os.makedirs(path, mode=0o700, exist_ok=True)
-    return os.open(path, DIR_FLAGS)
+    return _platform.open_dir(path)
 
 
 def _layout(root, lang, *, strict=False):
     skipped = {}
-    for name in sorted(os.listdir(root)):
+    for name in sorted(_platform.listdir(root)):
         if name in (SCHEMA, INDEX) or name in FOLDERS[lang].values() or name.startswith("."):
             continue
         mode = _existing(root, name).st_mode
@@ -228,19 +231,19 @@ def _layout(root, lang, *, strict=False):
 
 def init_vault(path, git=False, *, root_fd=None):
     with contextlib.ExitStack() as stack:
-        root = _root(path, init=True) if root_fd is None else os.dup(root_fd)
-        stack.callback(os.close, root)
-        if set(os.listdir(root)) - {LOCK}:
+        root = _root(path, init=True) if root_fd is None else root_fd.dup()
+        stack.callback(root.close)
+        if set(_platform.listdir(root)) - {LOCK}:
             _layout(root, _language(_read(root, SCHEMA)), strict=True)
         stack.enter_context(locked(root, write=True, create=True))
-        existing = set(os.listdir(root)) - {LOCK}
+        existing = set(_platform.listdir(root)) - {LOCK}
         lang = _language(_read(root, SCHEMA)) if existing else i18n.language()
         created = []
         journal = Journal()
         try:
             if not existing:
                 for folder in FOLDERS[lang].values():
-                    os.mkdir(folder, mode=0o700, dir_fd=root)
+                    _platform.mkdir_in_dir(root, folder)
                     created.append(folder)
                 schema = f"<!-- ah01:wiki v=1 lang={lang} -->\n" + schema_text()
                 journal.change(root, SCHEMA, None, schema)
@@ -256,7 +259,7 @@ def init_vault(path, git=False, *, root_fd=None):
         except BaseException:
             journal.rollback()
             for folder in reversed(created):
-                os.rmdir(folder, dir_fd=root)
+                _platform.rmdir_in_dir(root, folder)
             raise
         return dict(vault=os.path.abspath(path), language=lang, created=created + [e[1] for e in journal.undo])
 
@@ -274,8 +277,8 @@ def _index_state(index, expected):
 @contextlib.contextmanager
 def opened(path, write=False, *, root_fd=None):
     with contextlib.ExitStack() as stack:
-        root = _root(path) if root_fd is None else os.dup(root_fd)
-        stack.callback(os.close, root)
+        root = _root(path) if root_fd is None else root_fd.dup()
+        stack.callback(root.close)
         lang = _language(_read(root, SCHEMA))
         if write and _stat(root, LOCK) is None:
             _layout(root, lang, strict=True)
@@ -288,10 +291,10 @@ def opened(path, write=False, *, root_fd=None):
         skipped = _layout(root, lang)
         count = 0
         for folder in FOLDERS[lang].values():
-            fd = os.open(folder, DIR_FLAGS, dir_fd=root)
+            fd = _platform.open_dir(folder, root)
             folders[folder] = fd
-            stack.callback(os.close, fd)
-            for name in sorted(os.listdir(fd)):
+            stack.callback(fd.close)
+            for name in sorted(_platform.listdir(fd)):
                 entry = _existing(fd, name)
                 if not stat.S_ISREG(entry.st_mode):
                     raise VaultError(t("Unsafe vault entry. Check for symlinks or special files."))

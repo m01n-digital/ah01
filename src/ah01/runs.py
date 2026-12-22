@@ -10,7 +10,6 @@ This module knows nothing about Rex. Paths are resolved in core.resolve_bus_dir.
 import contextlib
 import datetime
 import errno
-import fcntl
 import fnmatch
 import hashlib
 import json
@@ -24,13 +23,16 @@ import tempfile
 import time
 import unicodedata
 
-from . import __version__, config, protocol
+from . import __version__, _platform, config, protocol
+from ._platform import fcntl  # noqa: F401  still reachable as runs.fcntl (None on Windows), not used here
 from .i18n import t
 
 SCHEMA_VERSION = 1
 WORK = "work"                       # <state>/work/<run-id>: $WORK_DIR, next to runs/, survives a restart
-LEGACY_WORK_ROOT = "/tmp/ah01-work"  # $WORK_DIR up to 0.2.17: emptied by every restart, never used for new data
+# $WORK_DIR up to 0.2.17: emptied by every restart, never used for new data. Never existed on Windows.
+LEGACY_WORK_ROOT = None if _platform.IS_WINDOWS else "/tmp/ah01-work"
 MANIFEST = ".session.json"
+RUN_LOCK = ".run.lock"              # Windows only: the lock file of locked_run, POSIX locks the folder itself
 RUNTIME = ".runtime"
 CTX_DIR = ".ctx"  # context state per session, inside the runtime directory
 MAX_ATTACHMENT_FILE_BYTES = 10 * 1024 * 1024
@@ -86,9 +88,8 @@ def state_dir(env=None):
     env = os.environ if env is None else env
     explicit = env.get("AH01_STATE_DIR")
     if explicit:
-        return os.path.abspath(os.path.expanduser(explicit))
-    base = env.get("XDG_STATE_HOME") or os.path.join(env.get("HOME") or os.path.expanduser("~"),
-                                                     ".local", "state")
+        return os.path.abspath(os.path.expanduser(_platform.expand_home(explicit, env)))
+    base = env.get("XDG_STATE_HOME") or os.path.join(_platform.user_home(env), ".local", "state")
     return os.path.join(base, "ah01")
 
 
@@ -116,15 +117,16 @@ def work_dir(bus_dir, env=None):
     already runs inside its work folder have to arrive at the same path."""
     env = os.environ if env is None else env
     root = env.get("AH01_WORK_ROOT") or default_work_root(env)
-    home = env.get("HOME") or os.path.expanduser("~")
-    if root == "~" or root.startswith("~/"):
-        root = home + root[1:]
-    root = os.path.normpath(os.path.join(home, root))   # an absolute root stays as it is
+    root = _platform.expand_home(root, env)
+    root = os.path.normpath(os.path.join(_platform.user_home(env), root))   # an absolute root stays as it is
     return os.path.join(root, os.path.basename(os.path.normpath(bus_dir)) or "default")
 
 
 def legacy_work_dir(bus_dir):
-    """Where $WORK_DIR of this run lay up to 0.2.17: /tmp/ah01-work/<run-id>. Only read, never created."""
+    """Where $WORK_DIR of this run lay up to 0.2.17: /tmp/ah01-work/<run-id>. Only read, never created.
+    None on Windows, where that version never ran."""
+    if LEGACY_WORK_ROOT is None:
+        return None
     return os.path.join(LEGACY_WORK_ROOT, os.path.basename(os.path.normpath(bus_dir)) or "default")
 
 
@@ -133,14 +135,13 @@ SYSTEM_ALIASES = {"/tmp": "/private/tmp", "/var": "/private/var", "/etc": "/priv
 
 
 def symlink_on_path(path):
-    """The first symlink among the existing components of the absolute `path` (the folder itself
-    included), or None. The macOS system aliases /tmp, /var and /etc count as real folders when they are
-    the first component and point exactly at /private/... (as in worktree.canonical)."""
-    parts = [part for part in os.path.normpath(os.path.abspath(path)).split(os.sep) if part]
-    current = os.sep
+    """The first symlink (on Windows also a junction) among the existing components of the absolute `path`
+    (the folder itself included), or None. The macOS system aliases /tmp, /var and /etc count as real
+    folders when they are the first component and point exactly at /private/... (as in worktree.canonical)."""
+    current, parts = _platform.split_path_components(os.path.abspath(path))
     for index, part in enumerate(parts):
         current = os.path.join(current, part)
-        if os.path.islink(current):
+        if _platform.is_link(current):
             target = SYSTEM_ALIASES.get(current) if index == 0 else None
             if not target or os.path.realpath(current) != target:
                 return current
@@ -153,7 +154,7 @@ def symlink_on_path(path):
 def _private_mkdir(path):
     """Creates the folder `path` with mode 0700, independent of the umask. Its parent must exist."""
     os.mkdir(path, 0o700)
-    os.chmod(path, 0o700)
+    _platform.chmod_if_posix(path, 0o700)
 
 
 def ensure_work_dir(path):
@@ -180,9 +181,9 @@ def ensure_work_dir(path):
     info = os.lstat(path)
     if not stat.S_ISDIR(info.st_mode):
         raise OSError(errno.ENOTDIR, t("$WORK_DIR {path} is not a real folder.", path=path))
-    if hasattr(os, "getuid") and info.st_uid != os.getuid():
+    if _platform.getuid_if_supported() not in (None, info.st_uid):
         raise OSError(errno.EPERM, t("$WORK_DIR {path} belongs to another user.", path=path))
-    if stat.S_IMODE(info.st_mode) != 0o700:
+    if _platform.is_posix_mode_enforced() and stat.S_IMODE(info.st_mode) != 0o700:
         os.chmod(path, 0o700)
     return path
 
@@ -340,10 +341,11 @@ def write_atomic(path, text, mode=0o600):
     os.makedirs(folder, mode=0o700, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=folder, prefix=os.path.basename(path) + ".", suffix=".tmp")
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        # newline: the same bytes on every system, they are compared and hashed (index, brief templates).
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
             handle.write(text)
-        os.chmod(tmp, mode)
-        os.replace(tmp, path)
+        _platform.chmod_if_posix(tmp, mode)
+        _platform.replace_atomic(tmp, path)
     except BaseException:
         try:
             os.unlink(tmp)
@@ -355,29 +357,8 @@ def write_atomic(path, text, mode=0o600):
 def read_regular(path, max_bytes, dir_fd=None):
     """Content of a regular file without following a symlink, or None (missing, symlink, too large,
     unreadable, or a FIFO or device: opened without blocking and checked before anything is read). With
-    `dir_fd` the path is relative to that open directory."""
-    try:
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | getattr(os, "O_CLOEXEC", 0),
-                     dir_fd=dir_fd)
-    except OSError:
-        return None
-    try:
-        st = os.fstat(fd)
-        if not stat.S_ISREG(st.st_mode) or st.st_size > max_bytes:
-            return None
-        parts, rest = [], max_bytes + 1
-        while rest > 0:
-            block = os.read(fd, min(65536, rest))
-            if not block:
-                break
-            parts.append(block)
-            rest -= len(block)
-        data = b"".join(parts)
-        return None if len(data) > max_bytes else data
-    except OSError:
-        return None
-    finally:
-        os.close(fd)
+    `dir_fd` (a _platform.DirHandle, on POSIX also a descriptor) the path is relative to that directory."""
+    return _platform.read_regular(path, max_bytes, dir_fd)
 
 
 def _read_json(path, dir_fd=None):
@@ -503,7 +484,6 @@ ACTIVITY_LOCK = "activity.lock"
 ACTIVITY_IDLE_GAP_S = 300          # a longer gap between two signals is a break or a night: it never counts
 ACTIVITY_MAX_BYTES = 4096
 ACTIVITY_LOCK_PAUSES_S = (0.01, 0.02, 0.04, 0.08, 0.1, 0.1, 0.1, 0.1, 0.1, 0.1, 0.1, 0.1)   # about one second
-_DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_NONBLOCK | getattr(os, "O_CLOEXEC", 0)
 
 
 def _seconds(value):
@@ -519,27 +499,22 @@ def _seconds(value):
 
 
 def _open_runtime(bus_dir, create=False):
-    """(fd of the run folder, fd of its .runtime/) or None. Neither is ever a symlink: both are opened with
-    O_NOFOLLOW | O_DIRECTORY, and everything in .runtime/ is then reached through its descriptor only, so a
-    link cannot lead a read or a write out of the run. create=True makes .runtime/ (0700) if it is missing.
-    The caller closes both descriptors."""
+    """(the run folder, its .runtime/) as open _platform.DirHandles, or None. Neither is ever a symlink, and
+    everything in .runtime/ is then reached through its handle only, so a link cannot lead a read or a write
+    out of the run. create=True makes .runtime/ (0700) if it is missing. The caller closes both."""
     try:
-        bus_fd = os.open(bus_dir, _DIR_FLAGS)
+        bus_fd = _platform.open_dir(bus_dir)
     except (OSError, TypeError, ValueError):
         return None
     try:
         try:
-            rt_fd = os.open(RUNTIME, _DIR_FLAGS, dir_fd=bus_fd)
+            rt_fd = _platform.open_dir(RUNTIME, bus_fd)
         except FileNotFoundError:
             if not create:
                 raise
-            try:
-                os.mkdir(RUNTIME, 0o700, dir_fd=bus_fd)
-            except FileExistsError:
-                pass   # made just now by another process, or a symlink: the open below decides
-            rt_fd = os.open(RUNTIME, _DIR_FLAGS, dir_fd=bus_fd)
+            rt_fd = _platform.open_dir(RUNTIME, bus_fd, create=True)
     except OSError:
-        os.close(bus_fd)
+        bus_fd.close()
         return None
     return bus_fd, rt_fd
 
@@ -551,7 +526,7 @@ def is_archived(bus_dir):
 
 def private_runtime_dir(bus_dir, name):
     """Path of a folder of its own in .runtime/ (mode 0700), made if it is missing. Neither .runtime/ nor
-    the folder may be a symlink: both are opened with O_NOFOLLOW, and anything else raises OSError. An
+    the folder may be a symlink (see _platform.open_dir): anything else raises OSError. An
     archived run is refused before anything is made: it never gets a new .runtime/."""
     if not name or os.sep in name or name in (".", ".."):
         raise OSError(errno.EINVAL, "not a plain folder name", name)
@@ -562,18 +537,11 @@ def private_runtime_dir(bus_dir, name):
         raise OSError(errno.ENOENT, "the run folder or its .runtime/ cannot be opened safely", bus_dir)
     bus_fd, rt_fd = opened
     try:
-        try:
-            os.mkdir(name, 0o700, dir_fd=rt_fd)
-        except FileExistsError:
-            pass   # there already, or a symlink: the open below decides
-        fd = os.open(name, _DIR_FLAGS, dir_fd=rt_fd)
-        try:
-            os.fchmod(fd, 0o700)
-        finally:
-            os.close(fd)
+        with _platform.open_dir(name, rt_fd, create=True) as folder:
+            _platform.fchmod_if_supported(folder, 0o700)
     finally:
-        os.close(rt_fd)
-        os.close(bus_fd)
+        rt_fd.close()
+        bus_fd.close()
     return runtime_path(bus_dir, name)
 
 
@@ -606,23 +574,22 @@ def _read_activity(bus_dir):
         return _read_activity_in(fds[1])
     finally:
         for fd in fds:
-            os.close(fd)
+            fd.close()
 
 
 def _activity_lock(rt_fd):
     """An open, locked descriptor of activity.lock in the open .runtime/, or None when it stays busy for
     about a second. Never a symlink or anything but a regular file, and always mode 0600."""
-    fd = os.open(ACTIVITY_LOCK, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK | getattr(os, "O_CLOEXEC", 0),
-                 0o600, dir_fd=rt_fd)
+    fd = _platform.open_in_dir(rt_fd, ACTIVITY_LOCK, os.O_RDWR | os.O_CREAT)
     try:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
             raise OSError(errno.EINVAL, "not a regular file", ACTIVITY_LOCK)
-        if st.st_mode & 0o077:
+        if _platform.is_posix_mode_enforced() and st.st_mode & 0o077:
             os.fchmod(fd, 0o600)   # an older or foreign lock file with wider rights is narrowed first
         for pause in ACTIVITY_LOCK_PAUSES_S + (None,):
             try:
-                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                _platform.lock_fd(fd, blocking=False)
                 return fd
             except BlockingIOError:
                 if pause is not None:
@@ -636,22 +603,21 @@ def _activity_lock(rt_fd):
 
 def _write_activity_in(rt_fd, text):
     """Replaces activity.json in the open .runtime/ atomically: a new temporary file (0600, never through a
-    link) and a rename, both bound to the descriptor."""
+    link) and a rename, both bound to the open folder."""
     tmp = f"{ACTIVITY_FILE}.{secrets.token_hex(8)}.tmp"
-    fd = os.open(tmp, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0), 0o600,
-                 dir_fd=rt_fd)
+    fd = _platform.open_in_dir(rt_fd, tmp, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
     try:
         try:
-            os.fchmod(fd, 0o600)
+            _platform.fchmod_if_supported(fd, 0o600)
             data = text.encode("utf-8")
             while data:
                 data = data[os.write(fd, data):]
         finally:
             os.close(fd)
-        os.replace(tmp, ACTIVITY_FILE, src_dir_fd=rt_fd, dst_dir_fd=rt_fd)
+        _platform.replace_in_dir(rt_fd, tmp, ACTIVITY_FILE)
     except BaseException:
         try:
-            os.unlink(tmp, dir_fd=rt_fd)
+            _platform.unlink_in_dir(rt_fd, tmp)
         except OSError:
             pass
         raise
@@ -686,13 +652,10 @@ def _record_activity(bus_dir, now, env):
         # .runtime/ is only made next to the readable manifest of a run that is not archived: without a run,
         # and for a refused sign in an archived run, not one bit is written.
         try:
-            bus_fd = os.open(bus_dir, _DIR_FLAGS)
+            with _platform.open_dir(bus_dir) as bus_fd:
+                manifest = read_manifest(bus_dir, dir_fd=bus_fd)
         except OSError:
             return False
-        try:
-            manifest = read_manifest(bus_dir, dir_fd=bus_fd)
-        finally:
-            os.close(bus_fd)
         if manifest is None or manifest.get("status") == "archived":
             return False
         fds = _open_runtime(bus_dir, create=True)
@@ -722,8 +685,8 @@ def _record_activity(bus_dir, now, env):
         finally:
             os.close(lock)
     finally:
-        os.close(rt_fd)
-        os.close(bus_fd)
+        rt_fd.close()
+        bus_fd.close()
 
 
 def read_run_timing(bus_dir, now=None):
@@ -762,9 +725,9 @@ def slug(name, length=SLUG_LENGTH):
 
 def project(cwd, home=None):
     """(project name, slug, root directory) from the git root of cwd, otherwise from cwd itself."""
-    home = os.path.realpath(home or os.path.expanduser("~"))
+    home = os.path.realpath(home or _platform.user_home())
     cwd = os.path.realpath(cwd) if cwd else ""
-    if not cwd or cwd == home or cwd == os.sep:
+    if not cwd or cwd == home or cwd == os.path.dirname(cwd):
         return PROJECT_FALLBACK, PROJECT_FALLBACK, None
     root, folder = cwd, cwd
     while True:
@@ -848,21 +811,22 @@ def write_manifest(run_dir, manifest):
 
 @contextlib.contextmanager
 def locked_run(run_dir, timeout=None):
-    """Exclusive lock on the run directory. Without `timeout` it waits as long as it takes; with `timeout`
-    (seconds) it yields False when the lock was not free in time, and the caller then changes nothing."""
+    """Exclusive lock on the run directory (on Windows on RUN_LOCK in it). Without `timeout` it waits as
+    long as it takes; with `timeout` (seconds) it yields False when the lock was not free in time, and the
+    caller then changes nothing."""
     try:
-        lock = os.open(run_dir, os.O_RDONLY | os.O_DIRECTORY)
+        lock = _platform.open_dir_lock(run_dir, RUN_LOCK)
     except OSError:
         yield False
         return
     try:
         if timeout is None:
-            fcntl.flock(lock, fcntl.LOCK_EX)
+            _platform.lock_fd(lock)
         else:
             deadline = time.monotonic() + max(0.0, timeout)
             while True:
                 try:
-                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    _platform.lock_fd(lock, blocking=False)
                     break
                 except OSError as exc:
                     if exc.errno not in (errno.EWOULDBLOCK, errno.EAGAIN) or time.monotonic() >= deadline:
@@ -916,15 +880,11 @@ def write_binding(state, window_id, run_id, bus_dir, session_id=""):
     """Writes bindings/<window>.json under a lock and atomically."""
     folder = os.path.join(state, "bindings")
     os.makedirs(folder, mode=0o700, exist_ok=True)
-    lock = os.open(os.path.join(folder, ".lock"), os.O_RDWR | os.O_CREAT, 0o600)
-    try:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+    with _platform.FileLock(os.path.join(folder, ".lock")):
         binding = {"run_id": run_id, "bus_dir": bus_dir, "session_id": session_id or "",
                    "window_id": window_id or "", "updated_at": iso(time.time())}
         write_atomic(binding_path(state, window_id), json.dumps(binding, ensure_ascii=False, indent=2) + "\n")
         return binding
-    finally:
-        os.close(lock)
 
 
 # ---------------------------------------------------------------------------
@@ -936,19 +896,15 @@ def template_path(state, project_slug):
 
 
 def _open_runs_in(state_fd):
-    """runs/ below an open state directory as a directory descriptor, opened without following a symlink
-    (ELOOP if runs/ is one). FileNotFoundError if runs/ does not exist yet. The caller closes it."""
-    return os.open("runs", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0),
-                   dir_fd=state_fd)
+    """runs/ below an open state directory as a _platform.DirHandle, opened without following a symlink
+    (OSError if runs/ is one). FileNotFoundError if runs/ does not exist yet. The caller closes it."""
+    return _platform.open_dir("runs", state_fd)
 
 
 def _open_runs(state):
     """runs/ of a state directory (see _open_runs_in)."""
-    state_fd = os.open(state, os.O_RDONLY | os.O_DIRECTORY)
-    try:
+    with _platform.open_dir(state, follow=True) as state_fd:
         return _open_runs_in(state_fd)
-    finally:
-        os.close(state_fd)
 
 
 def _open_runs_or_none(state):
@@ -963,18 +919,15 @@ def _open_runs_or_none(state):
 def _same_dir(parent_fd, name, fd):
     """True if parent/<name> still is a real directory (lstat, never followed) and the very one that `fd` is
     open on (same device and inode). False once it was swapped for a symlink or another folder."""
-    try:
-        now, opened = os.lstat(name, dir_fd=parent_fd), os.fstat(fd)
-    except OSError:
-        return False
-    return stat.S_ISDIR(now.st_mode) and (now.st_dev, now.st_ino) == (opened.st_dev, opened.st_ino)
+    return _platform.same_dir(parent_fd, name, fd)
 
 
 def _run_kind(runs_fd, name):
     """True: runs/<name> is a real directory. False: it is no run (gone, a file, a symlink: lstat, never
     followed). None: unknown (permission or I/O error): the caller must neither link nor unlink on it."""
     try:
-        return stat.S_ISDIR(os.lstat(name, dir_fd=runs_fd).st_mode)
+        info = _platform.lstat_entry(runs_fd, name)
+        return stat.S_ISDIR(info.st_mode) and not _platform.is_link_stat(info)
     except (FileNotFoundError, NotADirectoryError):
         return False
     except OSError as exc:
@@ -982,10 +935,9 @@ def _run_kind(runs_fd, name):
 
 
 def _open_run(runs_fd, run_id):
-    """runs/<run-id> as a directory descriptor, opened relative to the open runs/ and without following a
+    """runs/<run-id> as a _platform.DirHandle, opened relative to the open runs/ and without following a
     symlink. The caller closes it."""
-    return os.open(run_id, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0),
-                   dir_fd=runs_fd)
+    return _platform.open_dir(run_id, runs_fd)
 
 
 def all_runs(state):
@@ -998,7 +950,7 @@ def all_runs(state):
         if runs_fd is None:
             return []
         try:
-            for name in sorted(os.listdir(runs_fd)):
+            for name in sorted(_platform.listdir(runs_fd)):
                 if not _run_kind(runs_fd, name):
                     continue
                 try:
@@ -1008,11 +960,11 @@ def all_runs(state):
                 try:
                     manifest = read_manifest(None, run_fd)
                 finally:
-                    os.close(run_fd)
+                    run_fd.close()
                 if manifest is not None:
                     out.append((os.path.join(runs_dir(state), name), manifest))
         finally:
-            os.close(runs_fd)
+            runs_fd.close()
     except OSError:
         return []
     return out
@@ -1198,9 +1150,7 @@ def _index_write(state, lines):
 
 def _index_lock(state):
     os.makedirs(state, mode=0o700, exist_ok=True)
-    lock = os.open(os.path.join(state, ".index.lock"), os.O_RDWR | os.O_CREAT, 0o600)
-    fcntl.flock(lock, fcntl.LOCK_EX)
-    return lock
+    return _platform.FileLock(os.path.join(state, ".index.lock"))
 
 
 def _index_lines(state):
@@ -1215,24 +1165,18 @@ def _index_lines(state):
 
 def index_add(state, manifest):
     """Sets the line of an archived run in index.md."""
-    lock = _index_lock(state)
-    try:
+    with _index_lock(state):
         lines = _index_lines(state)
         lines[manifest["run_id"]] = _index_line(state, manifest)
         _index_write(state, [lines[k] for k in sorted(lines)])
-    finally:
-        os.close(lock)
     return True
 
 
 def index_remove(state, run_id):
-    lock = _index_lock(state)
-    try:
+    with _index_lock(state):
         lines = _index_lines(state)
         if lines.pop(run_id, None) is not None:
             _index_write(state, [lines[k] for k in sorted(lines)])
-    finally:
-        os.close(lock)
 
 
 # ---------------------------------------------------------------------------
@@ -1309,7 +1253,7 @@ def _own_target(folder_fd, entry):
     """The run id an entry of projects/ points at, if it is one of our links, otherwise None. Our link is
     a symlink (checked with lstat, never followed) whose target is exactly ../runs/<one name>."""
     try:
-        if not stat.S_ISLNK(os.lstat(entry, dir_fd=folder_fd).st_mode):
+        if not stat.S_ISLNK(_platform.lstat_entry(folder_fd, entry).st_mode):
             return None
         match = LINK_TARGET.fullmatch(os.readlink(entry, dir_fd=folder_fd))
     except OSError:
@@ -1321,7 +1265,7 @@ def _own_links(folder_fd):
     """{entry name: run id} of the entries in projects/ that this module manages. Everything else (files,
     folders, other links) is not ours."""
     own = {}
-    for entry in os.listdir(folder_fd):
+    for entry in _platform.listdir(folder_fd):
         run_id = _own_target(folder_fd, entry)
         if run_id:
             own[entry] = run_id
@@ -1348,7 +1292,7 @@ def _put_back(folder_fd, aside, entry):
     with FileExistsError instead of overwriting) and only then is `aside` unlinked. A name that is too long
     for the file system is skipped. Returns the name it has now, or None if it stays where it is."""
     try:
-        kind = os.lstat(aside, dir_fd=folder_fd).st_mode
+        kind = _platform.lstat_entry(folder_fd, aside).st_mode
     except OSError:
         return None
     for cand in _restore_names(entry):
@@ -1359,15 +1303,15 @@ def _put_back(folder_fd, aside, entry):
                 # A directory cannot be linked. Look first, then rename: the one gap that is left is a
                 # folder that appears in exactly this moment, and rename may only replace an empty one.
                 try:
-                    os.lstat(cand, dir_fd=folder_fd)
+                    _platform.lstat_entry(folder_fd, cand)
                     continue
                 except FileNotFoundError:
                     pass
-                os.rename(aside, cand, src_dir_fd=folder_fd, dst_dir_fd=folder_fd)
+                _platform.rename_in_dir(folder_fd, aside, cand)
             else:
-                os.link(aside, cand, src_dir_fd=folder_fd, dst_dir_fd=folder_fd, follow_symlinks=False)
+                _platform.link_in_dir(folder_fd, aside, cand)
                 try:
-                    os.unlink(aside, dir_fd=folder_fd)
+                    _platform.unlink_in_dir(folder_fd, aside)
                 except OSError:
                     pass   # both names stay, nothing is lost
             return cand
@@ -1392,7 +1336,7 @@ def _remove_own_link(folder_fd, entry, run_id):
     own = _own_target(folder_fd, entry)
     if own != run_id:
         try:
-            os.lstat(entry, dir_fd=folder_fd)
+            _platform.lstat_entry(folder_fd, entry)
         except FileNotFoundError:
             return True
         except OSError:
@@ -1400,14 +1344,14 @@ def _remove_own_link(folder_fd, entry, run_id):
         return False   # there, but not our link to this run any more: left alone, the caller tries again
     aside = f".removing-{secrets.token_hex(8)}"
     try:
-        os.rename(entry, aside, src_dir_fd=folder_fd, dst_dir_fd=folder_fd)
+        _platform.rename_in_dir(folder_fd, entry, aside)
     except FileNotFoundError:
         return True
     except OSError:
         return False
     if _own_target(folder_fd, aside) == run_id:
         try:
-            os.unlink(aside, dir_fd=folder_fd)
+            _platform.unlink_in_dir(folder_fd, aside)
             return True
         except OSError:
             pass
@@ -1417,47 +1361,34 @@ def _remove_own_link(folder_fd, entry, run_id):
 
 @contextlib.contextmanager
 def _state_open(state):
-    """The state directory (created 0o700) as an open directory descriptor, closed afterwards."""
-    os.makedirs(state, mode=0o700, exist_ok=True)
-    state_fd = os.open(state, os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_CLOEXEC", 0))
-    try:
+    """The state directory (created 0o700) as an open _platform.DirHandle, closed afterwards."""
+    with _platform.open_dir(state, follow=True, create=True) as state_fd:
         yield state_fd
-    finally:
-        os.close(state_fd)
 
 
 @contextlib.contextmanager
 def _projects_locked(state_fd):
     """projects/ (created 0o700) under its own lock file, both below the open state directory. Yields the
-    open folder (a directory descriptor; every access goes through it), or None if the lock is busy: the
+    open folder (a _platform.DirHandle; every access goes through it), or None if the lock is busy: the
     caller tries again at the next occasion, nobody ever waits. Neither the lock file nor the folder is
     followed if it is a symlink."""
-    lock = folder_fd = None
+    lock = _platform.open_in_dir(state_fd, ".projects.lock", os.O_RDWR | os.O_CREAT)
     try:
-        lock = os.open(".projects.lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0),
-                       0o600, dir_fd=state_fd)
         if not stat.S_ISREG(os.fstat(lock).st_mode):
             raise OSError(errno.EINVAL, "lock file is not a regular file")
         for attempt in range(LOCK_TRIES):
             try:
-                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                _platform.lock_fd(lock, blocking=False)
                 break
             except BlockingIOError:
                 if attempt == LOCK_TRIES - 1:
                     yield None
                     return
                 time.sleep(LOCK_PAUSE_S)
-        try:
-            os.mkdir(PROJECTS, 0o700, dir_fd=state_fd)
-        except FileExistsError:
-            pass
-        folder_fd = os.open(PROJECTS, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0),
-                            dir_fd=state_fd)
-        yield folder_fd
+        with _platform.open_dir(PROJECTS, state_fd, create=True) as folder_fd:
+            yield folder_fd
     finally:
-        for fd in (folder_fd, lock):
-            if fd is not None:
-                os.close(fd)
+        os.close(lock)
 
 
 def _set_link(folder_fd, run_id, names, entries, own, verify=None):
@@ -1508,7 +1439,7 @@ def _set_link(folder_fd, run_id, names, entries, own, verify=None):
 
 
 def _folder_state(folder_fd):
-    return {_fold(n): n for n in os.listdir(folder_fd)}, _own_links(folder_fd)
+    return {_fold(n): n for n in _platform.listdir(folder_fd)}, _own_links(folder_fd)
 
 
 def _names_in(run_fd, run_id, manifest=None, need_manifest=False):
@@ -1525,11 +1456,17 @@ def _names_in(run_fd, run_id, manifest=None, need_manifest=False):
     return link_names(run_id, manifest, display_name_of(None, manifest, run_fd))
 
 
+def _links_wanted():
+    """False in a dry run, and on Windows: a symlink needs administrator rights or the developer mode there,
+    and a junction is a trap for every tool that deletes folders. runs/ works without projects/."""
+    return not dry_run() and not _platform.IS_WINDOWS
+
+
 def _sync_one(state, run_dir, manifest=None):
     """(done, link path): done is False if the link could not be brought up to date (lock busy, file
     system trouble, runs/ or the run swapped while it was read) and True otherwise, also when the run has
     no name and so gets no link."""
-    if dry_run():
+    if not _links_wanted():
         return True, None
     try:
         run_dir = check_run_dir(run_dir, state)
@@ -1558,8 +1495,8 @@ def _sync_one(state, run_dir, manifest=None):
                         os.path.join(projects_dir(state), chosen) if chosen else None)
             finally:
                 if run_fd is not None:
-                    os.close(run_fd)
-                os.close(runs_fd)
+                    run_fd.close()
+                runs_fd.close()
     except (OSError, RunError, UnicodeError, ValueError):
         return False, None
 
@@ -1581,18 +1518,18 @@ def _clear_leftovers(folder_fd):
     aside: it is made visible again, never deleted. Returns False if something stays hidden or cannot be
     judged."""
     clean = True
-    for entry in sorted(n for n in os.listdir(folder_fd) if LEFTOVER.fullmatch(n)):
+    for entry in sorted(n for n in _platform.listdir(folder_fd) if LEFTOVER.fullmatch(n)):
         run_id = _own_target(folder_fd, entry)
         if run_id:
             if not _remove_own_link(folder_fd, entry, run_id):
                 clean = False
         elif _put_back(folder_fd, entry, "restored") is None:
             clean = False
-    return clean and not [n for n in os.listdir(folder_fd) if LEFTOVER.fullmatch(n)]
+    return clean and not [n for n in _platform.listdir(folder_fd) if LEFTOVER.fullmatch(n)]
 
 
 def _sync_all(state):
-    if dry_run():
+    if not _links_wanted():
         return True, {}
     done = {}
     try:
@@ -1612,7 +1549,7 @@ def _sync_all(state):
             except FileNotFoundError:
                 runs_fd = None
             try:
-                for run_id in sorted(os.listdir(runs_fd)) if runs_fd is not None else ():
+                for run_id in sorted(_platform.listdir(runs_fd)) if runs_fd is not None else ():
                     kind = _run_kind(runs_fd, run_id)
                     if kind is None:
                         complete = False
@@ -1636,7 +1573,7 @@ def _sync_all(state):
 
                         chosen, clean = _set_link(folder_fd, run_id, names, entries, own, verify)
                     finally:
-                        os.close(run_fd)
+                        run_fd.close()
                     if chosen:
                         done[run_id] = chosen
                     if not chosen or not clean:
@@ -1653,7 +1590,7 @@ def _sync_all(state):
                     complete = False
             finally:
                 if runs_fd is not None:
-                    os.close(runs_fd)
+                    runs_fd.close()
             if complete:
                 _mark_synced(state)
             return complete, done
@@ -1687,7 +1624,7 @@ def refresh_project_links(state, run_dir=None):
     `run_dir`. Never waits for a lock and never raises. True if everything is up to date, False if the
     caller should try again later."""
     try:
-        if not _synced(state) and not dry_run():
+        if _links_wanted() and not _synced(state):
             return _sync_all(state)[0]
         return _sync_one(state, run_dir)[0] if run_dir else True
     except Exception:
@@ -1741,7 +1678,7 @@ def _move(source, target, root):
     target = _free_target(target)
     _private_dirs(root, os.path.dirname(target))
     try:
-        os.rename(source, target)
+        _platform.retry_sharing(os.rename, source, target)
     except OSError as exc:
         if exc.errno != errno.EXDEV:
             raise
@@ -1776,6 +1713,8 @@ def enforce_allow_list(run_dir, target_dir):
                 away(child)
 
     for name in sorted(os.listdir(run_dir)):
+        if _platform.IS_WINDOWS and name == RUN_LOCK:
+            continue   # the lock of locked_run belongs to the folder, see archive
         st = os.lstat(os.path.join(run_dir, name))
         if stat.S_ISREG(st.st_mode) and is_allowed(name):
             kept.append(name)
@@ -1792,7 +1731,7 @@ def check_run_dir(run_dir, state):
     run_dir = os.path.normpath(os.path.abspath(run_dir))
     root = os.path.realpath(runs_dir(state))
     try:
-        os.close(_open_runs(state))   # runs/ itself must be a real folder, not a link to somewhere else
+        _open_runs(state).close()   # runs/ itself must be a real folder, not a link to somewhere else
     except FileNotFoundError:
         pass   # the lstat below says "not a run"
     except OSError:
@@ -1802,7 +1741,7 @@ def check_run_dir(run_dir, state):
         st = os.lstat(run_dir)
     except OSError as exc:
         raise RunError(t("{path} is not a run ({error}).", path=run_dir, error=exc.strerror))
-    if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
+    if _platform.is_link_stat(st) or not stat.S_ISDIR(st.st_mode):
         raise RunError(t("{path} is a symlink or not a directory. Symlinks under runs/ are never followed.",
                          path=run_dir))
     if os.path.realpath(os.path.dirname(run_dir)) != root or os.path.realpath(run_dir) != os.path.join(
@@ -1831,10 +1770,11 @@ def archive(run_dir, state, env=None, now=None):
     if manifest.get("status") != "archived" or not manifest.get("archived_at"):
         fields.update(archived_at=iso(now), archived_ts=now)
     manifest = update_manifest(run_dir, **fields)
-    try:
-        os.chmod(run_dir, 0o700)
-    except OSError:
-        pass
+    with contextlib.suppress(OSError):
+        if _platform.IS_WINDOWS:
+            os.unlink(os.path.join(run_dir, RUN_LOCK))   # fails while another process has it open
+        else:
+            os.chmod(run_dir, 0o700)
     template = remember_brief(state, run_dir, manifest.get("project_slug") or PROJECT_FALLBACK)
     indexed = index_add(state, manifest)
     refresh_project_links(state, run_dir)   # the topic is in the manifest now
@@ -1849,22 +1789,8 @@ def archive(run_dir, state, env=None, now=None):
 # ---------------------------------------------------------------------------
 
 def pid_alive(pid):
-    """True if the process exists. ESRCH means dead, EPERM means alive."""
-    try:
-        pid = int(pid)
-    except (TypeError, ValueError):
-        return False
-    if pid <= 0:
-        return False
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
-    except (OSError, OverflowError):
-        return False
-    return True
+    """True if the process exists (see _platform.pid_alive)."""
+    return _platform.pid_alive(pid)
 
 
 def read_registry(bus_dir, strict=False):

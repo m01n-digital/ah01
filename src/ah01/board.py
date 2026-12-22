@@ -23,7 +23,6 @@ editor, the TUI loop, the board block in Rex and the command line.
 """
 import contextlib
 import errno
-import fcntl
 import hashlib
 import json
 import math
@@ -36,13 +35,15 @@ import signal
 import subprocess
 import sys
 import tempfile
-import termios
 import time
-import tty
 import unicodedata
 
-from . import config, core, host_rex, progress, protocol, runs
+from . import _platform, config, core, host_rex, progress, protocol, runs
 from .i18n import t
+
+if not _platform.IS_WINDOWS:   # run_tui does not start there
+    import termios
+    import tty
 
 PANE_LABEL = "board"                 # label and title of the board block, see core.BOARD_LABELS
 LOCAL_NAMES = ("board.md", "BOARD.md", "TODO.md", "offen.md")  # looked for in the working directory
@@ -87,7 +88,7 @@ def private_dir(folder):
     """Creates the folder for the owner only (0700) and closes one that is open to others."""
     os.makedirs(folder, mode=0o700, exist_ok=True)
     try:
-        if os.stat(folder).st_mode & 0o077:
+        if _platform.is_posix_mode_enforced() and os.stat(folder).st_mode & 0o077:
             os.chmod(folder, 0o700)
     except OSError:
         pass
@@ -102,7 +103,7 @@ def ensure_file(path, private=False):
             private_dir(folder)
         else:
             os.makedirs(folder, exist_ok=True)
-        with open(path, "w", encoding="utf-8") as handle:
+        with open(path, "w", encoding="utf-8", newline="\n") as handle:
             handle.write("# Board\n")
     return path
 
@@ -220,7 +221,7 @@ def _write_lines(path, lines):
             shutil.copymode(real, tmp)
         except OSError:
             pass
-        os.replace(tmp, real)
+        _platform.replace_atomic(tmp, real)
     except BaseException:
         try:
             os.unlink(tmp)
@@ -252,18 +253,18 @@ def lock_file(path, env=None):
 def locked(path, env=None, timeout=None):
     """Holds the exclusive lock of a board. Every change takes it around its whole read, change and
     replace, so two changes at the same time never lose each other's lines. The lock is advisory
-    (flock): it ends with the process and never blocks an editor. Raises OSError if it cannot be
+    (_platform.lock_fd): it ends with the process and never blocks an editor. Raises OSError if it cannot be
     taken, TimeoutError after `timeout` seconds of waiting."""
     target = lock_file(path, env)
     private_dir(os.path.dirname(target))
-    fd = os.open(target, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0), 0o600)
+    fd = _platform.open_file(target, os.O_RDWR | os.O_CREAT)
     try:
-        if os.fstat(fd).st_mode & 0o077:
+        if _platform.is_posix_mode_enforced() and os.fstat(fd).st_mode & 0o077:
             os.fchmod(fd, 0o600)
         deadline = time.monotonic() + (LOCK_TIMEOUT_S if timeout is None else timeout)
         while True:
             try:
-                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                _platform.lock_fd(fd, blocking=False)
                 break
             except OSError as exc:
                 if exc.errno not in (errno.EAGAIN, errno.EACCES, errno.EINTR):
@@ -1435,8 +1436,16 @@ def _file_stamp(path):
         return None
 
 
+def no_live_board():
+    return t("The live board on Windows follows in the next step. Until then: ah01 --board list")
+
+
 def run_tui(path, env=None):
-    """The live view of one board file in this terminal, until q or Ctrl-C."""
+    """The live view of one board file in this terminal, until q or Ctrl-C. Exit code 1 on Windows, which
+    has no live view yet."""
+    if _platform.IS_WINDOWS:
+        print(no_live_board(), file=sys.stderr)
+        return 1
     env = os.environ if env is None else env
     fd = sys.stdin.fileno()
     tty_in = os.isatty(fd)
@@ -1769,6 +1778,8 @@ def open_or_toggle_pane_rex(toggle=False, explicit_file=None, launcher=None, hos
         print(message, file=err)
         return 1
 
+    if _platform.IS_WINDOWS:
+        return fail(no_live_board())   # its block would end at once
     try:
         if ctx is None:
             # Rex sets both variables in every block. Outside of a block Rex is not asked at all: the

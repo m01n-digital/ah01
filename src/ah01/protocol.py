@@ -8,7 +8,8 @@ import json
 import os
 from pathlib import Path
 import re
-import stat
+
+from . import _platform
 
 # Files in the bus directory of a run. The first name is the one ah01 creates, the aliases are read
 # when they already exist.
@@ -131,15 +132,15 @@ def is_handover_prompt(text):
 def bus_file(bus_dir, name, dir_fd=None):
     """Path of brief.md or board.md in a bus directory. If only the German-named file exists
     (steckbrief.md, offen.md), that one is returned, so an existing run keeps its files. With `dir_fd`
-    (the bus directory as an open descriptor) the answer is the bare file name, to be opened relative to
-    it, so that no path is resolved a second time."""
+    (the open bus directory: a _platform.DirHandle, on POSIX also a descriptor) the answer is the bare file
+    name, to be opened relative to it, so that no path is resolved a second time."""
     aliases = {BRIEF_FILE: BRIEF_ALIASES, BOARD_FILE: BOARD_ALIASES}.get(name, ())
 
     def exists(candidate):
         if dir_fd is None:
             return os.path.lexists(os.path.join(bus_dir, candidate))
         try:
-            os.lstat(candidate, dir_fd=dir_fd)
+            _platform.lstat_entry(dir_fd, candidate)
             return True
         except OSError:
             return False
@@ -299,10 +300,7 @@ def read_report(path, max_bytes=BOARD_SCAN_BYTES):
     if max_bytes < 0:
         return None
     try:
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-        with os.fdopen(fd, "rb") as source:
-            if not stat.S_ISREG(os.fstat(fd).st_mode):
-                return None
+        with os.fdopen(_platform.open_regular(path), "rb") as source:
             raw = source.read(max_bytes + 1)
     except (OSError, ValueError):
         return None

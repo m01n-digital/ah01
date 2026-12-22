@@ -12,9 +12,9 @@ clear message instead of letting Pi (or a wrapper around it) pick something on i
 """
 import json
 import os
-import stat
 import unicodedata
 
+from . import _platform
 from .i18n import t
 
 MODELS_FILE = "models.json"
@@ -24,20 +24,15 @@ NAME_MAX = 120
 # What Pi's --thinking accepts of ah01's levels. ultra does not exist there and becomes max.
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
 INPUTS = ("text", "image")
-# Never through a link: models.json that is a symlink (to auth.json, say) is refused, not followed.
-OPEN_FLAGS = os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
 
 
 def agent_dir(env=None):
     """Pi's agent folder: $PI_CODING_AGENT_DIR, otherwise ~/.pi/agent."""
     env = os.environ if env is None else env
-    home = env.get("HOME") or os.path.expanduser("~")
     explicit = (env.get("PI_CODING_AGENT_DIR") or "").strip()
     if explicit:
-        if explicit == "~" or explicit.startswith("~/"):
-            explicit = home + explicit[1:]
-        return os.path.abspath(explicit)
-    return os.path.join(home, ".pi", "agent")
+        return os.path.abspath(_platform.expand_home(explicit, env))
+    return os.path.join(_platform.user_home(env), ".pi", "agent")
 
 
 def models_path(env=None):
@@ -91,18 +86,15 @@ def read_models(env=None):
 
     The file is only read as a regular file of at most MODELS_MAX_BYTES, opened without blocking and
     without following a link: a FIFO or a device in its place is refused instead of waited for, and a
-    symlink is refused (ELOOP) without its target ever being opened."""
+    symlink (to auth.json, say) is refused without its target ever being opened."""
     path = models_path(env)
     try:
-        fd = os.open(path, OPEN_FLAGS)
+        fd = _platform.open_regular(path, MODELS_MAX_BYTES)
     except FileNotFoundError:
         return [], "missing"
-    except OSError:   # ELOOP for a symlink, EACCES, ...: nothing of the file is read
+    except OSError:   # a symlink, no regular file, too large, no permission: nothing of the file is read
         return [], "unreadable"
     try:
-        info = os.fstat(fd)
-        if not stat.S_ISREG(info.st_mode) or info.st_size > MODELS_MAX_BYTES:
-            return [], "unreadable"
         data = os.read(fd, MODELS_MAX_BYTES + 1)
     except OSError:
         return [], "unreadable"

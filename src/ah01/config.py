@@ -13,7 +13,7 @@ import stat
 import unicodedata
 from dataclasses import dataclass, field
 
-from . import agents
+from . import _platform, agents
 from .i18n import t
 
 try:  # Python 3.11+
@@ -228,8 +228,8 @@ def config_path(env=None):
     env = os.environ if env is None else env
     explicit = env.get("AH01_CONFIG")
     if explicit:
-        return os.path.abspath(os.path.expanduser(explicit))
-    base = env.get("XDG_CONFIG_HOME") or os.path.join(env.get("HOME") or os.path.expanduser("~"), ".config")
+        return os.path.abspath(os.path.expanduser(_platform.expand_home(explicit, env)))
+    base = env.get("XDG_CONFIG_HOME") or os.path.join(_platform.user_home(env), ".config")
     return os.path.join(base, "ah01", "config.toml")
 
 
@@ -892,10 +892,7 @@ def memory_vault_path(cfg=None, env=None):
     raw = (raw or "").strip()
     if not raw or raw.lower() in _NO_LIMIT:
         return ""
-    home = env.get("HOME")
-    if raw == "~" or raw.startswith("~/"):
-        raw = (home or os.path.expanduser("~")) + raw[1:]
-    return os.path.abspath(os.path.expanduser(raw))
+    return os.path.abspath(os.path.expanduser(_platform.expand_home(raw, env)))
 
 
 def clean_memory_vault(value):
@@ -906,7 +903,7 @@ def clean_memory_vault(value):
         return ""
     if any(unicodedata.category(ch) in {"Cc", "Cf", "Zl", "Zp"} for ch in text):
         raise ValueError(t("--memory-vault expects a folder path."))
-    return text if text == "~" or text.startswith("~/") else os.path.abspath(text)
+    return text if _platform.expand_home(text) != text else os.path.abspath(text)
 
 
 def default_conductor(cfg=None, env=None):
@@ -1225,8 +1222,8 @@ def _replace(path, data, mode=None):
             handle.write(data)
             handle.flush()
             if mode is not None:
-                os.fchmod(handle.fileno(), mode)
-        os.replace(tmp, path)
+                _platform.fchmod_if_supported(handle.fileno(), mode)
+        _platform.replace_atomic(tmp, path)
     except BaseException:
         try:
             os.unlink(tmp)

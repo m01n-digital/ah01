@@ -27,7 +27,7 @@ import stat
 import time
 import unicodedata
 
-from . import core, host_rex, runs
+from . import _platform, core, host_rex, runs
 from .i18n import t
 
 SNAPSHOT_MAX_AGE_S = 15.0        # an older collector state is not trusted: workers.json decides then
@@ -431,7 +431,9 @@ PARSERS = {"agy": _agy, "claude": _claude, "codex": _codex, "pi": _pi}
 # Reading a transcript: only what is new, never anything that is not a regular file
 # ---------------------------------------------------------------------------
 
-OPEN_FLAGS = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0)
+# O_BINARY: without it Windows changes line breaks while reading, and every offset would be wrong.
+OPEN_FLAGS = (os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0)
+              | getattr(os, "O_BINARY", 0))
 
 
 def _read_range(path, ident, start):
@@ -445,7 +447,7 @@ def _read_range(path, ident, start):
             return None
         chunks, offset = [], start
         while offset < info.st_size:
-            chunk = os.pread(fd, min(info.st_size - offset, 1 << 20), offset)
+            chunk = _platform.pread(fd, min(info.st_size - offset, 1 << 20), offset)
             if not chunk:
                 break
             chunks.append(chunk)

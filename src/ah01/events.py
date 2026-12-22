@@ -1,12 +1,11 @@
 """Append-only per-run journal. All projections use one locked, bounded snapshot."""
 import contextlib
 from datetime import datetime, timezone
-import fcntl
 import json
 import os
 import stat
 
-from . import protocol
+from . import _platform, protocol
 from .memory_model import find_secret
 
 _TYPES = {"spawn", "task", "ack", "prompt", "ask", "answer", "report", "verdict",
@@ -22,28 +21,26 @@ def events_path(bus_dir):
 
 @contextlib.contextmanager
 def _journal(bus_dir, *, writing=False):
-    flags = os.O_NOFOLLOW | os.O_NONBLOCK | (os.O_RDWR | os.O_APPEND if writing else os.O_RDONLY)
-    directory = os.open(bus_dir, os.O_DIRECTORY | os.O_RDONLY | os.O_NOFOLLOW)
-    try:
+    flags = os.O_RDWR | os.O_APPEND if writing else os.O_RDONLY
+    with _platform.open_dir(bus_dir) as directory:
         try:
-            fd = os.open(protocol.EVENTS_FILE, flags, dir_fd=directory)
+            fd = _platform.open_in_dir(directory, protocol.EVENTS_FILE, flags)
         except FileNotFoundError:
             if not writing:
                 raise
             # Race only for exclusive creation. A competing creator may already have won.
             try:
-                fd = os.open(protocol.EVENTS_FILE, flags | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=directory)
+                fd = _platform.open_in_dir(directory, protocol.EVENTS_FILE, flags | os.O_CREAT | os.O_EXCL)
             except FileExistsError:
-                fd = os.open(protocol.EVENTS_FILE, flags, dir_fd=directory)
-    finally:
-        os.close(directory)
+                fd = _platform.open_in_dir(directory, protocol.EVENTS_FILE, flags)
     with os.fdopen(fd, "a+b" if writing else "rb") as stream:
         info = os.fstat(fd)
-        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_uid != os.getuid():
+        if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+                or _platform.getuid_if_supported() not in (None, info.st_uid)):
             raise ValueError("Expected a private regular event journal.")
-        fcntl.flock(fd, fcntl.LOCK_EX if writing else fcntl.LOCK_SH)
+        _platform.lock_fd(fd, shared=not writing)
         if writing:
-            os.fchmod(fd, 0o600)
+            _platform.fchmod_if_supported(fd, 0o600)
         stream.seek(0)
         yield stream
 

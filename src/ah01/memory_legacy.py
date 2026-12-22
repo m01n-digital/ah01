@@ -11,7 +11,7 @@ import stat
 from pathlib import Path
 from urllib.parse import quote, unquote
 
-from . import i18n, memory_store as store, runs
+from . import _platform, i18n, memory_store as store, runs
 from .i18n import t
 from .memory_model import (FOLDERS, MAX_NOTE_BYTES, PLACEHOLDER, STATUSES, WIKI, VaultError, check_name,
                            check_secret, digest, edit, key, parse_page, summary_sentences, valid_date,
@@ -26,11 +26,11 @@ FRONT = re.compile(r"\A---[ \t]*\r?\n(.*?)^---[ \t]*(?:\r?\n|\Z)", re.M | re.S)
 AUTO = re.compile(r"^<!-- ah01:auto:start -->[ \t]*\r?\n.*?^<!-- ah01:auto:end -->[ \t]*(?:\r?\n|$)", re.S | re.M)
 ENTRY = re.compile(r"^## (\d\d:\d\d) · ([^·]+?) · (.+)$")
 SYNC = re.compile(r"(?:^| · )(?:Übergabe-Sync|Archiv-Sync|Lauf-Sync|Handover sync|Archive sync|Run sync)$", re.I)
-CREATE = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+CREATE = os.O_WRONLY | os.O_CREAT | os.O_EXCL
 
 
 def _language(root):
-    names = set(os.listdir(root))
+    names = set(_platform.listdir(root))
     for lang, (daily, _, topics, _) in LAYOUT.items():
         if not {START, daily, topics} <= names:
             continue
@@ -54,7 +54,7 @@ def detect(path):
             return False
         return _language(root)
     finally:
-        os.close(root)
+        root.close()
 
 
 def _unsafe(path):
@@ -68,7 +68,8 @@ def _canonical(path):
     check_secret(path)
     if runs.symlink_on_path(path):
         raise _unsafe(path)
-    first = "/" + path.split("/")[1]
+    top, parts = _platform.split_path_components(path)
+    first = top + "".join(parts[:1])
     if first in runs.SYSTEM_ALIASES and os.path.islink(first):
         path = runs.SYSTEM_ALIASES[first] + path[len(first):]
     return path
@@ -76,27 +77,32 @@ def _canonical(path):
 
 def _directory(stack, path, *, create=False, probe=False):
     """Pin each component, including missing parents. Never follow a replaced path."""
-    fd = os.open("/", store.DIR_FLAGS)
-    stack.callback(os.close, fd)
-    for part in Path(path).parts[1:]:
+    top, parts = _platform.split_path_components(path)
+    uid = _platform.getuid_if_supported()   # None: Windows has no owner and mode bits to check
+    fd = _platform.open_dir(top)
+    stack.callback(fd.close)
+    for part in parts:
         try:
-            child = os.open(part, store.DIR_FLAGS, dir_fd=fd)
+            child = _platform.open_dir(part, fd)
         except FileNotFoundError:
             if probe:
                 return None
             if not create:
                 raise
-            os.mkdir(part, 0o700, dir_fd=fd)
-            child = os.open(part, store.DIR_FLAGS, dir_fd=fd)
+            _platform.mkdir_in_dir(fd, part)
+            child = _platform.open_dir(part, fd)
         fd = child
-        stack.callback(os.close, fd)
+        stack.callback(fd.close)
+        if uid is None:
+            continue
         info = os.fstat(fd)
-        if info.st_uid not in (0, os.getuid()) or info.st_mode & stat.S_IWOTH and not info.st_mode & stat.S_ISVTX:
+        if info.st_uid not in (0, uid) or info.st_mode & stat.S_IWOTH and not info.st_mode & stat.S_ISVTX:
             raise _unsafe(path)
-    info = os.fstat(fd)
-    if info.st_uid != os.getuid() or (create or probe) and info.st_mode & 0o022:
-        raise _unsafe(path)
-    if (create or probe) and os.listdir(fd):
+    if uid is not None:
+        info = os.fstat(fd)
+        if info.st_uid != uid or (create or probe) and info.st_mode & 0o022:
+            raise _unsafe(path)
+    if (create or probe) and _platform.listdir(fd):
         raise VaultError(t("Use new or empty folders for the stage and backup."))
     return fd
 
@@ -104,17 +110,14 @@ def _directory(stack, path, *, create=False, probe=False):
 @contextlib.contextmanager
 def _child(parent, name, create=False):
     if create:
-        os.mkdir(name, 0o700, dir_fd=parent)
-    fd = os.open(name, store.DIR_FLAGS, dir_fd=parent)
-    try:
+        _platform.mkdir_in_dir(parent, name)
+    with _platform.open_dir(name, parent) as fd:
         yield fd
-    finally:
-        os.close(fd)
 
 
 def _hash(folder, name, output=None):
     sha = hashlib.sha256()
-    fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=folder)
+    fd = _platform.open_in_dir(folder, name, os.O_RDONLY)
     with os.fdopen(fd, "rb") as stream:
         if not stat.S_ISREG(os.fstat(fd).st_mode):
             raise _unsafe(name)
@@ -130,10 +133,10 @@ def _mismatch():
 
 
 def _copy(source, dest, name, mode):
-    with os.fdopen(os.open(name, CREATE, 0o600, dir_fd=dest), "wb") as out:
+    with os.fdopen(_platform.open_in_dir(dest, name, CREATE), "wb") as out:
         expected = _hash(source, name, out)
         out.flush()
-        os.fchmod(out.fileno(), 0o600 | (mode & 0o100))
+        _platform.fchmod_if_supported(out.fileno(), 0o600 | (mode & 0o100))
         os.fsync(out.fileno())
     if _hash(dest, name) != expected:
         _mismatch()
@@ -142,7 +145,7 @@ def _copy(source, dest, name, mode):
 
 def _tree(fd, dest=None, prefix=""):
     """Hash every regular file, even Git objects. Empty directories are copied too."""
-    for name in sorted(os.listdir(fd)):
+    for name in sorted(_platform.listdir(fd)):
         path = prefix + name
         check_secret(path)
         mode = store._existing(fd, name).st_mode
@@ -160,7 +163,7 @@ def _tree(fd, dest=None, prefix=""):
 
 
 def _visible(fd, prefix=""):
-    for name in sorted(os.listdir(fd)):
+    for name in sorted(_platform.listdir(fd)):
         if name.startswith("."):
             continue
         path = prefix + name
@@ -593,7 +596,7 @@ def _report(plan, details=False):
 
 
 def _write(root, name, value):
-    with os.fdopen(os.open(name, CREATE, 0o600, dir_fd=root), "wb") as stream:
+    with os.fdopen(_platform.open_in_dir(root, name, CREATE), "wb") as stream:
         stream.write(value.encode())
         stream.flush()
         os.fsync(stream.fileno())

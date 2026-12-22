@@ -2,7 +2,6 @@
 import base64
 import contextlib
 from datetime import datetime, timezone
-import fcntl
 import json
 import math
 import os
@@ -16,12 +15,15 @@ import struct
 import subprocess
 import sys
 import tempfile
-import termios
 import time
-import tty
 
-from . import board, core, host_rex, protocol, runs
+from . import _platform, board, core, host_rex, protocol, runs
 from .i18n import language, t
+
+if not _platform.IS_WINDOWS:   # view does not start there
+    import fcntl
+    import termios
+    import tty
 
 IMAGES, VIDEOS = protocol.IMAGES, protocol.VIDEOS
 GALLERY_COMMANDS = {"list", "clear", "remove", "prune"}
@@ -244,7 +246,8 @@ def conversion_commands(path, dest, video):
     if not video:
         if sys.platform == "darwin":
             yield ["sips", "-s", "format", "png", path, "--out", dest]
-        for tool in ("magick", "convert"):
+        # On Windows "convert" is the file system converter of the system, not ImageMagick.
+        for tool in ("magick",) if _platform.IS_WINDOWS else ("magick", "convert"):
             yield [tool, path + "[0]", "png:" + dest]
     for seek in (["-ss", "0.5"], []) if video else ([],):
         yield ["ffmpeg", "-nostdin", "-loglevel", "error", "-y", "-protocol_whitelist", "file,pipe",
@@ -473,7 +476,15 @@ def close_own_gallery_pane(block, env=None, host=None):
     return True
 
 
+def no_viewer():
+    """On Windows, which has no viewer yet: says so and returns the exit code 1."""
+    print_line(t("The gallery view on Windows follows in the next step. Until then: ah01 --gallery list"), sys.stderr)
+    return 1
+
+
 def view(path, host=None, env=None):
+    if _platform.IS_WINDOWS:
+        return no_viewer()
     if not (sys.stdin.isatty() and sys.stdout.isatty()):
         raise ValueError(t("Open the gallery in a terminal."))
     fd, out = sys.stdin.fileno(), sys.stdout.buffer
@@ -707,6 +718,8 @@ def viewer_running(host, ctx, block, env):
 
 
 def open_or_toggle_pane_rex(toggle=False, explicit_file=None, host=None, env=None, launcher=None):
+    if _platform.IS_WINDOWS:
+        return no_viewer()   # its block would end at once
     env = os.environ if env is None else env
     if not (env.get("REX_BLOCK") or env.get("REX_SESSION")):
         raise ValueError(t("No active Rex window. Use ah01 --gallery in a terminal."))
@@ -858,7 +871,7 @@ def show(args):
     if not replace and len(data["items"]) > GALLERY_CROWDED_THRESHOLD:
         print_line(t("Gallery has {total} items. Start a round with --show --replace or tidy it with --gallery remove/clear.",
                      total=len(data["items"])), sys.stderr)
-    if not no_open:
+    if not no_open and not _platform.IS_WINDOWS:   # the manifest is written, there is no viewer to open yet
         if os.environ.get("REX_BLOCK") or os.environ.get("REX_SESSION"):
             return open_or_toggle_pane_rex(explicit_file=path)
         if sys.stdin.isatty() and sys.stdout.isatty():

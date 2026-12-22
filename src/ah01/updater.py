@@ -35,7 +35,6 @@ What keeps an update safe:
   of this user without a symlink on the whole way (besides the macOS aliases /tmp, /var, /etc).
 """
 import errno
-import fcntl
 import json
 import os
 import re
@@ -45,7 +44,7 @@ import subprocess
 import sys
 import time
 
-from . import agents, runs
+from . import _platform, agents, runs
 from .i18n import t
 
 AUTO_AGENTS = ("agy", "claude", "codex")         # updated before a start and by --update-agents
@@ -132,7 +131,7 @@ def installed_version(binary, env=None):
 # ---------------------------------------------------------------------------
 
 def _home(env):
-    return env.get("HOME") or os.path.expanduser("~")
+    return _platform.user_home(env)
 
 
 def private_folder(folder):
@@ -146,7 +145,7 @@ def private_folder(folder):
         return False
     if not stat.S_ISDIR(info.st_mode):
         return False
-    return not hasattr(os, "getuid") or info.st_uid == os.getuid()
+    return _platform.getuid_if_supported() in (None, info.st_uid)
 
 
 def read_json(path, max_bytes=CACHE_MAX_BYTES):
@@ -264,7 +263,7 @@ def ensure_updates_dir(env=None):
     for folder in reversed(missing):
         try:
             os.mkdir(folder, 0o700)
-            os.chmod(folder, 0o700)
+            _platform.chmod_if_posix(folder, 0o700)
         except FileExistsError:
             pass
         link = runs.symlink_on_path(folder)
@@ -274,9 +273,9 @@ def ensure_updates_dir(env=None):
     info = os.lstat(path)
     if not stat.S_ISDIR(info.st_mode):
         raise OSError(errno.ENOTDIR, t("The update folder {path} is not a real folder.", path=path))
-    if hasattr(os, "getuid") and info.st_uid != os.getuid():
+    if _platform.getuid_if_supported() not in (None, info.st_uid):
         raise OSError(errno.EPERM, t("The update folder {path} belongs to another user.", path=path))
-    if stat.S_IMODE(info.st_mode) != 0o700:
+    if _platform.is_posix_mode_enforced() and stat.S_IMODE(info.st_mode) != 0o700:
         os.chmod(path, 0o700)
     return path
 
@@ -302,11 +301,11 @@ def cooldown_until(entry, now):
 
 
 def _open_lock(path):
-    return os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK | getattr(os, "O_CLOEXEC", 0), 0o600)
+    return _platform.open_file(path, os.O_RDWR | os.O_CREAT)
 
 
 def acquire(path, wait_s):
-    """An open descriptor holding an exclusive flock on `path`, or None if it did not come within wait_s."""
+    """An open descriptor holding an exclusive lock on `path`, or None if it did not come within wait_s."""
     fd = _open_lock(path)
     info = os.fstat(fd)
     if not stat.S_ISREG(info.st_mode):
@@ -315,7 +314,7 @@ def acquire(path, wait_s):
     deadline = time.monotonic() + max(0.0, wait_s)
     while True:
         try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            _platform.lock_fd(fd, blocking=False)
             return fd
         except BlockingIOError:
             if time.monotonic() >= deadline:
@@ -328,7 +327,7 @@ def release(fd):
     if fd is None:
         return
     try:
-        fcntl.flock(fd, fcntl.LOCK_UN)
+        _platform.unlock_fd(fd)
     finally:
         os.close(fd)
 
@@ -344,7 +343,7 @@ def write_entry(kind, entry, env=None):
         entries = read_state(env)
         entries[kind] = entry
         path = os.path.join(folder, "state.json")
-        if os.path.islink(path):
+        if _platform.is_link(path):
             raise OSError(errno.ELOOP, t("{path} is a symlink.", path=path))
         runs.write_atomic(path, json.dumps({"agents": entries}, ensure_ascii=False, indent=2, sort_keys=True) + "\n")
     finally:
@@ -369,7 +368,11 @@ def _group_alive(pgid):
 def _end_group(proc, pgid=None):
     """Ends the whole process group of `proc` (its own session: pgid == pid). SIGTERM to the group, then a
     short wait until no process of the group is left, not only its leader; then SIGKILL to the group while
-    any member still lives. The leader is reaped on the way, so its zombie never counts as alive."""
+    any member still lives. The leader is reaped on the way, so its zombie never counts as alive.
+    Windows has no process groups to signal: there _platform.terminate_tree ends the tree."""
+    if _platform.IS_WINDOWS:
+        _platform.terminate_tree(proc, KILL_GRACE_S)
+        return
     pgid = proc.pid if pgid is None else pgid
     for sig in (signal.SIGTERM, signal.SIGKILL):
         try:
@@ -564,8 +567,7 @@ def wait_for_update(kind, env, err, wait_s):
     if not private_folder(folder):
         return None
     try:
-        fd = os.open(os.path.join(folder, f"{kind}.lock"),
-                     os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | getattr(os, "O_CLOEXEC", 0))
+        fd = _platform.open_file(os.path.join(folder, f"{kind}.lock"), os.O_RDONLY)
     except OSError:
         return None
     try:
@@ -575,7 +577,7 @@ def wait_for_update(kind, env, err, wait_s):
         announced = False
         while True:
             try:
-                fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)    # free: nobody holds it exclusively
+                _platform.lock_fd(fd, shared=True, blocking=False)    # free: nobody holds it exclusively
                 return "waited" if announced else None
             except BlockingIOError:
                 pass
@@ -596,7 +598,10 @@ def maybe_auto_update(kind, cfg=None, env=None, err=None, table=None, clock=time
     """Updates the agent CLI `kind` before a start when [updates] auto_update is on and an update is due.
     Without an own update (auto_update off, a fast path reason) it still waits a bounded time for an update
     another process runs right now (wait_for_update). Returns what happened (a word for tests and logs) and
-    never raises: a start is never stopped here."""
+    never raises: a start is never stopped here. Always "off" on Windows: without its process table (see
+    _process_table) nothing could tell whether an agent still runs."""
+    if _platform.IS_WINDOWS:
+        return "off"
     env = os.environ if env is None else env
     err = sys.stderr if err is None else err
     if env.get("AH01_DRY_RUN") == "1" or env.get("AH01_ISOLATED") == "1" or kind not in AUTO_AGENTS:
