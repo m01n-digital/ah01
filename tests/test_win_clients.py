@@ -223,7 +223,10 @@ class WindowsClientsTest(IsolatedCase):
         with patch.dict(self._saved_env, {key: key for key in keys}):
             env = self.clean_env()
         for key in keys:
-            self.assertEqual(env[key], key)
+            if key not in ("LOCALAPPDATA", "APPDATA"):
+                self.assertEqual(env[key], key)
+        self.assertEqual(env["LOCALAPPDATA"], os.path.join(self.home, "AppData", "Local"))
+        self.assertEqual(env["APPDATA"], os.path.join(self.home, "AppData", "Roaming"))
         self.assertEqual(env["USERPROFILE"], self.home)
         self.assertEqual(env["PYTHONUTF8"], "1")
         fake = Path(self.fake_bin("sample"))

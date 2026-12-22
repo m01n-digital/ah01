@@ -107,10 +107,13 @@ class IsolatedCase(unittest.TestCase):
         }
         if _platform.IS_WINDOWS:
             # setUp clears os.environ before calling us. Keep the system variables, never the real PATH.
-            for key in ("SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT", "TEMP", "TMP", "LOCALAPPDATA", "APPDATA"):
+            for key in ("SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT", "TEMP", "TMP"):
                 if key in self._saved_env:
                     env[key] = self._saved_env[key]
-            env.update(USERPROFILE=self.home, PYTHONUTF8="1", PATH=self.bin)
+            # Agent discovery also searches AppData, even if PATH contains no client.
+            env.update(USERPROFILE=self.home, PYTHONUTF8="1", PATH=self.bin,
+                       LOCALAPPDATA=os.path.join(self.home, "AppData", "Local"),
+                       APPDATA=os.path.join(self.home, "AppData", "Roaming"))
             if GIT:
                 env["PATH"] += os.pathsep + os.path.dirname(GIT)
             if env.get("SYSTEMROOT"):

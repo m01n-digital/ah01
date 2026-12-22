@@ -1048,7 +1048,7 @@ class TmpWorkWarningTests(ParkCase):
         self.write(os.path.join(runs.work_dir(bus), "wt-builder", "kept.txt"), "x\n")
         self.assertTrue(runs.work_dir(bus).startswith(os.path.join(self.state, "work") + os.sep))
         # The test state itself lies in a temporary folder: only the legacy base counts as temporary here.
-        with mock.patch.object(park, "_temp_roots", return_value=[os.path.realpath(self.legacy_base)]):
+        with mock.patch.object(park, "_temp_roots", return_value=[park._canonical(self.legacy_base)]):
             code, out, _ = self.run_park("--dry-run", "--json")
             self.assertEqual((code, json.loads(out)["tmp_work_warnings"]), (0, []))
             _, out, _ = self.run_park("--dry-run")
@@ -1058,14 +1058,14 @@ class TmpWorkWarningTests(ParkCase):
         run_id, bus = self.make_run()
         root = os.path.join(self.tmp, "work")
         os.environ["AH01_WORK_ROOT"] = root
-        with mock.patch.object(park, "_temp_roots", return_value=[os.path.realpath(self.tmp)]):
+        with mock.patch.object(park, "_temp_roots", return_value=[park._canonical(self.tmp)]):
             code, out, _ = self.run_park("--dry-run", "--json")
             self.assertEqual(json.loads(out)["tmp_work_warnings"], [])   # still empty
             self.write(os.path.join(runs.work_dir(bus), "build.log"), "x\n")
             code, out, _ = self.run_park("--dry-run", "--json")
             self.assertEqual((code, json.loads(out)["tmp_work_warnings"]),
                              (0, [{"path": root, "entries": 1, "kind": "work_root", "run_id": None}]))
-        with mock.patch.object(park, "_temp_roots", return_value=[os.path.realpath(os.path.join(self.tmp, "x"))]):
+        with mock.patch.object(park, "_temp_roots", return_value=[park._canonical(os.path.join(self.tmp, "x"))]):
             _, out, _ = self.run_park("--dry-run", "--json")
             self.assertEqual(json.loads(out)["tmp_work_warnings"], [])   # a root outside the temp folders
 
@@ -1077,7 +1077,7 @@ class TmpWorkWarningTests(ParkCase):
         os.makedirs(os.path.dirname(link))
         os.symlink(real_root, link)
         os.environ["AH01_WORK_ROOT"] = link
-        temp = [os.path.realpath(os.path.join(self.tmp, "temp-area"))]
+        temp = [park._canonical(os.path.join(self.tmp, "temp-area"))]
         with mock.patch.object(park, "_temp_roots", return_value=temp):
             code, out, _ = self.run_park("--dry-run", "--json")
             self.assertEqual((code, json.loads(out)["tmp_work_warnings"]),
@@ -1093,7 +1093,7 @@ class TmpWorkWarningTests(ParkCase):
         run_id, bus = self.make_run()
         del os.environ["AH01_WORK_ROOT"]
         root = runs.default_work_root()
-        temp = [os.path.realpath(self.state)]
+        temp = [park._canonical(self.state)]
         with mock.patch.object(park, "_temp_roots", return_value=temp):
             code, out, _ = self.run_park("--dry-run", "--json")
             self.assertEqual(json.loads(out)["tmp_work_warnings"], [])   # no work data yet
@@ -1107,7 +1107,7 @@ class TmpWorkWarningTests(ParkCase):
         xdg = os.path.join(self.tmp, "xdg")
         env = {"HOME": self.home, "XDG_STATE_HOME": xdg}
         empty = {"sessions": []}
-        with mock.patch.object(park, "_temp_roots", return_value=[os.path.realpath(xdg)]):
+        with mock.patch.object(park, "_temp_roots", return_value=[park._canonical(xdg)]):
             self.assertEqual(park.tmp_work_warnings(empty, env), [])
             self.write(os.path.join(xdg, "ah01", "work", run_id, "a.txt"), "x\n")
             self.assertEqual(park.tmp_work_warnings(empty, env),
@@ -1124,7 +1124,7 @@ class TmpWorkWarningTests(ParkCase):
             self.skipTest("root reads every folder")
         os.chmod(root, 0)
         try:
-            with mock.patch.object(park, "_temp_roots", return_value=[os.path.realpath(self.tmp)]):
+            with mock.patch.object(park, "_temp_roots", return_value=[park._canonical(self.tmp)]):
                 code, out, _ = self.run_park("--dry-run", "--json")
         finally:
             os.chmod(root, 0o700)
