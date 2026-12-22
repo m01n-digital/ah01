@@ -645,13 +645,13 @@ class ShellTest(FolderCase):
                 self.assertEqual(_platform.shell_path(path), path)
                 self.assertEqual(_platform.shell_program(path), path)
 
-    def test_the_short_name_only_for_the_very_program_on_path(self):
+    def test_keep_the_launcher_path_even_when_first_on_path(self):
         for folder in ("a b", "other"):
             os.mkdir(self.path(folder))
         own, other = (self.write(os.path.join(folder, "ah01-test.exe")) for folder in ("a b", "other"))
         with as_windows():
             with mock.patch.dict(os.environ, PATH=os.path.dirname(own)):
-                self.assertEqual(_platform.shell_program(own), "ah01-test")
+                self.assertEqual(_platform.shell_program(own), '"' + own.replace("\\", "/") + '"')
             with mock.patch.dict(os.environ, PATH=os.path.dirname(other) + os.pathsep + os.path.dirname(own)):
                 self.assertEqual(_platform.shell_program(own), '"' + own.replace("\\", "/") + '"')
             with mock.patch.dict(os.environ, PATH=""):

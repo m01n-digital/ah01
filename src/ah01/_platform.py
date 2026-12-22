@@ -616,15 +616,8 @@ def shell_path(path):
 
 
 def shell_program(path):
-    """The program at the start of such a command line. PowerShell takes a quoted path there for a mere string
-    and wants `& ` before it, which the other two do not know. So on Windows: the short name if PATH leads to
-    this very .exe, otherwise shell_path. Only a path with a blank or the like that is not on PATH comes back
-    in quotes. The caller then has to mention the `& `."""
-    if IS_WINDOWS and path.lower().endswith(".exe"):
-        name = strip_exe(ntpath.basename(path))
-        found = find_exe(name) if _PLAIN_WORD.fullmatch(name) else None
-        if found and os.path.normcase(found) == os.path.normcase(os.path.abspath(path)):
-            return name
+    """Keep the launcher path even when it is on PATH: cmd.exe can resolve a bare name in the current
+    directory first. For a quoted program the caller must mention PowerShell's call operator `& `."""
     return shell_path(path)
 
 

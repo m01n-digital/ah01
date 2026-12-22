@@ -128,7 +128,8 @@ class WindowsClientsTest(IsolatedCase):
         on_path = os.path.join(self.bin, "ah01.exe")
         self.write(on_path, "")
         for launcher, program in ((plain, "C:/Users/demo/.local/bin/ah01.exe"),
-                                  (blank, '"C:/Users/A B/.local/bin/ah01.exe"'), (on_path, "ah01")):
+                                  (blank, '"C:/Users/A B/.local/bin/ah01.exe"'),
+                                  (on_path, _platform.shell_path(on_path))):
             for bus, handover in ((r"C:\Users\demo\runs\r-1", "C:/Users/demo/runs/r-1/handover.md"),
                                   (r"C:\Users\A B\runs\r-1", '"C:/Users/A B/runs/r-1/handover.md"')):
                 for lang, hint in (("de", "in PowerShell mit `& ` davor"), ("en", "in PowerShell with `& ` in front")):
