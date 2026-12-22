@@ -11,6 +11,7 @@ import contextlib
 import hashlib
 import itertools
 import json
+import ntpath
 import os
 import re
 import signal
@@ -18,7 +19,7 @@ import subprocess
 import threading
 import time
 
-from . import config, core, protocol, runs
+from . import _platform, agents, config, core, protocol, runs
 from .i18n import language, t
 
 WORKING_GRACE_S = 3.0   # for this long after spawn or prompt a working record without spinner still counts as working
@@ -53,7 +54,12 @@ def previous_conductor(ctx):
     return None
 
 
+WINDOWS_SHELL = re.compile(r"pwsh|powershell|cmd|windowsterminal|windows powershell", re.I)
+
+
 def automatic_tab(label, previous):
+    if _platform.IS_WINDOWS and WINDOWS_SHELL.fullmatch(_platform.strip_exe(ntpath.basename(label.strip()))):
+        return True
     return (not label.strip() or label == previous or label.strip().lower() in runs.GENERIC_TOPICS
             or re.fullmatch(r"window(?:\s+(?:\d+|[0-9a-f]{8}))?|shell|zsh|bash|fish", label.strip(), re.I))
 
@@ -95,15 +101,12 @@ def rex_argv(args, command=(), json_output=False):
 
 
 def pid_alive(pid):
+    """_platform.pid_alive, but a value that is no process id proves nothing: it counts as alive."""
     try:
-        os.kill(int(pid), 0)
-    except ProcessLookupError:
-        return False
-    except (PermissionError, OverflowError):
+        pid = int(pid)
+    except (TypeError, ValueError, OverflowError):
         return True
-    except (TypeError, ValueError):
-        return True
-    return True
+    return _platform.pid_alive(pid)
 
 
 # Pi's working line: a rule with a Braille spinner, "── ⠋ Working ────". It has no "(" after the word.
@@ -396,7 +399,7 @@ class RexHost:
         if not self.autostart and argv and argv[0] == "rex" and NO_AUTOSTART not in own:
             argv.insert(1, NO_AUTOSTART)
         try:
-            proc = self._run(argv, capture_output=True, text=True, timeout=timeout)
+            proc = self._run(argv, capture_output=True, timeout=timeout, **_platform.UTF8_SUBPROCESS)
         except subprocess.TimeoutExpired:
             raise core.HostTimeout(t("Timeout after {timeout:g} s: {command}", timeout=timeout,
                                      command=" ".join(argv[:3])))
@@ -671,12 +674,12 @@ class RexHost:
     @staticmethod
     def _foreground_agent(proc):
         fg = (proc or {}).get("foreground") or {}
-        invoked = os.path.basename(fg.get("invoked_path") or "").lower()
-        for raw in (fg.get("name"), invoked, fg.get("argv0")):
-            agent = core.AGENT_MAP.get((raw or "").lower())
+        for raw in (fg.get("name"), fg.get("invoked_path"), fg.get("argv0")):
+            agent = agents.agent_of_program(raw)
             if agent:
                 return agent
-        return "claude" if "claude" in invoked else None
+        invoked = (ntpath if _platform.IS_WINDOWS else os.path).basename(fg.get("invoked_path") or "")
+        return "claude" if "claude" in invoked.lower() else None
 
     def query(self, ctx, block_id, parts=("program_status", "process")):
         """Status record and process of a block. Returns ({part: answer or None}, list of errors)."""
@@ -1352,7 +1355,7 @@ class RexCollector:
         try:
             proc = self.host._popen(["rex", "--autostart=false", "events", "-s", session_id, "--json"],
                                     stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                                    start_new_session=True)
+                                    **_platform.detached_popen_kwargs())
         except OSError:
             self._next_start = now + STREAM_PAUSE_S[-1]
             return
@@ -1413,9 +1416,12 @@ class RexCollector:
 
     def _reap(self, proc, reader=None):
         """Ends the own event child: SIGINT, then SIGTERM to its own process group, at last SIGKILL to
-        the child only. The Rex server is never signalled."""
+        the child only. Windows knows no such signals: the child is ended at once. The Rex server is
+        never signalled."""
         reader = reader or self._reader
-        if proc.poll() is None:
+        if _platform.IS_WINDOWS:
+            _platform.terminate_tree(proc)
+        elif proc.poll() is None:
             try:
                 own_group = os.getpgid(proc.pid) == proc.pid  # start_new_session: the child's group alone
             except OSError:

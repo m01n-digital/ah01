@@ -8,7 +8,6 @@ function that needs one takes it as a parameter, so tests can pass a fake.
 import contextlib
 import datetime
 import email.utils
-import fcntl
 import hashlib
 import json
 import math
@@ -21,7 +20,6 @@ import stat
 import struct
 import subprocess
 import sys
-import termios
 import tempfile
 import threading
 import time
@@ -29,10 +27,14 @@ import unicodedata
 import urllib.error
 import urllib.request
 
-from . import __version__, agents, cards, config, events, i18n, pi_agent, protocol, runs, updater
+from . import __version__, _platform, agents, cards, config, events, i18n, pi_agent, protocol, runs, updater
+from ._platform import fcntl   # None on Windows
 from .agents import AGENT_MAP, VALID_AGENTS  # noqa: F401  (part of the core interface)
 from .i18n import t
 from .runs import RunError  # noqa: F401  (part of the core interface)
+
+if not _platform.IS_WINDOWS:
+    import termios
 
 RETIRED_CONDUCTOR_PREFIXES = ("old", "alt")
 BOARD_LABELS = {"board"}
@@ -142,9 +144,9 @@ def write_atomic(path, text):
     os.makedirs(folder, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=folder, prefix=os.path.basename(path) + ".", suffix=".tmp")
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
             handle.write(text)
-        os.replace(tmp, path)
+        _platform.replace_atomic(tmp, path)
     except BaseException:
         try:
             os.unlink(tmp)
@@ -156,13 +158,18 @@ def write_atomic(path, text):
 
 def write_exclusive(path, text):
     """Writes a new file through a temp file and a hard link: all or nothing, and FileExistsError when the
-    name is already taken, so of two concurrent writers exactly one creates it. Never replaces a file."""
+    name is already taken, so of two concurrent writers exactly one creates it. Never replaces a file.
+    On Windows a rename does it: there it refuses an existing target itself and needs no hard links, which
+    FAT and exFAT do not know."""
     folder = os.path.dirname(path) or "."
     fd, tmp = tempfile.mkstemp(dir=folder, prefix=os.path.basename(path) + ".", suffix=".tmp")
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
             handle.write(text)
-        os.link(tmp, path)
+        if _platform.IS_WINDOWS:
+            _platform.retry_sharing(os.rename, tmp, path)
+        else:
+            os.link(tmp, path)
     finally:
         try:
             os.unlink(tmp)
@@ -187,7 +194,7 @@ def registry_update(bus_dir, mutate):
     os.makedirs(os.path.dirname(target), exist_ok=True)
     lock_fd = os.open(runtime(bus_dir, "workers.lock"), os.O_RDWR | os.O_CREAT, 0o600)
     try:
-        fcntl.flock(lock_fd, fcntl.LOCK_EX)
+        _platform.lock_fd(lock_fd)
         reg = registry_load(bus_dir)
         mutate(reg)
         write_atomic(target, json.dumps(reg, ensure_ascii=False, indent=2))
@@ -612,7 +619,12 @@ def pi_token_state(session_path, limit=None, start_model=None):
 
 
 def codex_home():
-    return os.environ.get("CODEX_HOME") or os.path.expanduser("~/.codex")
+    return os.environ.get("CODEX_HOME") or os.path.join(_platform.user_home(), ".codex")
+
+
+def claude_home():
+    """Claude Code's configuration folder."""
+    return os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(_platform.user_home(), ".claude")
 
 
 def _sqlite_readonly(path, timeout=0.5):
@@ -822,7 +834,7 @@ def context_fields(bus_dir, worker, cache=None):
 # ---------------------------------------------------------------------------
 
 def cache_home():
-    return os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache")
+    return os.environ.get("XDG_CACHE_HOME") or os.path.join(_platform.user_home(), ".cache")
 
 
 SESSION_WINDOW_S = 5 * 3600  # length of the rolling short-term window of Claude and Codex
@@ -856,9 +868,9 @@ def claude_usage(cfg=None, fetch=True):
     fetch=False reads the local caches only and never sends a request."""
     cfg = config.load() if cfg is None else cfg
     now = time.time()
-    default_dir = os.path.expanduser("~/.claude")
-    config_dir = os.path.abspath(os.environ.get("CLAUDE_CONFIG_DIR") or default_dir)
-    default_config = config_dir == default_dir
+    default_dir = os.path.abspath(os.path.join(_platform.user_home(), ".claude"))
+    config_dir = os.path.abspath(claude_home())
+    default_config = os.path.normcase(config_dir) == os.path.normcase(default_dir)
     config_hash = hashlib.sha256(config_dir.encode()).hexdigest()[:16]
 
     def weekly(data, observed):
@@ -918,7 +930,7 @@ def claude_usage(cfg=None, fetch=True):
         return {"weekly_percent": week[1] if week else None, "weekly_reset_at": week[2] if week else None,
                 "session_percent": five[1] if five else None, "session_reset_at": five[2] if five else None}
 
-    cc_dir = os.path.expanduser("~/.cache/ccstatusline")
+    cc_dir = os.path.join(_platform.user_home(), ".cache", "ccstatusline")
     usage_path = os.path.join(cc_dir, "usage-" + config_hash + ".json")
     if default_config and not os.path.exists(usage_path):
         usage_path = os.path.join(cc_dir, "usage.json")
@@ -942,7 +954,7 @@ def claude_usage(cfg=None, fetch=True):
         os.makedirs(cache_dir, mode=0o700, exist_ok=True)
         cache_name = "claude-usage.json" if default_config else "claude-usage-" + config_hash + ".json"
         with os.fdopen(os.open(os.path.join(cache_dir, cache_name), os.O_RDWR | os.O_CREAT, 0o600),
-                       "r+", encoding="utf-8") as cache:
+                       "r+", encoding="utf-8", newline="\n") as cache:
             def stored():
                 cache.seek(0)
                 try:
@@ -953,7 +965,7 @@ def claude_usage(cfg=None, fetch=True):
 
             # Share both samples and the retry deadline across all status pollers.
             try:
-                fcntl.flock(cache, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                _platform.lock_fd(cache.fileno(), blocking=False)
             except BlockingIOError:
                 # Another poller holds the cache and may be at the request. What was measured so far is
                 # in the file: it is read without the lock and never written, so two readers at the
@@ -1007,7 +1019,7 @@ def claude_usage(cfg=None, fetch=True):
                         return usage()
                     result = subprocess.run(
                         ["/usr/bin/security", "find-generic-password", "-s", "Claude Code-credentials", "-w"],
-                        capture_output=True, text=True, timeout=0.5, check=True)
+                        capture_output=True, timeout=0.5, check=True, **_platform.UTF8_SUBPROCESS)
                     credentials = json.loads(result.stdout)
                 token = credentials.get("claudeAiOauth", {}).get("accessToken")
                 if not isinstance(token, str) or not token:
@@ -1346,8 +1358,8 @@ def publish_quota(bus_dir, out):
         target = runtime(bus_dir, "quota.json")
         os.makedirs(os.path.dirname(target), exist_ok=True)
         with os.fdopen(os.open(target, os.O_RDWR | os.O_CREAT, 0o600),
-                       "r+", encoding="utf-8") as snapshot:
-            fcntl.flock(snapshot, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                       "r+", encoding="utf-8", newline="\n") as snapshot:
+            _platform.lock_fd(snapshot.fileno(), blocking=False)
             raw = snapshot.read()
             data = json.loads(raw) if raw.strip() else {}
             if not isinstance(data, dict):
@@ -1904,8 +1916,8 @@ def agy_models_live():
     if binary is None:
         return None
     try:
-        proc = subprocess.run([binary, "models"], capture_output=True, text=True,
-                              timeout=AGY_MODELS_TIMEOUT_S, stdin=subprocess.DEVNULL)
+        proc = subprocess.run([binary, "models"], capture_output=True, timeout=AGY_MODELS_TIMEOUT_S,
+                              stdin=subprocess.DEVNULL, **_platform.UTF8_SUBPROCESS)
     except (OSError, subprocess.SubprocessError):
         return None
     if proc.returncode != 0:
@@ -2010,21 +2022,19 @@ def _claude_models(catalog):
 
 def claude_catalog(config_dir=None):
     """Active models and alias targets from the newest usable Claude Code catalog."""
-    config_dir = config_dir or os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude")
+    config_dir = config_dir or claude_home()
     best = result = None
     try:
         with contextlib.ExitStack() as stack:
             folder = None
             # The configuration root may be a dotfiles link. Keep links out of the cache tree.
             for path in (os.path.realpath(config_dir), "cache", "model-catalog"):
-                folder = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=folder)
-                stack.callback(os.close, folder)
-            for file in stack.enter_context(os.scandir(folder)):
-                name = file.name
+                folder = stack.enter_context(_platform.open_dir(path, folder))
+            for name in _platform.listdir(folder):
                 if not name.endswith(".json") or name.endswith(".badges.json") or name == "published-floor.json":
                     continue
                 try:
-                    info = file.stat(follow_symlinks=False)
+                    info = _platform.lstat_entry(folder, name)
                 except OSError:
                     continue
                 if not stat.S_ISREG(info.st_mode) or info.st_size > MODELS_CACHE_MAX_BYTES:
@@ -2044,7 +2054,7 @@ def claude_catalog(config_dir=None):
 
 
 def _claude_report(cfg):
-    config_dir = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude")
+    config_dir = claude_home()
     settings = _claude_json(os.path.realpath(os.path.join(config_dir, "settings.json")))
     catalog = claude_catalog(config_dir)
     models, aliases = catalog or ([], {})
@@ -3329,7 +3339,8 @@ def implicit_worker_cwd(cwd, bus_dir, env=None):
     directory. Any other folder stays as it is, and so does home whenever $WORK_DIR cannot be used."""
     env = os.environ if env is None else env
     try:
-        if os.path.realpath(cwd) != os.path.realpath(os.path.expanduser("~")):
+        here, home = (os.path.normcase(os.path.realpath(path)) for path in (cwd, _platform.user_home()))
+        if here != home:
             return cwd
         work = runs.work_dir(bus_dir, env)
         if dry_run(env):
@@ -3644,13 +3655,17 @@ def worktree_activity(adapter, ctx, bus_dir, exclude=()):
     return active, None
 
 
+SPAWN_LOCK = ".spawn.lock"   # only on Windows, see _platform.open_dir_lock
+
+
 @contextlib.contextmanager
 def spawn_lock(bus_dir, strict=False):
     """Exclusive lock around looking at the window, the split and the registry entry of a spawn.
 
     Parallel spawns see the workers of their predecessors that way. Without the lock simultaneous
     starts could all claim the last slot in the conductor's window. The
-    runtime directory itself is locked, no new file is created. In a dry run nothing is locked or created.
+    runtime directory itself is locked, no new file is created (on Windows, where a folder cannot be
+    locked, the file .spawn.lock in it). In a dry run nothing is locked or created.
 
     A lock that cannot be taken is skipped for a plain spawn. With strict=True (everything that creates
     or removes a worktree) it is a RunLockError instead: nothing is deleted without the lock."""
@@ -3659,8 +3674,8 @@ def spawn_lock(bus_dir, strict=False):
         folder = os.path.dirname(runtime(bus_dir, "workers.json"))
         try:
             os.makedirs(folder, exist_ok=True)
-            fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY)
-            fcntl.flock(fd, fcntl.LOCK_EX)
+            fd = _platform.open_dir_lock(folder, SPAWN_LOCK)
+            _platform.lock_fd(fd)
         except OSError as exc:
             if fd is not None:
                 os.close(fd)
@@ -4091,11 +4106,11 @@ def kept_report_body(path):
     such a file, for a symlink (never followed), another file type or an empty body. UsageError (exit 2)
     when the file cannot be read, is too large or has a head without its closing ---: nothing is written."""
     try:
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-    except FileNotFoundError:
+        fd = _platform.open_file(path, os.O_RDONLY)
+    except (FileNotFoundError, IsADirectoryError):   # Windows cannot open a folder at all
         return None
     except OSError as exc:
-        if os.path.islink(path):
+        if _platform.is_link(path):
             return None
         raise UsageError(t("Report not written, {file} stays as it is: it cannot be read ({error}). Pass the "
                            "text with --body-file.", file=path, error=exc), 2)
@@ -4276,14 +4291,35 @@ def check_gate_output(stdout, stderr):
     return "…" + text[-CHECK_GATE_OUTPUT_LIMIT:] if len(text) > CHECK_GATE_OUTPUT_LIMIT else text
 
 
+def check_gate_command(cmd):
+    """Popen arguments that run `cmd` in the shell of the system: /bin/sh, on Windows cmd.exe. There the
+    command line is one string: /s takes off exactly the outer quotes and leaves the command as it was
+    written, while a list would turn each quote in it into \\", which cmd.exe does not understand."""
+    if not _platform.IS_WINDOWS:
+        return {"args": ["/bin/sh", "-c", cmd]}
+    # Never a plain "cmd.exe": Windows would look for it in the current directory as well.
+    shell = os.environ.get("COMSPEC") or os.path.join(os.environ.get("SystemRoot") or "C:\\Windows",
+                                                      "System32", "cmd.exe")
+    return {"args": f'"{shell}" /d /s /c "{cmd}"', "executable": shell}
+
+
+def kill_check_gate(proc):
+    """Ends the check command and everything it started, at once."""
+    if _platform.IS_WINDOWS:
+        _platform.terminate_tree(proc)
+        return
+    with contextlib.suppress(OSError):
+        os.killpg(proc.pid, signal.SIGKILL)
+
+
 def run_check_gate(cmd):
-    """Runs the check command with /bin/sh in the current directory, without the run lock, at most
-    CHECK_GATE_TIMEOUT_S seconds. {"exit_code", "timed_out", "output"}; a timeout kills the whole process
-    group and counts as a failure (exit_code None)."""
+    """Runs the check command with the system's shell (check_gate_command) in the current directory, without
+    the run lock, at most CHECK_GATE_TIMEOUT_S seconds. {"exit_code", "timed_out", "output"}; a timeout kills
+    the whole process group and counts as a failure (exit_code None)."""
     try:
-        proc = subprocess.Popen(["/bin/sh", "-c", cmd], cwd=os.getcwd(), stdin=subprocess.DEVNULL,
-                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, errors="replace",
-                                start_new_session=True)
+        proc = subprocess.Popen(**check_gate_command(cmd), cwd=os.getcwd(), stdin=subprocess.DEVNULL,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, **_platform.UTF8_SUBPROCESS,
+                                **_platform.detached_popen_kwargs())
     except OSError as exc:
         return {"exit_code": None, "timed_out": False, "output": check_gate_output("", str(exc))}
     timed_out = False
@@ -4292,16 +4328,14 @@ def run_check_gate(cmd):
             stdout, stderr = proc.communicate(timeout=CHECK_GATE_TIMEOUT_S)
         except subprocess.TimeoutExpired:
             timed_out = True
-            with contextlib.suppress(OSError):
-                os.killpg(proc.pid, signal.SIGKILL)
+            kill_check_gate(proc)
             try:
                 stdout, stderr = proc.communicate(timeout=5)
             except subprocess.TimeoutExpired:
                 stdout, stderr = "", ""
     finally:
         if proc.poll() is None:
-            with contextlib.suppress(OSError):
-                os.killpg(proc.pid, signal.SIGKILL)
+            kill_check_gate(proc)
             with contextlib.suppress(Exception):
                 proc.wait(timeout=5)
     return {"exit_code": None if timed_out else proc.returncode, "timed_out": timed_out,
@@ -5265,7 +5299,7 @@ def refresh_handover_state(bus, block, out):
         return False
     path = os.path.join(bus, protocol.HANDOVER_STATE_FILE)
     try:
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        fd = _platform.open_file(path, os.O_RDONLY)
         with os.fdopen(fd, "rb") as source:
             if not stat.S_ISREG(os.fstat(fd).st_mode):
                 return False
@@ -5925,6 +5959,14 @@ def cmd_successor(adapter, prog, argv):
 
 ESC = b"\x1b"
 CSI = ESC + b"["
+# After the agent: full scroll region, no origin mode, plain text, line wrap, visible cursor, no mouse
+# reports and no bracketed paste.
+TERMINAL_RESET = (
+    ESC + b"7" + CSI + b"r" + ESC + b"8" + CSI + b"?6l"
+    + CSI + b"0m" + CSI + b"?7h" + CSI + b"?25h"
+    + CSI + b"?1000l" + CSI + b"?1002l" + CSI + b"?1003l"
+    + CSI + b"?1006l" + CSI + b"?2004l"
+)
 
 
 def write_all(fd, data):
@@ -5948,13 +5990,16 @@ def open_tty():
 
 
 def run_pty(initial_prompt, child_argv=None, status=None, kind=None, prog="ah01", model=None, effort=None):
-    """Runs the agent directly on the native TTY, without a scroll region and without a second PTY.
+    """Runs the agent directly on the native TTY, without a scroll region and without a second PTY. Windows
+    has no fork and no termios: see run_agent_windows.
 
     status is the status collector of the conductor (host_rex.RexStatus) or None: its poll() runs in a
     thread while the agent lives and is stopped and closed before the launcher ends."""
     kind = (kind or default_kind()).strip().lower()
     if child_argv is None:
         child_argv = build_agent_argv(kind, initial_prompt, model=model, effort=effort)
+    if _platform.IS_WINDOWS:
+        return run_agent_windows(child_argv, status=status, kind=kind, prog=prog)
     tty_fd = open_tty()
     saved_termios = termios.tcgetattr(tty_fd)
     child = None
@@ -6058,14 +6103,7 @@ def run_pty(initial_prompt, child_argv=None, status=None, kind=None, prog="ah01"
                 rows = max(1, rows)
             except OSError:
                 rows = 24
-            cleanup = (
-                ESC + b"7" + CSI + b"r" + ESC + b"8" + CSI + b"?6l"
-                + CSI + b"0m" + CSI + b"?7h" + CSI + b"?25h"
-                + CSI + b"?1000l" + CSI + b"?1002l" + CSI + b"?1003l"
-                + CSI + b"?1006l" + CSI + b"?2004l"
-                + CSI + f"{rows};1H".encode() + b"\r\n"
-            )
-            write_all(tty_fd, cleanup)
+            write_all(tty_fd, TERMINAL_RESET + CSI + f"{rows};1H".encode() + b"\r\n")
         finally:
             termios.tcsetattr(tty_fd, termios.TCSANOW, saved_termios)
             os.close(tty_fd)
@@ -6077,6 +6115,120 @@ def run_pty(initial_prompt, child_argv=None, status=None, kind=None, prog="ah01"
         return 128 + terminating
     code = os.waitstatus_to_exitcode(child_result) if child_result is not None else 1
     return code if code >= 0 else 128 - code
+
+
+# Characters cmd.exe acts on. It runs every .cmd and .bat file and reads their arguments as its own text.
+CMD_SPECIAL = re.compile(r'["%&|<>^\r\n]')
+
+
+def windows_agent_error(child_argv):
+    """Why these arguments cannot go to an agent that is a .cmd or .bat file (an npm install), or None.
+    cmd.exe would run a part of the prompt as a command or cut it off, and no quoting is safe for all of
+    it. An .exe gets every argument as it is."""
+    if os.path.splitext(child_argv[0])[1].lower() not in (".cmd", ".bat"):
+        return None
+    if not any(CMD_SPECIAL.search(arg) for arg in child_argv[1:]):
+        return None
+    return (f"{child_argv[0]} is a batch file, and cmd.exe would misread the prompt. "
+            "Install the native .exe of this client.")
+
+
+@contextlib.contextmanager
+def windows_console():
+    """Yields a function that writes escape sequences to the console, and puts the console modes back
+    afterwards, as an agent that crashed leaves them changed (what termios does on POSIX). The function
+    does nothing when the output is no console or cannot show escape sequences."""
+    modes, vt = [], False
+    try:
+        import ctypes
+        from ctypes import wintypes
+        api = ctypes.WinDLL("kernel32", use_last_error=True)
+        api.GetStdHandle.restype, api.GetStdHandle.argtypes = wintypes.HANDLE, (wintypes.DWORD,)
+        api.GetConsoleMode.argtypes = (wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD))
+        api.SetConsoleMode.argtypes = (wintypes.HANDLE, wintypes.DWORD)
+        for number in (-10, -11):   # STD_INPUT_HANDLE, STD_OUTPUT_HANDLE
+            handle, mode = api.GetStdHandle(number & 0xFFFFFFFF), wintypes.DWORD()
+            if api.GetConsoleMode(handle, ctypes.byref(mode)):
+                modes.append((handle, mode.value))
+                if number == -11:   # ENABLE_PROCESSED_OUTPUT | ENABLE_VIRTUAL_TERMINAL_PROCESSING
+                    vt = bool(api.SetConsoleMode(handle, mode.value | 0x1 | 0x4))
+    except (ImportError, AttributeError, OSError):
+        pass   # no console API: the agent runs all the same
+
+    def write(data):
+        if vt:
+            with contextlib.suppress(OSError):
+                write_all(1, data)
+
+    try:
+        yield write
+    finally:
+        for handle, mode in modes:
+            api.SetConsoleMode(handle, mode)
+
+
+def run_agent_windows(child_argv, status=None, kind="", prog="ah01"):
+    """run_pty for Windows: the agent is a child process on the console this launcher already has in its Rex
+    block. The launcher stays its parent, so the process id in the manifest and in workers.json holds.
+
+    Ctrl-C and Ctrl-Break reach every process of the console: the agent decides what they mean, the launcher
+    ignores them while it runs. Returns the exit code of the agent, 127 if it could not start."""
+    def ignore(signum, frame):
+        pass   # a function and not SIG_IGN, which a child process may inherit
+
+    terminating = None
+
+    def on_signal(signum, frame):
+        nonlocal terminating
+        terminating = signum
+
+    proc, previous_handlers = None, {}
+    with windows_console() as write:
+        try:
+            write(ESC + b"7" + CSI + b"r" + ESC + b"8" + CSI + b"?6l")
+            for name, handler in (("SIGINT", ignore), ("SIGBREAK", ignore), ("SIGTERM", on_signal)):
+                sig = getattr(signal, name, None)
+                if sig is not None:
+                    previous_handlers[sig] = signal.signal(sig, handler)
+            try:
+                problem = windows_agent_error(child_argv)
+                if problem:
+                    raise OSError(problem)
+                proc = subprocess.Popen(child_argv)
+            except (OSError, ValueError) as exc:
+                print(t("{prog}: {agent} could not start: {error}", prog=prog, agent=kind, error=exc),
+                      file=sys.stderr)
+                return 127
+            if status is not None:
+                threading.Thread(target=status.poll, daemon=True).start()
+            while terminating is None:
+                try:
+                    proc.wait(timeout=0.2)   # in steps: Windows runs no signal handler during a wait
+                    break
+                except subprocess.TimeoutExpired:
+                    pass
+        finally:
+            try:
+                if status is not None:
+                    status.stop.set()
+                    close = getattr(status, "close", None)
+                    if close is not None:
+                        close()
+            finally:
+                if proc is not None and proc.poll() is None:
+                    _platform.terminate_tree(proc)
+                try:
+                    rows = max(1, os.get_terminal_size().lines)
+                except (OSError, ValueError):
+                    rows = 24
+                write(TERMINAL_RESET + CSI + f"{rows};1H".encode() + b"\r\n")
+                for sig, handler in previous_handlers.items():
+                    signal.signal(sig, handler)
+    if terminating is not None:
+        return 128 + terminating
+    code = proc.returncode
+    # A crash has a code like 0xC0000005. sys.exit takes it only as the signed number with the same bits.
+    return code - (1 << 32) if code > 0x7FFFFFFF else code
 
 
 def real_python():
@@ -6101,14 +6253,22 @@ def launcher_path():
     The own argv[0] if this process was called as `ah01` (so a second installation earlier on PATH never
     takes over), otherwise $AH01_EXECUTABLE (set by the start, valid in the re-executed PTY process),
     otherwise the `ah01` script next to the running interpreter (`python -m ah01` in a venv), and only
-    then the first `ah01` on PATH."""
+    then the first `ah01` on PATH. On Windows it is ah01.exe, which itself starts Python with an argv[0]
+    without the .exe."""
     own = os.path.abspath(sys.argv[0]) if sys.argv and sys.argv[0] else ""
-    if os.path.basename(own) == "ah01" and os.path.isfile(own):
+    script = "ah01"
+    if _platform.IS_WINDOWS:
+        script = "ah01.exe"
+        if os.path.basename(own).lower() == "ah01":
+            own += ".exe"
+        if os.path.basename(own).lower() == script and os.path.isfile(own):
+            return own
+    elif os.path.basename(own) == script and os.path.isfile(own):
         return own
     explicit = os.environ.get("AH01_EXECUTABLE")
     if explicit:
         return explicit
-    sibling = os.path.join(os.path.dirname(os.path.abspath(sys.executable or "")), "ah01")
+    sibling = os.path.join(os.path.dirname(os.path.abspath(sys.executable or "")), script)
     if os.path.isfile(sibling):
         return sibling
     return shutil.which("ah01") or "ah01"
@@ -6678,7 +6838,7 @@ def start(adapter, prog, opts):
                 close_if_dead(old["bus_dir"], state, ids, ctx.get("block_id"), env)
             except (OSError, RunError, ValueError) as exc:
                 print(t("{prog}: old run not archived ({error})", prog=prog, error=exc), file=sys.stderr)
-        name, project_slug, root = runs.project(os.getcwd(), env.get("HOME"))
+        name, project_slug, root = runs.project(os.getcwd(), _platform.user_home(env))
         name, project_slug = run_name(adapter, ctx, opts, name, project_slug, root)
         template = runs.template_for(state, project_slug, root)
 
@@ -6777,6 +6937,8 @@ def start(adapter, prog, opts):
             card_delivery = "hook"
         else:
             command = os.path.basename(launcher) or "ah01"
+            if _platform.IS_WINDOWS:
+                command = _platform.strip_exe(command)
             if solo and resume_id:
                 card = cards.solo_turn_card(bus_dir, board, launcher=command, cfg=cfg, lang=lang)
             else:
@@ -6872,9 +7034,13 @@ def start(adapter, prog, opts):
     payload = json.dumps({"kind": kind, "mode": mode, "prompt": initial_prompt, "worker": worker, "model": opts["model"],
                           "effort": opts["effort"], "prog": prog, "resume": resume_id,
                           "system_prompt": system_prompt, "session_file": session_file, "name": session_name})
-    script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "__main__.py")
     sys.stdout.flush()
     sys.stderr.flush()
+    if _platform.IS_WINDOWS:
+        # No execv: on Windows it starts a second process and ends this one, whose id is in the manifest and
+        # in workers.json and which Rex watches. Rex recognises the agent by the child process instead.
+        return pty_main(payload, adapter=adapter)
+    script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "__main__.py")
     # The process carries the name of the agent, so that Rex and its sidebar recognise it as
     # agy, claude or codex.
     os.execv(real_python(), [kind, script, "--pty-run", payload])
@@ -6882,7 +7048,8 @@ def start(adapter, prog, opts):
 
 
 def pty_main(payload, adapter=None):
-    """Second stage of a start: this process is already called like the agent and now runs it on the TTY."""
+    """Second stage of a start: this process is already called like the agent (not on Windows) and now runs
+    it on the TTY."""
     data = json.loads(payload)
     prog = data.get("prog") or "ah01"
     kind = validate_agent(data.get("kind"))
@@ -6931,7 +7098,8 @@ def cmd_archive(adapter, prog, argv):
     except HostError:
         ctx = {}
     if target:
-        run_dir = target if (os.sep in target or os.path.isdir(target)) else os.path.join(runs.runs_dir(state), target)
+        is_path = os.path.basename(target) != target or os.path.isdir(target)
+        run_dir = target if is_path else os.path.join(runs.runs_dir(state), target)
         run_dir = os.path.abspath(os.path.expanduser(run_dir))
     else:
         run_dir = ctx.get("bus_dir")
@@ -7238,7 +7406,17 @@ Examples:
 """, prog=prog)
 
 
+def utf8_streams():
+    """Windows: a pipe gets its text as UTF-8 and not as cp1252, which has no ▶ and ends the command with an
+    error. Agents read every command through a pipe. A console is UTF-8 already."""
+    for stream in (sys.stdin, sys.stdout, sys.stderr) if _platform.IS_WINDOWS else ():
+        encoding = (getattr(stream, "encoding", None) or "").lower().replace("-", "")
+        if encoding != "utf8" and hasattr(stream, "reconfigure"):
+            stream.reconfigure(**_platform.UTF8_SUBPROCESS)
+
+
 def main(argv=None, prog="ah01", adapter=None):
+    utf8_streams()
     argv = list(sys.argv[1:] if argv is None else argv)
     try:
         return _main(argv, prog, adapter)

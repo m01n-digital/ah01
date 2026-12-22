@@ -25,15 +25,12 @@ SIMULATED_WINDOWS = r"""
 import builtins, contextlib, ctypes, errno, os, pathlib, posixpath, shutil, signal, stat, subprocess, sys, tempfile
 import fcntl as real_fcntl
 
-# Modules that later steps of the port change. They still import fcntl or termios at their top.
-PENDING = {"ah01.core", "ah01.worktree"}
-
 real_import, real_open, real_listdir, real_kill = builtins.__import__, os.open, os.listdir, os.kill
 
 
 def guarded_import(name, globals=None, locals=None, fromlist=(), level=0):
     importer = (globals or {}).get("__name__") or ""
-    if name in ("fcntl", "termios", "tty") and importer.startswith("ah01") and importer not in PENDING:
+    if name in ("fcntl", "termios", "tty") and importer.startswith("ah01"):
         raise ModuleNotFoundError(f"No module named {name!r} (imported by {importer})")
     return real_import(name, globals, locals, fromlist, level)
 
@@ -688,7 +685,8 @@ class SimulatedWindowsTest(FolderCase):
 
     def test_every_ported_module_can_be_imported(self):
         for name in ("_platform", "runs", "events", "protocol", "config", "progress", "pi_agent", "memory_store",
-                     "memory_legacy", "memory", "board", "gallery", "updater"):
+                     "memory_legacy", "memory", "board", "gallery", "updater", "agents", "core", "host_rex",
+                     "worktree", "cards", "cli", "park"):
             with self.subTest(module=name):
                 self.simulate(f"import ah01.{name}\n")
 

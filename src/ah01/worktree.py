@@ -25,19 +25,17 @@ listed and removed, with the same checks.
 AH01_DRY_RUN=1 creates, deletes and writes nothing.
 """
 import contextlib
-import fcntl
 import fnmatch
 import json
 import os
 import re
-import shutil
 import stat
 import subprocess
 import sys
 import tempfile
 import time
 
-from . import runs
+from . import _platform, runs
 from .i18n import t
 
 REGISTRY = "worktrees.json"
@@ -83,8 +81,8 @@ def git(args, cwd, timeout=GIT_TIMEOUT_S, *, object_dirs=None):
     if object_dirs:
         env["GIT_OBJECT_DIRECTORY"], env["GIT_ALTERNATE_OBJECT_DIRECTORIES"] = object_dirs
     try:
-        return subprocess.run(["git", "-C", cwd, *args], capture_output=True, text=True, timeout=timeout,
-                              env=env, stdin=subprocess.DEVNULL)
+        return subprocess.run(["git", "-C", cwd, *args], capture_output=True, timeout=timeout,
+                              env=env, stdin=subprocess.DEVNULL, **_platform.UTF8_SUBPROCESS)
     except FileNotFoundError:
         raise WorktreeError(t("git was not found on this machine. Install Git to use --worktree."))
     except subprocess.TimeoutExpired:
@@ -156,24 +154,26 @@ def slug(name):
 
 
 def canonical(path):
-    """The absolute, normalised `path` after checking every component: none may be a symlink, except the
-    macOS system aliases /tmp, /var and /etc as the first component when they point exactly at /private/...
-    (they are replaced by their target). Components that do not exist yet are fine. Raises WorktreeError."""
+    """The absolute, normalised `path` after checking every component: none may be a symlink (on Windows
+    also no junction), except the macOS system aliases /tmp, /var and /etc as the first component when they
+    point exactly at /private/... (they are replaced by their target). Components that do not exist yet are
+    fine. On Windows the result carries the real spelling of the folders (upper and lower case, no short
+    names such as RUNNER~1), so that it can be compared with what git reports. Raises WorktreeError."""
     if not isinstance(path, str) or not path or "\0" in path or not os.path.isabs(path):
         raise WorktreeError(t("{path!r} is not an absolute path.", path=path))
-    parts = [part for part in os.path.normpath(path).split(os.sep) if part]
-    current = os.sep
+    current, parts = _platform.split_path_components(path)
     for index, part in enumerate(parts):
         current = os.path.join(current, part)
-        if os.path.islink(current):
+        if _platform.is_link(current):
             target = SYSTEM_ALIASES.get(current) if index == 0 else None
             if not target or os.path.realpath(current) != target:
                 raise WorktreeError(t("{path} leads through the symlink {link}. Worktrees are only created, "
                                       "checked and removed in real folders.", path=path, link=current))
             current = target
         elif not os.path.lexists(current):
-            return os.path.join(current, *parts[index + 1:])
-    return current
+            current = os.path.join(current, *parts[index + 1:])
+            break
+    return os.path.realpath(current) if _platform.IS_WINDOWS else current
 
 
 def work_root(bus_dir, env=None, create=False):
@@ -198,12 +198,15 @@ def legacy_root(bus_dir, env=None):
     """/tmp/ah01-work/<run-id>, canonical, where ah01 0.2.17 and older created the worktrees of a run. Only
     for checking and removing those, never for creating. None with an explicit $AH01_WORK_ROOT, when the
     path leads through a symlink (besides the system alias /tmp), or when the existing folder or
-    /tmp/ah01-work belongs to another user or is no folder."""
+    /tmp/ah01-work belongs to another user or is no folder. None on Windows, where they never ran."""
     env = os.environ if env is None else env
     if env.get("AH01_WORK_ROOT"):
         return None
     try:
-        work = canonical(runs.legacy_work_dir(bus_dir))
+        legacy = runs.legacy_work_dir(bus_dir)
+        if legacy is None:
+            return None
+        work = canonical(legacy)
     except (WorktreeError, TypeError, ValueError):
         return None
     for folder in (os.path.dirname(work), work):
@@ -348,7 +351,7 @@ def update(bus_dir, mutate):
     os.makedirs(os.path.dirname(target), exist_ok=True)
     lock_fd = os.open(runs.runtime_path(bus_dir, LOCK), os.O_RDWR | os.O_CREAT, 0o600)
     try:
-        fcntl.flock(lock_fd, fcntl.LOCK_EX)
+        _platform.lock_fd(lock_fd)
         data = load(bus_dir, strict=True)
         mutate(data)
         core.write_atomic(target, json.dumps(data, ensure_ascii=False, indent=2))
@@ -628,7 +631,7 @@ def drop_admin_entry(repo, path):
     if os.path.lexists(os.path.join(matches[0], "locked")):
         raise WorktreeError(t("git's entry for {path} is locked (git worktree lock); it was left as it is.",
                               path=path))
-    shutil.rmtree(matches[0])
+    _platform.rmtree_readonly(matches[0])
 
 
 # ---------------------------------------------------------------------------

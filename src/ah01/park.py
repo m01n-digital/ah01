@@ -1139,6 +1139,8 @@ def tmp_work_warnings(manifest, env):
             buses.setdefault(block["bus_dir"], block.get("run_id") or os.path.basename(block["bus_dir"]))
     for bus_dir, run_id in sorted(buses.items()):
         legacy = runs.legacy_work_dir(bus_dir)
+        if legacy is None:   # Windows: the versions that worked there never ran on it
+            continue
         real = os.path.realpath(legacy)
         if covered(real):
             continue

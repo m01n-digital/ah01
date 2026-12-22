@@ -5,8 +5,11 @@ enabled_agents names it, and it only ever runs as a worker (no conductor, no ski
 
 ah01 starts every agent directly. There is no wrapper and no kernel sandbox in between.
 """
+import ntpath
 import os
 import re
+
+from . import _platform
 
 VALID_AGENTS = ("agy", "claude", "codex", "pi")
 # Enabled without a config file and after `ah01 --init` without --agents. Pi stays off until asked for.
@@ -36,6 +39,13 @@ _CANDIDATES = {
     "codex": ("/opt/homebrew/bin/codex", "~/.local/bin/codex", "/usr/local/bin/codex"),
     "pi": ("~/.local/bin/pi", "/opt/homebrew/bin/pi", "/usr/local/bin/pi"),
 }
+# Where the installers of Windows put them, measured there: (environment variable, its default below the home
+# directory, path in it). "" stands for the home directory itself.
+_WINDOWS_CANDIDATES = {
+    "agy": (("LOCALAPPDATA", ("AppData", "Local"), ("agy", "bin", "agy.exe")),),
+    "codex": (("LOCALAPPDATA", ("AppData", "Local"), ("Programs", "OpenAI", "Codex", "bin", "codex.exe")),),
+}
+_WINDOWS_PROGRAMS = (".com", ".exe", ".bat", ".cmd")   # what a process can be started from
 _VERSION = re.compile(r"^(\d+)\.(\d+)\.(\d+)$")
 
 
@@ -43,15 +53,48 @@ def _executable(path):
     return os.path.isfile(path) and os.access(path, os.X_OK)
 
 
+def agent_of_program(name):
+    """The agent a process belongs to by its program name or path, or None: claude, on Windows also
+    claude.exe and C:\\Users\\x\\.local\\bin\\claude.exe."""
+    name = name if isinstance(name, str) else ""
+    name = _platform.strip_exe(ntpath.basename(name)) if _platform.IS_WINDOWS else os.path.basename(name)
+    return AGENT_MAP.get(name.lower())
+
+
+def _find_on_windows(kind, env, home):
+    """Like shutil.which with PATHEXT, but never from the current directory, which Windows searches first:
+    a program in the folder of some project must not run as the agent."""
+    known = [ext.strip().lower() for ext in (env.get("PATHEXT") or "").split(";")]
+    extensions = [ext for ext in known if ext in _WINDOWS_PROGRAMS] or _WINDOWS_PROGRAMS
+    for folder in (env.get("PATH") or "").split(os.pathsep):
+        folder = folder.strip().strip('"')
+        if not os.path.isabs(folder):
+            continue
+        for extension in extensions:
+            candidate = os.path.join(folder, kind + extension)
+            if os.path.isfile(candidate):
+                return os.path.abspath(candidate)
+    places = (*_WINDOWS_CANDIDATES.get(kind, ()),
+              ("", (), (".local", "bin", kind + ".exe")),
+              ("APPDATA", ("AppData", "Roaming"), ("npm", kind + ".cmd")))
+    for variable, default, parts in places:
+        candidate = os.path.join(env.get(variable) or os.path.join(home, *default), *parts)
+        if os.path.isfile(candidate):
+            return candidate
+    return None
+
+
 def find_agent_binary(kind, env=None):
     """Absolute path of an agent CLI, or None if it is not installed.
 
     Order: first executable hit on PATH, for claude the newest version under
-    ~/.local/share/claude/versions/, then the usual install locations."""
+    ~/.local/share/claude/versions/ (not on Windows), then the usual install locations."""
     if kind not in VALID_AGENTS:
         return None
     env = os.environ if env is None else env
-    home = env.get("HOME") or os.path.expanduser("~")
+    home = _platform.user_home(env)
+    if _platform.IS_WINDOWS:
+        return _find_on_windows(kind, env, home)
     for folder in (env.get("PATH") or "").split(os.pathsep):
         candidate = os.path.join(folder or os.curdir, kind)
         if _executable(candidate):
