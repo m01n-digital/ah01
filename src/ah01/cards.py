@@ -244,12 +244,15 @@ def _gallery_status(summary, lang):
 # follow-up reminder of claude and codex conductors. A model mirrors the style of its card, so the rule itself is
 # written the way a reply should read: calm, connected sentences without parentheses. The first sentence is the
 # verdict in plain words: "open with the status" led to work reports that hid a serious incident behind jargon and
-# mixed it with routine topics. A reply is graspable at a glance, and each key point keeps its reason and consequence:
-# "short sections with one topic each" led to essays, and plain shortening then dropped the reasons. The content
-# bridge stays (every question and every reference back first names the subject, the reason or exact passage and the
-# consequence; the user knows only what was explained to them). Technical terms stay, unasked hashes, folders, API
-# paths and internal names do not. The confusion stop is here only, once per card. A reply of three or more sentences
-# ends with a short bottom line that repeats nothing, a shorter one names its next step in the text: asked to "always"
+# mixed it with routine topics. A reply is graspable at a glance: "short sections with one topic each" led to essays,
+# plain shortening then dropped the reasons, and "fact, reason and consequence per key point" made a model spread every
+# finding over a titled section of its own. So the rule selects instead: first what was asked, only the essentials with
+# reason and consequence, at most three short paragraphs, and the details, timelines and evidence in a linked file.
+# Next to an acute finding the details of a routine topic wait. The content bridge stays (every question and every
+# reference back first names the subject, the reason or exact passage and the consequence; the user knows only what was
+# explained to them). Technical terms stay, unasked hashes, folders, API paths and internal names do not. The confusion
+# stop is here only, once per card. A reply of three or more sentences ends with a short bottom line that repeats nothing
+# and asks one simple question instead of bundling several measures, a shorter one names its next step: asked to "always"
 # name it, conductors added an empty "next I wait for your yes" below the bottom line. A clear path is a plain yes/no
 # question (ONE_PATH), options only on a real open choice (REPLY_CHOICE). It has a budget of its own on top of the
 # cards.
@@ -260,27 +263,26 @@ REPLY_CHOICE = {
 }
 REPLY_SHAPE = {
     "de": "Nenne im ersten Satz im Klartext das Wichtigste oder dein Urteil, ernste Probleme ungeschminkt statt hinter "
-          "Arbeitsstatus oder Fachjargon. Melde akute oder kritische Funde getrennt von Routinethemen. Halte Antworten "
-          "kurz und auf einen Blick erfassbar: ruhige, zusammenhängende Sätze statt Aufsatz oder Klammer-Ketten, je "
-          "Kernpunkt Fakt, Grund und konkrete Folge in ein bis zwei Sätzen. Details, Listen und Belege gehören in eine "
-          "Datei oder ins Wiki mit klickbarem Link. Nenne vor jeder Frage und jedem Rückbezug Gegenstand, Grund oder "
-          "konkrete Stelle und Folge; behandle alte Chats und Notizen als unbekannt. Behalte Fachbegriffe. Bei "
-          "Unverständnis stoppe, gliedere neu und zeige die konkrete Stelle. Lass ungefragte Hashes, Ordnernamen, "
-          "API-Pfade und interne Worker- oder Dateinamen weg. Beende Antworten ab drei Sätzen mit einem `Fazit:` statt "
-          "Wiederholung, höchstens zwei kurze Sätze: Ergebnis und nächster Schritt oder je offenem Punkt genau eine "
-          "kurze, einfache Frage. Kürzere Antworten nennen einen echten nächsten Schritt im Text."
+          "Arbeitsstatus oder Fachjargon. Melde akute oder kritische Funde getrennt von Routinethemen, deren Details "
+          "warten. Halte Antworten auf einen Blick erfassbar: zuerst das Gefragte, nur Wesentliches mit Grund und Folge, "
+          "höchstens drei kurze, ruhige Absätze statt betitelter Abschnitte oder Klammer-Ketten. Details, Chronologien "
+          "und Belege gehören mit klickbarem Link in Datei oder Wiki. Nenne vor jeder Frage und jedem Rückbezug "
+          "Gegenstand, Grund oder konkrete Stelle und Folge; behandle alte Chats und Notizen als unbekannt. Behalte "
+          "Fachbegriffe. Bei Unverständnis stoppe, gliedere neu und zeige die konkrete Stelle. Lass ungefragte Hashes, "
+          "Ordnernamen, API-Pfade und interne Worker- oder Dateinamen weg. Ab drei Sätzen folgt ein `Fazit:` statt "
+          "Wiederholung, höchstens zwei kurze Sätze: Ergebnis und nächster Schritt oder eine kurze, einfache Frage statt "
+          "Sammelfrage. Kürzere nennen den nächsten Schritt."
           f"{ONE_PATH['de']}{REPLY_CHOICE['de']}",
     "en": "In the first sentence state the main point or your verdict in plain words, serious problems bluntly instead "
-          "of behind work status or jargon. Report acute or critical findings separately from routine topics. Keep "
-          "replies short and graspable at a glance: calm, connected sentences instead of an essay or chained "
-          "parentheses, for each key point the fact, the reason and the concrete consequence in one or two sentences. "
-          "Details, lists and evidence belong in a file or the wiki with a clickable link. Before every question and "
-          "reference back, name the subject, the reason or exact passage and the consequence; treat old chats and "
-          "notes as unknown to the user. Keep technical terms. On confusion stop, restructure and show the exact "
-          "passage. Leave out unasked hashes, folder names, API paths and internal worker or file names. End replies "
-          "of three or more sentences with a `Bottom line:` instead of a repetition, at most two short sentences: "
-          "result and next step, or exactly one short, simple question per open point. Shorter replies name a real next "
-          "step in the text."
+          "of behind work status or jargon. Report acute or critical findings separately from routine topics, whose "
+          "details wait. Keep replies graspable at a glance: first what was asked, only essentials with reason and "
+          "consequence, at most three short, calm paragraphs instead of titled sections or chained parentheses. Details, "
+          "timelines and evidence go in a file or the wiki with a clickable link. Before every question and reference "
+          "back, name the subject, the reason or exact passage and the consequence; treat old chats and notes as unknown. "
+          "Keep technical terms. On confusion stop, restructure and show the exact passage. Omit unasked hashes, folder "
+          "names, API paths and internal worker or file names. From three sentences on end with `Bottom line:` instead "
+          "of repetition, at most two short sentences: result and next step, or one short, simple question instead of a "
+          "bundle. Shorter ones name the next step."
           f"{ONE_PATH['en']}{REPLY_CHOICE['en']}",
 }
 # The reply rule of the start card and of every turn anchor is the layout itself, the same per language in both.
@@ -302,14 +304,14 @@ REPLY_EXAMPLE = {
 # old version, so a target is linked only once the change was seen there.
 TARGET_CHECK = {
     "de": "Prüfe jedes Ergebnis selbst hart am echten sichtbaren Ziel: Ist die Nutzeraufgabe erfüllt, ja oder nein? "
-          "Melde eine Seite, UI oder App erst als erledigt oder fertig und verlinke sie erst, wenn genau diese sichtbare "
-          "Ansicht mit der Änderung real geprüft wurde; eine Teilmessung über Git, API oder Build ersetzt die "
-          "Sichtprüfung nie. Ist die Änderung erst lokal oder in Prüfung, sage das klar und lass unveränderte Ziel-Links "
-          "weg. Benenne Lücken offen, statt zu raten.",
+          "Melde eine Seite, UI oder App erst als fertig und mit Link, wenn genau diese sichtbare Ansicht mit der "
+          "Änderung real geprüft ist; Teilmessungen über Git, API oder Build ersetzen die Sichtprüfung nie. Ist die "
+          "Änderung erst lokal oder in Prüfung, sage das klar und lass unveränderte Ziel-Links weg. Benenne Lücken "
+          "offen, statt zu raten.",
     "en": "Check every result yourself, hard, on the real visible target: is the user's task met, yes or no? Report "
-          "a page, UI or app as done only once exactly that visible view was really inspected with the change in it, and "
-          "link it only then; a partial check via Git, API or build never replaces the visual check. If the change is "
-          "still local or in review, say so plainly and leave out unchanged target links. Name gaps openly instead of "
+          "a page, UI or app as done and link it only once exactly that visible view was really inspected with the "
+          "change in it; partial checks via Git, API or build never replace the visual check. If the change is still "
+          "local or in review, say so plainly and leave out unchanged target links. Name gaps openly instead of "
           "guessing.",
 }
 # The conductor's main job, first line of the start card under the header: pass on the user's current task
