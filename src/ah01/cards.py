@@ -266,9 +266,9 @@ REPLY_SHAPE = {
           "Datei oder ins Wiki mit klickbarem Link. Nenne vor jeder Frage und jedem Rückbezug Gegenstand, Grund oder "
           "konkrete Stelle und Folge; behandle alte Chats und Notizen als unbekannt. Behalte Fachbegriffe. Bei "
           "Unverständnis stoppe, gliedere neu und zeige die konkrete Stelle. Lass ungefragte Hashes, Ordnernamen, "
-          "API-Pfade und interne Worker- oder Dateinamen weg. Beende Antworten ab drei Sätzen mit einem `Fazit:` ohne "
+          "API-Pfade und interne Worker- oder Dateinamen weg. Beende Antworten ab drei Sätzen mit einem `Fazit:` statt "
           "Wiederholung, höchstens zwei kurze Sätze: Ergebnis und nächster Schritt oder je offenem Punkt genau eine "
-          "kurze Frage. Kürzere Antworten nennen einen echten nächsten Schritt im Text."
+          "kurze, einfache Frage. Kürzere Antworten nennen einen echten nächsten Schritt im Text."
           f"{ONE_PATH['de']}{REPLY_CHOICE['de']}",
     "en": "In the first sentence state the main point or your verdict in plain words, serious problems bluntly instead "
           "of behind work status or jargon. Report acute or critical findings separately from routine topics. Keep "
@@ -279,8 +279,8 @@ REPLY_SHAPE = {
           "notes as unknown to the user. Keep technical terms. On confusion stop, restructure and show the exact "
           "passage. Leave out unasked hashes, folder names, API paths and internal worker or file names. End replies "
           "of three or more sentences with a `Bottom line:` instead of a repetition, at most two short sentences: "
-          "result and next step, or exactly one short question per open point. Shorter replies name a real next step in "
-          "the text."
+          "result and next step, or exactly one short, simple question per open point. Shorter replies name a real next "
+          "step in the text."
           f"{ONE_PATH['en']}{REPLY_CHOICE['en']}",
 }
 # The reply rule of the start card and of every turn anchor is the layout itself, the same per language in both.
@@ -298,15 +298,19 @@ REPLY_EXAMPLE = {
 # The hard check of every result, word for word in the main job, in the turn anchor, in both Solo cards and in the
 # follow-up reminder: judged against the user's task on the real, visible target. A conductor once reported a page
 # as done after a look at Git and the API only, so a partial check in the background never counts as the look at
-# the page, UI or app itself.
+# the page, UI or app itself. Another one called a local build done and linked the target pages that still showed the
+# old version, so a target is linked only once the change was seen there.
 TARGET_CHECK = {
     "de": "Prüfe jedes Ergebnis selbst hart am echten sichtbaren Ziel: Ist die Nutzeraufgabe erfüllt, ja oder nein? "
-          "Melde eine Seite, UI oder App erst als erledigt, wenn genau diese sichtbare Ansicht real geprüft wurde; "
-          "eine Teilmessung über Git, API oder Build ersetzt die Sichtprüfung nie. Benenne Lücken offen, statt zu "
-          "raten.",
+          "Melde eine Seite, UI oder App erst als erledigt oder fertig und verlinke sie erst, wenn genau diese sichtbare "
+          "Ansicht mit der Änderung real geprüft wurde; eine Teilmessung über Git, API oder Build ersetzt die "
+          "Sichtprüfung nie. Ist die Änderung erst lokal oder in Prüfung, sage das klar und lass unveränderte Ziel-Links "
+          "weg. Benenne Lücken offen, statt zu raten.",
     "en": "Check every result yourself, hard, on the real visible target: is the user's task met, yes or no? Report "
-          "a page, UI or app as done only once exactly that visible view was really inspected; a partial check via "
-          "Git, API or build never replaces the visual check. Name gaps openly instead of guessing.",
+          "a page, UI or app as done only once exactly that visible view was really inspected with the change in it, and "
+          "link it only then; a partial check via Git, API or build never replaces the visual check. If the change is "
+          "still local or in review, say so plainly and leave out unchanged target links. Name gaps openly instead of "
+          "guessing.",
 }
 # The conductor's main job, first line of the start card under the header: pass on the user's current task
 # word for word, never rebuild it on one's own, switch brief and board at once on a change of topic, check every
@@ -392,8 +396,8 @@ def conductor_card(bus_dir, board_file, quota, first, get_ready=False, launcher=
             "kein Release-Reflex). Spur 1: Routine, Mini-Fixes, Übernahme mit Backup, lokaler reversibler Logik-Fix "
             "+ Zieltest (Patch+Beleg selbst prüfen; Ausschlüsse Fall 3); SELBST-CHECK: am Ziel, sonst Spur 2. Live "
             f"erst nach Zielprüfung (nie localhost). Bilder nur `{launcher} --show`, `open`/`xdg-open` nur auf Zuruf.",
-            f"6. Nach dem Batch `{launcher} --watch`, auch bei Timeout Geparktes/freie Plätze prüfen; Stand mit "
-            "klickbarer URL, Vorschlag nur belegt.",
+            f"6. Nach dem Batch `{launcher} --watch`, auch bei Timeout Geparktes/freie Plätze prüfen; klickbare "
+            "Ziel-URL erst nach Ausrollen und Sichtprüfung, Vorschlag nur belegt.",
         ]
     else:
         lines = [
@@ -418,8 +422,8 @@ def conductor_card(bus_dir, board_file, quota, first, get_ready=False, launcher=
             "release reflex). Track 1: routine, mini fixes, takeover with backup, local reversible logic fix + target "
             "test (you check patch+proof; per branch 3); SELF-CHECK: on target, else Track 2. Live only after target "
             f"check (no localhost). Images only `{launcher} --show`, `open`/`xdg-open` only when asked.",
-            f"6. Run `{launcher} --watch` after the batch, check parked items/free slots even on timeout; status "
-            "with a clickable URL, advice only with evidence.",
+            f"6. Run `{launcher} --watch` after the batch, check parked items/free slots even on timeout; clickable "
+            "target URL only after rollout and visual check, advice only with evidence.",
         ]
     if ste100(cfg):
         lines.insert(3, STE100_RULE[lang])

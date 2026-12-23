@@ -23,9 +23,12 @@ from ah01 import cards, config, runs
 # The plain verdict (PlainVerdictTest) raised the layout once more (820 to 1150): the verdict in the first sentence,
 # acute findings apart from routine, fact, reason and consequence per key point and a bottom line without repetition
 # are new duties, and every older duty stayed. The rests did not change.
-TARGET_CHECK_MAX = 320          # characters of the hard check on the visible target, in every card and the reminder
-MAIN_JOB_MAX = 700              # characters of the main job line, with brief.md and board.md and the check
-TURN_GOAL_MAX = 480             # characters of the goal sentences in the turn anchor, with the check
+# The lock on early target links (TargetLinkTest) raised only the check (320 to 480) and with it the main job (700 to
+# 860) and the turn goal (480 to 640): the target URL comes only with the change visible there, and a local or unreviewed
+# state is named as such. That is a new duty on top of the visual check, which stayed.
+TARGET_CHECK_MAX = 480          # characters of the hard check on the visible target, in every card and the reminder
+MAIN_JOB_MAX = 860              # characters of the main job line, with brief.md and board.md and the check
+TURN_GOAL_MAX = 640             # characters of the goal sentences in the turn anchor, with the check
 REST_START_CARD_MAX, REST_TURN_CARD_MAX, REST_TURN_CARD_WITH_MEMORY_MAX = 2200, 480, 560
 # The reply layout (cards.REPLY_SHAPE: the plain verdict first, acute findings apart, a short overview in calm sentences
 # with fact, reason and consequence, details as a linked file, the content bridge, technical terms, one stop on
@@ -46,14 +49,41 @@ SOLO_TURN_MAX, SOLO_TURN_WITH_MEMORY_MAX = 550 + SOLO_CLAUSES_MAX, 660 + SOLO_CL
 # The turn anchor of 912b090 with the style rule on had 17 negations in German. The calm, positive anchor keeps the
 # limit of 4. Its length limit (style rule on, wiki note off) went up from 1100: the bottom line, the unasked details
 # and the check on the visible target are new duties, and full sentences are longer than the telegraphic style. It went
-# up from 1660 with the plain verdict, by the growth of the reply rule only (PlainVerdictTest).
-TURN_ANCHOR_MAX = 1940
+# up from 1660 to 1940 with the plain verdict, by the growth of the reply rule only (PlainVerdictTest), and to 2100 with
+# the lock on early target links, by the growth of the check (TargetLinkTest).
+TURN_ANCHOR_MAX = 2100
 ANCHOR_NEGATIONS_MAX = 4
 NEGATIONS = {"de": r"\b(nie|niemals|nicht|nichts|kein|keine|keinen|keiner|null|ohne)\b",
              "en": r"\b(no|never|not|nothing|without|don't|zero)\b"}
 # The reply layout and the reply rule, word for word: the rule is the layout, which names the next step
 # itself.
 REPLY_SHAPE = {
+    "de": "Nenne im ersten Satz im Klartext das Wichtigste oder dein Urteil, ernste Probleme ungeschminkt statt hinter "
+          "Arbeitsstatus oder Fachjargon. Melde akute oder kritische Funde getrennt von Routinethemen. Halte Antworten "
+          "kurz und auf einen Blick erfassbar: ruhige, zusammenhängende Sätze statt Aufsatz oder Klammer-Ketten, je "
+          "Kernpunkt Fakt, Grund und konkrete Folge in ein bis zwei Sätzen. Details, Listen und Belege gehören in eine "
+          "Datei oder ins Wiki mit klickbarem Link. Nenne vor jeder Frage und jedem Rückbezug Gegenstand, Grund oder "
+          "konkrete Stelle und Folge; behandle alte Chats und Notizen als unbekannt. Behalte Fachbegriffe. Bei "
+          "Unverständnis stoppe, gliedere neu und zeige die konkrete Stelle. Lass ungefragte Hashes, Ordnernamen, "
+          "API-Pfade und interne Worker- oder Dateinamen weg. Beende Antworten ab drei Sätzen mit einem `Fazit:` statt "
+          "Wiederholung, höchstens zwei kurze Sätze: Ergebnis und nächster Schritt oder je offenem Punkt genau eine "
+          "kurze, einfache Frage. Kürzere Antworten nennen einen echten nächsten Schritt im Text. Bei klarem Weg "
+          "reicht eine Ja/Nein-Frage. Biete Optionen nur bei echter offener Wahl an.",
+    "en": "In the first sentence state the main point or your verdict in plain words, serious problems bluntly instead "
+          "of behind work status or jargon. Report acute or critical findings separately from routine topics. Keep "
+          "replies short and graspable at a glance: calm, connected sentences instead of an essay or chained "
+          "parentheses, for each key point the fact, the reason and the concrete consequence in one or two sentences. "
+          "Details, lists and evidence belong in a file or the wiki with a clickable link. Before every question and "
+          "reference back, name the subject, the reason or exact passage and the consequence; treat old chats and "
+          "notes as unknown to the user. Keep technical terms. On confusion stop, restructure and show the exact "
+          "passage. Leave out unasked hashes, folder names, API paths and internal worker or file names. End replies "
+          "of three or more sentences with a `Bottom line:` instead of a repetition, at most two short sentences: "
+          "result and next step, or exactly one short, simple question per open point. Shorter replies name a real next "
+          "step in the text. On a clear path a yes/no question is enough. Offer options only on a real open choice.",
+}
+REPLY_RULE = REPLY_SHAPE
+# The reply layout and rule of ebed4bf, before the lock on early target links (TargetLinkTest).
+PLAIN_REPLY_SHAPE = {
     "de": "Nenne im ersten Satz im Klartext das Wichtigste oder dein Urteil, ernste Probleme ungeschminkt statt hinter "
           "Arbeitsstatus oder Fachjargon. Melde akute oder kritische Funde getrennt von Routinethemen. Halte Antworten "
           "kurz und auf einen Blick erfassbar: ruhige, zusammenhängende Sätze statt Aufsatz oder Klammer-Ketten, je "
@@ -77,7 +107,7 @@ REPLY_SHAPE = {
           "result and next step, or exactly one short question per open point. Shorter replies name a real next step in "
           "the text. On a clear path a yes/no question is enough. Offer options only on a real open choice.",
 }
-REPLY_RULE = REPLY_SHAPE
+PLAIN_REPLY_RULE = PLAIN_REPLY_SHAPE
 # The calm reply layout and reply rule of e73b544, before the plain verdict (PlainVerdictTest): the status first, short
 # sections, a bottom line of status, consequence and next step, and the next step in every reply.
 CALM_REPLY_SHAPE = {
@@ -105,6 +135,19 @@ CALM_REPLY_RULE = {
 # The hard check on the visible target, word for word: in the main job, the turn goal, both Solo cards and the
 # follow-up reminder.
 TARGET_CHECK = {
+    "de": "Prüfe jedes Ergebnis selbst hart am echten sichtbaren Ziel: Ist die Nutzeraufgabe erfüllt, ja oder nein? "
+          "Melde eine Seite, UI oder App erst als erledigt oder fertig und verlinke sie erst, wenn genau diese sichtbare "
+          "Ansicht mit der Änderung real geprüft wurde; eine Teilmessung über Git, API oder Build ersetzt die "
+          "Sichtprüfung nie. Ist die Änderung erst lokal oder in Prüfung, sage das klar und lass unveränderte Ziel-Links "
+          "weg. Benenne Lücken offen, statt zu raten.",
+    "en": "Check every result yourself, hard, on the real visible target: is the user's task met, yes or no? Report "
+          "a page, UI or app as done only once exactly that visible view was really inspected with the change in it, and "
+          "link it only then; a partial check via Git, API or build never replaces the visual check. If the change is "
+          "still local or in review, say so plainly and leave out unchanged target links. Name gaps openly instead of "
+          "guessing.",
+}
+# The check before the lock on early target links (TargetLinkTest).
+OLD_TARGET_CHECK = {
     "de": "Prüfe jedes Ergebnis selbst hart am echten sichtbaren Ziel: Ist die Nutzeraufgabe erfüllt, ja oder nein? "
           "Melde eine Seite, UI oder App erst als erledigt, wenn genau diese sichtbare Ansicht real geprüft wurde; eine "
           "Teilmessung über Git, API oder Build ersetzt die Sichtprüfung nie. Benenne Lücken offen, statt zu raten.",
@@ -151,8 +194,8 @@ SHAPE_DUTIES = {
            "behandle alte Chats und Notizen als unbekannt", "Behalte Fachbegriffe",
            "Bei Unverständnis stoppe, gliedere neu und zeige die konkrete Stelle",
            "Lass ungefragte Hashes, Ordnernamen, API-Pfade und interne Worker- oder Dateinamen weg",
-           "Antworten ab drei Sätzen mit einem `Fazit:` ohne Wiederholung, höchstens zwei kurze Sätze",
-           "Ergebnis und nächster Schritt", "je offenem Punkt genau eine kurze Frage",
+           "Antworten ab drei Sätzen mit einem `Fazit:` statt Wiederholung, höchstens zwei kurze Sätze",
+           "Ergebnis und nächster Schritt", "je offenem Punkt genau eine kurze, einfache Frage",
            "Kürzere Antworten nennen einen echten nächsten Schritt im Text",
            "Bei klarem Weg reicht eine Ja/Nein-Frage", "Optionen nur bei echter offener Wahl"),
     "en": ("In the first sentence state the main point or your verdict in plain words",
@@ -166,7 +209,7 @@ SHAPE_DUTIES = {
            "On confusion stop, restructure and show the exact passage",
            "Leave out unasked hashes, folder names, API paths and internal worker or file names",
            "replies of three or more sentences with a `Bottom line:` instead of a repetition, at most two short sentences",
-           "result and next step", "exactly one short question per open point",
+           "result and next step", "exactly one short, simple question per open point",
            "Shorter replies name a real next step in the text",
            "On a clear path a yes/no question is enough", "options only on a real open choice"),
 }
@@ -201,13 +244,15 @@ GONE = {"de": ("alle Namen", "Lang/Krise", "lang: `", "Bei Länge oder Krise", "
                "Kein Gelaber", "Keine Stilansagen", "nie Schein-Alternativen", "kein Fragenkatalog",
                "Unverständnis: Stopp", "harter Stopp", "(1-2 Sätze)", "(klarer Weg: Ja/Nein)",
                "(Themenwechsel: sofort umstellen)", "Aufbau: ", "Inhaltsbrücke: ", "Beginne mit dem Stand",
-               "kurze Abschnitte mit je einem Thema", "aus Stand, Folge und nächstem Schritt", "Nenne immer den nächsten Schritt"),
+               "kurze Abschnitte mit je einem Thema", "aus Stand, Folge und nächstem Schritt", "Nenne immer den nächsten Schritt",
+               "Stand mit klickbarer URL"),
         "en": ("all names", "Long/incident", "long: `", "For long answers or crises",
                "no unasked paths", "No unasked tech dump", "baby talk", "structure better, cut nothing", "No filler",
                "No style remarks", "never fake alternatives", "no question list", "confusion = stop", "hard stop",
                "(1-2 sentences)", "(one clear path: yes/no)", "(topic change: switch at once)", "Layout: ",
                "Content bridge: ", "Open with the status", "short sections with one topic each",
-               "giving status, consequence and next step", "Always name the next step")}
+               "giving status, consequence and next step", "Always name the next step",
+               "status with a clickable URL")}
 SKILL_PATH_BUDGET = 95          # the handbook path is measured as if it were this long (a typical venv)
 # A realistic header: a bus of a real run and the quota of three agents.
 BUS = "/home/user/.local/state/ah01/runs/20261130-2044-project-f35b"
@@ -321,11 +366,13 @@ class SizeTest(IsolatedCase):
                 self.assertNotIn(VAULT, card)
 
     def test_turn_card_is_much_shorter_than_the_start_card(self):
-        """Measured without the reply layout both carry word for word (it has its own budget, REPLY_SHAPE_MAX)."""
+        """Measured without the reply layout and the check on the visible target, which both carry word for word (they have
+        budgets of their own, REPLY_SHAPE_MAX and TARGET_CHECK_MAX), and with the normalised handbook path. The factor
+        went up from 3 to 4 when the check was measured out as well."""
         for lang in ("en", "de"):
             with self.subTest(lang=lang):
-                shared = len(cards.REPLY_SHAPE[lang]) + 1
-                self.assertLess((len(turn_card(lang)) - shared) * 3, len(start_card(lang)) - shared)
+                shared = len(cards.REPLY_SHAPE[lang]) + 1 + len(cards.TARGET_CHECK[lang]) + 1
+                self.assertLess((len(turn_card(lang)) - shared) * 4, measured(start_card(lang), lang) - shared)
 
 
 class QuotaWarningTest(IsolatedCase):
@@ -441,9 +488,21 @@ THREE_AGENTS = ("agy", "claude", "codex")
 # anchor (MainJobTest), options only on a real open choice and one clear path as yes/no (OnePathNoFakeOptionsTest),
 # the reply layout (ReplyShapeTest), the content bridge with the example question (ContentBridgeTest) and the calm
 # wording with the bottom line and the check on the visible target (CalmSentencesTest) and the plain verdict first with
-# a short bottom line (PlainVerdictTest):
+# a short bottom line (PlainVerdictTest) and the target URL only after the visual check (TargetLinkTest):
 # card_digest of every case of CardsWithoutMemoryTest.
 CARD_SHA256_WITHOUT_PI = {
+    ("en", "default"): "b69fc86a73dafd417796436298d4469f043abd5aec8c0c49218c7a62897c6575",
+    ("en", "three"): "b69fc86a73dafd417796436298d4469f043abd5aec8c0c49218c7a62897c6575",
+    ("en", "two"): "abd4e6b5c270df81a59e0821de789fb3cde216c35d99ccd2db28fa48bc7b6065",
+    ("en", "pi table only"): "b69fc86a73dafd417796436298d4469f043abd5aec8c0c49218c7a62897c6575",
+    ("de", "default"): "bcbd91e4e9d9e2d1aafb0a57ad4990a42fd2e5b4eec7144cd28f4edae99f10d2",
+    ("de", "three"): "bcbd91e4e9d9e2d1aafb0a57ad4990a42fd2e5b4eec7144cd28f4edae99f10d2",
+    ("de", "two"): "1648ec7409fef3971b042cc9b0a617c3925ff20e0ff1c405126ec73234401c10",
+    ("de", "pi table only"): "bcbd91e4e9d9e2d1aafb0a57ad4990a42fd2e5b4eec7144cd28f4edae99f10d2",
+}
+# The same cards before the lock on early target links (ebed4bf, TargetLinkTest): only the check on the visible target,
+# the bottom line of the reply rule and the end of rule 6 changed.
+CARD_SHA256_BEFORE_TARGET_LINK = {
     ("en", "default"): "7d8294d2befb334f1f475a334c73e2ee2b8596e6faa5f7da21bc50d8513f43ef",
     ("en", "three"): "7d8294d2befb334f1f475a334c73e2ee2b8596e6faa5f7da21bc50d8513f43ef",
     ("en", "two"): "356b0b06ff79d663af6f74651c9a7c0ab6c2fc04e48d696160fe2895fb49c4e0",
@@ -682,7 +741,7 @@ class StartCardTest(IsolatedCase):
              "Live only after target check", "(no localhost)",
              "Images only `ah01 --show`", "`open`/`xdg-open` only when asked"),
             ("6. Run `ah01 --watch` after the batch", "parked items/free slots even on timeout",
-             "status with a clickable URL", "advice only with evidence"),
+             "clickable target URL only after rollout and visual check", "advice only with evidence"),
         ),
         "de": (
             ("Du bist der Dirigent. Deine Hauptaufgabe:", "die aktuelle Nutzeraufgabe wörtlich und unverfälscht weiter",
@@ -711,7 +770,7 @@ class StartCardTest(IsolatedCase):
              "Live erst nach Zielprüfung", "(nie localhost)",
              "Bilder nur `ah01 --show`", "`open`/`xdg-open` nur auf Zuruf"),
             ("6. Nach dem Batch `ah01 --watch`", "auch bei Timeout Geparktes/freie Plätze prüfen",
-             "Stand mit klickbarer URL", "Vorschlag nur belegt"),
+             "klickbare Ziel-URL erst nach Ausrollen und Sichtprüfung", "Vorschlag nur belegt"),
         ),
     }
 
@@ -1377,7 +1436,7 @@ BEFORE_CALM_SENTENCES = {
             "„abgenommen“; Texte/Entwürfe nie ungeprüft in den Chat.",
             "Du bist der Dirigent. Deine Hauptaufgabe: Gib die aktuelle Nutzeraufgabe wörtlich und unverfälscht weiter, "
             "oben in brief.md und in jedem Auftrag, und baue oder dichte nichts eigenmächtig um. Stelle brief.md und "
-            "board.md bei einem Themenwechsel sofort um. " + TARGET_CHECK["de"] + " Prüfe nach einem Fix erneut, bevor "
+            "board.md bei einem Themenwechsel sofort um. " + OLD_TARGET_CHECK["de"] + " Prüfe nach einem Fix erneut, bevor "
             "du etwas „abgenommen“ nennst, und stelle Texte oder Entwürfe nie ungeprüft in den Chat."),
            (TELEGRAPHIC_REPLY_RULE["de"], CALM_REPLY_RULE["de"]),
            ("Dirigent, Deutsch. Ziel: aktuelle Nutzer-Nachricht/wörtliche Aufgabe schlägt altes Board/Briefing "
@@ -1385,7 +1444,7 @@ BEFORE_CALM_SENTENCES = {
             "ja/nein? ",
             "Du dirigierst und antwortest auf Deutsch. Die neueste Nutzer-Nachricht und die wörtliche Aufgabe schlagen "
             "altes Board und Briefing. Folge einem Themenwechsel sofort und baue nichts eigenmächtig um. "
-            + TARGET_CHECK["de"] + " "),
+            + OLD_TARGET_CHECK["de"] + " "),
            ("Durchziehen statt zerfragen; Lücken nennen statt raten; verhältnismäßig prüfen statt Prüf-Zirkus; Bilder "
             "per `", "Ziehe Aufträge durch, statt sie zu zerfragen. Prüfe verhältnismäßig statt im Prüf-Zirkus. Zeige "
             "Bilder per `"),
@@ -1396,13 +1455,13 @@ BEFORE_CALM_SENTENCES = {
             "unchecked copy/drafts in chat.",
             "You are the conductor. Your main job: pass on the user's current task verbatim and unaltered, at the top of "
             "brief.md and in every task, and never rebuild or rewrite it on your own. On a topic change switch brief.md "
-            "and board.md at once. " + TARGET_CHECK["en"] + " After a fix check again before you call anything "
+            "and board.md at once. " + OLD_TARGET_CHECK["en"] + " After a fix check again before you call anything "
             "\"approved\", and never post unchecked copy or drafts in chat."),
            (TELEGRAPHIC_REPLY_RULE["en"], CALM_REPLY_RULE["en"]),
            ("Conductor, English. Goal: the user's latest message/verbatim task beats the old board/brief (topic change: "
             "switch at once); never rebuild on your own; check the result hard: task met, yes/no? ",
             "You conduct and reply in English. The user's latest message and the verbatim task beat an old board or "
-            "brief. Follow a topic change at once and never rebuild the task on your own. " + TARGET_CHECK["en"] + " "),
+            "brief. Follow a topic change at once and never rebuild the task on your own. " + OLD_TARGET_CHECK["en"] + " "),
            ("Finish tasks instead of over-asking; name gaps instead of guessing; review proportionately instead of a "
             "review circus; images via `", "Finish tasks instead of over-asking. Review proportionately instead of "
             "running a review circus. Show images via `"),
@@ -1410,9 +1469,25 @@ BEFORE_CALM_SENTENCES = {
 }
 
 
+# The wording of ebed4bf, before the lock on early target links (TargetLinkTest).
+BEFORE_TARGET_LINK = {
+    "de": ((OLD_TARGET_CHECK["de"], TARGET_CHECK["de"]), (PLAIN_REPLY_RULE["de"], REPLY_RULE["de"]),
+           ("; Stand mit klickbarer URL, ", "; klickbare Ziel-URL erst nach Ausrollen und Sichtprüfung, ")),
+    "en": ((OLD_TARGET_CHECK["en"], TARGET_CHECK["en"]), (PLAIN_REPLY_RULE["en"], REPLY_RULE["en"]),
+           ("; status with a clickable URL, ", "; clickable target URL only after rollout and visual check, ")),
+}
+
+
+def before_target_link(card, lang):
+    """A conductor card mapped back to the wording it had before the lock on early target links (ebed4bf)."""
+    for old, new in BEFORE_TARGET_LINK[lang]:
+        card = card.replace(new, old)
+    return card
+
+
 def before_plain_verdict(card, lang):
     """A conductor card mapped back to the wording it had before the plain verdict (e73b544)."""
-    return card.replace(REPLY_RULE[lang], CALM_REPLY_RULE[lang])
+    return before_target_link(card, lang).replace(PLAIN_REPLY_RULE[lang], CALM_REPLY_RULE[lang])
 
 
 def before_calm_sentences(card, lang):
@@ -1691,11 +1766,11 @@ class CalmSentencesTest(IsolatedCase):
 
     def test_every_card_asks_for_one_bottom_line_after_two_sentences(self):
         for lang, label, needs in (
-                ("de", "`Fazit:`", ("ab drei Sätzen mit einem `Fazit:` ohne Wiederholung", "höchstens zwei kurze Sätze",
-                                    "Ergebnis und nächster Schritt", "je offenem Punkt genau eine kurze Frage")),
+                ("de", "`Fazit:`", ("ab drei Sätzen mit einem `Fazit:` statt Wiederholung", "höchstens zwei kurze Sätze",
+                                    "Ergebnis und nächster Schritt", "je offenem Punkt genau eine kurze, einfache Frage")),
                 ("en", "`Bottom line:`", ("three or more sentences with a `Bottom line:` instead of a repetition",
                                           "at most two short sentences", "result and next step",
-                                          "exactly one short question per open point"))):
+                                          "exactly one short, simple question per open point"))):
             for name, text in self.rendered(lang).items():
                 with self.subTest(lang=lang, card=name):
                     self.assertEqual(text.count(label), 1)
@@ -1715,7 +1790,7 @@ class CalmSentencesTest(IsolatedCase):
         background checks that do not replace it and the open gaps."""
         for lang, needs in (
                 ("de", ("am echten sichtbaren Ziel", "Seite, UI oder App erst als erledigt",
-                        "genau diese sichtbare Ansicht real geprüft", "Teilmessung über Git, API oder Build ersetzt die "
+                        "genau diese sichtbare Ansicht mit der Änderung real geprüft", "Teilmessung über Git, API oder Build ersetzt die "
                         "Sichtprüfung nie", "Benenne Lücken offen, statt zu raten")),
                 ("en", ("on the real visible target", "page, UI or app as done only once",
                         "exactly that visible view was really inspected", "partial check via Git, API or build never "
@@ -1753,7 +1828,7 @@ class PlainVerdictTest(IsolatedCase):
         for lang, needs in (
                 ("de", ("im ersten Satz im Klartext", "ungeschminkt statt hinter Arbeitsstatus oder Fachjargon",
                         "getrennt von Routinethemen", "statt Aufsatz", "Fakt, Grund und konkrete Folge",
-                        "ohne Wiederholung")),
+                        "statt Wiederholung")),
                 ("en", ("In the first sentence", "bluntly instead of behind work status or jargon",
                         "separately from routine topics", "instead of an essay",
                         "the fact, the reason and the concrete consequence", "instead of a repetition"))):
@@ -1774,7 +1849,7 @@ class PlainVerdictTest(IsolatedCase):
                 self.assertIn(short, cards.REPLY_RULE[lang])
                 self.assertTrue(cards.REPLY_RULE[lang].endswith(cards.REPLY_CHOICE[lang]), "nothing after the layout")
 
-    def test_the_anchor_grew_by_the_reply_rule_only(self):
+    def test_the_anchor_grew_by_the_reply_rule_and_the_check_only(self):
         for lang in ("de", "en"):
             with self.subTest(lang=lang):
                 anchor = turn_card(lang, config.Config(path="", asd_ste100=True)).splitlines()[1]
@@ -1792,3 +1867,48 @@ class PlainVerdictTest(IsolatedCase):
                 with self.subTest(lang=lang, cfg=label):
                     self.assertEqual(card_digest(old, self.tmp, lang, cfg, quota),
                                      CARD_SHA256_BEFORE_PLAIN_VERDICT[lang, label])
+
+
+class TargetLinkTest(IsolatedCase):
+    """A conductor called a change done that was only built locally and still in review, and linked the target pages that
+    showed the old version: rule 6 asked for a status with a clickable URL and nothing held the link back. Now a page
+    counts as done and its target URL is linked only once the change is visible there."""
+
+    def test_every_card_and_the_reminder_hold_back_early_target_links(self):
+        for lang, needs in (
+                ("de", ("erst als erledigt oder fertig und verlinke sie erst, wenn genau diese sichtbare Ansicht",
+                        "mit der Änderung real geprüft", "Ist die Änderung erst lokal oder in Prüfung, sage das klar",
+                        "lass unveränderte Ziel-Links weg")),
+                ("en", ("really inspected with the change in it, and link it only then",
+                        "If the change is still local or in review, say so plainly",
+                        "leave out unchanged target links"))):
+            for name, text in CalmSentencesTest.rendered(self, lang).items():
+                for phrase in needs:
+                    with self.subTest(lang=lang, card=name, phrase=phrase):
+                        self.assertEqual(text.count(phrase), 1)
+
+    def test_rule_6_links_the_target_only_after_rollout_and_visual_check(self):
+        for lang, gate in (("de", "klickbare Ziel-URL erst nach Ausrollen und Sichtprüfung, Vorschlag nur belegt."),
+                           ("en", "clickable target URL only after rollout and visual check, advice only with evidence.")):
+            with self.subTest(lang=lang):
+                rule = [line for line in start_card(lang).splitlines() if line.startswith("6. ")]
+                self.assertEqual(len(rule), 1)
+                self.assertTrue(rule[0].endswith(gate))
+
+    def test_the_lock_adds_no_negation(self):
+        for lang in ("de", "en"):
+            with self.subTest(lang=lang):
+                count = [len(re.findall(NEGATIONS[lang], text, re.IGNORECASE))
+                         for text in (cards.TARGET_CHECK[lang], OLD_TARGET_CHECK[lang])]
+                self.assertEqual(*count)
+
+    def test_only_the_check_the_bottom_line_and_rule_6_changed_on_the_cards(self):
+        """Mapped back to the wording of ebed4bf, every snapshot card is byte for byte the one before."""
+        for lang in ("en", "de"):
+            quota = QuotaWarningTest.warned_quota(self, lang)
+            old = types.SimpleNamespace(quota_line=cards.quota_line, conductor_card=lambda *args, **kwargs:
+                                        before_target_link(cards.conductor_card(*args, **kwargs), kwargs["lang"]))
+            for label, cfg in three_agent_configs().items():
+                with self.subTest(lang=lang, cfg=label):
+                    self.assertEqual(card_digest(old, self.tmp, lang, cfg, quota),
+                                     CARD_SHA256_BEFORE_TARGET_LINK[lang, label])

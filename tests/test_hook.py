@@ -222,9 +222,9 @@ class ClientRoleTests(HookCase):
         """The reply layout (plain verdict first, a short overview, no unasked internals, technical terms, a bottom line
         with one question per open point) sits once in the start card and in the turn card; the old crisis rule stays gone."""
         for lang, rule6, gone, bottom_line in (
-                ("de", ("6. Nach dem Batch `ah01 --watch`", "Stand mit klickbarer URL", "Vorschlag nur belegt"),
+                ("de", ("6. Nach dem Batch `ah01 --watch`", "klickbare Ziel-URL erst nach Ausrollen und Sichtprüfung", "Vorschlag nur belegt"),
                  ("Lang/Krise", "lang: `", "alle Namen", "nummeriert"), "`Fazit:`"),
-                ("en", ("6. Run `ah01 --watch` after the batch", "status with a clickable URL",
+                ("en", ("6. Run `ah01 --watch` after the batch", "clickable target URL only after rollout and visual check",
                         "advice only with evidence"),
                  ("Long/incident", "long: `", "give all names", "numbered"), "`Bottom line:`")):
             with self.subTest(lang=lang):
