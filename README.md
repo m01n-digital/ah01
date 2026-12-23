@@ -285,6 +285,16 @@ ah01 --install-skill
 ah01 --doctor
 ```
 
+**If `git pull --ff-only` stops because it cannot fast-forward,** your clone probably predates a cleanup of the repository history. Keep that clone with all your local changes. Do not reset it or force a merge. Make a fresh clone next to it instead:
+
+```bash
+cd ..
+git clone https://github.com/m01n-digital/ah01.git ah01-fresh
+cd ah01-fresh
+```
+
+Then continue with your usual installer step and the commands after it, without the pull. On Windows, every running ah01 must be closed here as well. Use the fresh clone for later updates.
+
 For v0.5.1, check that the version reads `0.5.1`. The skill step refreshes the agent handbooks separately from the program. If you use the web app, start `ah01 --web` again after the update (on macOS and Linux, restart it if it is still running) and reload the page.
 
 Native Windows 11 support is an [early preview](#requirements). `ah01 --doctor` also warns if Claude Code, Codex or Antigravity still stops at approval prompts, which would stall parallel workers. See **Autonomous permissions** under [What setup touches](#what-setup-touches-and-how-cleanly-it-comes-off) before you change those settings.
