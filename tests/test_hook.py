@@ -220,7 +220,7 @@ class ClientRoleTests(HookCase):
 
     def test_conductor_card_puts_the_verdict_first_and_asks_for_one_bottom_line(self):
         """The reply layout (plain verdict first, a short overview, no unasked internals, technical terms, a bottom line
-        with one question per open point) sits once in the start card and in the turn card; the old crisis rule stays gone."""
+        and a single question when needed) appears once on each card. The old crisis rule stays gone."""
         for lang, rule6, gone, bottom_line in (
                 ("de", ("6. Nach dem Batch `ah01 --watch`", "klickbare Ziel-URL erst nach Ausrollen und Sichtprüfung", "Vorschlag nur belegt"),
                  ("Lang/Krise", "lang: `", "alle Namen", "nummeriert"), "`Fazit:`"),

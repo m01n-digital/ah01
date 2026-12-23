@@ -291,9 +291,9 @@ REPLY_RULE = REPLY_SHAPE
 # the decision in two sentences. Generic on purpose: no customer, no private detail.
 REPLY_EXAMPLE = {
     "de": "Beispiel für eine gute Frage: „Die Staging-Kopie läuft noch im Testmodus mit blockiertem Mailversand "
-          "und wird nicht direkt live geschaltet. Soll ich sie abräumen und den Versand freigeben?“",
+          "und wird nicht live geschaltet. Soll ich die Staging-Kopie jetzt abräumen?“",
     "en": "Example of a good question: \"The staging copy still runs in test mode with mail sending blocked and "
-          "does not go live as it is. Shall I remove it and enable sending?\"",
+          "does not go live as it is. Shall I remove the staging copy now?\"",
 }
 
 

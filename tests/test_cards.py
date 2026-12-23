@@ -219,6 +219,13 @@ TELEGRAPHIC_REPLY_RULE = {
 # The example of a good question, word for word: generic, the reason in the first sentence, then the decision.
 REPLY_EXAMPLE = {
     "de": "Beispiel für eine gute Frage: „Die Staging-Kopie läuft noch im Testmodus mit blockiertem Mailversand und "
+          "wird nicht live geschaltet. Soll ich die Staging-Kopie jetzt abräumen?“",
+    "en": "Example of a good question: \"The staging copy still runs in test mode with mail sending blocked and does "
+          "not go live as it is. Shall I remove the staging copy now?\"",
+}
+# The example in 8052999 bundled removal and mail delivery in one question.
+BUNDLED_REPLY_EXAMPLE = {
+    "de": "Beispiel für eine gute Frage: „Die Staging-Kopie läuft noch im Testmodus mit blockiertem Mailversand und "
           "wird nicht direkt live geschaltet. Soll ich sie abräumen und den Versand freigeben?“",
     "en": "Example of a good question: \"The staging copy still runs in test mode with mail sending blocked and does "
           "not go live as it is. Shall I remove it and enable sending?\"",
@@ -532,9 +539,20 @@ THREE_AGENTS = ("agy", "claude", "codex")
 # the reply layout (ReplyShapeTest), the content bridge with the example question (ContentBridgeTest) and the calm
 # wording with the bottom line and the check on the visible target (CalmSentencesTest) and the plain verdict first with
 # a short bottom line (PlainVerdictTest), the target URL only after the visual check (TargetLinkTest) and only the essentials
-# in the chat (EssentialsTest):
+# in the chat (EssentialsTest) and a single action in the example (ContentBridgeTest):
 # card_digest of every case of CardsWithoutMemoryTest.
 CARD_SHA256_WITHOUT_PI = {
+    ("en", "default"): "22fc79f4993170f0c33d3bbac664baa10289de26fe3981811361af594c65d3c4",
+    ("en", "three"): "22fc79f4993170f0c33d3bbac664baa10289de26fe3981811361af594c65d3c4",
+    ("en", "two"): "8fc3f3692c351c5f347d2f4c41dbc7af348e2e14e23db6c7ceb4628ca295bb40",
+    ("en", "pi table only"): "22fc79f4993170f0c33d3bbac664baa10289de26fe3981811361af594c65d3c4",
+    ("de", "default"): "d9cc601d020b8ee347d46f094a277ad354fae2efbc35cf5bc31af83ce06bcab2",
+    ("de", "three"): "d9cc601d020b8ee347d46f094a277ad354fae2efbc35cf5bc31af83ce06bcab2",
+    ("de", "two"): "665bf99f4489363e78f0ab176e19abf3d39d592085858c9bb936b2d6e0e7c89d",
+    ("de", "pi table only"): "d9cc601d020b8ee347d46f094a277ad354fae2efbc35cf5bc31af83ce06bcab2",
+}
+# The same cards before the single-action question (8052999, ContentBridgeTest).
+CARD_SHA256_BEFORE_SINGLE_ACTION = {
     ("en", "default"): "4ec5b12f683f719781c0f6d527d517d1b2eafd0a0396d4c978e110a34512ef91",
     ("en", "three"): "4ec5b12f683f719781c0f6d527d517d1b2eafd0a0396d4c978e110a34512ef91",
     ("en", "two"): "f8554ab3723ffa685ab9883065283a6d7bac4e3e4462bd0dc3d8d06e05e95465",
@@ -1465,7 +1483,7 @@ BEFORE_REPLY_SHAPE = {
 # The wording of 912b090, before the content bridge (ContentBridgeTest): the reply rule with its prohibitions (the
 # example question of the start card is new), the confusion stop in rule 2 and the end of the turn anchor.
 BEFORE_CONTENT_BRIDGE = {
-    "de": ((OLD_REPLY_RULE["de"], TELEGRAPHIC_REPLY_RULE["de"] + " " + REPLY_EXAMPLE["de"]),
+    "de": ((OLD_REPLY_RULE["de"], TELEGRAPHIC_REPLY_RULE["de"] + " " + BUNDLED_REPLY_EXAMPLE["de"]),
            (OLD_REPLY_RULE["de"], TELEGRAPHIC_REPLY_RULE["de"]),
            ("Fehlendem, Risiko; Unverständnis = harter Stopp, erst erklären/zeigen; nie raten",
             "Fehlendem, Risiko; nie raten"),
@@ -1473,7 +1491,7 @@ BEFORE_CONTENT_BRIDGE = {
             "Prüf-Zirkus; Bilder `", "Durchziehen statt zerfragen; Lücken nennen statt raten; verhältnismäßig prüfen "
             "statt Prüf-Zirkus; Bilder per `"),
            (" --show`, nie ungefragt `open`.", " --show`, `open` nur auf Zuruf.")),
-    "en": ((OLD_REPLY_RULE["en"], TELEGRAPHIC_REPLY_RULE["en"] + " " + REPLY_EXAMPLE["en"]),
+    "en": ((OLD_REPLY_RULE["en"], TELEGRAPHIC_REPLY_RULE["en"] + " " + BUNDLED_REPLY_EXAMPLE["en"]),
            (OLD_REPLY_RULE["en"], TELEGRAPHIC_REPLY_RULE["en"]),
            ("input, risk; user confused = hard stop, explain/show first; never guess", "input, risk; never guess"),
            ("Finish tasks, don't over-ask; confusion = stop; never guess, name gaps; review proportionately, no review "
@@ -1534,9 +1552,14 @@ BEFORE_TARGET_LINK = {
 }
 
 
+def before_single_action(card, lang):
+    """Restore the start card example from 8052999. Turn cards have no example."""
+    return card.replace(REPLY_EXAMPLE[lang], BUNDLED_REPLY_EXAMPLE[lang])
+
+
 def before_essentials(card, lang):
     """A conductor card mapped back to the wording it had before the selection brake (2eb4c3a)."""
-    return (card.replace(TARGET_CHECK[lang], LINK_TARGET_CHECK[lang])
+    return (before_single_action(card, lang).replace(TARGET_CHECK[lang], LINK_TARGET_CHECK[lang])
             .replace(REPLY_RULE[lang], LINK_REPLY_RULE[lang]))
 
 
@@ -1580,7 +1603,7 @@ def before_reply_shape(card, lang):
 class ReplyShapeTest(IsolatedCase):
     """The reply layout: the plain verdict first, only the essentials with reason and consequence, details as a linked
     file, no unasked hashes, folders, API paths or internal names while relevant links stay clickable, technical terms, a
-    short bottom line at the end of longer replies and one short question per open point.
+    short bottom line at the end of longer replies and one short question about a single action when needed.
     Once in every conductor and Solo card, in both languages, with and without the wiki and the style rule."""
 
     def rendered(self, lang, vault="", ste=False):
@@ -1717,6 +1740,16 @@ class ContentBridgeTest(IsolatedCase):
                 for private in ("Kunde", "customer", "Tarif", "/Users", "/home", "@", "http"):
                     self.assertNotIn(private, example)
                 self.assertNotRegex(example, "[–—]")
+
+    def test_only_the_example_changed_on_the_cards(self):
+        old = types.SimpleNamespace(quota_line=cards.quota_line, conductor_card=lambda *args, **kwargs:
+                                    before_single_action(cards.conductor_card(*args, **kwargs), kwargs["lang"]))
+        for lang in ("en", "de"):
+            quota = QuotaWarningTest.warned_quota(self, lang)
+            for label, cfg in three_agent_configs().items():
+                with self.subTest(lang=lang, cfg=label):
+                    self.assertEqual(card_digest(old, self.tmp, lang, cfg, quota),
+                                     CARD_SHA256_BEFORE_SINGLE_ACTION[lang, label])
 
     def test_handover_notice_splits_system_state_and_what_the_user_knows(self):
         needs = {
