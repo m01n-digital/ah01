@@ -4,6 +4,8 @@ Already installed? Follow the [update steps](../README.md#updating) to refresh t
 
 For a new installation, any of the three agents can run the setup commands for you. Paste the prompt below into Claude Code, Codex or Antigravity inside a Rex terminal. Edit the wish list first. Where you leave "default", the agent passes no flag and ah01 uses its default.
 
+**On Windows 11:** native support is an early preview. So far it has only been tested sporadically. Full testing under day-to-day working conditions is planned for 2027.
+
 ## The prompt
 
 ```text

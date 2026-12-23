@@ -283,7 +283,9 @@ ah01 --install-skill
 ah01 --doctor
 ```
 
-For v0.4.0, check that the version reads `0.4.0`. The skill step refreshes the agent handbooks separately from the program. If you run `ah01 --web`, restart it and reload the page to use image uploads.
+For v0.5.0, check that the version reads `0.5.0`. The skill step refreshes the agent handbooks separately from the program. If you run `ah01 --web`, restart it and reload the page.
+
+This version adds native Windows 11 support as an [early preview](#requirements). `ah01 --doctor` now also warns if Claude Code, Codex or Antigravity still stops at approval prompts, which would stall parallel workers. See **Autonomous permissions** under [What setup touches](#what-setup-touches-and-how-cleanly-it-comes-off) before you change those settings.
 
 Installed manually? Replace only the installer step with the command for your original installer (`uv tool install --force .`, `pipx install --force .` or `pip install --upgrade .`).
 
@@ -301,6 +303,7 @@ To switch to a team, ask the Solo agent explicitly. It records your request in `
 - Python 3.10 or newer. Zero third-party packages.
 - At least one of the agent CLIs `claude`, `codex`, `agy` (two or more for cross-model review).
 - macOS, native Windows 11 with the Rex preview for Windows, or Linux as a Rex server host (without a native Rex desktop app).
+  - **Windows 11 support is an early preview.** So far it has only been tested sporadically. Full testing under day-to-day working conditions is planned for 2027.
 - Optional: `git`, only for isolated worker worktrees (`--spawn NAME --worktree`).
 - Optional: `pi` (the Pi coding agent) as an extra worker for local or own models, off until you enable it. See [Optional Pi worker](#optional-pi-worker-local-or-own-models).
 
