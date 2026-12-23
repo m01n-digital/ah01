@@ -242,42 +242,49 @@ def _gallery_status(summary, lang):
 
 # The layout of every reply, in the conductor's start card and turn anchor, in both Solo cards and in the
 # follow-up reminder of claude and codex conductors. A model mirrors the style of its card, so the rule itself is
-# written the way a reply should read: calm, connected sentences without parentheses. It names the status first,
-# short sections with one topic each and the content bridge (every question and every reference back first names
-# the subject, the reason or exact passage and the consequence; the user knows only what was explained to them).
-# Technical terms stay, unasked hashes, folders, API paths and internal names do not. The confusion stop is here
-# only, once per card. A reply of more than two sentences ends with its own bottom line; a clear path is a plain
-# yes/no question (ONE_PATH), options only on a real open choice (REPLY_CHOICE). It has a budget of its own on
-# top of the cards.
+# written the way a reply should read: calm, connected sentences without parentheses. The first sentence is the
+# verdict in plain words: "open with the status" led to work reports that hid a serious incident behind jargon and
+# mixed it with routine topics. A reply is graspable at a glance, and each key point keeps its reason and consequence:
+# "short sections with one topic each" led to essays, and plain shortening then dropped the reasons. The content
+# bridge stays (every question and every reference back first names the subject, the reason or exact passage and the
+# consequence; the user knows only what was explained to them). Technical terms stay, unasked hashes, folders, API
+# paths and internal names do not. The confusion stop is here only, once per card. A reply of three or more sentences
+# ends with a short bottom line that repeats nothing, a shorter one names its next step in the text: asked to "always"
+# name it, conductors added an empty "next I wait for your yes" below the bottom line. A clear path is a plain yes/no
+# question (ONE_PATH), options only on a real open choice (REPLY_CHOICE). It has a budget of its own on top of the
+# cards.
 ONE_PATH = {"de": " Bei klarem Weg reicht eine Ja/Nein-Frage.", "en": " On a clear path a yes/no question is enough."}
 REPLY_CHOICE = {
     "de": " Biete Optionen nur bei echter offener Wahl an.",
     "en": " Offer options only on a real open choice.",
 }
 REPLY_SHAPE = {
-    "de": "Schreibe in ruhigen, zusammenhängenden Sätzen ohne Klammer-Ketten. Beginne mit dem Stand in ein bis zwei "
-          "Sätzen, danach folgen kurze Abschnitte mit je einem Thema. Nenne vor jeder Frage und jedem Rückbezug in "
-          "einem Satz Gegenstand, Grund oder konkrete Stelle und Folge; setze nichts aus alten Chats oder Notizen "
-          "als bekannt voraus. Behalte Fachbegriffe. Bei Unverständnis stoppe, gliedere neu und zeige die konkrete "
-          "Stelle. Lass ungefragte Hashes, Ordnernamen, API-Pfade und interne Worker- oder Dateinamen weg. Langes "
-          "gehört in eine Datei oder ins Wiki mit klickbarem Link. Beende Antworten mit mehr als zwei Sätzen mit "
-          "einem eigenen `Fazit:` aus Stand, Folge und nächstem Schritt oder je offenem Punkt einer kurzen Frage."
+    "de": "Nenne im ersten Satz im Klartext das Wichtigste oder dein Urteil, ernste Probleme ungeschminkt statt hinter "
+          "Arbeitsstatus oder Fachjargon. Melde akute oder kritische Funde getrennt von Routinethemen. Halte Antworten "
+          "kurz und auf einen Blick erfassbar: ruhige, zusammenhängende Sätze statt Aufsatz oder Klammer-Ketten, je "
+          "Kernpunkt Fakt, Grund und konkrete Folge in ein bis zwei Sätzen. Details, Listen und Belege gehören in eine "
+          "Datei oder ins Wiki mit klickbarem Link. Nenne vor jeder Frage und jedem Rückbezug Gegenstand, Grund oder "
+          "konkrete Stelle und Folge; behandle alte Chats und Notizen als unbekannt. Behalte Fachbegriffe. Bei "
+          "Unverständnis stoppe, gliedere neu und zeige die konkrete Stelle. Lass ungefragte Hashes, Ordnernamen, "
+          "API-Pfade und interne Worker- oder Dateinamen weg. Beende Antworten ab drei Sätzen mit einem `Fazit:` ohne "
+          "Wiederholung, höchstens zwei kurze Sätze: Ergebnis und nächster Schritt oder je offenem Punkt genau eine "
+          "kurze Frage. Kürzere Antworten nennen einen echten nächsten Schritt im Text."
           f"{ONE_PATH['de']}{REPLY_CHOICE['de']}",
-    "en": "Write calm, connected sentences instead of chained parentheses. Open with the status in one or two "
-          "sentences, then short sections with one topic each. Before every question and reference back, name the "
-          "subject, the reason or exact passage and the consequence in one sentence; treat old chats and notes as "
-          "unknown to the user. Keep technical terms. On confusion stop, restructure and show the exact passage. "
-          "Leave out unasked hashes, folder names, API paths and internal worker or file names. Long content belongs "
-          "in a file or the wiki with a clickable link. End replies of more than two sentences with their own "
-          "`Bottom line:` giving status, consequence and next step, or one short question per open point."
+    "en": "In the first sentence state the main point or your verdict in plain words, serious problems bluntly instead "
+          "of behind work status or jargon. Report acute or critical findings separately from routine topics. Keep "
+          "replies short and graspable at a glance: calm, connected sentences instead of an essay or chained "
+          "parentheses, for each key point the fact, the reason and the concrete consequence in one or two sentences. "
+          "Details, lists and evidence belong in a file or the wiki with a clickable link. Before every question and "
+          "reference back, name the subject, the reason or exact passage and the consequence; treat old chats and "
+          "notes as unknown to the user. Keep technical terms. On confusion stop, restructure and show the exact "
+          "passage. Leave out unasked hashes, folder names, API paths and internal worker or file names. End replies "
+          "of three or more sentences with a `Bottom line:` instead of a repetition, at most two short sentences: "
+          "result and next step, or exactly one short question per open point. Shorter replies name a real next step in "
+          "the text."
           f"{ONE_PATH['en']}{REPLY_CHOICE['en']}",
 }
-# The reply rule of the start card and of every turn anchor, the same per language in both: the layout, then
-# the next step, which a short reply without a bottom line names as well.
-REPLY_RULE = {
-    "de": f"{REPLY_SHAPE['de']} Nenne immer den nächsten Schritt.",
-    "en": f"{REPLY_SHAPE['en']} Always name the next step.",
-}
+# The reply rule of the start card and of every turn anchor is the layout itself, the same per language in both.
+REPLY_RULE = REPLY_SHAPE
 # One short example of a good question, in the start card only (not in every turn): the subject, the reason and
 # the decision in two sentences. Generic on purpose: no customer, no private detail.
 REPLY_EXAMPLE = {
