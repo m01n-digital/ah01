@@ -285,9 +285,9 @@ ah01 --install-skill
 ah01 --doctor
 ```
 
-For v0.5.0, check that the version reads `0.5.0`. The skill step refreshes the agent handbooks separately from the program. If you use the web app, start `ah01 --web` again after the update (on macOS and Linux, restart it if it is still running) and reload the page.
+For v0.5.1, check that the version reads `0.5.1`. The skill step refreshes the agent handbooks separately from the program. If you use the web app, start `ah01 --web` again after the update (on macOS and Linux, restart it if it is still running) and reload the page.
 
-This version adds native Windows 11 support as an [early preview](#requirements). `ah01 --doctor` now also warns if Claude Code, Codex or Antigravity still stops at approval prompts, which would stall parallel workers. See **Autonomous permissions** under [What setup touches](#what-setup-touches-and-how-cleanly-it-comes-off) before you change those settings.
+Native Windows 11 support is an [early preview](#requirements). `ah01 --doctor` also warns if Claude Code, Codex or Antigravity still stops at approval prompts, which would stall parallel workers. See **Autonomous permissions** under [What setup touches](#what-setup-touches-and-how-cleanly-it-comes-off) before you change those settings.
 
 Installed manually? Replace only the installer step with the command for your original installer (`uv tool install --force .`, `pipx install --force .` or `pip install --upgrade .`).
 
