@@ -201,12 +201,13 @@ def ste100_notice(on, role, lang=None):
 
 def language_reminder(lang=None, cfg=None):
     """The reminder of every follow-up turn of a claude or codex conductor: the language, the reply layout
-    (REPLY_SHAPE) and, with asd_ste100 on, the style rule as well."""
+    (REPLY_SHAPE), the hard check on the visible target (TARGET_CHECK) and, with asd_ste100 on, the style rule as
+    well. These conductors never get the turn card, so without it the check would only be in their start card."""
     lang = _lang(lang)
     rule = f" {STE100_RULE[lang]}" if ste100(cfg) else ""
     if lang == "de":
-        return f"[AH01 | Sprache: Antworte dem Nutzer auf Deutsch. {REPLY_SHAPE[lang]}{rule}]"
-    return f"[AH01 | Language: Reply to the user in English. {REPLY_SHAPE[lang]}{rule}]"
+        return f"[AH01 | Sprache: Antworte dem Nutzer auf Deutsch. {REPLY_SHAPE[lang]} {TARGET_CHECK[lang]}{rule}]"
+    return f"[AH01 | Language: Reply to the user in English. {REPLY_SHAPE[lang]} {TARGET_CHECK[lang]}{rule}]"
 
 
 def start_prompt_line(lang=None):
@@ -240,38 +241,42 @@ def _gallery_status(summary, lang):
 
 
 # The layout of every reply, in the conductor's start card and turn anchor, in both Solo cards and in the
-# follow-up reminder of claude and codex conductors. Written as a positive, calm rule: the result first, short
-# blocks with one topic each, and the content bridge (every question and every reference back first names the
-# subject, the reason or exact passage and the consequence in one sentence; the user knows only what was
-# explained to them, not old chats or internal notes). Technical terms stay. On confusion the run stops and the
-# same matter is structured anew and shown at the concrete place: this is the only confusion clause of a card.
-# One short question per open point (one clear path needs just a yes or no, ONE_PATH), options only on a real
-# open choice (REPLY_CHOICE), long content as a linked file, internal names only when needed. It has a budget
-# of its own on top of the cards.
-ONE_PATH = {"de": " (klarer Weg: Ja/Nein)", "en": " (one clear path: yes/no)"}
+# follow-up reminder of claude and codex conductors. A model mirrors the style of its card, so the rule itself is
+# written the way a reply should read: calm, connected sentences without parentheses. It names the status first,
+# short sections with one topic each and the content bridge (every question and every reference back first names
+# the subject, the reason or exact passage and the consequence; the user knows only what was explained to them).
+# Technical terms stay, unasked hashes, folders, API paths and internal names do not. The confusion stop is here
+# only, once per card. A reply of more than two sentences ends with its own bottom line; a clear path is a plain
+# yes/no question (ONE_PATH), options only on a real open choice (REPLY_CHOICE). It has a budget of its own on
+# top of the cards.
+ONE_PATH = {"de": " Bei klarem Weg reicht eine Ja/Nein-Frage.", "en": " On a clear path a yes/no question is enough."}
 REPLY_CHOICE = {
-    "de": " Optionen nur bei echter offener Wahl.",
-    "en": " Options only on a real open choice.",
+    "de": " Biete Optionen nur bei echter offener Wahl an.",
+    "en": " Offer options only on a real open choice.",
 }
 REPLY_SHAPE = {
-    "de": "Aufbau: Ergebnis zuerst (1-2 Sätze), dann kurze Blöcke mit je 1 Thema. Inhaltsbrücke: Vor jeder Frage "
-          "und jedem Rückbezug in 1 Satz Gegenstand, Grund oder konkrete Textstelle und Folge nennen; nichts aus "
-          "alten Chats oder Notizen als bekannt voraussetzen. Fachbegriffe behalten. Bei Unverständnis Ausführung "
-          f"stoppen, neu gliedern, konkret zeigen. Je offenem Punkt 1 kurze Frage{ONE_PATH['de']}."
-          f"{REPLY_CHOICE['de']} Langes als Datei/Wiki, im Chat Kurzfassung + klickbarer Link; interne Datei-/"
-          "Worker-Namen nur, wenn nötig.",
-    "en": "Layout: result first (1-2 sentences), then short blocks with 1 topic each. Content bridge: before every "
-          "question and reference back, name the subject, the reason or exact passage and the consequence in 1 "
-          "sentence; assume nothing from old chats or notes is known. Keep technical terms. On confusion stop "
-          f"the run, restructure, show it concretely. 1 short question per open point{ONE_PATH['en']}."
-          f"{REPLY_CHOICE['en']} Long content as a file/wiki page, in chat a summary + clickable link; internal "
-          "file/worker names only when needed.",
+    "de": "Schreibe in ruhigen, zusammenhängenden Sätzen ohne Klammer-Ketten. Beginne mit dem Stand in ein bis zwei "
+          "Sätzen, danach folgen kurze Abschnitte mit je einem Thema. Nenne vor jeder Frage und jedem Rückbezug in "
+          "einem Satz Gegenstand, Grund oder konkrete Stelle und Folge; setze nichts aus alten Chats oder Notizen "
+          "als bekannt voraus. Behalte Fachbegriffe. Bei Unverständnis stoppe, gliedere neu und zeige die konkrete "
+          "Stelle. Lass ungefragte Hashes, Ordnernamen, API-Pfade und interne Worker- oder Dateinamen weg. Langes "
+          "gehört in eine Datei oder ins Wiki mit klickbarem Link. Beende Antworten mit mehr als zwei Sätzen mit "
+          "einem eigenen `Fazit:` aus Stand, Folge und nächstem Schritt oder je offenem Punkt einer kurzen Frage."
+          f"{ONE_PATH['de']}{REPLY_CHOICE['de']}",
+    "en": "Write calm, connected sentences instead of chained parentheses. Open with the status in one or two "
+          "sentences, then short sections with one topic each. Before every question and reference back, name the "
+          "subject, the reason or exact passage and the consequence in one sentence; treat old chats and notes as "
+          "unknown to the user. Keep technical terms. On confusion stop, restructure and show the exact passage. "
+          "Leave out unasked hashes, folder names, API paths and internal worker or file names. Long content belongs "
+          "in a file or the wiki with a clickable link. End replies of more than two sentences with their own "
+          "`Bottom line:` giving status, consequence and next step, or one short question per open point."
+          f"{ONE_PATH['en']}{REPLY_CHOICE['en']}",
 }
 # The reply rule of the start card and of every turn anchor, the same per language in both: the layout, then
-# the next step.
+# the next step, which a short reply without a bottom line names as well.
 REPLY_RULE = {
-    "de": f"{REPLY_SHAPE['de']} Nächsten Schritt nennen.",
-    "en": f"{REPLY_SHAPE['en']} Name the next step.",
+    "de": f"{REPLY_SHAPE['de']} Nenne immer den nächsten Schritt.",
+    "en": f"{REPLY_SHAPE['en']} Always name the next step.",
 }
 # One short example of a good question, in the start card only (not in every turn): the subject, the reason and
 # the decision in two sentences. Generic on purpose: no customer, no private detail.
@@ -283,27 +288,40 @@ REPLY_EXAMPLE = {
 }
 
 
+# The hard check of every result, word for word in the main job, in the turn anchor, in both Solo cards and in the
+# follow-up reminder: judged against the user's task on the real, visible target. A conductor once reported a page
+# as done after a look at Git and the API only, so a partial check in the background never counts as the look at
+# the page, UI or app itself.
+TARGET_CHECK = {
+    "de": "Prüfe jedes Ergebnis selbst hart am echten sichtbaren Ziel: Ist die Nutzeraufgabe erfüllt, ja oder nein? "
+          "Melde eine Seite, UI oder App erst als erledigt, wenn genau diese sichtbare Ansicht real geprüft wurde; "
+          "eine Teilmessung über Git, API oder Build ersetzt die Sichtprüfung nie. Benenne Lücken offen, statt zu "
+          "raten.",
+    "en": "Check every result yourself, hard, on the real visible target: is the user's task met, yes or no? Report "
+          "a page, UI or app as done only once exactly that visible view was really inspected; a partial check via "
+          "Git, API or build never replaces the visual check. Name gaps openly instead of guessing.",
+}
 # The conductor's main job, first line of the start card under the header: pass on the user's current task
-# word for word, never rebuild it on one's own, switch brief and board at once on a change of topic, and judge
-# every result hard against that task (met: yes or no), again after a fix, and never put unchecked copy or
-# drafts into the chat. `{brief}` and `{board}` are the names of the brief and the board the run really has.
+# word for word, never rebuild it on one's own, switch brief and board at once on a change of topic, check every
+# result hard (TARGET_CHECK), again after a fix, and never put unchecked copy or drafts into the chat. `{brief}`
+# and `{board}` are the names of the brief and the board the run really has.
 MAIN_JOB = {
-    "de": "Du bist der Dirigent. Hauptaufgabe: aktuelle Nutzeraufgabe wörtlich, unverfälscht weitergeben (oben in "
-          "{brief}, jeder Auftrag), nichts eigenmächtig umbauen/umdichten; Themenwechsel: {brief}/{board} sofort "
-          "umstellen. Jedes Ergebnis selbst hart prüfen: Aufgabe erfüllt, ja/nein? Nach Fix erst erneut prüfen, dann "
-          "„abgenommen“; Texte/Entwürfe nie ungeprüft in den Chat.",
-    "en": "You are the conductor. Main job: pass on the user's current task verbatim, unaltered (top of {brief}, "
-          "every task), never rebuild/rewrite it on your own; topic change: switch {brief}/{board} at once. Check "
-          "every result yourself, hard: task met, yes/no? After a fix check again before \"approved\"; never post "
-          "unchecked copy/drafts in chat.",
+    "de": "Du bist der Dirigent. Deine Hauptaufgabe: Gib die aktuelle Nutzeraufgabe wörtlich und unverfälscht "
+          "weiter, oben in {brief} und in jedem Auftrag, und baue oder dichte nichts eigenmächtig um. Stelle "
+          f"{{brief}} und {{board}} bei einem Themenwechsel sofort um. {TARGET_CHECK['de']} Prüfe nach einem Fix erneut, "
+          "bevor du etwas „abgenommen“ nennst, und stelle Texte oder Entwürfe nie ungeprüft in den Chat.",
+    "en": "You are the conductor. Your main job: pass on the user's current task verbatim and unaltered, at the top "
+          "of {brief} and in every task, and never rebuild or rewrite it on your own. On a topic change switch "
+          f"{{brief}} and {{board}} at once. {TARGET_CHECK['en']} After a fix check again before you call anything "
+          "\"approved\", and never post unchecked copy or drafts in chat.",
 }
 # The same goal, short, at the front of the anchor of every follow-up turn: the latest user message and the
-# verbatim task beat an old board or brief.
+# verbatim task beat an old board or brief, and the same hard check applies.
 TURN_GOAL = {
-    "de": "Ziel: aktuelle Nutzer-Nachricht/wörtliche Aufgabe schlägt altes Board/Briefing (Themenwechsel: sofort "
-          "umstellen); nichts eigenmächtig umbauen; Ergebnis hart prüfen: Aufgabe erfüllt, ja/nein?",
-    "en": "Goal: the user's latest message/verbatim task beats the old board/brief (topic change: switch at once); "
-          "never rebuild on your own; check the result hard: task met, yes/no?",
+    "de": "Die neueste Nutzer-Nachricht und die wörtliche Aufgabe schlagen altes Board und Briefing. Folge einem "
+          f"Themenwechsel sofort und baue nichts eigenmächtig um. {TARGET_CHECK['de']}",
+    "en": "The user's latest message and the verbatim task beat an old board or brief. Follow a topic change "
+          f"at once and never rebuild the task on your own. {TARGET_CHECK['en']}",
 }
 
 
@@ -408,24 +426,26 @@ def conductor_card(bus_dir, board_file, quota, first, get_ready=False, launcher=
 
 def conductor_turn_card(bus_dir, board_file, quota, launcher="ah01", cfg=None, lang=None):
     """The two line card of a normal follow-up turn: the live header and one calm, positive anchor that opens
-    with the user's goal (TURN_GOAL) and names the rules that slip first (the reply layout with the content
-    bridge, finishing tasks, naming gaps, proportionate review, images). The confusion clause is in the reply
-    layout only, never twice. The full start card returns with every session start, compaction, handover and
-    handbook change."""
+    with the user's goal and the hard check on the visible target (TURN_GOAL) and names the rules that slip first
+    (the reply layout with the content bridge and the bottom line, finishing tasks, proportionate review, images).
+    The confusion clause is in the reply layout only, never twice. The full start card returns with every session
+    start, compaction, handover and handbook change."""
     cfg = config.load() if cfg is None else cfg
     lang = _lang(lang)
     header = _conductor_header(bus_dir, board_file, quota, False, cfg, lang)
     vault = config.memory_vault_path(cfg)
     if lang == "de":
-        anchor = (f"Dirigent, Deutsch. {TURN_GOAL['de']} {REPLY_RULE['de']} Durchziehen statt zerfragen; "
-                  "Lücken nennen statt raten; verhältnismäßig prüfen statt Prüf-Zirkus; "
-                  f"Bilder per `{launcher} --show`, `open` nur auf Zuruf.")
-        memory = f" Vault ({launcher} --memory): vor Neuem index/search, Wissen und Ideen pflegen." if vault else ""
+        anchor = (f"Du dirigierst und antwortest auf Deutsch. {TURN_GOAL['de']} {REPLY_RULE['de']} Ziehe Aufträge "
+                  "durch, statt sie zu zerfragen. Prüfe verhältnismäßig statt im Prüf-Zirkus. "
+                  f"Zeige Bilder per `{launcher} --show`, nutze `open` nur auf Zuruf.")
+        memory = (f" Wiki: Nutze vor Neuem `{launcher} --memory` index/search, pflege Wissen und Ideen."
+                  if vault else "")
     else:
-        anchor = (f"Conductor, English. {TURN_GOAL['en']} {REPLY_RULE['en']} Finish tasks instead of over-asking; "
-                  "name gaps instead of guessing; review proportionately instead of a review circus; "
-                  f"images via `{launcher} --show`, `open` only when asked.")
-        memory = f" Vault ({launcher} --memory): index/search first, compile knowledge and ideas." if vault else ""
+        anchor = (f"You conduct and reply in English. {TURN_GOAL['en']} {REPLY_RULE['en']} Finish tasks instead of "
+                  "over-asking. Review proportionately instead of running a review circus. "
+                  f"Show images via `{launcher} --show` and use `open` only when asked.")
+        memory = (f" Wiki: use `{launcher} --memory` index/search first, compile knowledge and ideas."
+                  if vault else "")
     if ste100(cfg):
         anchor += " " + STE100_RULE[lang]
     return header + "\n" + anchor + memory
@@ -876,11 +896,14 @@ def solo_turn_card(bus_dir, board_file, quota=None, launcher="ah01", cfg=None, l
     lang = _lang(lang)
     header = _solo_header(bus_dir, board_file, quota, launcher, cfg, lang)
     if lang == "de":
-        anchor = f"Solo, Deutsch. {REPLY_SHAPE['de']} Selbst arbeiten, nur interne native Helfer. Board pflegen. Am Ziel prüfen, Eigenprüfung und Lücken nennen."
-        wiki = f" Wiki: {launcher} --memory index/search, Wissen pflegen."
+        anchor = (f"Du arbeitest solo und antwortest auf Deutsch. {REPLY_SHAPE['de']} {TARGET_CHECK['de']} "
+                  "Arbeite selbst und nutze nur interne native Helfer. Pflege das Board und benenne "
+                  "Eigenprüfungen als solche.")
+        wiki = f" Wiki: Nutze `{launcher} --memory` mit index/search und pflege Wissen."
     else:
-        anchor = f"Solo, English. {REPLY_SHAPE['en']} Work directly, native helpers only. Maintain the board. Check the target, label self-checks and gaps."
-        wiki = f" Wiki: {launcher} --memory index/search, maintain knowledge."
+        anchor = (f"You work solo and reply in English. {REPLY_SHAPE['en']} {TARGET_CHECK['en']} Work directly and use "
+                  "native helpers only. Maintain the board and label self-checks as such.")
+        wiki = f" Wiki: use `{launcher} --memory` with index/search and maintain knowledge."
     if ste100(cfg):
         anchor += " " + STE100_RULE[lang]
     return header + "\n" + anchor + (wiki if config.memory_vault_path(cfg) else "")
@@ -903,7 +926,7 @@ def solo_card(bus_dir, board_file, quota=None, first=True, get_ready=False, laun
             f"Erst in decisions.md festhalten, handover.md schreiben, dann `{launcher} --successor --team`.\n"
             f"Lies und pflege {files}. Schütze bestehende Arbeit und Geheimnisse. Frage bei Unklarheit oder "
             "fehlendem Material. Globale Änderungen und destruktive Schritte nur nach Freigabe. Stoppe nie den "
-            "Host-Rex-Server. Prüfe am echten Ziel. Benenne Eigenprüfung und Lücken ehrlich, behaupte kein "
+            f"Host-Rex-Server. {TARGET_CHECK['de']} Benenne Eigenprüfungen ehrlich und behaupte kein "
             "Cross-Model-Review. Explizite Prüfpflichten bleiben bis zur Erfüllung offen.\n"
             f"Lies bei Bedarf zu Gestaltung, Betrieb und Prüfung jeweils {guides}. Wo Rollen getrennt sind, "
             f"erledigst du Bau, {launcher} --show und Zielprüfung selbst. Keine ungefragten externen Viewer.")
@@ -916,8 +939,8 @@ def solo_card(bus_dir, board_file, quota=None, first=True, get_ready=False, laun
             "Always use AH01_ISOLATED=1 for sub-CLIs. Switch to a team only on explicit user request. "
             f"Record it in decisions.md, write handover.md, then run `{launcher} --successor --team`.\n"
             f"Read and maintain {files}. Protect existing work and secrets. Ask about ambiguity or missing material. "
-            "Get approval for global changes and destructive steps. Never stop the host Rex server. Verify on the "
-            "real target. Label self-checks and gaps honestly, never claim a cross-model review. Keep explicit "
+            "Get approval for global changes and destructive steps. Never stop the host Rex server. "
+            f"{TARGET_CHECK['en']} Label self-checks honestly and never claim a cross-model review. Keep explicit "
             "review requirements open until fulfilled.\n"
             f"For design, operations and reviews consult the respective guide as needed: {guides}. Where roles "
             f"are separate, handle building, {launcher} --show and target checks yourself. No unrequested external "

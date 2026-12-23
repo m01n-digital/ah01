@@ -218,15 +218,15 @@ class ClientRoleTests(HookCase):
         self.assertIn("You are the conductor.", next_card)
         self.assertIn("Board: board.md (1/6 ⟳, 1 parked)", next_card)
 
-    def test_conductor_card_puts_the_result_first_and_has_no_bottom_line(self):
-        """The reply layout (result first, short blocks, no unasked dump, technical terms, one question per open
-        point) sits once in the start card and in the turn card; the old bottom line rule is gone from both."""
-        for lang, rule6, gone in (
+    def test_conductor_card_puts_the_status_first_and_asks_for_one_bottom_line(self):
+        """The reply layout (status first, short sections, no unasked internals, technical terms, a bottom line with one
+        question per open point) sits once in the start card and in the turn card; the old crisis rule stays gone."""
+        for lang, rule6, gone, bottom_line in (
                 ("de", ("6. Nach dem Batch `ah01 --watch`", "Stand mit klickbarer URL", "Vorschlag nur belegt"),
-                 ("Fazit", "Lang/Krise", "lang: `", "alle Namen", "nummeriert")),
+                 ("Lang/Krise", "lang: `", "alle Namen", "nummeriert"), "`Fazit:`"),
                 ("en", ("6. Run `ah01 --watch` after the batch", "status with a clickable URL",
                         "advice only with evidence"),
-                 ("Bottom line", "Long/incident", "long: `", "give all names", "numbered"))):
+                 ("Long/incident", "long: `", "give all names", "numbered"), "`Bottom line:`")):
             with self.subTest(lang=lang):
                 card = cards.conductor_card(self.bus, "board.md", "q", True, lang=lang)
                 turn = cards.conductor_card(self.bus, "board.md", "q", False, lang=lang)
@@ -236,6 +236,7 @@ class ClientRoleTests(HookCase):
                     self.assertIn(phrase, rule[0])
                 for text in (card, turn):
                     self.assertEqual(text.count(cards.REPLY_SHAPE[lang]), 1)
+                    self.assertEqual(text.count(bottom_line), 1)
                     for old in gone + ("Details:", "Kurz gesagt:", "In short:"):
                         self.assertNotIn(old, text)
                 if lang == "de":
@@ -278,9 +279,11 @@ class ClientRoleTests(HookCase):
         self.conductor()
         for lang, rule, reminder in (
                 ("de", "Antworte immer Deutsch.",
-                 f"[AH01 | Sprache: Antworte dem Nutzer auf Deutsch. {cards.REPLY_SHAPE['de']}]"),
+                 f"[AH01 | Sprache: Antworte dem Nutzer auf Deutsch. {cards.REPLY_SHAPE['de']} "
+                 f"{cards.TARGET_CHECK['de']}]"),
                 ("en", "Always reply in English.",
-                 f"[AH01 | Language: Reply to the user in English. {cards.REPLY_SHAPE['en']}]")):
+                 f"[AH01 | Language: Reply to the user in English. {cards.REPLY_SHAPE['en']} "
+                 f"{cards.TARGET_CHECK['en']}]")):
             os.environ["AH01_LANG"] = lang
             for client in ("claude", "codex"):
                 with self.subTest(lang=lang, client=client):
@@ -1374,7 +1377,7 @@ class AgyTests(HookCase):
                                                           cards.quota_line(self.bus), lang="en"))
         self.assertEqual(len(again.splitlines()), 2)
         self.assertTrue(again.startswith(f"[AH01 | Bus: {self.bus} | Board: board.md | Quota: "))
-        self.assertIn("Conductor, English.", again)
+        self.assertIn("You conduct and reply in English.", again)
         self.assertNotIn(cards.language_reminder("en"), again)
         self.assertNotIn("You are the conductor.", again)
         self.assertNotIn("Read it in full.", again)  # a turn card, not the first card of the session
@@ -1398,7 +1401,7 @@ class AgyTests(HookCase):
         def assert_turn(card):
             self.assertEqual(len(card.splitlines()), 2, card)
             self.assertTrue(card.startswith(f"[AH01 | Bus: {self.bus} | Board: board.md | Quota: "))
-            self.assertIn("name gaps instead of guessing; review proportionately instead of a review circus", card)
+            self.assertIn("Finish tasks instead of over-asking. Review proportionately instead of running a review circus.", card)
             for mark in full_marks:
                 self.assertNotIn(mark, card)
 
@@ -1647,7 +1650,7 @@ class Ste100LiveTests(HookCase):
     def test_reply_structure_in_every_regular_followup_turn(self):
         """Team conductors of claude and codex get the full reply layout (REPLY_SHAPE) at the start and in every
         regular follow-up turn, in both languages, with asd_ste100 on and off, exactly once, next to the language
-        reminder and the switchable style rule."""
+        reminder, the hard check on the visible target and the switchable style rule."""
         for client, lang, ste in itertools.product(("claude", "codex"), ("en", "de"), (True, False)):
             with self.subTest(client=client, lang=lang, ste=ste):
                 os.environ["AH01_LANG"] = lang
@@ -1662,6 +1665,7 @@ class Ste100LiveTests(HookCase):
                     self.assertEqual(turn.count(shape), 1)
                     self.assertIn(cards.language_reminder(lang, cfg=config.load()), turn)
                     self.assertEqual(self.RULE[lang] in turn, ste)
+                    self.assertEqual(turn.count(cards.TARGET_CHECK[lang]), 1)
                     for duty in (cards.REPLY_CHOICE[lang].strip(), cards.ONE_PATH[lang]):
                         self.assertIn(duty, turn)
                     if lang == "de":
@@ -1722,7 +1726,7 @@ class Ste100LiveTests(HookCase):
         self.assertIn(self.RULE["en"], message(hook.run_agy(AgyTests.call(invocation=0, initialNumSteps=30))))
         self.switch(False)
         off = message(hook.run_agy(AgyTests.call(invocation=0, initialNumSteps=50)))
-        self.assertIn("Conductor, English.", off)
+        self.assertIn("You conduct and reply in English.", off)
         self.assertNotIn(self.RULE["en"], off)
         self.assertIn(self.OFF["en"], off)
         self.assertNotIn("ASD-STE100", message(hook.run_agy(AgyTests.call(invocation=0, initialNumSteps=70))))
