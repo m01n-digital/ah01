@@ -219,14 +219,17 @@ class ClientRoleTests(HookCase):
         self.assertIn("Board: board.md (1/6 ⟳, 1 parked)", next_card)
 
     def test_conductor_card_puts_the_verdict_first_and_asks_for_one_bottom_line(self):
-        """The reply layout (plain verdict first, a short overview, no unasked internals, technical terms, a bottom line
-        and a single question when needed) appears once on each card. The old crisis rule stays gone."""
+        """The reply layout (plain verdict first, clear to a fresh reader, no unasked internals, technical terms, a bottom
+        line that is clear on its own and a single question when needed) appears once on each card. The old crisis rule
+        and the counted sentences and paragraphs stay gone."""
         for lang, rule6, gone, bottom_line in (
                 ("de", ("6. Nach dem Batch `ah01 --watch`", "klickbare Ziel-URL erst nach Ausrollen und Sichtprüfung", "Vorschlag nur belegt"),
-                 ("Lang/Krise", "lang: `", "alle Namen", "nummeriert"), "`Fazit:`"),
+                 ("Lang/Krise", "lang: `", "alle Namen", "nummeriert", "höchstens drei", "höchstens zwei", "Ab drei Sätzen",
+                  "statt Wiederholung"), "`Fazit:`, das für sich allein verständlich ist"),
                 ("en", ("6. Run `ah01 --watch` after the batch", "clickable target URL only after rollout and visual check",
                         "advice only with evidence"),
-                 ("Long/incident", "long: `", "give all names", "numbered"), "`Bottom line:`")):
+                 ("Long/incident", "long: `", "give all names", "numbered", "at most three", "at most two",
+                  "From three sentences", "instead of repetition"), "`Bottom line:` that is clear on its own")):
             with self.subTest(lang=lang):
                 card = cards.conductor_card(self.bus, "board.md", "q", True, lang=lang)
                 turn = cards.conductor_card(self.bus, "board.md", "q", False, lang=lang)
