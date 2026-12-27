@@ -283,10 +283,12 @@ class ClientRoleTests(HookCase):
         for lang, rule, reminder in (
                 ("de", "Antworte immer Deutsch.",
                  f"[AH01 | Sprache: Antworte dem Nutzer auf Deutsch. {cards.REPLY_SHAPE['de']} "
-                 f"{cards.TARGET_CHECK['de']} {cards.VENDOR_TURN['de']} {cards.CONTEXT_TURN['de']}]"),
+                 f"{cards.TARGET_CHECK['de']} {cards.OWN_TOOLS_TURN['de']} {cards.VENDOR_TURN['de']} "
+                 f"{cards.CONTEXT_TURN['de']}]"),
                 ("en", "Always reply in English.",
                  f"[AH01 | Language: Reply to the user in English. {cards.REPLY_SHAPE['en']} "
-                 f"{cards.TARGET_CHECK['en']} {cards.VENDOR_TURN['en']} {cards.CONTEXT_TURN['en']}]")):
+                 f"{cards.TARGET_CHECK['en']} {cards.OWN_TOOLS_TURN['en']} {cards.VENDOR_TURN['en']} "
+                 f"{cards.CONTEXT_TURN['en']}]")):
             os.environ["AH01_LANG"] = lang
             for client in ("claude", "codex"):
                 with self.subTest(lang=lang, client=client):
@@ -1630,13 +1632,14 @@ class SoloRulesUpdateTests(HookCase):
         return context(hook.run_client(self.prompt(f"turn {number}", session=session, event=event), client))
 
     def assert_full(self, text, lang):
-        for rule in (self.STOP[lang], cards.SOLO_VENDOR_CHECK[lang], cards.CONTEXT_LOCK[lang]):
+        for rule in (self.STOP[lang], cards.SOLO_VENDOR_CHECK[lang], cards.CONTEXT_LOCK[lang], cards.SOLO_OWN_TOOLS[lang]):
             self.assertEqual(text.count(rule), 1)
         self.assertNotIn(cards.SOLO_VENDOR_TURN[lang], text)
 
     def assert_short(self, text, lang):
         self.assertEqual(len(text.splitlines()), 2, text)
         self.assertEqual(text.count(cards.SOLO_VENDOR_TURN[lang]), 1)
+        self.assertEqual(text.count(cards.SOLO_OWN_TOOLS_TURN[lang]), 1)
         self.assertNotIn(self.STOP[lang], text)
 
     def test_a_session_from_before_the_update_gets_the_full_card_once(self):
@@ -1678,8 +1681,9 @@ class SoloRulesUpdateTests(HookCase):
                         mock.patch.object(cards, "ste100", return_value=True), \
                         mock.patch.object(config, "memory_vault_path", return_value="/wiki"):
                     self.assertEqual(hook.delivery_sig(info), before)
-                with mock.patch.dict(cards.SOLO_VENDOR_CHECK, {lang: "Another rule."}):
-                    self.assertNotEqual(hook.delivery_sig(info), before)
+                for rule in (cards.SOLO_VENDOR_CHECK, cards.SOLO_OWN_TOOLS):
+                    with mock.patch.dict(rule, {lang: "Another rule."}):
+                        self.assertNotEqual(hook.delivery_sig(info), before)
 
 
 class Ste100LiveTests(HookCase):
@@ -1744,13 +1748,14 @@ class Ste100LiveTests(HookCase):
                     if lang == "de":
                         self.assertNotRegex(turn, "[\u2013\u2014]")
 
-    def test_vendor_rule_and_client_command_lock_reach_every_client_and_turn(self):
-        """Through the hook itself: in full at the start and in short in every follow-up turn, for claude and codex
-        (reminder), agy (turn card) and Solo, in both languages."""
+    def test_the_standing_rules_reach_every_client_and_turn(self):
+        """The vendor rule, the lock on client commands and own access first, through the hook itself: in full at the
+        start and in short in every follow-up turn, for claude and codex (reminder), agy (turn card) and Solo, in both
+        languages."""
         for lang in ("en", "de"):
             os.environ["AH01_LANG"] = lang
-            full, short = (cards.VENDOR_CHECK[lang], cards.CONTEXT_LOCK[lang]), (cards.VENDOR_TURN[lang],
-                                                                                 cards.CONTEXT_TURN[lang])
+            full = (cards.VENDOR_CHECK[lang], cards.CONTEXT_LOCK[lang], cards.OWN_TOOLS[lang])
+            short = (cards.VENDOR_TURN[lang], cards.CONTEXT_TURN[lang], cards.OWN_TOOLS_TURN[lang])
             for client in ("claude", "codex"):
                 self.conductor()
                 session = f"vendor-{client}-{lang}"
@@ -1775,8 +1780,9 @@ class Ste100LiveTests(HookCase):
             session = f"vendor-solo-{lang}"
             start = context(hook.run_client(self.prompt("go", session=session, event="SessionStart"), "claude"))
             turn = context(hook.run_client(self.prompt("next", session=session), "claude"))
-            for text, rules in ((start, (cards.SOLO_VENDOR_CHECK[lang], cards.CONTEXT_LOCK[lang])),
-                                (turn, (cards.SOLO_VENDOR_TURN[lang], cards.CONTEXT_TURN[lang]))):
+            for text, rules in ((start, (cards.SOLO_VENDOR_CHECK[lang], cards.CONTEXT_LOCK[lang], cards.SOLO_OWN_TOOLS[lang])),
+                                (turn, (cards.SOLO_VENDOR_TURN[lang], cards.CONTEXT_TURN[lang],
+                                        cards.SOLO_OWN_TOOLS_TURN[lang]))):
                 for rule in rules:
                     with self.subTest(lang=lang, client="solo", rule=rule[:40]):
                         self.assertEqual(text.count(rule), 1)

@@ -201,12 +201,13 @@ def ste100_notice(on, role, lang=None):
 
 def language_reminder(lang=None, cfg=None):
     """The reminder of every follow-up turn of a claude or codex conductor: the language, the reply layout
-    (REPLY_SHAPE), the hard check on the visible target (TARGET_CHECK), the short rules on vendors and on foreign slash
-    commands (VENDOR_TURN, CONTEXT_TURN) and, with asd_ste100 on, the style rule as well. These conductors never get the
-    turn card, so without it the rules would only be in their start card."""
+    (REPLY_SHAPE), the hard check on the visible target (TARGET_CHECK), the short rules on own access, on vendors and on
+    foreign slash commands (OWN_TOOLS_TURN, VENDOR_TURN, CONTEXT_TURN) and, with asd_ste100 on, the style rule as well.
+    These conductors never get the turn card, so without it the rules would only be in their start card."""
     lang = _lang(lang)
     rule = f" {STE100_RULE[lang]}" if ste100(cfg) else ""
-    duties = f"{REPLY_SHAPE[lang]} {TARGET_CHECK[lang]} {VENDOR_TURN[lang]} {CONTEXT_TURN[lang]}{rule}"
+    duties = (f"{REPLY_SHAPE[lang]} {TARGET_CHECK[lang]} {OWN_TOOLS_TURN[lang]} {VENDOR_TURN[lang]} "
+              f"{CONTEXT_TURN[lang]}{rule}")
     if lang == "de":
         return f"[AH01 | Sprache: Antworte dem Nutzer auf Deutsch. {duties}]"
     return f"[AH01 | Language: Reply to the user in English. {duties}]"
@@ -382,6 +383,39 @@ SOLO_VENDOR_TURN = {
     "en": "For external or paid services research alternatives, outages and criticism thoroughly yourself right away, "
           "recommend only afterwards, test broadly on real cases before money or code.",
 }
+# Own access before the user's hands. A conductor with working API access and a browser worker at hand told the user that
+# it could not see the data and asked for lists, screenshots and clicks. So everything the agent can reach itself comes
+# first, and the user steps in only at a real block. The browser stops before a login, 2FA, CAPTCHA or anything
+# irreversible. The full rule is in the start cards, the short one (OWN_TOOLS_TURN) in every follow-up turn; Solo has no
+# workers and uses its own tools.
+_OWN_TOOLS_ASK = {
+    "de": "Bevor du Daten, Listen, Screenshots oder Klicks vom Nutzer verlangst oder etwas für nicht einsehbar erklärst, "
+          "schöpfe zuerst alle vorhandenen APIs, Zugänge, Skripte und",
+    "en": "Before you ask the user for data, lists, screenshots or clicks or say that you cannot see something, first "
+          "exhaust all existing APIs, credentials, scripts and",
+}
+_OWN_TOOLS_STOP = {
+    "de": "Halte im Browser vor Login, 2FA, CAPTCHA oder irreversiblen Klicks an und schalte den Nutzer erst bei einer "
+          "echten Sperre ein.",
+    "en": "In the browser stop before a login, 2FA, CAPTCHA or irreversible clicks, and involve the user only at a real "
+          "block.",
+}
+OWN_TOOLS = {
+    "de": f"{_OWN_TOOLS_ASK['de']} Browser- oder Computer-Use-Worker laut [roles] aus. {_OWN_TOOLS_STOP['de']}",
+    "en": f"{_OWN_TOOLS_ASK['en']} browser or computer use workers per [roles]. {_OWN_TOOLS_STOP['en']}",
+}
+SOLO_OWN_TOOLS = {
+    "de": f"{_OWN_TOOLS_ASK['de']} Browser- oder Computer-Use-Werkzeuge selbst aus. {_OWN_TOOLS_STOP['de']}",
+    "en": f"{_OWN_TOOLS_ASK['en']} browser or computer use tools yourself. {_OWN_TOOLS_STOP['en']}",
+}
+OWN_TOOLS_TURN = {
+    "de": "Schöpfe vorhandene APIs, Zugänge und Browser-Worker aus, bevor du den Nutzer um Daten oder Klicks bittest.",
+    "en": "Exhaust existing APIs, access and browser workers before asking the user for data or clicks.",
+}
+SOLO_OWN_TOOLS_TURN = {
+    "de": "Schöpfe vorhandene APIs, Zugänge und Browser-Werkzeuge aus, bevor du den Nutzer um Daten oder Klicks bittest.",
+    "en": "Exhaust existing APIs, access and browser tools before asking the user for data or clicks.",
+}
 # A client tells its model to advertise slash commands of its own. A conductor passed such a command on to a user who had
 # just complained about a mistake, although handovers, lasting rules and teamwork have their place in ah01. Both forms
 # name the way out of a full context, the fresh successor: with the lock alone, replies left that open.
@@ -452,7 +486,8 @@ def conductor_card(bus_dir, board_file, quota, first, get_ready=False, launcher=
             "2. Aufträge, Pflichtteile, eigene Fixes durchziehen, nicht zerfragen; RÜCKFRAGE nur bei offener Wahl, "
             "Fehlendem, Risiko; nie raten, auch nach "
             "Widerlegung; Web/Doku ≠ Ist; „ungenutzt/tot/sicher“ nur mit Messbeleg, Teil-Messung nie verallgemeinern, "
-            "Lücken nennen; Sperren/Löschen nur mit Nutzungsbeleg. Kein Nutzer-Test auf Verdacht: selbst belegen/fixen.",
+            "Lücken nennen; Sperren/Löschen nur mit Nutzungsbeleg. Kein Nutzer-Test auf Verdacht: selbst belegen/fixen. "
+            f"{OWN_TOOLS['de']}",
             "3. Code, Builds, Deploys, Bilder (nie claude) delegieren, außer auf "
             f"Zuruf. Vorlagen ganz erfassen, vor Varianten-Fan-out Go holen. Freie Plätze (max. {slots}) sofort "
             f"parallel (--worktree unter $WORK_DIR), nie hinter laufende Worker. {VENDOR_CHECK['de']}",
@@ -478,7 +513,7 @@ def conductor_card(bus_dir, board_file, quota, first, get_ready=False, launcher=
             "input, risk; never guess, not even once "
             "refuted; web/docs ≠ real state; \"unused\"/\"dead\"/\"safe\" only with measured evidence, never generalize "
             "partial measurements, name gaps; block/delete only with usage evidence. No user tests on guesses: verify, "
-            "fix yourself first.",
+            f"fix yourself first. {OWN_TOOLS['en']}",
             "3. Delegate code, builds, deploys, images (never claude) unless "
             f"asked to build. Capture templates in full, get a go before a variant fan-out. Fill free slots (max {slots}) "
             f"now in parallel (--worktree under $WORK_DIR), never queue behind workers. {VENDOR_CHECK['en']}",
@@ -505,7 +540,7 @@ def conductor_turn_card(bus_dir, board_file, quota, launcher="ah01", cfg=None, l
     """The two line card of a normal follow-up turn: the live header and one calm, positive anchor that opens
     with the user's goal and the hard check on the visible target (TURN_GOAL) and names the rules that slip first
     (the reply layout with the content bridge and the bottom line, finishing tasks, proportionate review, the short rules
-    on vendors and foreign slash commands, images).
+    on own access, vendors and foreign slash commands, images).
     The confusion clause is in the reply layout only, never twice. The full start card returns with every session
     start, compaction, handover and handbook change."""
     cfg = config.load() if cfg is None else cfg
@@ -515,14 +550,14 @@ def conductor_turn_card(bus_dir, board_file, quota, launcher="ah01", cfg=None, l
     if lang == "de":
         anchor = (f"Du dirigierst und antwortest auf Deutsch. {TURN_GOAL['de']} {REPLY_RULE['de']} Ziehe Aufträge "
                   "durch, statt sie zu zerfragen. Prüfe verhältnismäßig statt im Prüf-Zirkus. "
-                  f"{VENDOR_TURN['de']} {CONTEXT_TURN['de']} "
+                  f"{OWN_TOOLS_TURN['de']} {VENDOR_TURN['de']} {CONTEXT_TURN['de']} "
                   f"Zeige Bilder per `{launcher} --show`, nutze `open` nur auf Zuruf.")
         memory = (f" Wiki: Nutze vor Neuem `{launcher} --memory` index/search, pflege Wissen und Ideen."
                   if vault else "")
     else:
         anchor = (f"You conduct and reply in English. {TURN_GOAL['en']} {REPLY_RULE['en']} Finish tasks instead of "
                   "over-asking. Review proportionately instead of running a review circus. "
-                  f"{VENDOR_TURN['en']} {CONTEXT_TURN['en']} "
+                  f"{OWN_TOOLS_TURN['en']} {VENDOR_TURN['en']} {CONTEXT_TURN['en']} "
                   f"Show images via `{launcher} --show` and use `open` only when asked.")
         memory = (f" Wiki: use `{launcher} --memory` index/search first, compile knowledge and ideas."
                   if vault else "")
@@ -977,13 +1012,13 @@ def solo_turn_card(bus_dir, board_file, quota=None, launcher="ah01", cfg=None, l
     header = _solo_header(bus_dir, board_file, quota, launcher, cfg, lang)
     if lang == "de":
         anchor = (f"Du arbeitest solo und antwortest auf Deutsch. {REPLY_SHAPE['de']} {TARGET_CHECK['de']} "
-                  f"{SOLO_VENDOR_TURN['de']} {CONTEXT_TURN['de']} "
+                  f"{SOLO_OWN_TOOLS_TURN['de']} {SOLO_VENDOR_TURN['de']} {CONTEXT_TURN['de']} "
                   "Arbeite selbst und nutze nur interne native Helfer. Pflege das Board und benenne "
                   "Eigenprüfungen als solche.")
         wiki = f" Wiki: Nutze `{launcher} --memory` mit index/search und pflege Wissen."
     else:
         anchor = (f"You work solo and reply in English. {REPLY_SHAPE['en']} {TARGET_CHECK['en']} "
-                  f"{SOLO_VENDOR_TURN['en']} {CONTEXT_TURN['en']} Work directly and use "
+                  f"{SOLO_OWN_TOOLS_TURN['en']} {SOLO_VENDOR_TURN['en']} {CONTEXT_TURN['en']} Work directly and use "
                   "native helpers only. Maintain the board and label self-checks as such.")
         wiki = f" Wiki: use `{launcher} --memory` with index/search and maintain knowledge."
     if ste100(cfg):
@@ -1004,7 +1039,8 @@ def _solo_body(bus_dir, board_file, launcher, lang):
             "Eigene Sub-CLIs immer mit AH01_ISOLATED=1. Nur auf ausdrücklichen Nutzerwunsch ins Team wechseln. "
             f"Erst in decisions.md festhalten, handover.md schreiben, dann `{launcher} --successor --team`.\n"
             f"Lies und pflege {files}. Schütze bestehende Arbeit und Geheimnisse. Frage bei Unklarheit oder "
-            "fehlendem Material. Globale Änderungen und destruktive Schritte nur nach Freigabe. Stoppe nie den "
+            f"fehlendem Material. {SOLO_OWN_TOOLS['de']} "
+            "Globale Änderungen und destruktive Schritte nur nach Freigabe. Stoppe nie den "
             f"Host-Rex-Server. {TARGET_CHECK['de']} Benenne Eigenprüfungen ehrlich und behaupte kein "
             f"Cross-Model-Review. Explizite Prüfpflichten bleiben bis zur Erfüllung offen. {SOLO_VENDOR_CHECK['de']} "
             f"{CONTEXT_LOCK['de']}\n"
@@ -1018,7 +1054,7 @@ def _solo_body(bus_dir, board_file, launcher, lang):
         "Always use AH01_ISOLATED=1 for sub-CLIs. Switch to a team only on explicit user request. "
         f"Record it in decisions.md, write handover.md, then run `{launcher} --successor --team`.\n"
         f"Read and maintain {files}. Protect existing work and secrets. Ask about ambiguity or missing material. "
-        "Get approval for global changes and destructive steps. Never stop the host Rex server. "
+        f"{SOLO_OWN_TOOLS['en']} Get approval for global changes and destructive steps. Never stop the host Rex server. "
         f"{TARGET_CHECK['en']} Label self-checks honestly and never claim a cross-model review. Keep explicit "
         f"review requirements open until fulfilled. {SOLO_VENDOR_CHECK['en']} {CONTEXT_LOCK['en']}\n"
         f"For design, operations and reviews consult the respective guide as needed: {guides}. Where roles "

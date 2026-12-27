@@ -15,8 +15,10 @@ SKILLS_DIR = os.path.join(SRC, "ah01", "skills")
 # The vendor choice and the lock on client commands (VendorChoiceTest) are new duties. The handbook was full to the last
 # byte and nearly every phrase in it is pinned, so it went up from 7000 to 7500 and the review profiles from 7500 to
 # 8100, where merging the two evidence points of the research profile already made some room.
+# Own access before the user's hands (OwnMeansTest) is one more duty in R3. The handbook had 3 bytes left, so it went up
+# from 7500 to 7800; every pinned phrase stayed.
 BUDGETS = {
-    "SKILL": 7500,
+    "SKILL": 7800,
     "REVIEW_PROFILES": 8100,
     "DESIGN_AND_CONTENT": 4200,
     "SYSTEM_AND_OPS": 3800,
@@ -879,6 +881,29 @@ class VendorChoiceTest(unittest.TestCase):
             for phrase in phrases[1:]:
                 with self.subTest(file=name, phrase=phrase):
                     self.assertIn(phrase, bullet[0])
+
+
+class OwnMeansTest(unittest.TestCase):
+    """A conductor asked the user for lists and screenshots although it had API access and a browser worker. R3, the rule
+    on asking, now sends it to its own means first and names where the browser stops."""
+    NEEDS = {
+        "SKILL.de.md": ("**Eigene Mittel zuerst:**", "vor jeder Bitte um Daten, Listen, Screenshots oder Web-Klicks",
+                        "eigene APIs, Zugänge, Skripte und Browser-/Computer-Use-Worker laut `[roles]` ausschöpfen",
+                        "Stopp vor Login, 2FA, CAPTCHA, irreversiblen Klicks", "Nutzer nur bei echter Sperre"),
+        "SKILL.md": ("**Own means first:**", "before asking for data, lists, screenshots or web clicks",
+                     "exhaust your own APIs, credentials, scripts and browser/computer use workers per `[roles]`",
+                     "stop before login, 2FA, CAPTCHA, irreversible clicks", "involve the user only at a real block"),
+    }
+
+    def test_r3_sends_the_conductor_to_its_own_means_first(self):
+        for name, phrases in self.NEEDS.items():
+            text = read_skill(name)
+            r3 = [line for line in text.splitlines() if line.startswith("- **R3 ")]
+            self.assertEqual(len(r3), 1, name)
+            for phrase in phrases:
+                with self.subTest(file=name, phrase=phrase):
+                    self.assertIn(phrase, r3[0])
+            self.assertEqual(text.count(phrases[0]), 1, name)
 
 
 class DesignGuideTest(unittest.TestCase):

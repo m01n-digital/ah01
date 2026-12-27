@@ -33,6 +33,9 @@ from ah01 import cards, config, runs
 # budgets of their own, a full one for the start cards and a short one for every follow-up turn. The short ones are
 # as tight as the unchanged factor 3 comparison of turn and start card asks for. Every older budget (layout, check,
 # main job, goal, example and the rests) stayed.
+# Own access before the user's hands (OwnToolsTest) is the next duty with budgets of its own: 350 characters for the full
+# rule in the start cards, 110 for the short one in every follow-up turn. The factor 3 and factor 4 comparisons of turn
+# and start card, the limit on negations and every older budget stayed; factor 4 is what keeps the short one this short.
 TARGET_CHECK_MAX = 440          # characters of the hard check on the visible target, in every card and the reminder
 MAIN_JOB_MAX = 820              # characters of the main job line, with brief.md and board.md and the check
 TURN_GOAL_MAX = 600             # characters of the goal sentences in the turn anchor, with the check
@@ -48,8 +51,9 @@ REPLY_SHAPE_MAX = 1100          # characters of the reply layout, in the start c
 REPLY_EXAMPLE_MAX = 200         # characters of the example question, in the start card only
 VENDOR_CHECK_MAX, CONTEXT_LOCK_MAX = 550, 330   # characters of the two full rules, in the start cards only
 VENDOR_TURN_MAX, CONTEXT_TURN_MAX = 190, 120    # characters of their short forms, in the turn cards and the reminder
-START_RULES_MAX = VENDOR_CHECK_MAX + 1 + CONTEXT_LOCK_MAX + 1
-TURN_RULES_MAX = VENDOR_TURN_MAX + 1 + CONTEXT_TURN_MAX + 1
+OWN_TOOLS_MAX, OWN_TOOLS_TURN_MAX = 350, 110    # characters of the rule on own access, full and short
+START_RULES_MAX = VENDOR_CHECK_MAX + 1 + CONTEXT_LOCK_MAX + 1 + OWN_TOOLS_MAX + 1
+TURN_RULES_MAX = VENDOR_TURN_MAX + 1 + CONTEXT_TURN_MAX + 1 + OWN_TOOLS_TURN_MAX + 1
 START_CARD_MAX = (REST_START_CARD_MAX + MAIN_JOB_MAX + 1 + REPLY_SHAPE_MAX + 1
                   + REPLY_EXAMPLE_MAX + 1 + START_RULES_MAX)                     # no memory/handover
 TURN_CARD_MAX = REST_TURN_CARD_MAX + TURN_GOAL_MAX + 1 + REPLY_SHAPE_MAX + 1 + TURN_RULES_MAX    # no memory note
@@ -63,7 +67,8 @@ SOLO_TURN_WITH_MEMORY_MAX = 660 + SOLO_CLAUSES_MAX + TURN_RULES_MAX
 # and the check on the visible target are new duties, and full sentences are longer than the telegraphic style. It went
 # up from 1660 to 1940 with the plain verdict, by the growth of the reply rule only (PlainVerdictTest), and to 2100 with
 # the lock on early target links, by the growth of the check (TargetLinkTest). The selection brake brought it down to 2040.
-# The short rules on vendors and client commands raised it by their own budget and nothing else (VendorAndContextTest).
+# The short rules on vendors and client commands raised it by their own budget and nothing else (VendorAndContextTest),
+# and so did the one on own access (OwnToolsTest).
 TURN_ANCHOR_MAX = 2040 + TURN_RULES_MAX
 ANCHOR_NEGATIONS_MAX = 4
 NEGATIONS = {"de": r"\b(nie|niemals|nicht|nichts|kein|keine|keinen|keiner|null|ohne)\b",
@@ -364,8 +369,9 @@ def turn_card(lang, cfg=None):
 def later_clauses(lang, start=False):
     """Length of the clauses with budgets of their own that a card carries: the reply layout (REPLY_SHAPE_MAX) in
     the start card and the turn anchor, the example question (REPLY_EXAMPLE_MAX) in the start card only, and the rules
-    on vendors and client commands, full in the start card and short in the turn anchor."""
-    rules = (cards.VENDOR_CHECK, cards.CONTEXT_LOCK) if start else (cards.VENDOR_TURN, cards.CONTEXT_TURN)
+    on vendors, client commands and own access, full in the start card and short in the turn anchor."""
+    rules = ((cards.VENDOR_CHECK, cards.CONTEXT_LOCK, cards.OWN_TOOLS) if start
+             else (cards.VENDOR_TURN, cards.CONTEXT_TURN, cards.OWN_TOOLS_TURN))
     return (len(cards.REPLY_SHAPE[lang]) + 1 + (len(cards.REPLY_EXAMPLE[lang]) + 1 if start else 0)
             + sum(len(rule[lang]) + 1 for rule in rules))
 
@@ -410,11 +416,13 @@ class SoloCardsTest(IsolatedCase):
                 self.assertEqual(len(turn.splitlines()), 2)
                 self.assertLessEqual(len(turn), SOLO_TURN_WITH_MEMORY_MAX if vault else SOLO_TURN_MAX)
                 clauses = len(cards.REPLY_SHAPE[lang]) + 1 + len(cards.TARGET_CHECK[lang]) + 1
-                rules = len(cards.SOLO_VENDOR_TURN[lang]) + 1 + len(cards.CONTEXT_TURN[lang]) + 1
+                rules = sum(len(rule[lang]) + 1 for rule in (cards.SOLO_VENDOR_TURN, cards.CONTEXT_TURN,
+                                                             cards.SOLO_OWN_TOOLS_TURN))
                 self.assertLessEqual(len(turn) - clauses - rules, 660 if vault else 550)
                 if not vault:
                     self.assertLessEqual(len(card), SOLO_CARD_MAX)
-                    rules = len(cards.SOLO_VENDOR_CHECK[lang]) + 1 + len(cards.CONTEXT_LOCK[lang]) + 1
+                    rules = sum(len(rule[lang]) + 1 for rule in (cards.SOLO_VENDOR_CHECK, cards.CONTEXT_LOCK,
+                                                                 cards.SOLO_OWN_TOOLS))
                     self.assertLessEqual(len(card) - clauses - rules, 1900, "the rest got no room")
                 for text in (card, turn):
                     self.assertTrue(text.startswith("[AH01 Solo |"))
@@ -584,9 +592,20 @@ THREE_AGENTS = ("agy", "claude", "codex")
 # wording with the bottom line and the check on the visible target (CalmSentencesTest) and the plain verdict first with
 # a short bottom line (PlainVerdictTest), the target URL only after the visual check (TargetLinkTest) and only the essentials
 # in the chat (EssentialsTest), a single action in the example (ContentBridgeTest) and the natural wording
-# (NaturalReplyTest), and the rules on vendors and client commands (VendorAndContextTest):
+# (NaturalReplyTest), the rules on vendors and client commands (VendorAndContextTest) and own access first (OwnToolsTest):
 # card_digest of every case of CardsWithoutMemoryTest.
 CARD_SHA256_WITHOUT_PI = {
+    ("en", "default"): "17dec6a6fc334bb9a81e4add466ef9ddf87a16f2be07d372d9ff7a0b8333ead4",
+    ("en", "three"): "17dec6a6fc334bb9a81e4add466ef9ddf87a16f2be07d372d9ff7a0b8333ead4",
+    ("en", "two"): "404cd186274a4e426cf6e039cff208f12a2f27198b3ebc36fc526dd1a1a8c7bd",
+    ("en", "pi table only"): "17dec6a6fc334bb9a81e4add466ef9ddf87a16f2be07d372d9ff7a0b8333ead4",
+    ("de", "default"): "b79d6d5dc1d8686f7e8739a0e4caa831e7ba8057e94b3bd6319633e23a9b5b3c",
+    ("de", "three"): "b79d6d5dc1d8686f7e8739a0e4caa831e7ba8057e94b3bd6319633e23a9b5b3c",
+    ("de", "two"): "e6f6a190f79729816f440e02619c5df788431ea49f6ea1676587045637e053e5",
+    ("de", "pi table only"): "b79d6d5dc1d8686f7e8739a0e4caa831e7ba8057e94b3bd6319633e23a9b5b3c",
+}
+# The same cards before own access came first (656cf67, OwnToolsTest): only this rule was added.
+CARD_SHA256_BEFORE_OWN_TOOLS = {
     ("en", "default"): "a9dbfff3e70426a3e05294c845ed17199d19031bf288911ab1ac57ec21d48133",
     ("en", "three"): "a9dbfff3e70426a3e05294c845ed17199d19031bf288911ab1ac57ec21d48133",
     ("en", "two"): "d1c1305343532769fca323c593817802f0df99686b2e7e30b8cabf9598980049",
@@ -1408,7 +1427,7 @@ class Ste100CardsTest(IsolatedCase):
                     self.assertNotIn("ASD-STE100", text)
             lead = "Sprache: Antworte dem Nutzer auf Deutsch." if lang == "de" else "Language: Reply to the user in English."
             self.assertEqual(off["reminder"], f"[AH01 | {lead} {REPLY_SHAPE[lang]} {TARGET_CHECK[lang]} "
-                             f"{cards.VENDOR_TURN[lang]} {cards.CONTEXT_TURN[lang]}]")
+                             f"{cards.OWN_TOOLS_TURN[lang]} {cards.VENDOR_TURN[lang]} {cards.CONTEXT_TURN[lang]}]")
 
     def test_on_in_every_conductor_solo_and_worker_card(self):
         for lang in ("de", "en"):
@@ -1620,8 +1639,16 @@ BEFORE_TARGET_LINK = {
 }
 
 
+def before_own_tools(card, lang):
+    """A conductor card without the rule on own access, as in 656cf67."""
+    for rule in (cards.OWN_TOOLS, cards.OWN_TOOLS_TURN):
+        card = card.replace(" " + rule[lang], "")
+    return card
+
+
 def before_vendor_rules(card, lang):
     """A conductor card without the rules on vendors and client commands, as in 9d6ddfe."""
+    card = before_own_tools(card, lang)
     for rule in (cards.VENDOR_CHECK, cards.CONTEXT_LOCK, cards.VENDOR_TURN, cards.CONTEXT_TURN):
         card = card.replace(" " + rule[lang], "")
     return card
@@ -2293,3 +2320,68 @@ class VendorAndContextTest(IsolatedCase):
                 with self.subTest(lang=lang, cfg=label):
                     self.assertEqual(card_digest(old, self.tmp, lang, cfg, quota),
                                      CARD_SHA256_BEFORE_VENDOR_RULES[lang, label])
+
+
+class OwnToolsTest(IsolatedCase):
+    """A conductor saw a screenshot of a problem and answered that it could not tell more without a list from the user,
+    although it had API access and workers that can use a browser. The start cards carry the full rule, every follow-up
+    turn the short one; Solo hears of its own tools, never of workers."""
+    FULL = {
+        "de": ("Bevor du Daten, Listen, Screenshots oder Klicks vom Nutzer verlangst oder etwas für nicht einsehbar erklärst",
+               "schöpfe zuerst alle vorhandenen APIs, Zugänge, Skripte und Browser- oder Computer-Use-",
+               "Halte im Browser vor Login, 2FA, CAPTCHA oder irreversiblen Klicks an",
+               "schalte den Nutzer erst bei einer echten Sperre ein"),
+        "en": ("Before you ask the user for data, lists, screenshots or clicks or say that you cannot see something",
+               "first exhaust all existing APIs, credentials, scripts and browser or computer use ",
+               "In the browser stop before a login, 2FA, CAPTCHA or irreversible clicks",
+               "involve the user only at a real block"),
+    }
+    SHORT = {
+        "de": ("Schöpfe vorhandene APIs, Zugänge und Browser-", "aus, bevor du den Nutzer um Daten oder Klicks bittest."),
+        "en": ("Exhaust existing APIs, access and browser ", "before asking the user for data or clicks."),
+    }
+    MEANS = {"de": ("Browser- oder Computer-Use-Worker laut [roles]", "Browser- oder Computer-Use-Werkzeuge selbst",
+                    "Browser-Worker", "Browser-Werkzeuge"),
+             "en": ("browser or computer use workers per [roles]", "browser or computer use tools yourself",
+                    "browser workers", "browser tools")}
+
+    def test_start_cards_carry_the_full_rule_and_turns_the_short_one(self):
+        for lang in ("de", "en"):
+            texts = CalmSentencesTest.rendered(self, lang)
+            team_full, solo_full, team_short, solo_short = self.MEANS[lang]
+            for name, phrases, means, other in (
+                    ("conductor start", self.FULL, team_full, solo_full), ("solo start", self.FULL, solo_full, team_full),
+                    ("conductor turn", self.SHORT, team_short, solo_short), ("reminder", self.SHORT, team_short, solo_short),
+                    ("solo turn", self.SHORT, solo_short, team_short)):
+                for phrase in (*phrases[lang], means):
+                    with self.subTest(lang=lang, card=name, phrase=phrase):
+                        self.assertEqual(texts[name].count(phrase), 1)
+                with self.subTest(lang=lang, card=name):
+                    self.assertNotIn(other, texts[name])
+
+    def test_the_rule_stands_with_the_rule_on_asking(self):
+        for lang in ("de", "en"):
+            line = start_card(lang).splitlines()[4]
+            with self.subTest(lang=lang):
+                self.assertTrue(line.startswith("2. ") and line.endswith(" " + cards.OWN_TOOLS[lang]))
+
+    def test_wording_is_calm_and_within_its_budgets(self):
+        for rule, budget in ((cards.OWN_TOOLS, OWN_TOOLS_MAX), (cards.SOLO_OWN_TOOLS, OWN_TOOLS_MAX),
+                             (cards.OWN_TOOLS_TURN, OWN_TOOLS_TURN_MAX), (cards.SOLO_OWN_TOOLS_TURN, OWN_TOOLS_TURN_MAX)):
+            for lang in ("de", "en"):
+                with self.subTest(lang=lang, rule=rule[lang][:40]):
+                    self.assertLessEqual(len(rule[lang]), budget)
+                    self.assertNotRegex(rule[lang], "[()–—]")
+                    if budget == OWN_TOOLS_TURN_MAX:
+                        self.assertEqual(re.findall(NEGATIONS[lang], rule[lang], re.IGNORECASE), [])
+
+    def test_only_this_rule_was_added_to_the_cards(self):
+        """Without it every snapshot card is byte for byte the one of 656cf67."""
+        for lang in ("en", "de"):
+            quota = QuotaWarningTest.warned_quota(self, lang)
+            old = types.SimpleNamespace(quota_line=cards.quota_line, conductor_card=lambda *args, **kwargs:
+                                        before_own_tools(cards.conductor_card(*args, **kwargs), kwargs["lang"]))
+            for label, cfg in three_agent_configs().items():
+                with self.subTest(lang=lang, cfg=label):
+                    self.assertEqual(card_digest(old, self.tmp, lang, cfg, quota),
+                                     CARD_SHA256_BEFORE_OWN_TOOLS[lang, label])
