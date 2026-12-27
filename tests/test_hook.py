@@ -1612,6 +1612,76 @@ if __name__ == "__main__":
     unittest.main()
 
 
+class SoloRulesUpdateTests(HookCase):
+    """An update of ah01 while a Solo session runs. Solo does not load the handbook, so its delivery signature carries
+    the rules of its own start card: after a change the full card comes once, then the short one again."""
+    STOP = {"de": "frühe Mülltreffer oder Fehlregionen bedeuten Abbruch statt Wegpatchen",
+            "en": "early junk hits or wrong regions mean stop instead of patching around them"}
+    CLIENTS = ("claude", "codex", "agy")
+
+    def solo(self, lang, client):
+        os.environ.update(AH01_SOLO="1", BUS_DIR=self.bus, AH01_LANG=lang, AH01_AGENT=client)
+
+    def turn(self, client, session, number):
+        """One user turn; number 0 is the start of the session."""
+        if client == "agy":
+            return message(hook.run_agy(AgyTests.call(conv=session, invocation=0, initialNumSteps=10 + 20 * number)))
+        event = "UserPromptSubmit" if number else "SessionStart"
+        return context(hook.run_client(self.prompt(f"turn {number}", session=session, event=event), client))
+
+    def assert_full(self, text, lang):
+        for rule in (self.STOP[lang], cards.SOLO_VENDOR_CHECK[lang], cards.CONTEXT_LOCK[lang]):
+            self.assertEqual(text.count(rule), 1)
+        self.assertNotIn(cards.SOLO_VENDOR_TURN[lang], text)
+
+    def assert_short(self, text, lang):
+        self.assertEqual(len(text.splitlines()), 2, text)
+        self.assertEqual(text.count(cards.SOLO_VENDOR_TURN[lang]), 1)
+        self.assertNotIn(self.STOP[lang], text)
+
+    def test_a_session_from_before_the_update_gets_the_full_card_once(self):
+        for lang, client in itertools.product(("de", "en"), self.CLIENTS):
+            with self.subTest(lang=lang, client=client):
+                self.solo(lang, client)
+                session = f"old-{client}-{lang}"
+                self.assert_full(self.turn(client, session, 0), lang)
+                path = os.path.join(self.hook_state, f"{client}-{session}.json")
+                state = self.read_json(path)
+                state["skill_sig"] = f"solo|{self.bus}|{lang}|"     # what every version up to 9266bfc stored
+                self.write(path, json.dumps(state))
+                self.assert_full(self.turn(client, session, 1), lang)
+                self.assert_short(self.turn(client, session, 2), lang)
+                self.assert_short(self.turn(client, session, 3), lang)
+
+    def test_a_changed_rule_brings_the_full_card_once_and_unchanged_rules_never(self):
+        for lang, client in itertools.product(("de", "en"), self.CLIENTS):
+            with self.subTest(lang=lang, client=client):
+                self.solo(lang, client)
+                session = f"new-{client}-{lang}"
+                with mock.patch.dict(cards.CONTEXT_LOCK, {lang: "The rule before the update."}):
+                    self.assertIn("The rule before the update.", self.turn(client, session, 0))
+                    self.assert_short(self.turn(client, session, 1), lang)
+                self.assert_full(self.turn(client, session, 2), lang)
+                self.assert_short(self.turn(client, session, 3), lang)
+
+    def test_the_signature_ignores_live_state_and_settings(self):
+        """Quota, board, wiki and style rule change all the time or have notices of their own: no full card for them."""
+        for lang in ("de", "en"):
+            with self.subTest(lang=lang):
+                self.solo(lang, "claude")
+                info = hook.resolve_role()
+                before = hook.delivery_sig(info)
+                self.assertTrue(before.startswith(f"solo|{self.bus}|{lang}|"))
+                self.write(os.path.join(self.bus, "board.md"), "# Board\n- [ ] one\n- [~] two\n")
+                self.write(os.path.join(self.bus, "steckbrief.md"), "# Brief\n")
+                with mock.patch.object(cards, "quota_line", return_value="claude 99%"), \
+                        mock.patch.object(cards, "ste100", return_value=True), \
+                        mock.patch.object(config, "memory_vault_path", return_value="/wiki"):
+                    self.assertEqual(hook.delivery_sig(info), before)
+                with mock.patch.dict(cards.SOLO_VENDOR_CHECK, {lang: "Another rule."}):
+                    self.assertNotEqual(hook.delivery_sig(info), before)
+
+
 class Ste100LiveTests(HookCase):
     """asd_ste100 is read at every hook call: switched in config.toml (or by `ah01 --init --asd-ste100`), it
     counts from the next turn on in conductor, Solo and worker sessions, without a restart. Off it was never

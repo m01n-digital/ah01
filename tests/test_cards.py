@@ -46,8 +46,8 @@ REPLY_CHOICE_MAX = 50           # characters of the options clause inside the re
 ONE_PATH_MAX = 50               # characters of the one-path clause inside the reply layout
 REPLY_SHAPE_MAX = 1100          # characters of the reply layout, in the start card, the turn anchor and both Solo cards
 REPLY_EXAMPLE_MAX = 200         # characters of the example question, in the start card only
-VENDOR_CHECK_MAX, CONTEXT_LOCK_MAX = 550, 260   # characters of the two full rules, in the start cards only
-VENDOR_TURN_MAX, CONTEXT_TURN_MAX = 190, 80     # characters of their short forms, in the turn cards and the reminder
+VENDOR_CHECK_MAX, CONTEXT_LOCK_MAX = 550, 330   # characters of the two full rules, in the start cards only
+VENDOR_TURN_MAX, CONTEXT_TURN_MAX = 190, 120    # characters of their short forms, in the turn cards and the reminder
 START_RULES_MAX = VENDOR_CHECK_MAX + 1 + CONTEXT_LOCK_MAX + 1
 TURN_RULES_MAX = VENDOR_TURN_MAX + 1 + CONTEXT_TURN_MAX + 1
 START_CARD_MAX = (REST_START_CARD_MAX + MAIN_JOB_MAX + 1 + REPLY_SHAPE_MAX + 1
@@ -587,14 +587,14 @@ THREE_AGENTS = ("agy", "claude", "codex")
 # (NaturalReplyTest), and the rules on vendors and client commands (VendorAndContextTest):
 # card_digest of every case of CardsWithoutMemoryTest.
 CARD_SHA256_WITHOUT_PI = {
-    ("en", "default"): "f8dd2b086a770b22a2f3cb8e2e7f789f136aefe4809750bbc46d0432f9570a94",
-    ("en", "three"): "f8dd2b086a770b22a2f3cb8e2e7f789f136aefe4809750bbc46d0432f9570a94",
-    ("en", "two"): "78175c5515f53061ef499b0114c254b4a6347431f722db8c7ff1e1e5af287680",
-    ("en", "pi table only"): "f8dd2b086a770b22a2f3cb8e2e7f789f136aefe4809750bbc46d0432f9570a94",
-    ("de", "default"): "051a1387e078ad9467c0ebd8e62872d26e31892536155834c327bcfc17a89ce7",
-    ("de", "three"): "051a1387e078ad9467c0ebd8e62872d26e31892536155834c327bcfc17a89ce7",
-    ("de", "two"): "2976f97a13dcf95c09dc816be48d9e7e63cc0e04edddf151998c3772e64e6fe1",
-    ("de", "pi table only"): "051a1387e078ad9467c0ebd8e62872d26e31892536155834c327bcfc17a89ce7",
+    ("en", "default"): "a9dbfff3e70426a3e05294c845ed17199d19031bf288911ab1ac57ec21d48133",
+    ("en", "three"): "a9dbfff3e70426a3e05294c845ed17199d19031bf288911ab1ac57ec21d48133",
+    ("en", "two"): "d1c1305343532769fca323c593817802f0df99686b2e7e30b8cabf9598980049",
+    ("en", "pi table only"): "a9dbfff3e70426a3e05294c845ed17199d19031bf288911ab1ac57ec21d48133",
+    ("de", "default"): "8f723276301e157d66b6e1e22cb8970ae50fd565d7eb78fd25bee7194282670e",
+    ("de", "three"): "8f723276301e157d66b6e1e22cb8970ae50fd565d7eb78fd25bee7194282670e",
+    ("de", "two"): "9db26b0e21963bce34010bf866eb83b39dcf7d311c05036f0c37256c871c10e6",
+    ("de", "pi table only"): "8f723276301e157d66b6e1e22cb8970ae50fd565d7eb78fd25bee7194282670e",
 }
 # The same cards before the rules on vendors and client commands (9d6ddfe, VendorAndContextTest): only these rules were added.
 CARD_SHA256_BEFORE_VENDOR_RULES = {
@@ -2214,19 +2214,22 @@ class VendorAndContextTest(IsolatedCase):
                "early junk hits or wrong regions mean stop instead of patching around them"),
     }
     LOCK = {"de": ("Bleibe strikt im ah01-Ablauf", "laufen über ah01, decisions.md und Wiki", "bleiben tabu",
-                   "auch als Empfehlung"),
+                   "auch als Empfehlung", "Übergib bei knappem Kontext rechtzeitig an einen frischen ah01-Nachfolger"),
             "en": ("Stay strictly within the ah01 workflow", "run through ah01, decisions.md and the wiki",
-                   "are off limits", "also as a recommendation")}
-    TURN = {"de": ("externe oder bezahlte Dienste erst, wenn", "Alternativen, Ausfälle und Kritik geprüft",
-                   "teste vor Geld oder Code breit an echten Fällen", "Bleibe in ah01", "`/learn`", "`/compact`", "tabu"),
-            "en": ("external or paid services only after", "checked alternatives, outages and criticism",
-                   "test them broadly on real cases before money or code", "Stay in ah01", "`/learn`", "`/compact`",
-                   "off limits")}
-    SCOUT = {"de": ("sofort ohne Rückfrage einen lesenden `research`-Scout nach [roles]", "sofort gestarteter `research`-Scout"),
+                   "are off limits", "also as a recommendation",
+                   "Hand over to a fresh ah01 successor in time when context runs low")}
+    TURN = {"de": ("für externe oder bezahlte Dienste direkt", "empfiehl erst danach",
+                   "teste vor Geld oder Code breit an echten Fällen",
+                   "Übergib bei knappem Kontext an einen frischen ah01-Nachfolger", "`/learn`", "`/compact`", "tabu"),
+            "en": ("For external or paid services", "right away, recommend only afterwards",
+                   "test broadly on real cases before money or code",
+                   "Hand over to a fresh ah01 successor when context runs low", "`/learn`", "`/compact`", "off limits")}
+    SCOUT = {"de": ("sofort ohne Rückfrage einen lesenden `research`-Scout nach [roles]",
+                    "Starte für externe oder bezahlte Dienste direkt den `research`-Scout"),
              "en": ("Start a read-only `research` scout per [roles] for it at once, without asking",
-                    "`research` scout, started at once")}
-    SELF = {"de": ("Recherchiere dafür selbst gründlich", "du selbst gründlich"),
-            "en": ("Do this research thoroughly yourself", "you have thoroughly checked")}
+                    "start a `research` scout on alternatives, outages, criticism")}
+    SELF = {"de": ("Recherchiere dafür selbst gründlich", "direkt selbst gründlich Alternativen, Ausfälle und Kritik"),
+            "en": ("Do this research thoroughly yourself", "alternatives, outages and criticism thoroughly yourself")}
 
     def test_start_cards_carry_both_rules_in_full(self):
         for lang in ("de", "en"):

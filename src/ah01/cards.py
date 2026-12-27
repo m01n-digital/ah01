@@ -344,7 +344,8 @@ TURN_GOAL = {
 # external or paid service is recommended only after critical research that looks for failures and complaints on purpose,
 # and it has to pass a broad test on real cases before any money or code. The research is the job of a read-only scout,
 # started at once; Solo has no workers and researches itself. The start cards carry the full rule, every follow-up turn
-# the short one (VENDOR_TURN), because the mistakes happened in follow-up turns.
+# the short one (VENDOR_TURN), because the mistakes happened in follow-up turns. The short one opens with the order to
+# start: worded as a condition, it made a model ask for a go before the research.
 _VENDOR_RESEARCH = {
     "de": "Empfiehl externe oder kostenpflichtige Dienste, APIs und Anbieter erst nach kritischer Marktrecherche: "
           "Vergleiche mehrere ernsthafte Alternativen und suche gezielt nach realen Ausfällen, Entwickler-Kritik, "
@@ -370,30 +371,34 @@ SOLO_VENDOR_CHECK = {
     "en": f"{_VENDOR_RESEARCH['en']} Do this research thoroughly yourself. {_VENDOR_TEST['en']}",
 }
 VENDOR_TURN = {
-    "de": "Empfiehl externe oder bezahlte Dienste erst, wenn ein sofort gestarteter `research`-Scout Alternativen, "
-          "Ausfälle und Kritik geprüft hat, und teste vor Geld oder Code breit an echten Fällen.",
-    "en": "Recommend external or paid services only after a `research` scout, started at once, has checked alternatives, "
-          "outages and criticism, and test them broadly on real cases before money or code.",
+    "de": "Starte für externe oder bezahlte Dienste direkt den `research`-Scout zu Alternativen, Ausfällen, Kritik, "
+          "empfiehl erst danach, teste vor Geld oder Code breit an echten Fällen.",
+    "en": "For external or paid services start a `research` scout on alternatives, outages, criticism right away, "
+          "recommend only afterwards, test broadly on real cases before money or code.",
 }
 SOLO_VENDOR_TURN = {
-    "de": "Empfiehl externe oder bezahlte Dienste erst, wenn du selbst gründlich Alternativen, Ausfälle und Kritik "
-          "geprüft hast, und teste vor Geld oder Code breit an echten Fällen.",
-    "en": "Recommend external or paid services only after you have thoroughly checked alternatives, outages and criticism "
-          "yourself, and test them broadly on real cases before money or code.",
+    "de": "Recherchiere für externe oder bezahlte Dienste direkt selbst gründlich Alternativen, Ausfälle und Kritik, "
+          "empfiehl erst danach, teste vor Geld oder Code breit an echten Fällen.",
+    "en": "For external or paid services research alternatives, outages and criticism thoroughly yourself right away, "
+          "recommend only afterwards, test broadly on real cases before money or code.",
 }
 # A client tells its model to advertise slash commands of its own. A conductor passed such a command on to a user who had
-# just complained about a mistake, although handovers, lasting rules and teamwork have their place in ah01.
+# just complained about a mistake, although handovers, lasting rules and teamwork have their place in ah01. Both forms
+# name the way out of a full context, the fresh successor: with the lock alone, replies left that open.
 CONTEXT_LOCK = {
     "de": "Bleibe strikt im ah01-Ablauf: Übergaben, Regeln und Teamarbeit laufen über ah01, decisions.md und Wiki. "
           "Client-eigene Slash-Commands wie `/learn`, `/compact`, `/teamwork`, `/plan`, `/goal` oder `/boost` bleiben "
-          "tabu, auch als Empfehlung.",
+          "tabu, auch als Empfehlung. Übergib bei knappem Kontext rechtzeitig an einen frischen ah01-Nachfolger.",
     "en": "Stay strictly within the ah01 workflow: handovers, rules and teamwork run through ah01, decisions.md and the "
           "wiki. The client's own slash commands such as `/learn`, `/compact`, `/teamwork`, `/plan`, `/goal` or `/boost` "
-          "are off limits, also as a recommendation.",
+          "are off limits, also as a recommendation. Hand over to a fresh ah01 successor in time when context runs "
+          "low.",
 }
 CONTEXT_TURN = {
-    "de": "Bleibe in ah01, Client-Befehle wie `/learn` oder `/compact` sind tabu.",
-    "en": "Stay in ah01, client commands such as `/learn` or `/compact` are off limits.",
+    "de": "Übergib bei knappem Kontext an einen frischen ah01-Nachfolger, Client-Befehle wie `/learn`, `/compact` sind "
+          "tabu.",
+    "en": "Hand over to a fresh ah01 successor when context runs low, client commands like `/learn` or `/compact` are "
+          "off limits.",
 }
 
 
@@ -986,15 +991,12 @@ def solo_turn_card(bus_dir, board_file, quota=None, launcher="ah01", cfg=None, l
     return header + "\n" + anchor + (wiki if config.memory_vault_path(cfg) else "")
 
 
-def solo_card(bus_dir, board_file, quota=None, first=True, get_ready=False, launcher="ah01", cfg=None, lang=None):
-    if not first:
-        return solo_turn_card(bus_dir, board_file, quota, launcher, cfg, lang)
-    lang = _lang(lang)
-    header = _solo_header(bus_dir, board_file, quota, launcher, cfg, lang)
+def _solo_body(bus_dir, board_file, launcher, lang):
+    """The rules of the Solo start card, without the live header and the lines that depend on config.toml."""
     files = f"{brief_name(bus_dir)}, decisions.md, {in_bus(board_file, bus_dir)}"
     guides = f"{design_guide_file(lang)}, {ops_guide_file(lang)}, {review_profiles_file(lang)}"
     if lang == "de":
-        body = (
+        return (
             f"Antworte knapp auf Deutsch. {REPLY_SHAPE['de']}\n"
             "Programmiere, baue und teste selbst. Nutze erlaubte native Subagenten "
             "deines Clients intern, sonst arbeite allein. Keine zweite Regie, externen Agenten, Rex-Worker oder "
@@ -1008,21 +1010,35 @@ def solo_card(bus_dir, board_file, quota=None, first=True, get_ready=False, laun
             f"{CONTEXT_LOCK['de']}\n"
             f"Lies bei Bedarf zu Gestaltung, Betrieb und Prüfung jeweils {guides}. Wo Rollen getrennt sind, "
             f"erledigst du Bau, {launcher} --show und Zielprüfung selbst. Keine ungefragten externen Viewer.")
-    else:
-        body = (
-            f"Reply briefly in English. {REPLY_SHAPE['en']}\n"
-            "Code, build and test yourself. Use permitted native subagents of your "
-            "client internally, otherwise work alone. No second lead, external agents, Rex workers or tasks and "
-            "reports to yourself (task-*, result-*). SKILL.md is for team conductors only, do not load it. "
-            "Always use AH01_ISOLATED=1 for sub-CLIs. Switch to a team only on explicit user request. "
-            f"Record it in decisions.md, write handover.md, then run `{launcher} --successor --team`.\n"
-            f"Read and maintain {files}. Protect existing work and secrets. Ask about ambiguity or missing material. "
-            "Get approval for global changes and destructive steps. Never stop the host Rex server. "
-            f"{TARGET_CHECK['en']} Label self-checks honestly and never claim a cross-model review. Keep explicit "
-            f"review requirements open until fulfilled. {SOLO_VENDOR_CHECK['en']} {CONTEXT_LOCK['en']}\n"
-            f"For design, operations and reviews consult the respective guide as needed: {guides}. Where roles "
-            f"are separate, handle building, {launcher} --show and target checks yourself. No unrequested external "
-            "viewers.")
+    return (
+        f"Reply briefly in English. {REPLY_SHAPE['en']}\n"
+        "Code, build and test yourself. Use permitted native subagents of your "
+        "client internally, otherwise work alone. No second lead, external agents, Rex workers or tasks and "
+        "reports to yourself (task-*, result-*). SKILL.md is for team conductors only, do not load it. "
+        "Always use AH01_ISOLATED=1 for sub-CLIs. Switch to a team only on explicit user request. "
+        f"Record it in decisions.md, write handover.md, then run `{launcher} --successor --team`.\n"
+        f"Read and maintain {files}. Protect existing work and secrets. Ask about ambiguity or missing material. "
+        "Get approval for global changes and destructive steps. Never stop the host Rex server. "
+        f"{TARGET_CHECK['en']} Label self-checks honestly and never claim a cross-model review. Keep explicit "
+        f"review requirements open until fulfilled. {SOLO_VENDOR_CHECK['en']} {CONTEXT_LOCK['en']}\n"
+        f"For design, operations and reviews consult the respective guide as needed: {guides}. Where roles "
+        f"are separate, handle building, {launcher} --show and target checks yourself. No unrequested external "
+        "viewers.")
+
+
+def solo_rules(lang=None):
+    """The rules of the Solo start card with the same arguments every time. The hook signs this text: it changes with
+    the wording, the language and the install folder of the guides, never with quota, board, gallery or config.toml."""
+    lang = _lang(lang)
+    return "\n".join((_solo_body("", "", "ah01", lang), STE100_RULE[lang], memory_line("", "ah01", lang)))
+
+
+def solo_card(bus_dir, board_file, quota=None, first=True, get_ready=False, launcher="ah01", cfg=None, lang=None):
+    if not first:
+        return solo_turn_card(bus_dir, board_file, quota, launcher, cfg, lang)
+    lang = _lang(lang)
+    header = _solo_header(bus_dir, board_file, quota, launcher, cfg, lang)
+    body = _solo_body(bus_dir, board_file, launcher, lang)
     vault = config.memory_vault_path(cfg)
     return "\n".join(filter(None, (header, body, STE100_RULE[lang] if ste100(cfg) else "",
                                    memory_line(vault, launcher, lang) if vault else "",

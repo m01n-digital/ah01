@@ -660,8 +660,10 @@ def consume_handover(info, handover_file, sig, state):
 
 
 def delivery_sig(info):
+    """Signature of what the session got with its last full card: mode, bus, language and rules. When it changes, the
+    full card comes once more (policy_changed)."""
     mode = "solo" if info["role"] == "solo" else "team"
-    policy = "" if mode == "solo" else skill_sig()
+    policy = solo_sig() if mode == "solo" else skill_sig()
     return "|".join((mode, info["bus_dir"], env("AH01_LANG"), policy))
 
 
@@ -689,6 +691,12 @@ def skill_sig():
     """Signature of the handbook and of the SYSTEM_AND_OPS guide in the active language: a change to
     either brings the full start card back into a running conductor session (policy_changed)."""
     return "|".join(file_sig(path) for path in (cards.skill_file(), cards.ops_guide_file()))
+
+
+def solo_sig():
+    """Signature of the Solo rules. Solo does not load the handbook, its rules are the start card itself: an update that
+    changes them brings the full card back into a running Solo session once."""
+    return hashlib.sha256(cards.solo_rules().encode("utf-8")).hexdigest()[:16]
 
 
 # ---------------------------------------------------------------------------
