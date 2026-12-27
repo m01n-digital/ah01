@@ -283,10 +283,10 @@ class ClientRoleTests(HookCase):
         for lang, rule, reminder in (
                 ("de", "Antworte immer Deutsch.",
                  f"[AH01 | Sprache: Antworte dem Nutzer auf Deutsch. {cards.REPLY_SHAPE['de']} "
-                 f"{cards.TARGET_CHECK['de']}]"),
+                 f"{cards.TARGET_CHECK['de']} {cards.VENDOR_TURN['de']} {cards.CONTEXT_TURN['de']}]"),
                 ("en", "Always reply in English.",
                  f"[AH01 | Language: Reply to the user in English. {cards.REPLY_SHAPE['en']} "
-                 f"{cards.TARGET_CHECK['en']}]")):
+                 f"{cards.TARGET_CHECK['en']} {cards.VENDOR_TURN['en']} {cards.CONTEXT_TURN['en']}]")):
             os.environ["AH01_LANG"] = lang
             for client in ("claude", "codex"):
                 with self.subTest(lang=lang, client=client):
@@ -1673,6 +1673,43 @@ class Ste100LiveTests(HookCase):
                         self.assertIn(duty, turn)
                     if lang == "de":
                         self.assertNotRegex(turn, "[\u2013\u2014]")
+
+    def test_vendor_rule_and_client_command_lock_reach_every_client_and_turn(self):
+        """Through the hook itself: in full at the start and in short in every follow-up turn, for claude and codex
+        (reminder), agy (turn card) and Solo, in both languages."""
+        for lang in ("en", "de"):
+            os.environ["AH01_LANG"] = lang
+            full, short = (cards.VENDOR_CHECK[lang], cards.CONTEXT_LOCK[lang]), (cards.VENDOR_TURN[lang],
+                                                                                 cards.CONTEXT_TURN[lang])
+            for client in ("claude", "codex"):
+                self.conductor()
+                session = f"vendor-{client}-{lang}"
+                start = context(hook.run_client(self.prompt("go", session=session, event="SessionStart"), client))
+                turns = [context(hook.run_client(self.prompt(text, session=session), client)) for text in ("a", "b")]
+                for texts, rules in (([start], full), (turns, short)):
+                    for text, rule in itertools.product(texts, rules):
+                        with self.subTest(lang=lang, client=client, rule=rule[:40]):
+                            self.assertEqual(text.count(rule), 1)
+            os.environ["AH01_AGENT"] = "agy"
+            conv = f"vendor-{lang}"
+            start = message(hook.run_agy(AgyTests.call(conv=conv, invocation=0)))
+            turn = message(hook.run_agy(AgyTests.call(conv=conv, invocation=0, initialNumSteps=30)))
+            for text, rules in ((start, full), (turn, short)):
+                for rule in rules:
+                    with self.subTest(lang=lang, client="agy", rule=rule[:40]):
+                        self.assertEqual(text.count(rule), 1)
+        os.environ.pop("AH01_CONDUCTOR", None)
+        os.environ.update(AH01_SOLO="1", BUS_DIR=self.bus, AH01_AGENT="claude")
+        for lang in ("en", "de"):
+            os.environ["AH01_LANG"] = lang
+            session = f"vendor-solo-{lang}"
+            start = context(hook.run_client(self.prompt("go", session=session, event="SessionStart"), "claude"))
+            turn = context(hook.run_client(self.prompt("next", session=session), "claude"))
+            for text, rules in ((start, (cards.SOLO_VENDOR_CHECK[lang], cards.CONTEXT_LOCK[lang])),
+                                (turn, (cards.SOLO_VENDOR_TURN[lang], cards.CONTEXT_TURN[lang]))):
+                for rule in rules:
+                    with self.subTest(lang=lang, client="solo", rule=rule[:40]):
+                        self.assertEqual(text.count(rule), 1)
 
     def test_solo_cards_carry_the_options_duty(self):
         """Solo start and Solo turn carry the whole reply layout, with the options-only-on-a-real-choice clause,

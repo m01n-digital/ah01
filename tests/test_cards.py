@@ -29,6 +29,10 @@ from ah01 import cards, config, runs
 # The selection brake (EssentialsTest) lowered them again: the layout from 1150 to 1100, the check from 480 to 440, the
 # main job from 860 to 820 and the turn goal from 640 to 600. Every duty of the check stayed.
 # The natural wording (NaturalReplyTest) dropped the counted sentences and paragraphs and kept every budget.
+# The rule on vendors and the lock on the client's own slash commands (VendorAndContextTest) are two new duties with
+# budgets of their own, a full one for the start cards and a short one for every follow-up turn. The short ones are
+# as tight as the unchanged factor 3 comparison of turn and start card asks for. Every older budget (layout, check,
+# main job, goal, example and the rests) stayed.
 TARGET_CHECK_MAX = 440          # characters of the hard check on the visible target, in every card and the reminder
 MAIN_JOB_MAX = 820              # characters of the main job line, with brief.md and board.md and the check
 TURN_GOAL_MAX = 600             # characters of the goal sentences in the turn anchor, with the check
@@ -42,19 +46,25 @@ REPLY_CHOICE_MAX = 50           # characters of the options clause inside the re
 ONE_PATH_MAX = 50               # characters of the one-path clause inside the reply layout
 REPLY_SHAPE_MAX = 1100          # characters of the reply layout, in the start card, the turn anchor and both Solo cards
 REPLY_EXAMPLE_MAX = 200         # characters of the example question, in the start card only
+VENDOR_CHECK_MAX, CONTEXT_LOCK_MAX = 550, 260   # characters of the two full rules, in the start cards only
+VENDOR_TURN_MAX, CONTEXT_TURN_MAX = 190, 80     # characters of their short forms, in the turn cards and the reminder
+START_RULES_MAX = VENDOR_CHECK_MAX + 1 + CONTEXT_LOCK_MAX + 1
+TURN_RULES_MAX = VENDOR_TURN_MAX + 1 + CONTEXT_TURN_MAX + 1
 START_CARD_MAX = (REST_START_CARD_MAX + MAIN_JOB_MAX + 1 + REPLY_SHAPE_MAX + 1
-                  + REPLY_EXAMPLE_MAX + 1)                                       # no memory/handover
-TURN_CARD_MAX = REST_TURN_CARD_MAX + TURN_GOAL_MAX + 1 + REPLY_SHAPE_MAX + 1    # no memory note
-TURN_CARD_WITH_MEMORY_MAX = REST_TURN_CARD_WITH_MEMORY_MAX + TURN_GOAL_MAX + 1 + REPLY_SHAPE_MAX + 1
+                  + REPLY_EXAMPLE_MAX + 1 + START_RULES_MAX)                     # no memory/handover
+TURN_CARD_MAX = REST_TURN_CARD_MAX + TURN_GOAL_MAX + 1 + REPLY_SHAPE_MAX + 1 + TURN_RULES_MAX    # no memory note
+TURN_CARD_WITH_MEMORY_MAX = REST_TURN_CARD_WITH_MEMORY_MAX + TURN_GOAL_MAX + 1 + REPLY_SHAPE_MAX + 1 + TURN_RULES_MAX
 SOLO_CLAUSES_MAX = REPLY_SHAPE_MAX + 1 + TARGET_CHECK_MAX + 1   # the layout and the check, in both Solo cards
-SOLO_CARD_MAX = 1900 + SOLO_CLAUSES_MAX                        # Solo start card without memory
-SOLO_TURN_MAX, SOLO_TURN_WITH_MEMORY_MAX = 550 + SOLO_CLAUSES_MAX, 660 + SOLO_CLAUSES_MAX
+SOLO_CARD_MAX = 1900 + SOLO_CLAUSES_MAX + START_RULES_MAX      # Solo start card without memory
+SOLO_TURN_MAX = 550 + SOLO_CLAUSES_MAX + TURN_RULES_MAX
+SOLO_TURN_WITH_MEMORY_MAX = 660 + SOLO_CLAUSES_MAX + TURN_RULES_MAX
 # The turn anchor of 912b090 with the style rule on had 17 negations in German. The calm, positive anchor keeps the
 # limit of 4. Its length limit (style rule on, wiki note off) went up from 1100: the bottom line, the unasked details
 # and the check on the visible target are new duties, and full sentences are longer than the telegraphic style. It went
 # up from 1660 to 1940 with the plain verdict, by the growth of the reply rule only (PlainVerdictTest), and to 2100 with
 # the lock on early target links, by the growth of the check (TargetLinkTest). The selection brake brought it down to 2040.
-TURN_ANCHOR_MAX = 2040
+# The short rules on vendors and client commands raised it by their own budget and nothing else (VendorAndContextTest).
+TURN_ANCHOR_MAX = 2040 + TURN_RULES_MAX
 ANCHOR_NEGATIONS_MAX = 4
 NEGATIONS = {"de": r"\b(nie|niemals|nicht|nichts|kein|keine|keinen|keiner|null|ohne)\b",
              "en": r"\b(no|never|not|nothing|without|don't|zero)\b"}
@@ -353,8 +363,11 @@ def turn_card(lang, cfg=None):
 
 def later_clauses(lang, start=False):
     """Length of the clauses with budgets of their own that a card carries: the reply layout (REPLY_SHAPE_MAX) in
-    the start card and the turn anchor, and the example question (REPLY_EXAMPLE_MAX) in the start card only."""
-    return len(cards.REPLY_SHAPE[lang]) + 1 + (len(cards.REPLY_EXAMPLE[lang]) + 1 if start else 0)
+    the start card and the turn anchor, the example question (REPLY_EXAMPLE_MAX) in the start card only, and the rules
+    on vendors and client commands, full in the start card and short in the turn anchor."""
+    rules = (cards.VENDOR_CHECK, cards.CONTEXT_LOCK) if start else (cards.VENDOR_TURN, cards.CONTEXT_TURN)
+    return (len(cards.REPLY_SHAPE[lang]) + 1 + (len(cards.REPLY_EXAMPLE[lang]) + 1 if start else 0)
+            + sum(len(rule[lang]) + 1 for rule in rules))
 
 
 def measured(card, lang):
@@ -397,10 +410,12 @@ class SoloCardsTest(IsolatedCase):
                 self.assertEqual(len(turn.splitlines()), 2)
                 self.assertLessEqual(len(turn), SOLO_TURN_WITH_MEMORY_MAX if vault else SOLO_TURN_MAX)
                 clauses = len(cards.REPLY_SHAPE[lang]) + 1 + len(cards.TARGET_CHECK[lang]) + 1
-                self.assertLessEqual(len(turn) - clauses, 660 if vault else 550)
+                rules = len(cards.SOLO_VENDOR_TURN[lang]) + 1 + len(cards.CONTEXT_TURN[lang]) + 1
+                self.assertLessEqual(len(turn) - clauses - rules, 660 if vault else 550)
                 if not vault:
                     self.assertLessEqual(len(card), SOLO_CARD_MAX)
-                    self.assertLessEqual(len(card) - clauses, 1900, "the rest got no room")
+                    rules = len(cards.SOLO_VENDOR_CHECK[lang]) + 1 + len(cards.CONTEXT_LOCK[lang]) + 1
+                    self.assertLessEqual(len(card) - clauses - rules, 1900, "the rest got no room")
                 for text in (card, turn):
                     self.assertTrue(text.startswith("[AH01 Solo |"))
                     self.assertIn("codex 40%", text)
@@ -569,9 +584,20 @@ THREE_AGENTS = ("agy", "claude", "codex")
 # wording with the bottom line and the check on the visible target (CalmSentencesTest) and the plain verdict first with
 # a short bottom line (PlainVerdictTest), the target URL only after the visual check (TargetLinkTest) and only the essentials
 # in the chat (EssentialsTest), a single action in the example (ContentBridgeTest) and the natural wording
-# (NaturalReplyTest):
+# (NaturalReplyTest), and the rules on vendors and client commands (VendorAndContextTest):
 # card_digest of every case of CardsWithoutMemoryTest.
 CARD_SHA256_WITHOUT_PI = {
+    ("en", "default"): "f8dd2b086a770b22a2f3cb8e2e7f789f136aefe4809750bbc46d0432f9570a94",
+    ("en", "three"): "f8dd2b086a770b22a2f3cb8e2e7f789f136aefe4809750bbc46d0432f9570a94",
+    ("en", "two"): "78175c5515f53061ef499b0114c254b4a6347431f722db8c7ff1e1e5af287680",
+    ("en", "pi table only"): "f8dd2b086a770b22a2f3cb8e2e7f789f136aefe4809750bbc46d0432f9570a94",
+    ("de", "default"): "051a1387e078ad9467c0ebd8e62872d26e31892536155834c327bcfc17a89ce7",
+    ("de", "three"): "051a1387e078ad9467c0ebd8e62872d26e31892536155834c327bcfc17a89ce7",
+    ("de", "two"): "2976f97a13dcf95c09dc816be48d9e7e63cc0e04edddf151998c3772e64e6fe1",
+    ("de", "pi table only"): "051a1387e078ad9467c0ebd8e62872d26e31892536155834c327bcfc17a89ce7",
+}
+# The same cards before the rules on vendors and client commands (9d6ddfe, VendorAndContextTest): only these rules were added.
+CARD_SHA256_BEFORE_VENDOR_RULES = {
     ("en", "default"): "08b6a6739a18deec0a6941b8a06356b50fa14c1a713949c7630e1018713556af",
     ("en", "three"): "08b6a6739a18deec0a6941b8a06356b50fa14c1a713949c7630e1018713556af",
     ("en", "two"): "6d59d7ca0431f8dc2bed64136ce1c0f9a91bfa0fbfd1da12cbc4b3ab06b5e9b9",
@@ -1381,7 +1407,8 @@ class Ste100CardsTest(IsolatedCase):
                 with self.subTest(lang=lang, card=name):
                     self.assertNotIn("ASD-STE100", text)
             lead = "Sprache: Antworte dem Nutzer auf Deutsch." if lang == "de" else "Language: Reply to the user in English."
-            self.assertEqual(off["reminder"], f"[AH01 | {lead} {REPLY_SHAPE[lang]} {TARGET_CHECK[lang]}]")
+            self.assertEqual(off["reminder"], f"[AH01 | {lead} {REPLY_SHAPE[lang]} {TARGET_CHECK[lang]} "
+                             f"{cards.VENDOR_TURN[lang]} {cards.CONTEXT_TURN[lang]}]")
 
     def test_on_in_every_conductor_solo_and_worker_card(self):
         for lang in ("de", "en"):
@@ -1593,9 +1620,16 @@ BEFORE_TARGET_LINK = {
 }
 
 
+def before_vendor_rules(card, lang):
+    """A conductor card without the rules on vendors and client commands, as in 9d6ddfe."""
+    for rule in (cards.VENDOR_CHECK, cards.CONTEXT_LOCK, cards.VENDOR_TURN, cards.CONTEXT_TURN):
+        card = card.replace(" " + rule[lang], "")
+    return card
+
+
 def before_natural(card, lang):
     """A conductor card mapped back to the wording it had before the natural reply rule (3e63a0a)."""
-    return card.replace(REPLY_RULE[lang], COUNTED_REPLY_RULE[lang])
+    return before_vendor_rules(card, lang).replace(REPLY_RULE[lang], COUNTED_REPLY_RULE[lang])
 
 
 def before_single_action(card, lang):
@@ -2159,3 +2193,100 @@ class NaturalReplyTest(IsolatedCase):
                 with self.subTest(lang=lang, cfg=label):
                     self.assertEqual(card_digest(old, self.tmp, lang, cfg, quota),
                                      CARD_SHA256_BEFORE_NATURAL[lang, label])
+
+
+class VendorAndContextTest(IsolatedCase):
+    """A conductor recommended three paid services in a row from memory or after a glance at price pages. Each time money
+    and hours of code were at stake before anyone had looked for complaints or tried real cases, and early junk hits were
+    patched around. When the user complained, it advertised a slash command of its client. The mistakes happened in
+    follow-up turns, so the start cards carry both rules in full and every follow-up turn carries them in short."""
+    COMMANDS = ("/learn", "/compact", "/teamwork", "/plan", "/goal", "/boost")
+    RESEARCH = {
+        "de": ("externe oder kostenpflichtige Dienste, APIs und Anbieter erst nach kritischer Marktrecherche",
+               "mehrere ernsthafte Alternativen", "realen Ausfällen, Entwickler-Kritik, regionaler Eignung und Kostenfallen",
+               "Herstellerseiten und dein Gedächtnis belegen nie Qualität",
+               "vor Einzahlung oder Codebau eine breite Stichprobe echter Projekt- und Randfälle",
+               "frühe Mülltreffer oder Fehlregionen bedeuten Abbruch statt Wegpatchen"),
+        "en": ("external or paid services, APIs and vendors only after critical market research",
+               "several serious alternatives", "real outages, developer criticism, regional fit and cost traps",
+               "vendor pages and your memory never prove quality",
+               "Before any deposit or code, test a broad sample of real project and edge cases",
+               "early junk hits or wrong regions mean stop instead of patching around them"),
+    }
+    LOCK = {"de": ("Bleibe strikt im ah01-Ablauf", "laufen über ah01, decisions.md und Wiki", "bleiben tabu",
+                   "auch als Empfehlung"),
+            "en": ("Stay strictly within the ah01 workflow", "run through ah01, decisions.md and the wiki",
+                   "are off limits", "also as a recommendation")}
+    TURN = {"de": ("externe oder bezahlte Dienste erst, wenn", "Alternativen, Ausfälle und Kritik geprüft",
+                   "teste vor Geld oder Code breit an echten Fällen", "Bleibe in ah01", "`/learn`", "`/compact`", "tabu"),
+            "en": ("external or paid services only after", "checked alternatives, outages and criticism",
+                   "test them broadly on real cases before money or code", "Stay in ah01", "`/learn`", "`/compact`",
+                   "off limits")}
+    SCOUT = {"de": ("sofort ohne Rückfrage einen lesenden `research`-Scout nach [roles]", "sofort gestarteter `research`-Scout"),
+             "en": ("Start a read-only `research` scout per [roles] for it at once, without asking",
+                    "`research` scout, started at once")}
+    SELF = {"de": ("Recherchiere dafür selbst gründlich", "du selbst gründlich"),
+            "en": ("Do this research thoroughly yourself", "you have thoroughly checked")}
+
+    def test_start_cards_carry_both_rules_in_full(self):
+        for lang in ("de", "en"):
+            texts = CalmSentencesTest.rendered(self, lang)
+            for name, research, other in (("conductor start", self.SCOUT, self.SELF), ("solo start", self.SELF, self.SCOUT)):
+                for phrase in (*self.RESEARCH[lang], *self.LOCK[lang], research[lang][0]):
+                    with self.subTest(lang=lang, card=name, phrase=phrase):
+                        self.assertEqual(texts[name].count(phrase), 1)
+                for command in self.COMMANDS:
+                    with self.subTest(lang=lang, card=name, command=command):
+                        self.assertEqual(texts[name].count(f"`{command}`"), 1)
+                self.assertNotIn(other[lang][0], texts[name])
+
+    def test_every_follow_up_turn_carries_both_rules_in_short(self):
+        for lang in ("de", "en"):
+            texts = CalmSentencesTest.rendered(self, lang)
+            for name, research, other in (("conductor turn", self.SCOUT, self.SELF), ("reminder", self.SCOUT, self.SELF),
+                                          ("solo turn", self.SELF, self.SCOUT)):
+                for phrase in (*self.TURN[lang], research[lang][1]):
+                    with self.subTest(lang=lang, card=name, phrase=phrase):
+                        self.assertEqual(texts[name].count(phrase), 1)
+                self.assertNotIn(other[lang][1], texts[name])
+
+    def test_solo_never_hears_of_a_scout(self):
+        for lang in ("de", "en"):
+            texts = CalmSentencesTest.rendered(self, lang)
+            for name in ("solo start", "solo turn"):
+                with self.subTest(lang=lang, card=name):
+                    self.assertNotIn("scout", texts[name].lower())
+
+    def test_the_rules_stand_with_the_brief_and_with_delegation(self):
+        """The lock follows the brief and decisions.md in rule 1, the vendor rule follows delegation in rule 3."""
+        for lang in ("de", "en"):
+            lines = start_card(lang).splitlines()
+            with self.subTest(lang=lang):
+                self.assertTrue(lines[3].startswith("1. ") and lines[3].endswith(" " + cards.CONTEXT_LOCK[lang]))
+                self.assertTrue(lines[5].startswith("3. ") and lines[5].endswith(" " + cards.VENDOR_CHECK[lang]))
+
+    def test_wording_is_calm_and_within_its_budgets(self):
+        for rule, budget in ((cards.VENDOR_CHECK, VENDOR_CHECK_MAX), (cards.SOLO_VENDOR_CHECK, VENDOR_CHECK_MAX),
+                             (cards.CONTEXT_LOCK, CONTEXT_LOCK_MAX), (cards.VENDOR_TURN, VENDOR_TURN_MAX),
+                             (cards.SOLO_VENDOR_TURN, VENDOR_TURN_MAX), (cards.CONTEXT_TURN, CONTEXT_TURN_MAX)):
+            for lang in ("de", "en"):
+                with self.subTest(lang=lang, rule=rule[lang][:40]):
+                    self.assertLessEqual(len(rule[lang]), budget)
+                    self.assertNotRegex(rule[lang], "[()–—]")
+
+    def test_the_short_rules_add_no_negation(self):
+        for lang in ("de", "en"):
+            for rule in (cards.VENDOR_TURN, cards.SOLO_VENDOR_TURN, cards.CONTEXT_TURN):
+                with self.subTest(lang=lang, rule=rule[lang][:40]):
+                    self.assertEqual(re.findall(NEGATIONS[lang], rule[lang], re.IGNORECASE), [])
+
+    def test_only_the_new_rules_were_added_to_the_cards(self):
+        """Without the new rules every snapshot card is byte for byte the one of 9d6ddfe."""
+        for lang in ("en", "de"):
+            quota = QuotaWarningTest.warned_quota(self, lang)
+            old = types.SimpleNamespace(quota_line=cards.quota_line, conductor_card=lambda *args, **kwargs:
+                                        before_vendor_rules(cards.conductor_card(*args, **kwargs), kwargs["lang"]))
+            for label, cfg in three_agent_configs().items():
+                with self.subTest(lang=lang, cfg=label):
+                    self.assertEqual(card_digest(old, self.tmp, lang, cfg, quota),
+                                     CARD_SHA256_BEFORE_VENDOR_RULES[lang, label])

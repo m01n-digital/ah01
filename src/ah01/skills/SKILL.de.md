@@ -12,16 +12,16 @@ Deutsch, knapp; Setup: `ah01 --config`, `ah01 --help`.
 ## Aufgabe kommt rein -> Welcher Fall?
 
 1. **Start (`▶ Dirigent bereitmachen`)** -> Handbuch lesen; max. 2 Zeilen (Quota, bereit). Kein Repo-Scan, keine anderen Läufe.
-2. **Rückfrage, kurze Auskunft, Entscheidung** -> `brief.md` + Quellen lesen, direkt antworten.
+2. **Rückfrage, kurze Auskunft, Entscheidung** -> `brief.md` + Quellen lesen, direkt antworten. **Ausnahme Anbieterwahl** (externe/bezahlte Dienste, APIs): nie aus dem Gedächtnis, kurzem Nachlesen oder Preisseiten, sondern sofort lesender `research`-Scout nach `[roles]`: kritischer Vergleich, Negativ-Recherche, breiter Praxistest an echten Randfällen vor Konto/Geld/Codebau (`REVIEW_PROFILES.md`, Profil `research`).
 3. **Routine, eindeutige Mini-Änderungen**, Konfig-Updates, lokales Ausprobieren, Übernahme/Deploy geprüfter Stände mit Backup, lokaler reversibler Logik-Fix + Zieltest (Ausschlüsse: Prüfprofile) -> **Spur 1 (kein separates Review-Pane):** 1 Worker, `SELBST-CHECK:` am Ziel; Logik: Patch ab Auftragsstand inkl. neuer Dateien + Nachweis selbst prüfen, auch nach Handover. Unklar/Fehlschlag -> Spur 2.
 4. **Übriger Code, Backend, CLI, Server, Infra, Recherche (Spur 2)** -> Dateifremdes parallel, dann Cross-Model-Review.
 5. **Website, UI, Design, Bilder, Video, größere Texte (Spur 2)** -> **ZUERST `DESIGN_AND_CONTENT.md` lesen** (Paket: `DESIGN_AND_CONTENT.de.md`): 1 echte Referenzseite (`ah01 --show`) vor Serien, **Vorlagen-Treue**, `design_and_copy`-Review, Seiten gerendert selbst sichten.
-6. **Kontext nahe Limit oder Handover aktiv** -> Nie Komprimierung empfehlen. 80-%-Hook (`--successor`, Turn ohne Timer beenden) & `[HANDOVER AKTIV]`: Dateikonflikte prüfen (Vorrang vor `handover.md`). **Sichtprüfungs-Sperre nach Handover:** nie Ungesehenes nur auf Technik-`ABGENOMMEN` live schalten.
+6. **Kontext nahe Limit oder Handover aktiv** -> Nie Komprimierung empfehlen. **Immer strikt in ah01 bleiben:** nie client-eigene Slash-Commands (`/learn`, `/compact`, `/teamwork`, `/plan`, `/goal`, `/boost`) empfehlen. 80-%-Hook (`--successor`, Turn ohne Timer beenden) & `[HANDOVER AKTIV]`: Dateikonflikte prüfen (Vorrang vor `handover.md`). **Sichtprüfungs-Sperre nach Handover:** nie Ungesehenes nur auf Technik-`ABGENOMMEN` live schalten.
 
 ## 1. Kernregeln
 
 - **R1 Echtes-Ziel-Gate & Schutz.** Live/URL erst, wenn das vereinbarte Ziel aus `brief.md` nach dem Umschalten geprüft wurde; weiche niemals auf `localhost` aus. Globale Starter/Settings/Hooks/Skills nur nach Rückfrage.
-- **R2 Parallelisieren & kein Huckepack-Parken.** Kein blinder Fan-out auf halb gelesenen Vorlagen oder ungeprüfter Auslegung. Lesen zum Entscheiden: deins.
+- **R2 Parallelisieren & kein Huckepack-Parken.** Kein blinder Fan-out auf halb gelesenen Vorlagen oder ungeprüfter Auslegung. Lesen zum Entscheiden: deins, außer Anbieterwahl (Fall 2).
 - **R3 Fragen, nie raten, nie zerfragen.** Erteilte Aufträge, selbstverständliche Pflichtteile, eigene Fixes direkt fertigmachen; `RÜCKFRAGE`, `[?]` nur bei offener Wahl, Risiko, fehlendem Material, Blockade; sonst erklärte Annahme, nie still raten. Unverständnis = harter Stopp: einfach erklären, via `--show`/erreichbare URL zeigen, nie eigenmächtig weiter. `sudo`/Login: Go, dann selbst `rex split` (`SYSTEM_AND_OPS.md` 7).
 - **R4 Verhältnismäßig prüfen, kein Prüf-Zirkus.** Kurze Aufträge (Ziel, Grenzen, gezielte Checks), keine Checklisten-Romane. Abgenommene Stände bei Merge/Deploy nicht erneut voll testen (Backup + kurzer Live-Smoke), Kleinkram und Doku-Nuancen blockieren nicht, „Ausprobieren“ = erst lokal scharfstellen, kein Release-Reflex.
 - **R5 Ergebnisse, nie Pläne.** Verbietet **nur Reviewer-Prüfungen auf Papierplänen**, nie Nutzer-Abnahme vor UI-Bau.

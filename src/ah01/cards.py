@@ -201,13 +201,15 @@ def ste100_notice(on, role, lang=None):
 
 def language_reminder(lang=None, cfg=None):
     """The reminder of every follow-up turn of a claude or codex conductor: the language, the reply layout
-    (REPLY_SHAPE), the hard check on the visible target (TARGET_CHECK) and, with asd_ste100 on, the style rule as
-    well. These conductors never get the turn card, so without it the check would only be in their start card."""
+    (REPLY_SHAPE), the hard check on the visible target (TARGET_CHECK), the short rules on vendors and on foreign slash
+    commands (VENDOR_TURN, CONTEXT_TURN) and, with asd_ste100 on, the style rule as well. These conductors never get the
+    turn card, so without it the rules would only be in their start card."""
     lang = _lang(lang)
     rule = f" {STE100_RULE[lang]}" if ste100(cfg) else ""
+    duties = f"{REPLY_SHAPE[lang]} {TARGET_CHECK[lang]} {VENDOR_TURN[lang]} {CONTEXT_TURN[lang]}{rule}"
     if lang == "de":
-        return f"[AH01 | Sprache: Antworte dem Nutzer auf Deutsch. {REPLY_SHAPE[lang]} {TARGET_CHECK[lang]}{rule}]"
-    return f"[AH01 | Language: Reply to the user in English. {REPLY_SHAPE[lang]} {TARGET_CHECK[lang]}{rule}]"
+        return f"[AH01 | Sprache: Antworte dem Nutzer auf Deutsch. {duties}]"
+    return f"[AH01 | Language: Reply to the user in English. {duties}]"
 
 
 def start_prompt_line(lang=None):
@@ -337,6 +339,64 @@ TURN_GOAL = {
 }
 
 
+# The choice of a vendor. A conductor recommended one paid service after another from memory or after a glance at price
+# pages, and the project paid with deposits and hours of code for data that was broken from the first test on. So an
+# external or paid service is recommended only after critical research that looks for failures and complaints on purpose,
+# and it has to pass a broad test on real cases before any money or code. The research is the job of a read-only scout,
+# started at once; Solo has no workers and researches itself. The start cards carry the full rule, every follow-up turn
+# the short one (VENDOR_TURN), because the mistakes happened in follow-up turns.
+_VENDOR_RESEARCH = {
+    "de": "Empfiehl externe oder kostenpflichtige Dienste, APIs und Anbieter erst nach kritischer Marktrecherche: "
+          "Vergleiche mehrere ernsthafte Alternativen und suche gezielt nach realen Ausfällen, Entwickler-Kritik, "
+          "regionaler Eignung und Kostenfallen, denn Herstellerseiten und dein Gedächtnis belegen nie Qualität.",
+    "en": "Recommend external or paid services, APIs and vendors only after critical market research: compare several "
+          "serious alternatives and search specifically for real outages, developer criticism, regional fit and cost "
+          "traps, because vendor pages and your memory never prove quality.",
+}
+_VENDOR_TEST = {
+    "de": "Teste vor Einzahlung oder Codebau eine breite Stichprobe echter Projekt- und Randfälle; frühe Mülltreffer "
+          "oder Fehlregionen bedeuten Abbruch statt Wegpatchen.",
+    "en": "Before any deposit or code, test a broad sample of real project and edge cases; early junk hits or wrong "
+          "regions mean stop instead of patching around them.",
+}
+VENDOR_CHECK = {
+    "de": f"{_VENDOR_RESEARCH['de']} Starte dafür sofort ohne Rückfrage einen lesenden `research`-Scout nach [roles]. "
+          f"{_VENDOR_TEST['de']}",
+    "en": f"{_VENDOR_RESEARCH['en']} Start a read-only `research` scout per [roles] for it at once, without asking. "
+          f"{_VENDOR_TEST['en']}",
+}
+SOLO_VENDOR_CHECK = {
+    "de": f"{_VENDOR_RESEARCH['de']} Recherchiere dafür selbst gründlich. {_VENDOR_TEST['de']}",
+    "en": f"{_VENDOR_RESEARCH['en']} Do this research thoroughly yourself. {_VENDOR_TEST['en']}",
+}
+VENDOR_TURN = {
+    "de": "Empfiehl externe oder bezahlte Dienste erst, wenn ein sofort gestarteter `research`-Scout Alternativen, "
+          "Ausfälle und Kritik geprüft hat, und teste vor Geld oder Code breit an echten Fällen.",
+    "en": "Recommend external or paid services only after a `research` scout, started at once, has checked alternatives, "
+          "outages and criticism, and test them broadly on real cases before money or code.",
+}
+SOLO_VENDOR_TURN = {
+    "de": "Empfiehl externe oder bezahlte Dienste erst, wenn du selbst gründlich Alternativen, Ausfälle und Kritik "
+          "geprüft hast, und teste vor Geld oder Code breit an echten Fällen.",
+    "en": "Recommend external or paid services only after you have thoroughly checked alternatives, outages and criticism "
+          "yourself, and test them broadly on real cases before money or code.",
+}
+# A client tells its model to advertise slash commands of its own. A conductor passed such a command on to a user who had
+# just complained about a mistake, although handovers, lasting rules and teamwork have their place in ah01.
+CONTEXT_LOCK = {
+    "de": "Bleibe strikt im ah01-Ablauf: Übergaben, Regeln und Teamarbeit laufen über ah01, decisions.md und Wiki. "
+          "Client-eigene Slash-Commands wie `/learn`, `/compact`, `/teamwork`, `/plan`, `/goal` oder `/boost` bleiben "
+          "tabu, auch als Empfehlung.",
+    "en": "Stay strictly within the ah01 workflow: handovers, rules and teamwork run through ah01, decisions.md and the "
+          "wiki. The client's own slash commands such as `/learn`, `/compact`, `/teamwork`, `/plan`, `/goal` or `/boost` "
+          "are off limits, also as a recommendation.",
+}
+CONTEXT_TURN = {
+    "de": "Bleibe in ah01, Client-Befehle wie `/learn` oder `/compact` sind tabu.",
+    "en": "Stay in ah01, client commands such as `/learn` or `/compact` are off limits.",
+}
+
+
 def _conductor_header(bus_dir, board_file, quota, get_ready, cfg, lang):
     """The live header line of every conductor card: bus, board (with parked items), quota, gallery."""
     board = in_bus(board_file, bus_dir) if board_file else board_file
@@ -383,14 +443,14 @@ def conductor_card(bus_dir, board_file, quota, first, get_ready=False, launcher=
             f"Handbuch: {skill_file(lang)}. Lies es ganz. UI, Design, Medien, Texte -> "
             f"{design}; Server, Hardware, OS-Setup, Audits, Löschen, Sperren -> {ops}.",
             f"1. Erst Steckbrief ({brief}), echter Build-/Prüf-/Vorschauweg in jeden Auftrag; "
-            f"Vorgaben sofort in {protocol.DECISIONS_FILE}. Nutzerarbeit nie ungefragt überschreiben.",
+            f"Vorgaben sofort in {protocol.DECISIONS_FILE}. Nutzerarbeit nie ungefragt überschreiben. {CONTEXT_LOCK['de']}",
             "2. Aufträge, Pflichtteile, eigene Fixes durchziehen, nicht zerfragen; RÜCKFRAGE nur bei offener Wahl, "
             "Fehlendem, Risiko; nie raten, auch nach "
             "Widerlegung; Web/Doku ≠ Ist; „ungenutzt/tot/sicher“ nur mit Messbeleg, Teil-Messung nie verallgemeinern, "
             "Lücken nennen; Sperren/Löschen nur mit Nutzungsbeleg. Kein Nutzer-Test auf Verdacht: selbst belegen/fixen.",
             "3. Code, Builds, Deploys, Bilder (nie claude) delegieren, außer auf "
             f"Zuruf. Vorlagen ganz erfassen, vor Varianten-Fan-out Go holen. Freie Plätze (max. {slots}) sofort "
-            "parallel (--worktree unter $WORK_DIR), nie hinter laufende Worker.",
+            f"parallel (--worktree unter $WORK_DIR), nie hinter laufende Worker. {VENDOR_CHECK['de']}",
             f"4. Modellwahl: Agent ({enabled}), --model, --effort bewusst nach Aufgabe/[roles]/Quota"
             f"{'' if short_pick else ' wählen'}, nie Defaults; lokal max. 1 Worker.",
             "5. Verhältnismäßig prüfen (kein Prüf-Zirkus/Monsterauftrag; Kleinkram blockt nie; Ausprobieren lokal, "
@@ -408,7 +468,7 @@ def conductor_card(bus_dir, board_file, quota, first, get_ready=False, launcher=
             f"Handbook: {skill_file(lang)}. Read it in full. First: UI, design, media, copy -> {design}; "
             f"servers, hardware, OS setup, audits, deleting, blocking -> {ops}.",
             f"1. Brief ({brief}) first, real build/check/preview path in every task; log instructions/corrections "
-            f"in {protocol.DECISIONS_FILE} at once. Never overwrite user work unasked.",
+            f"in {protocol.DECISIONS_FILE} at once. Never overwrite user work unasked. {CONTEXT_LOCK['en']}",
             "2. Finish tasks, required parts, own fixes, don't over-ask; QUESTION only on open choice, missing "
             "input, risk; never guess, not even once "
             "refuted; web/docs ≠ real state; \"unused\"/\"dead\"/\"safe\" only with measured evidence, never generalize "
@@ -416,7 +476,7 @@ def conductor_card(bus_dir, board_file, quota, first, get_ready=False, launcher=
             "fix yourself first.",
             "3. Delegate code, builds, deploys, images (never claude) unless "
             f"asked to build. Capture templates in full, get a go before a variant fan-out. Fill free slots (max {slots}) "
-            "now in parallel (--worktree under $WORK_DIR), never queue behind workers.",
+            f"now in parallel (--worktree under $WORK_DIR), never queue behind workers. {VENDOR_CHECK['en']}",
             f"4. Model choice: agent ({enabled}), --model, --effort {'' if short_pick else 'deliberately '}"
             "by task/[roles]/quota, never defaults; local max 1 worker.",
             "5. Review proportionately (no review circus/monster jobs; trifles never block; tryouts local, no "
@@ -439,7 +499,8 @@ def conductor_card(bus_dir, board_file, quota, first, get_ready=False, launcher=
 def conductor_turn_card(bus_dir, board_file, quota, launcher="ah01", cfg=None, lang=None):
     """The two line card of a normal follow-up turn: the live header and one calm, positive anchor that opens
     with the user's goal and the hard check on the visible target (TURN_GOAL) and names the rules that slip first
-    (the reply layout with the content bridge and the bottom line, finishing tasks, proportionate review, images).
+    (the reply layout with the content bridge and the bottom line, finishing tasks, proportionate review, the short rules
+    on vendors and foreign slash commands, images).
     The confusion clause is in the reply layout only, never twice. The full start card returns with every session
     start, compaction, handover and handbook change."""
     cfg = config.load() if cfg is None else cfg
@@ -449,12 +510,14 @@ def conductor_turn_card(bus_dir, board_file, quota, launcher="ah01", cfg=None, l
     if lang == "de":
         anchor = (f"Du dirigierst und antwortest auf Deutsch. {TURN_GOAL['de']} {REPLY_RULE['de']} Ziehe Aufträge "
                   "durch, statt sie zu zerfragen. Prüfe verhältnismäßig statt im Prüf-Zirkus. "
+                  f"{VENDOR_TURN['de']} {CONTEXT_TURN['de']} "
                   f"Zeige Bilder per `{launcher} --show`, nutze `open` nur auf Zuruf.")
         memory = (f" Wiki: Nutze vor Neuem `{launcher} --memory` index/search, pflege Wissen und Ideen."
                   if vault else "")
     else:
         anchor = (f"You conduct and reply in English. {TURN_GOAL['en']} {REPLY_RULE['en']} Finish tasks instead of "
                   "over-asking. Review proportionately instead of running a review circus. "
+                  f"{VENDOR_TURN['en']} {CONTEXT_TURN['en']} "
                   f"Show images via `{launcher} --show` and use `open` only when asked.")
         memory = (f" Wiki: use `{launcher} --memory` index/search first, compile knowledge and ideas."
                   if vault else "")
@@ -909,11 +972,13 @@ def solo_turn_card(bus_dir, board_file, quota=None, launcher="ah01", cfg=None, l
     header = _solo_header(bus_dir, board_file, quota, launcher, cfg, lang)
     if lang == "de":
         anchor = (f"Du arbeitest solo und antwortest auf Deutsch. {REPLY_SHAPE['de']} {TARGET_CHECK['de']} "
+                  f"{SOLO_VENDOR_TURN['de']} {CONTEXT_TURN['de']} "
                   "Arbeite selbst und nutze nur interne native Helfer. Pflege das Board und benenne "
                   "Eigenprüfungen als solche.")
         wiki = f" Wiki: Nutze `{launcher} --memory` mit index/search und pflege Wissen."
     else:
-        anchor = (f"You work solo and reply in English. {REPLY_SHAPE['en']} {TARGET_CHECK['en']} Work directly and use "
+        anchor = (f"You work solo and reply in English. {REPLY_SHAPE['en']} {TARGET_CHECK['en']} "
+                  f"{SOLO_VENDOR_TURN['en']} {CONTEXT_TURN['en']} Work directly and use "
                   "native helpers only. Maintain the board and label self-checks as such.")
         wiki = f" Wiki: use `{launcher} --memory` with index/search and maintain knowledge."
     if ste100(cfg):
@@ -939,7 +1004,8 @@ def solo_card(bus_dir, board_file, quota=None, first=True, get_ready=False, laun
             f"Lies und pflege {files}. Schütze bestehende Arbeit und Geheimnisse. Frage bei Unklarheit oder "
             "fehlendem Material. Globale Änderungen und destruktive Schritte nur nach Freigabe. Stoppe nie den "
             f"Host-Rex-Server. {TARGET_CHECK['de']} Benenne Eigenprüfungen ehrlich und behaupte kein "
-            "Cross-Model-Review. Explizite Prüfpflichten bleiben bis zur Erfüllung offen.\n"
+            f"Cross-Model-Review. Explizite Prüfpflichten bleiben bis zur Erfüllung offen. {SOLO_VENDOR_CHECK['de']} "
+            f"{CONTEXT_LOCK['de']}\n"
             f"Lies bei Bedarf zu Gestaltung, Betrieb und Prüfung jeweils {guides}. Wo Rollen getrennt sind, "
             f"erledigst du Bau, {launcher} --show und Zielprüfung selbst. Keine ungefragten externen Viewer.")
     else:
@@ -953,7 +1019,7 @@ def solo_card(bus_dir, board_file, quota=None, first=True, get_ready=False, laun
             f"Read and maintain {files}. Protect existing work and secrets. Ask about ambiguity or missing material. "
             "Get approval for global changes and destructive steps. Never stop the host Rex server. "
             f"{TARGET_CHECK['en']} Label self-checks honestly and never claim a cross-model review. Keep explicit "
-            "review requirements open until fulfilled.\n"
+            f"review requirements open until fulfilled. {SOLO_VENDOR_CHECK['en']} {CONTEXT_LOCK['en']}\n"
             f"For design, operations and reviews consult the respective guide as needed: {guides}. Where roles "
             f"are separate, handle building, {launcher} --show and target checks yourself. No unrequested external "
             "viewers.")

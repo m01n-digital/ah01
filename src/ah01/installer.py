@@ -41,7 +41,7 @@ SKILL_NAME = "ah01"
 INSTALLED_FILES = ("SKILL.md", "DESIGN_AND_CONTENT.md", "REVIEW_PROFILES.md", "SYSTEM_AND_OPS.md")
 # SHA-256 digests of unmodified previous packaged skill files (cf11691, 1113b14, 33a950c, 750e5c3, 1f52652, 04c2689,
 # a659868, 9901a72, 51f2d3f, 0b7c028, ba956a1, 4bf74e5, eea4dd3, 1a35968, 9bf06be, cd2b928, e3d2ef8, 378014b,
-# 55c763d, 174c75d, 1d59827, f93b2a4, b886d9e, ecb9b3d;
+# 55c763d, 174c75d, 1d59827, f93b2a4, b886d9e, ecb9b3d, 6ad32d1, a9ce483;
 # EN & DE), so upgrades preserve existing user backups and --uninstall-skill removes clean legacy installs.
 _PREVIOUS_PACKAGED_SHA256 = {
     "SKILL.md": frozenset({
@@ -69,6 +69,8 @@ _PREVIOUS_PACKAGED_SHA256 = {
         "678973af1b63fbe79f718ffe89d455813127c52ce42be84c821f93f529814788",  # ecb9b3d DE (after v0.3.0)
         "8f3713f3d793ea052b8b8870abad295068a09cc808040a027b1eabed51780512",  # e7f60d3 EN
         "3446591c4e158f8a5a992850d90481bb7eea81a0e19a1d59606b4ad4704677a0",  # e7f60d3 DE
+        "9e8fe6c3713f4d5e78de4279eb28bb584a13dc9830231f8a52ceecc584387a8c",  # 6ad32d1 EN (v0.4.0-v0.5.1)
+        "8d04c46b06ee47cd1f1054f3afca57c0886de0aac493fac517954b44b1960591",  # 6ad32d1 DE (v0.4.0-v0.5.1)
     }),
     "DESIGN_AND_CONTENT.md": frozenset({
         "ee75ae8fc9dbf7221ef292477c92809beacd714e39f6d8152faa421bd65a95d5",  # 1f52652 EN
@@ -125,6 +127,8 @@ _PREVIOUS_PACKAGED_SHA256 = {
         "bdf88841b53e817ea6c4e54737bed45c4f62341dd65402f4316f475ff2c40a1e",  # b886d9e DE (v0.3.0 to ecb9b3d)
         "a02ca6dc33ba7abd3ed84406a35b61bd19af3b4286f8507d23581b50ccf88daa",  # a000a60 EN
         "0348e416bd9509e6a5d0c574d83469d13d16877a5502cfc6142b3045fc2363ec",  # a000a60 DE
+        "64afd3d05724678375c2ec67726b5d85a73ea41132841a2225b6e7fac6e0df1f",  # a9ce483 EN (v0.4.0-v0.5.1)
+        "48ad5efc49914431131455c33b1168c5cd2417caa4008f57818e314376a94748",  # a9ce483 DE (v0.4.0-v0.5.1)
     }),
     "SYSTEM_AND_OPS.md": frozenset({
         "5f3e446e8b3b100f3509eae2aa746d03c09ca3195bc3244193a7d66575d971ea",  # 04c2689 EN

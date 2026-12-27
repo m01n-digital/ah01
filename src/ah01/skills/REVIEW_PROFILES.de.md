@@ -52,6 +52,6 @@ Jeder Auftrag nennt ein `PRÜFPROFIL:`; es gelten Vorspann und passender Abschni
 
 ## Profil: research
 - Nur lesend: keine Änderung an Repo, Zielsystem oder Konten, Entwürfe nur im Bericht.
-- Jede Aussage mit echter Quelle (Datei:Zeile, Befehlsausgabe, datierter Link).
-- Die Auftragsfrage beantworten; Messlücken und ungeprüfte Annahmen offen nennen.
+- Die Auftragsfrage beantworten, jede Aussage mit echter Quelle (Datei:Zeile, Befehlsausgabe, datierter Link); Messlücken und ungeprüfte Annahmen offen nennen.
 - Optionen mit Abwägung, Empfehlung nur belegt; offene Wahl -> `RÜCKFRAGE`.
+- **Anbieter- und Dienstwahl:** mehrere ernsthafte Alternativen vergleichen, Zuverlässigkeit und Eignung vor billig/kostenlos. Gezielte Negativ-Recherche: reale Ausfälle, Entwickler-Kritik (Issues, Foren, unabhängige Tests), regionale/sprachliche Eignung, Kostenfallen (Mindestaufladung, bezahlte Fehler-Requests, Verfall, Erstattung), Seriosität; Hersteller- und Preisseiten sind kein Qualitätsbeleg. Vor Konto/Einzahlung und Codebau einen breiten Praxistest über echte Projekt- und Randfälle gegen reale Ergebnisse festlegen; früher Datenmüll oder Fehlregionen = durchgefallen, kein Patch-Fall.

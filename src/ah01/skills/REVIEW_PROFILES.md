@@ -52,6 +52,6 @@ Every task names a `REVIEW PROFILE:`; this preamble and the matching section app
 
 ## Profile: research
 - Read-only: no change to the repo, the target system or accounts, drafts only in the report.
-- Every claim with a real source (file:line, command output, dated link).
-- Answer the task's question; name measurement gaps and unverified assumptions openly.
+- Answer the task's question, every claim with a real source (file:line, command output, dated link); name measurement gaps and unverified assumptions openly.
 - Options with trade-offs, a recommendation only with evidence; open choice -> `QUESTION`.
+- **Vendor and service choice:** compare several serious alternatives, reliability and fit before cheap/free. Search specifically for the negative: real outages, developer criticism (issues, forums, independent tests), regional/language fit, cost traps (minimum top-up, billed failed requests, expiry, refunds), trustworthiness; vendor and price pages are no proof of quality. Before any account/deposit and code, define a broad practical test on real project and edge cases against real results; early junk data or wrong regions = failed, not a case for patching.

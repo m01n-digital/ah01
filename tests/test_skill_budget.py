@@ -12,9 +12,12 @@ from tests.helpers import SRC
 
 SKILLS_DIR = os.path.join(SRC, "ah01", "skills")
 # Byte budgets per file (EN and DE), tightened in the skill diet after v0.2.15.
+# The vendor choice and the lock on client commands (VendorChoiceTest) are new duties. The handbook was full to the last
+# byte and nearly every phrase in it is pinned, so it went up from 7000 to 7500 and the review profiles from 7500 to
+# 8100, where merging the two evidence points of the research profile already made some room.
 BUDGETS = {
-    "SKILL": 7000,
-    "REVIEW_PROFILES": 7500,
+    "SKILL": 7500,
+    "REVIEW_PROFILES": 8100,
     "DESIGN_AND_CONTENT": 4200,
     "SYSTEM_AND_OPS": 3800,
 }
@@ -807,6 +810,75 @@ class HandbookTest(unittest.TestCase):
             with self.subTest(name=name):
                 self.assertNotIn("--kind pi", read_skill(name))
                 self.assertNotIn("--pi", read_skill(name))
+
+
+class VendorChoiceTest(unittest.TestCase):
+    """A vendor question looked like a short lookup, so conductors answered it from memory or from price pages. The
+    handbook now takes it out of that branch and sends a research scout at once; the research profile says what the
+    scout has to check. The client's own slash commands stay out of ah01."""
+    BRANCH = {
+        "SKILL.de.md": ("**Ausnahme Anbieterwahl** (externe/bezahlte Dienste, APIs)",
+                        "nie aus dem Gedächtnis, kurzem Nachlesen oder Preisseiten",
+                        "sofort lesender `research`-Scout nach `[roles]`", "kritischer Vergleich, Negativ-Recherche",
+                        "breiter Praxistest an echten Randfällen vor Konto/Geld/Codebau",
+                        "(`REVIEW_PROFILES.md`, Profil `research`)"),
+        "SKILL.md": ("**Exception vendor choice** (external/paid services, APIs)",
+                     "never from memory, a quick read of your own or price pages",
+                     "at once a read-only `research` scout per `[roles]`", "critical comparison, search for failures",
+                     "broad practical test on real edge cases before account/money/code",
+                     "(`REVIEW_PROFILES.md`, profile `research`)"),
+    }
+    READING = {"SKILL.de.md": "Lesen zum Entscheiden: deins, außer Anbieterwahl (Fall 2).",
+               "SKILL.md": "Reading to decide: yours, except vendor choice (branch 2)."}
+    LOCK = {"SKILL.de.md": ("**Immer strikt in ah01 bleiben:** nie client-eigene Slash-Commands (", ") empfehlen."),
+            "SKILL.md": ("**Always stay strictly in ah01:** never recommend the client's own slash commands (", ").")}
+    COMMANDS = "`/learn`, `/compact`, `/teamwork`, `/plan`, `/goal`, `/boost`"
+    PROFILE = {
+        "REVIEW_PROFILES.de.md": (
+            "**Anbieter- und Dienstwahl:**", "mehrere ernsthafte Alternativen",
+            "Zuverlässigkeit und Eignung vor billig/kostenlos", "Gezielte Negativ-Recherche", "reale Ausfälle",
+            "Entwickler-Kritik (Issues, Foren, unabhängige Tests)", "regionale/sprachliche Eignung",
+            "Kostenfallen (Mindestaufladung, bezahlte Fehler-Requests, Verfall, Erstattung)", "Seriosität",
+            "Hersteller- und Preisseiten sind kein Qualitätsbeleg",
+            "Vor Konto/Einzahlung und Codebau einen breiten Praxistest über echte Projekt- und Randfälle gegen reale "
+            "Ergebnisse", "früher Datenmüll oder Fehlregionen = durchgefallen, kein Patch-Fall"),
+        "REVIEW_PROFILES.md": (
+            "**Vendor and service choice:**", "several serious alternatives", "reliability and fit before cheap/free",
+            "Search specifically for the negative", "real outages",
+            "developer criticism (issues, forums, independent tests)", "regional/language fit",
+            "cost traps (minimum top-up, billed failed requests, expiry, refunds)", "trustworthiness",
+            "vendor and price pages are no proof of quality",
+            "Before any account/deposit and code, define a broad practical test on real project and edge cases against "
+            "real results", "early junk data or wrong regions = failed, not a case for patching"),
+    }
+
+    def test_the_lookup_branch_sends_vendor_questions_to_a_scout(self):
+        for name, phrases in self.BRANCH.items():
+            text = read_skill(name)
+            branch = [line for line in text[:text.index("## 1.")].splitlines() if line.startswith("2. **")]
+            self.assertEqual(len(branch), 1, name)
+            for phrase in phrases:
+                with self.subTest(file=name, phrase=phrase):
+                    self.assertIn(phrase, branch[0])
+            r2 = [line for line in text.splitlines() if line.startswith("- **R2 ")]
+            with self.subTest(file=name, place="R2"):
+                self.assertIn(self.READING[name], r2[0])
+
+    def test_the_client_commands_stay_out_next_to_the_compaction_ban(self):
+        for name, (lead, end) in self.LOCK.items():
+            text = read_skill(name)
+            branch = [line for line in text[:text.index("## 1.")].splitlines() if line.startswith("6. **")]
+            with self.subTest(file=name):
+                self.assertEqual(len(branch), 1)
+                self.assertIn(lead + self.COMMANDS + end, branch[0])
+
+    def test_the_research_profile_says_what_to_check(self):
+        for name, phrases in self.PROFILE.items():
+            bullet = [line for line in profile(name, "research").splitlines() if line.startswith("- " + phrases[0])]
+            self.assertEqual(len(bullet), 1, name)
+            for phrase in phrases[1:]:
+                with self.subTest(file=name, phrase=phrase):
+                    self.assertIn(phrase, bullet[0])
 
 
 class DesignGuideTest(unittest.TestCase):

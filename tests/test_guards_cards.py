@@ -371,6 +371,28 @@ class LegacyDigestTest(IsolatedCase):
     DIGESTS_A000A60 = ("a02ca6dc33ba7abd3ed84406a35b61bd19af3b4286f8507d23581b50ccf88daa",
                        "0348e416bd9509e6a5d0c574d83469d13d16877a5502cfc6142b3045fc2363ec")
 
+    # The handbook and the review profiles of v0.4.0 to v0.5.1, before the vendor rule and the lock on client commands.
+    DIGESTS_V051 = {
+        "SKILL": ("6ad32d1", "9e8fe6c3713f4d5e78de4279eb28bb584a13dc9830231f8a52ceecc584387a8c",
+                  "8d04c46b06ee47cd1f1054f3afca57c0886de0aac493fac517954b44b1960591"),
+        "REVIEW_PROFILES": ("a9ce483", "64afd3d05724678375c2ec67726b5d85a73ea41132841a2225b6e7fac6e0df1f",
+                            "48ad5efc49914431131455c33b1168c5cd2417caa4008f57818e314376a94748"),
+    }
+
+    def test_files_of_v051_are_known_and_the_current_ones_are_not(self):
+        for base, (commit, *digests) in self.DIGESTS_V051.items():
+            known = installer._PREVIOUS_PACKAGED_SHA256[f"{base}.md"]
+            for digest, suffix in zip(digests, (".md", ".de.md")):
+                with self.subTest(file=base + suffix):
+                    self.assertIn(digest, known)
+                    with open(os.path.join(SKILLS, base + suffix), "rb") as handle:
+                        self.assertNotIn(hashlib.sha256(handle.read()).hexdigest(), known,
+                                         "the current file is not legacy")
+                    proc = subprocess.run(["git", "-C", REPO, "show", f"{commit}:src/ah01/skills/{base}{suffix}"],
+                                          capture_output=True, check=False)
+                    if proc.returncode == 0 and proc.stdout:     # no history in an unpacked sdist
+                        self.assertEqual(hashlib.sha256(proc.stdout).hexdigest(), digest)
+
     def test_review_profiles_of_a000a60_are_known(self):
         known = installer._PREVIOUS_PACKAGED_SHA256["REVIEW_PROFILES.md"]
         for digest, suffix in zip(self.DIGESTS_A000A60, (".md", ".de.md")):
