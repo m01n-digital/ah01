@@ -41,6 +41,12 @@ Old conductor after a handover:
   UserPromptSubmit, agy with the first model call of a turn. A plain file read, never a Rex call.
   `ah01 --close` and, for a block already gone, `--handover-check` and `--watch` remove the record.
 
+Large bus:
+  brief.md, board.md and decisions.md are read in full by every successor. Once they reach BUS_WARN_TOTAL_BYTES
+  together or one of them BUS_WARN_FILE_BYTES, a conductor or Solo session gets one warning
+  (cards.bus_size_warning), once per session (bus_size_warned in the session state): a successor is a new
+  session and is warned again. Only os.stat, the files are never read here, and never a Rex call.
+
 Isolation:
   Codex memory consolidation and identified subagents receive no hook output and write no state.
   AH01_ISOLATED=1 (a fresh CLI session a worker started for itself): agy gets only the 75/90 percent
@@ -108,6 +114,9 @@ from . import _platform, agents, cards, config, protocol, runs
 PANE_ACTIVE_WINDOW_SEC = 10 * 60
 WARN_LOW = 75
 WARN_HIGH = 90
+# Size of brief.md, board.md and decisions.md from which on a conductor or Solo session is warned (bus_size_notice).
+BUS_WARN_TOTAL_BYTES = 150 * 1024
+BUS_WARN_FILE_BYTES = 80 * 1024
 
 
 # ---------------------------------------------------------------------------
@@ -687,6 +696,31 @@ def old_conductor_notice(info):
     return cards.old_conductor_open_notice(previous["conductor_block_id"], launcher_fields(info)[0])
 
 
+def bus_size_notice(info, state):
+    """The warning, once per session, that brief.md, board.md and decisions.md of the run have grown too large,
+    else "". Sizes come from os.stat only; a missing or unreadable file counts as 0. An older run with a
+    German-named brief or board is measured by the file it really has (protocol.bus_file)."""
+    if (not info or info.get("role") not in ("conductor", "solo") or env("AH01_ISOLATED") == "1"
+            or state.get("bus_size_warned")):
+        return ""
+    sizes = {}
+    for name in (protocol.BRIEF_FILE, protocol.BOARD_FILE, protocol.DECISIONS_FILE):
+        try:
+            path = protocol.bus_file(info["bus_dir"], name)
+            st = os.stat(path)
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+        if stat.S_ISREG(st.st_mode):
+            sizes[os.path.basename(path)] = st.st_size
+    if not sizes:
+        return ""
+    total, largest = sum(sizes.values()), max(sizes, key=sizes.get)
+    if total < BUS_WARN_TOTAL_BYTES and sizes[largest] < BUS_WARN_FILE_BYTES:
+        return ""
+    state["bus_size_warned"] = True
+    return cards.bus_size_warning(None, round(total / 1024), largest, round(sizes[largest] / 1024))
+
+
 def skill_sig():
     """Signature of the handbook and of the SYSTEM_AND_OPS guide in the active language: a change to
     either brings the full start card back into a running conductor session (policy_changed)."""
@@ -894,6 +928,9 @@ def run_agy(payload):
             state["card_checkpoint"] = tx["checkpoints"]
         if old_notice:
             msgs.append(old_notice)
+        size_notice = bus_size_notice(info, state)
+        if size_notice:
+            msgs.append(size_notice)
     if not isolated:
         # Never store in the subagent's early exit: a main session classified wrongly there would not get
         # its first card with the next call of the same turn.
@@ -1080,6 +1117,9 @@ def run_client(payload, client="claude"):
         msgs.insert(0, cards.language_reminder(cfg=cfg))
     if old_notice:
         msgs.append(old_notice)
+    size_notice = bus_size_notice(info, state)
+    if size_notice:
+        msgs.append(size_notice)
     style = "" if isolated else style_switch(role, card, state, cfg)
     if style:
         msgs.insert(0, style)

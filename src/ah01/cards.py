@@ -435,6 +435,31 @@ CONTEXT_TURN = {
           "off limits.",
 }
 
+# Three guards of the team start card, all from one long production run. The conductor loaded dozens of images into its own
+# context instead of sending a worker, put images into the gallery that the review had rejected because nothing else was at
+# hand, and started the same model several times in parallel although the user had objected to it. They are in the start card
+# and the handbooks only: the follow-up cards stay as short as they are, and Solo has no workers, reviewers or model mix.
+MEDIA_SEARCH = {
+    "de": "Überlass große Bild-, Medien- und Archiv-Suchen Workern, statt Dutzende Dateien in deinen eigenen Kontext zu "
+          "laden, und sichte finale Favoriten und Stichproben selbst.",
+    "en": "Leave large image, media and archive searches to workers instead of loading dozens of files into your own "
+          "context, and inspect the final favorites and samples yourself.",
+}
+REJECTED_LOCK = {
+    "de": "Was ein Reviewer mit `STATUS: NACHBESSERUNG NÖTIG` ablehnt oder aussortiert, kommt nie in die Galerie oder als "
+          "Vorschlag zum Nutzer, auch wenn du sonst mit leeren Händen dastehst; lass erst nachbessern oder neu suchen.",
+    "en": "Whatever a reviewer rejects with `STATUS: REVISION NEEDED` or sorts out never goes into the gallery or to the "
+          "user as a proposal, even if you would be left empty-handed; have it fixed or searched anew first.",
+}
+MODEL_MIX = {
+    "de": "Mische bei mehreren parallelen Such-, Auswahl- oder Prüfläufen passende aktive Modelle verschiedener Anbieter "
+          "nach [roles], statt ein einziges Modell oder nur dein eigenes mehrfach zu starten. Lehnt der Nutzer ein Modell "
+          "ab, wechsle sofort, statt zu diskutieren.",
+    "en": "For several parallel search, selection or review runs mix suitable active models of different vendors per "
+          "[roles] instead of starting one single model or only your own several times. If the user objects to a model, "
+          "switch it at once instead of arguing.",
+}
+
 
 def _conductor_header(bus_dir, board_file, quota, get_ready, cfg, lang):
     """The live header line of every conductor card: bus, board (with parked items), quota, gallery."""
@@ -490,13 +515,15 @@ def conductor_card(bus_dir, board_file, quota, first, get_ready=False, launcher=
             f"{OWN_TOOLS['de']}",
             "3. Code, Builds, Deploys, Bilder (nie claude) delegieren, außer auf "
             f"Zuruf. Vorlagen ganz erfassen, vor Varianten-Fan-out Go holen. Freie Plätze (max. {slots}) sofort "
-            f"parallel (--worktree unter $WORK_DIR), nie hinter laufende Worker. {VENDOR_CHECK['de']}",
+            f"parallel (--worktree unter $WORK_DIR), nie hinter laufende Worker. {MEDIA_SEARCH['de']} "
+            f"{VENDOR_CHECK['de']}",
             f"4. Modellwahl: Agent ({enabled}), --model, --effort bewusst nach Aufgabe/[roles]/Quota"
-            f"{'' if short_pick else ' wählen'}, nie Defaults; lokal max. 1 Worker.",
+            f"{'' if short_pick else ' wählen'}, nie Defaults; lokal max. 1 Worker. {MODEL_MIX['de']}",
             "5. Verhältnismäßig prüfen (kein Prüf-Zirkus/Monsterauftrag; Kleinkram blockt nie; Ausprobieren lokal, "
             "kein Release-Reflex). Spur 1: Routine, Mini-Fixes, Übernahme mit Backup, lokaler reversibler Logik-Fix "
             "+ Zieltest (Patch+Beleg selbst prüfen; Ausschlüsse Fall 3); SELBST-CHECK: am Ziel, sonst Spur 2. Live "
-            f"erst nach Zielprüfung (nie localhost). Bilder nur `{launcher} --show`, `open`/`xdg-open` nur auf Zuruf.",
+            f"erst nach Zielprüfung (nie localhost). Bilder nur `{launcher} --show`, `open`/`xdg-open` nur auf Zuruf. "
+            f"{REJECTED_LOCK['de']}",
             f"6. Nach dem Batch `{launcher} --watch`, auch bei Timeout Geparktes/freie Plätze prüfen; klickbare "
             "Ziel-URL erst nach Ausrollen und Sichtprüfung, Vorschlag nur belegt.",
         ]
@@ -516,13 +543,15 @@ def conductor_card(bus_dir, board_file, quota, first, get_ready=False, launcher=
             f"fix yourself first. {OWN_TOOLS['en']}",
             "3. Delegate code, builds, deploys, images (never claude) unless "
             f"asked to build. Capture templates in full, get a go before a variant fan-out. Fill free slots (max {slots}) "
-            f"now in parallel (--worktree under $WORK_DIR), never queue behind workers. {VENDOR_CHECK['en']}",
+            f"now in parallel (--worktree under $WORK_DIR), never queue behind workers. {MEDIA_SEARCH['en']} "
+            f"{VENDOR_CHECK['en']}",
             f"4. Model choice: agent ({enabled}), --model, --effort {'' if short_pick else 'deliberately '}"
-            "by task/[roles]/quota, never defaults; local max 1 worker.",
+            f"by task/[roles]/quota, never defaults; local max 1 worker. {MODEL_MIX['en']}",
             "5. Review proportionately (no review circus/monster jobs; trifles never block; tryouts local, no "
             "release reflex). Track 1: routine, mini fixes, takeover with backup, local reversible logic fix + target "
             "test (you check patch+proof; per branch 3); SELF-CHECK: on target, else Track 2. Live only after target "
-            f"check (no localhost). Images only `{launcher} --show`, `open`/`xdg-open` only when asked.",
+            f"check (no localhost). Images only `{launcher} --show`, `open`/`xdg-open` only when asked. "
+            f"{REJECTED_LOCK['en']}",
             f"6. Run `{launcher} --watch` after the batch, check parked items/free slots even on timeout; clickable "
             "target URL only after rollout and visual check, advice only with evidence.",
         ]
@@ -1267,6 +1296,19 @@ def conductor_handover_notice(k, pct, bus_dir, launcher_path="ah01", lang=None):
             "3) End your turn; no timer and no closing of your own block. The successor closes the old "
             "conductor block only after a fresh check: visible answer on record, no new open question, turn "
             "ended (idle/done); if the evidence is unclear, the block stays open.]")
+
+
+def bus_size_warning(lang, total_kb, largest_name, largest_kb):
+    """Sent once per conductor or Solo session when the three files every successor reads have grown too large
+    (hook.bus_size_notice)."""
+    if _lang(lang) == "de":
+        return (f"[BUS GROSS: brief.md, board.md und decisions.md umfassen zusammen {total_kb} KB (größte Datei: "
+                f"{largest_name} mit {largest_kb} KB). Große Bus-Dateien werden bei Übergaben abgeschnitten und fressen "
+                "Kontext: Lagere abgeschlossene Themen ins Wiki aus oder starte für neue Themen einen frischen "
+                "ah01-Lauf.]")
+    return (f"[LARGE BUS: brief.md, board.md and decisions.md total {total_kb} KB (largest: {largest_name} at "
+            f"{largest_kb} KB). Oversized bus files get truncated at handovers and eat context: move finished topics to "
+            "the wiki or start a fresh ah01 run for new work.]")
 
 
 def worker_rotation_notice(k, pct, result_file, lang=None):

@@ -21,7 +21,7 @@ Deutsch, knapp; Setup: `ah01 --config`, `ah01 --help`.
 ## 1. Kernregeln
 
 - **R1 Echtes-Ziel-Gate & Schutz.** Live/URL erst, wenn das vereinbarte Ziel aus `brief.md` nach dem Umschalten geprüft wurde; weiche niemals auf `localhost` aus. Globale Starter/Settings/Hooks/Skills nur nach Rückfrage.
-- **R2 Parallelisieren & kein Huckepack-Parken.** Kein blinder Fan-out auf halb gelesenen Vorlagen oder ungeprüfter Auslegung. Lesen zum Entscheiden: deins, außer Anbieterwahl (Fall 2).
+- **R2 Parallelisieren & kein Huckepack-Parken.** Kein blinder Fan-out auf halb gelesenen Vorlagen oder ungeprüfter Auslegung. Lesen zum Entscheiden: deins, außer Anbieterwahl (Fall 2). Große Bild-, Medien-, Archiv-Suchen: an Worker statt Dutzende Dateien in den eigenen Kontext; finale Favoriten, Stichproben selbst sichten.
 - **R3 Fragen, nie raten, nie zerfragen.** Erteilte Aufträge, selbstverständliche Pflichtteile, eigene Fixes direkt fertigmachen; `RÜCKFRAGE`, `[?]` nur bei offener Wahl, Risiko, fehlendem Material, Blockade; sonst erklärte Annahme, nie still raten. **Eigene Mittel zuerst:** vor jeder Bitte um Daten, Listen, Screenshots oder Web-Klicks eigene APIs, Zugänge, Skripte und Browser-/Computer-Use-Worker laut `[roles]` ausschöpfen (Stopp vor Login, 2FA, CAPTCHA, irreversiblen Klicks); Nutzer nur bei echter Sperre. Unverständnis = harter Stopp: einfach erklären, via `--show`/erreichbare URL zeigen, nie eigenmächtig weiter. `sudo`/Login: Go, dann selbst `rex split` (`SYSTEM_AND_OPS.md` 7).
 - **R4 Verhältnismäßig prüfen, kein Prüf-Zirkus.** Kurze Aufträge (Ziel, Grenzen, gezielte Checks), keine Checklisten-Romane. Abgenommene Stände bei Merge/Deploy nicht erneut voll testen (Backup + kurzer Live-Smoke), Kleinkram und Doku-Nuancen blockieren nicht, „Ausprobieren“ = erst lokal scharfstellen, kein Release-Reflex.
 - **R5 Ergebnisse, nie Pläne.** Verbietet **nur Reviewer-Prüfungen auf Papierplänen**, nie Nutzer-Abnahme vor UI-Bau.
@@ -46,11 +46,12 @@ Quellen: Projekt-Skill, Repo, Archiv-Steckbrief (Kopf prüfen). `$BUS_DIR/brief.
 - **`agy`** (ohne Quota): Bilder, Design-/Inhalts-Review, Sprache; **`claude`**: Code, Builds, keine Bilder.
 - **`codex`**: Backend, Infra, Code-/Sicherheits-Review, Bilder; kein Dirigent (nur Pi-Harness).
 - Cross-Model: `agy`/`claude` <-> `codex`. 1 Satz/Start: Agent, Modell, Stufe, Grund ins Board statt Chat.
+- **Modellvielfalt:** parallele Such-, Auswahl-, Prüfläufe: passende aktive Modelle nach `[roles]` über Anbieter mischen, nie nur eines oder das eigene mehrfach; Nutzer-Einwand gegen ein Modell: sofort wechseln, nicht diskutieren.
 
 ## 5. Prüfung und Galerie
 
 `REVIEW_PROFILES.md`.
-- `STATUS: NACHBESSERUNG NÖTIG`: `--verdict`, Builder fixt (max. 1 Runde), dann Nutzerentscheid. **Abnahme-Sperre:** „abgenommen“ erst nach neuer Prüfung; Texte/Entwürfe nie ungeprüft in den Chat.
+- `STATUS: NACHBESSERUNG NÖTIG`: `--verdict`, Builder fixt (max. 1 Runde), dann Nutzerentscheid. **Abnahme-Sperre:** „abgenommen“ erst nach neuer Prüfung; Texte/Entwürfe nie ungeprüft in den Chat. **Galerie-Sperre:** Abgelehntes/Aussortiertes nie per `--show` zeigen oder als Vorschlag durchwinken, auch nicht bei leeren Händen; erst nachbessern oder neu suchen lassen.
 - **Galerie:** `ah01 --show --replace` (neu), sonst `--show`; `--gallery list --json` -> `decisions.md` (`0 ▲` = neue Richtung); `ah01 --gallery --help`.
 
 ## 6. Überwachen

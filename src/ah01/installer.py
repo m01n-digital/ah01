@@ -41,7 +41,7 @@ SKILL_NAME = "ah01"
 INSTALLED_FILES = ("SKILL.md", "DESIGN_AND_CONTENT.md", "REVIEW_PROFILES.md", "SYSTEM_AND_OPS.md")
 # SHA-256 digests of unmodified previous packaged skill files (cf11691, 1113b14, 33a950c, 750e5c3, 1f52652, 04c2689,
 # a659868, 9901a72, 51f2d3f, 0b7c028, ba956a1, 4bf74e5, eea4dd3, 1a35968, 9bf06be, cd2b928, e3d2ef8, 378014b,
-# 55c763d, 174c75d, 1d59827, f93b2a4, b886d9e, ecb9b3d, 6ad32d1, a9ce483;
+# 55c763d, 174c75d, 1d59827, f93b2a4, b886d9e, ecb9b3d, 6ad32d1, a9ce483, eb6d8d9;
 # EN & DE), so upgrades preserve existing user backups and --uninstall-skill removes clean legacy installs.
 _PREVIOUS_PACKAGED_SHA256 = {
     "SKILL.md": frozenset({
@@ -71,6 +71,8 @@ _PREVIOUS_PACKAGED_SHA256 = {
         "3446591c4e158f8a5a992850d90481bb7eea81a0e19a1d59606b4ad4704677a0",  # e7f60d3 DE
         "9e8fe6c3713f4d5e78de4279eb28bb584a13dc9830231f8a52ceecc584387a8c",  # 6ad32d1 EN (v0.4.0-v0.5.1)
         "8d04c46b06ee47cd1f1054f3afca57c0886de0aac493fac517954b44b1960591",  # 6ad32d1 DE (v0.4.0-v0.5.1)
+        "23c3b25e1f52cc4fbb8f2ba73531bdacbc4a3c6443db603c7ac8ce6e57836438",  # eb6d8d9 EN (v0.5.2)
+        "ce6ffc279c93f9eb9e419212202af9511cd6cb53244723d8123ecf2a4ca62db4",  # eb6d8d9 DE (v0.5.2)
     }),
     "DESIGN_AND_CONTENT.md": frozenset({
         "ee75ae8fc9dbf7221ef292477c92809beacd714e39f6d8152faa421bd65a95d5",  # 1f52652 EN
@@ -89,6 +91,8 @@ _PREVIOUS_PACKAGED_SHA256 = {
         "6ffc807b5d3a2ea646197ddd15ba70e250cbd64422baae42b52512065e768231",  # 55c763d DE (v0.2.16)
         "0ad56cfcdb8450fe14efec37810705b0c1fd2ce8ddb7450f21a4e8d33e863639",  # 1d59827 EN (v0.2.17-v0.2.20)
         "4fbb835184c7ab1b9ab0682fc35c80c9a042651be7f6905500e26aa6c8cd24e2",  # 1d59827 DE (v0.2.17-v0.2.20)
+        "419f03e95a592be7705fe7bb397f0c393ab9af2e82f903d910692f49af7e6471",  # eb6d8d9 EN (v0.3.0-v0.5.2)
+        "0f3f0b0fdc16fc51cecedab1ed76012d3e661497119feb1016819909a6911b07",  # eb6d8d9 DE (v0.3.0-v0.5.2)
     }),
     "REVIEW_PROFILES.md": frozenset({
         "d5f1f6a92b028f1d29b4bdd083d5bb3677e1d422e6436370f52248e4610e47a7",  # cf11691 EN

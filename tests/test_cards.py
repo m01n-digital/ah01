@@ -36,6 +36,9 @@ from ah01 import cards, config, runs
 # Own access before the user's hands (OwnToolsTest) is the next duty with budgets of its own: 350 characters for the full
 # rule in the start cards, 110 for the short one in every follow-up turn. The factor 3 and factor 4 comparisons of turn
 # and start card, the limit on negations and every older budget stayed; factor 4 is what keeps the short one this short.
+# The three guards of the team start card (ConductorGuardsTest) have budgets of their own: 190 characters for large media
+# searches, 230 for rejected results, 290 for the model mix. They stand in no follow-up card and in no Solo card, so every
+# other budget, both factors and the limit on negations are unchanged.
 TARGET_CHECK_MAX = 440          # characters of the hard check on the visible target, in every card and the reminder
 MAIN_JOB_MAX = 820              # characters of the main job line, with brief.md and board.md and the check
 TURN_GOAL_MAX = 600             # characters of the goal sentences in the turn anchor, with the check
@@ -52,10 +55,12 @@ REPLY_EXAMPLE_MAX = 200         # characters of the example question, in the sta
 VENDOR_CHECK_MAX, CONTEXT_LOCK_MAX = 550, 330   # characters of the two full rules, in the start cards only
 VENDOR_TURN_MAX, CONTEXT_TURN_MAX = 190, 120    # characters of their short forms, in the turn cards and the reminder
 OWN_TOOLS_MAX, OWN_TOOLS_TURN_MAX = 350, 110    # characters of the rule on own access, full and short
+MEDIA_SEARCH_MAX, REJECTED_LOCK_MAX, MODEL_MIX_MAX = 190, 230, 290   # characters of the guards, team start card only
+GUARDS_MAX = MEDIA_SEARCH_MAX + 1 + REJECTED_LOCK_MAX + 1 + MODEL_MIX_MAX + 1
 START_RULES_MAX = VENDOR_CHECK_MAX + 1 + CONTEXT_LOCK_MAX + 1 + OWN_TOOLS_MAX + 1
 TURN_RULES_MAX = VENDOR_TURN_MAX + 1 + CONTEXT_TURN_MAX + 1 + OWN_TOOLS_TURN_MAX + 1
 START_CARD_MAX = (REST_START_CARD_MAX + MAIN_JOB_MAX + 1 + REPLY_SHAPE_MAX + 1
-                  + REPLY_EXAMPLE_MAX + 1 + START_RULES_MAX)                     # no memory/handover
+                  + REPLY_EXAMPLE_MAX + 1 + START_RULES_MAX + GUARDS_MAX)        # no memory/handover
 TURN_CARD_MAX = REST_TURN_CARD_MAX + TURN_GOAL_MAX + 1 + REPLY_SHAPE_MAX + 1 + TURN_RULES_MAX    # no memory note
 TURN_CARD_WITH_MEMORY_MAX = REST_TURN_CARD_WITH_MEMORY_MAX + TURN_GOAL_MAX + 1 + REPLY_SHAPE_MAX + 1 + TURN_RULES_MAX
 SOLO_CLAUSES_MAX = REPLY_SHAPE_MAX + 1 + TARGET_CHECK_MAX + 1   # the layout and the check, in both Solo cards
@@ -366,11 +371,17 @@ def turn_card(lang, cfg=None):
                                 cfg=cfg or config.Config(path=""), lang=lang)
 
 
+def guards():
+    """The three guards of the team start card (ConductorGuardsTest)."""
+    return cards.MEDIA_SEARCH, cards.REJECTED_LOCK, cards.MODEL_MIX
+
+
 def later_clauses(lang, start=False):
     """Length of the clauses with budgets of their own that a card carries: the reply layout (REPLY_SHAPE_MAX) in
     the start card and the turn anchor, the example question (REPLY_EXAMPLE_MAX) in the start card only, and the rules
-    on vendors, client commands and own access, full in the start card and short in the turn anchor."""
-    rules = ((cards.VENDOR_CHECK, cards.CONTEXT_LOCK, cards.OWN_TOOLS) if start
+    on vendors, client commands and own access, full in the start card and short in the turn anchor, and the three guards
+    of the start card."""
+    rules = ((cards.VENDOR_CHECK, cards.CONTEXT_LOCK, cards.OWN_TOOLS, *guards()) if start
              else (cards.VENDOR_TURN, cards.CONTEXT_TURN, cards.OWN_TOOLS_TURN))
     return (len(cards.REPLY_SHAPE[lang]) + 1 + (len(cards.REPLY_EXAMPLE[lang]) + 1 if start else 0)
             + sum(len(rule[lang]) + 1 for rule in rules))
@@ -592,9 +603,21 @@ THREE_AGENTS = ("agy", "claude", "codex")
 # wording with the bottom line and the check on the visible target (CalmSentencesTest) and the plain verdict first with
 # a short bottom line (PlainVerdictTest), the target URL only after the visual check (TargetLinkTest) and only the essentials
 # in the chat (EssentialsTest), a single action in the example (ContentBridgeTest) and the natural wording
-# (NaturalReplyTest), the rules on vendors and client commands (VendorAndContextTest) and own access first (OwnToolsTest):
+# (NaturalReplyTest), the rules on vendors and client commands (VendorAndContextTest), own access first (OwnToolsTest) and
+# the guards on media searches, rejected results and the model mix (ConductorGuardsTest):
 # card_digest of every case of CardsWithoutMemoryTest.
 CARD_SHA256_WITHOUT_PI = {
+    ("en", "default"): "a03da367f8eb03213573b45e25a9c6c1c36bb215bacb53ccb2959b4d00f966fb",
+    ("en", "three"): "a03da367f8eb03213573b45e25a9c6c1c36bb215bacb53ccb2959b4d00f966fb",
+    ("en", "two"): "39c6325dca0dba2b0a50eddb48fe70bb619daf12d71f7f299c80d51acd123560",
+    ("en", "pi table only"): "a03da367f8eb03213573b45e25a9c6c1c36bb215bacb53ccb2959b4d00f966fb",
+    ("de", "default"): "7db5db793bc331ddd0dd2e0d09bddadfa78584f81e778368aea5722a7e49eeb4",
+    ("de", "three"): "7db5db793bc331ddd0dd2e0d09bddadfa78584f81e778368aea5722a7e49eeb4",
+    ("de", "two"): "52039afee6095e7e3c2ccc2814659288ddfe0e8919bbf72cadd03f779b809645",
+    ("de", "pi table only"): "7db5db793bc331ddd0dd2e0d09bddadfa78584f81e778368aea5722a7e49eeb4",
+}
+# The same cards before the three guards (eb6d8d9, ConductorGuardsTest): only these rules were added to the start card.
+CARD_SHA256_BEFORE_GUARDS = {
     ("en", "default"): "17dec6a6fc334bb9a81e4add466ef9ddf87a16f2be07d372d9ff7a0b8333ead4",
     ("en", "three"): "17dec6a6fc334bb9a81e4add466ef9ddf87a16f2be07d372d9ff7a0b8333ead4",
     ("en", "two"): "404cd186274a4e426cf6e039cff208f12a2f27198b3ebc36fc526dd1a1a8c7bd",
@@ -816,14 +839,14 @@ class FourAgentBudgetTest(IsolatedCase):
                           "never defaults; local max 1 worker."}
         for lang, rule in expected.items():
             with self.subTest(lang=lang):
-                self.assertIn(rule, start_card(lang, cfg).splitlines())
+                self.assertIn(rule + " " + cards.MODEL_MIX[lang], start_card(lang, cfg).splitlines())
         three = {"de": "4. Modellwahl: Agent (agy, claude, codex), --model, --effort bewusst nach "
                        "Aufgabe/[roles]/Quota wählen, nie Defaults; lokal max. 1 Worker.",
                  "en": "4. Model choice: agent (agy, claude, codex), --model, --effort deliberately by "
                        "task/[roles]/quota, never defaults; local max 1 worker."}
         for lang, rule in three.items():
             with self.subTest(lang=lang, agents=3):
-                self.assertIn(rule, start_card(lang).splitlines())
+                self.assertIn(rule + " " + cards.MODEL_MIX[lang], start_card(lang).splitlines())
 
 
 def normalized(text, lang):
@@ -1639,8 +1662,16 @@ BEFORE_TARGET_LINK = {
 }
 
 
+def before_guards(card, lang):
+    """A conductor card without the three guards of the start card, as in eb6d8d9."""
+    for rule in guards():
+        card = card.replace(" " + rule[lang], "")
+    return card
+
+
 def before_own_tools(card, lang):
     """A conductor card without the rule on own access, as in 656cf67."""
+    card = before_guards(card, lang)
     for rule in (cards.OWN_TOOLS, cards.OWN_TOOLS_TURN):
         card = card.replace(" " + rule[lang], "")
     return card
@@ -2385,3 +2416,77 @@ class OwnToolsTest(IsolatedCase):
                 with self.subTest(lang=lang, cfg=label):
                     self.assertEqual(card_digest(old, self.tmp, lang, cfg, quota),
                                      CARD_SHA256_BEFORE_OWN_TOOLS[lang, label])
+
+
+class ConductorGuardsTest(IsolatedCase):
+    """In a long production run a conductor loaded dozens of images into its own context instead of sending a worker, put
+    images the review had rejected into the gallery because nothing else was at hand, and started the same model three
+    times in parallel although the user had objected to it. The team start card names all three; the follow-up cards stay
+    as short as they were, and Solo has no workers, reviewers or model mix."""
+    NEEDS = {
+        "de": {"3. ": ("große Bild-, Medien- und Archiv-Suchen Workern", "statt Dutzende Dateien in deinen eigenen Kontext",
+                       "sichte finale Favoriten und Stichproben selbst"),
+               "4. ": ("bei mehreren parallelen Such-, Auswahl- oder Prüfläufen",
+                       "passende aktive Modelle verschiedener Anbieter nach [roles]",
+                       "statt ein einziges Modell oder nur dein eigenes mehrfach zu starten",
+                       "Lehnt der Nutzer ein Modell ab, wechsle sofort, statt zu diskutieren"),
+               "5. ": ("mit `STATUS: NACHBESSERUNG NÖTIG` ablehnt oder aussortiert",
+                       "kommt nie in die Galerie oder als Vorschlag zum Nutzer", "mit leeren Händen",
+                       "lass erst nachbessern oder neu suchen")},
+        "en": {"3. ": ("large image, media and archive searches to workers", "instead of loading dozens of files into your own",
+                       "inspect the final favorites and samples yourself"),
+               "4. ": ("For several parallel search, selection or review runs",
+                       "suitable active models of different vendors per [roles]",
+                       "instead of starting one single model or only your own several times",
+                       "If the user objects to a model, switch it at once instead of arguing"),
+               "5. ": ("rejects with `STATUS: REVISION NEEDED` or sorts out",
+                       "never goes into the gallery or to the user as a proposal", "left empty-handed",
+                       "have it fixed or searched anew first")},
+    }
+
+    def test_start_card_carries_each_guard_once_in_its_rule(self):
+        for lang, rules in self.NEEDS.items():
+            card = start_card(lang)
+            for lead, phrases in rules.items():
+                line = [row for row in card.splitlines() if row.startswith(lead)]
+                self.assertEqual(len(line), 1)
+                for phrase in phrases:
+                    with self.subTest(lang=lang, rule=lead, phrase=phrase):
+                        self.assertIn(phrase, line[0])
+                        self.assertEqual(card.count(phrase), 1)
+
+    def test_follow_up_and_solo_cards_stay_without_them(self):
+        for lang in ("de", "en"):
+            for name, text in CalmSentencesTest.rendered(self, lang).items():
+                for rule in guards():
+                    with self.subTest(lang=lang, card=name, rule=rule[lang][:40]):
+                        self.assertEqual(text.count(rule[lang]), 1 if name == "conductor start" else 0)
+
+    def test_wording_is_calm_and_within_its_budgets(self):
+        for rule, budget in zip(guards(), (MEDIA_SEARCH_MAX, REJECTED_LOCK_MAX, MODEL_MIX_MAX)):
+            for lang in ("de", "en"):
+                with self.subTest(lang=lang, rule=rule[lang][:40]):
+                    self.assertLessEqual(len(rule[lang]), budget)
+                    self.assertNotRegex(rule[lang], "[()–—]")
+
+    def test_only_the_guards_were_added_to_the_cards(self):
+        """Without them every snapshot card is byte for byte the one of eb6d8d9."""
+        for lang in ("en", "de"):
+            quota = QuotaWarningTest.warned_quota(self, lang)
+            old = types.SimpleNamespace(quota_line=cards.quota_line, conductor_card=lambda *args, **kwargs:
+                                        before_guards(cards.conductor_card(*args, **kwargs), kwargs["lang"]))
+            for label, cfg in three_agent_configs().items():
+                with self.subTest(lang=lang, cfg=label):
+                    self.assertEqual(card_digest(old, self.tmp, lang, cfg, quota), CARD_SHA256_BEFORE_GUARDS[lang, label])
+
+
+class BusSizeWarningTest(IsolatedCase):
+    def test_wording_in_both_languages(self):
+        self.assertEqual(cards.bus_size_warning("de", 212, "decisions.md", 120), (
+            "[BUS GROSS: brief.md, board.md und decisions.md umfassen zusammen 212 KB (größte Datei: decisions.md mit "
+            "120 KB). Große Bus-Dateien werden bei Übergaben abgeschnitten und fressen Kontext: Lagere abgeschlossene "
+            "Themen ins Wiki aus oder starte für neue Themen einen frischen ah01-Lauf.]"))
+        self.assertEqual(cards.bus_size_warning("en", 212, "decisions.md", 120), (
+            "[LARGE BUS: brief.md, board.md and decisions.md total 212 KB (largest: decisions.md at 120 KB). Oversized "
+            "bus files get truncated at handovers and eat context: move finished topics to the wiki or start a fresh "
+            "ah01 run for new work.]"))

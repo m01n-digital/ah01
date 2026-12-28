@@ -41,5 +41,6 @@ Für Fall 5 in `SKILL.md` und öffentliche Texte; bindend für alle Rollen. Prü
 ## 7. Galerie-Hygiene
 
 - Neue Runde: `ah01 --show --replace PFAD...`; `--show` hängt nur an.
+- **Galerie-Sperre:** Bei `STATUS: NACHBESSERUNG NÖTIG` Abgelehntes oder Aussortiertes nie trotzdem zeigen oder als Vorschlag durchwinken, auch nicht bei leeren Händen; erst nachbessern oder neu suchen lassen.
 - Bewertungen per `--gallery list --json` in `decisions.md` sichern (`0 ▲` = neue Richtung, abgelehnten Stil nie wiederholen).
 - Ab 13 Einträgen: `--replace`, `--gallery remove` oder `prune --downvoted` (Originale bleiben).

@@ -17,10 +17,13 @@ SKILLS_DIR = os.path.join(SRC, "ah01", "skills")
 # 8100, where merging the two evidence points of the research profile already made some room.
 # Own access before the user's hands (OwnMeansTest) is one more duty in R3. The handbook had 3 bytes left, so it went up
 # from 7500 to 7800; every pinned phrase stayed.
+# The three conductor guards (ConductorGuardsTest: large media searches go to workers, rejected results stay out of the
+# gallery, parallel runs mix models) are new duties too. The handbook had 38 bytes left and went up from 7800 to 8320, the
+# design guide had 5 and went up from 4200 to 4410 for the gallery lock; every pinned phrase stayed.
 BUDGETS = {
-    "SKILL": 7800,
+    "SKILL": 8320,
     "REVIEW_PROFILES": 8100,
-    "DESIGN_AND_CONTENT": 4200,
+    "DESIGN_AND_CONTENT": 4410,
     "SYSTEM_AND_OPS": 3800,
 }
 MIN_BYTES = 2000                # a guide that shrinks below this lost content, not ballast
@@ -904,6 +907,59 @@ class OwnMeansTest(unittest.TestCase):
                 with self.subTest(file=name, phrase=phrase):
                     self.assertIn(phrase, r3[0])
             self.assertEqual(text.count(phrases[0]), 1, name)
+
+
+class ConductorGuardsTest(unittest.TestCase):
+    """A conductor viewed dozens of images itself, showed the user images the review had rejected and ran one model several
+    times in parallel. The handbook names all three in the chapters on core rules, roles and gallery, the design guide
+    repeats the gallery lock where the gallery is explained."""
+    HANDBOOK = {
+        "SKILL.de.md": {
+            "## 1.": ("Große Bild-, Medien-, Archiv-Suchen: an Worker statt Dutzende Dateien in den eigenen Kontext",
+                      "finale Favoriten, Stichproben selbst sichten"),
+            "## 4.": ("**Modellvielfalt:** parallele Such-, Auswahl-, Prüfläufe",
+                      "passende aktive Modelle nach `[roles]` über Anbieter mischen", "nie nur eines oder das eigene mehrfach",
+                      "Nutzer-Einwand gegen ein Modell: sofort wechseln, nicht diskutieren"),
+            "## 5.": ("**Galerie-Sperre:** Abgelehntes/Aussortiertes nie per `--show` zeigen oder als Vorschlag durchwinken",
+                      "auch nicht bei leeren Händen", "erst nachbessern oder neu suchen lassen")},
+        "SKILL.md": {
+            "## 1.": ("Large image, media, archive searches: to workers, not dozens of files into your own context",
+                      "inspect final favorites, samples yourself"),
+            "## 4.": ("**Model mix:** parallel search, selection, review runs",
+                      "mix suitable active models per `[roles]` across vendors", "never just one or your own several times",
+                      "user objects to a model: switch at once, no arguing"),
+            "## 5.": ("**Gallery lock:** never `--show` rejected/sorted-out results or wave them through as a proposal",
+                      "even when empty-handed", "have them fixed or searched anew first")},
+    }
+    GUIDE = {
+        "DESIGN_AND_CONTENT.de.md": ("**Galerie-Sperre:** Bei `STATUS: NACHBESSERUNG NÖTIG`",
+                                     "Abgelehntes oder Aussortiertes nie trotzdem zeigen oder als Vorschlag durchwinken",
+                                     "auch nicht bei leeren Händen", "erst nachbessern oder neu suchen lassen"),
+        "DESIGN_AND_CONTENT.md": ("**Gallery lock:** on `STATUS: REVISION NEEDED`",
+                                  "never show rejected or sorted-out results anyway or wave them through as a proposal",
+                                  "even when empty-handed", "have them fixed or searched anew first"),
+    }
+
+    def test_handbook_names_each_guard_once_in_its_chapter(self):
+        for name, chapters in self.HANDBOOK.items():
+            text = read_skill(name)
+            for chapter, phrases in chapters.items():
+                for phrase in phrases:
+                    with self.subTest(file=name, chapter=chapter, phrase=phrase):
+                        self.assertIn(phrase, section(text, chapter))
+                        self.assertEqual(text.count(phrase), 1)
+
+    def test_media_searches_stand_with_the_rule_on_delegation(self):
+        for name, chapters in self.HANDBOOK.items():
+            r2 = [line for line in read_skill(name).splitlines() if line.startswith("- **R2 ")]
+            with self.subTest(file=name):
+                self.assertIn(chapters["## 1."][0], r2[0])
+
+    def test_design_guide_locks_the_gallery(self):
+        for name, phrases in self.GUIDE.items():
+            for phrase in phrases:
+                with self.subTest(file=name, phrase=phrase):
+                    self.assertIn(phrase, section(read_skill(name), "## 7."))
 
 
 class DesignGuideTest(unittest.TestCase):

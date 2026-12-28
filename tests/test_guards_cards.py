@@ -379,6 +379,49 @@ class LegacyDigestTest(IsolatedCase):
                             "48ad5efc49914431131455c33b1168c5cd2417caa4008f57818e314376a94748"),
     }
 
+    # The handbook and the design guide of v0.5.2 (the guide unchanged since v0.3.0), before the three conductor guards.
+    DIGESTS_V052 = {
+        "SKILL": ("23c3b25e1f52cc4fbb8f2ba73531bdacbc4a3c6443db603c7ac8ce6e57836438",
+                  "ce6ffc279c93f9eb9e419212202af9511cd6cb53244723d8123ecf2a4ca62db4"),
+        "DESIGN_AND_CONTENT": ("419f03e95a592be7705fe7bb397f0c393ab9af2e82f903d910692f49af7e6471",
+                               "0f3f0b0fdc16fc51cecedab1ed76012d3e661497119feb1016819909a6911b07"),
+    }
+
+    def test_untouched_files_of_v052_are_replaced_and_the_users_backup_stays(self):
+        """Known by digest, recognised by _is_shipped_file and replaced by --install-skill next to the user's own backup,
+        which stays as it is; one changed byte makes the file the user's own, so it is kept as a further copy."""
+        for base, digests in self.DIGESTS_V052.items():
+            for digest, suffix, lang in zip(digests, (".md", ".de.md"), ("en", "de")):
+                with self.subTest(file=base + suffix):
+                    name = f"{base}.md"
+                    self.assertIn(digest, installer._PREVIOUS_PACKAGED_SHA256[name])
+                    with open(os.path.join(SKILLS, base + suffix), "rb") as handle:
+                        current = handle.read()
+                    self.assertNotIn(hashlib.sha256(current).hexdigest(), installer._PREVIOUS_PACKAGED_SHA256[name],
+                                     "the current file is not legacy")
+                    proc = subprocess.run(["git", "-C", REPO, "show", f"eb6d8d9:src/ah01/skills/{base}{suffix}"],
+                                          capture_output=True, check=False)
+                    if proc.returncode != 0 or not proc.stdout:     # no history in an unpacked sdist
+                        continue
+                    self.assertEqual(hashlib.sha256(proc.stdout).hexdigest(), digest)
+                    self.assertTrue(installer._is_shipped_file(name, proc.stdout, ()))
+                    self.assertFalse(installer._is_shipped_file(name, proc.stdout + b" ", ()))
+                    folder = os.path.join(self.tmp, f"v052-{base}-{lang}")
+                    installer.install_skill_to(folder, lang=lang)
+                    target = os.path.join(folder, name)
+                    with open(target + ".bak", "wb") as handle:
+                        handle.write(b"my own text\n")
+                    for old, backups in ((proc.stdout, {}), (proc.stdout + b" ", {name: target + ".bak.1"})):
+                        with open(target, "wb") as handle:
+                            handle.write(old)
+                        updated = installer.install_skill_to(folder, lang=lang)
+                        self.assertEqual((updated["status"], updated["files"], updated["backups"]),
+                                         ("updated", [name], backups))
+                        with open(target, "rb") as handle:
+                            self.assertEqual(handle.read(), current)
+                        with open(target + ".bak", "rb") as handle:
+                            self.assertEqual(handle.read(), b"my own text\n")
+
     def test_files_of_v051_are_known_and_the_current_ones_are_not(self):
         for base, (commit, *digests) in self.DIGESTS_V051.items():
             known = installer._PREVIOUS_PACKAGED_SHA256[f"{base}.md"]

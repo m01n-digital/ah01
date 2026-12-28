@@ -41,5 +41,6 @@ Applies to branch 5 of `SKILL.md` and public copy; binds all roles. Review scope
 ## 7. Gallery hygiene
 
 - New round: `ah01 --show --replace PATH...`; `--show` only appends.
+- **Gallery lock:** on `STATUS: REVISION NEEDED` never show rejected or sorted-out results anyway or wave them through as a proposal, even when empty-handed; have them fixed or searched anew first.
 - Log votes from `--gallery list --json` in `decisions.md` (`0 ▲` = new direction, never repeat the rejected style).
 - Past 12 items: `--replace`, `--gallery remove` or `prune --downvoted` (originals stay).

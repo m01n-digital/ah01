@@ -841,6 +841,144 @@ class OldConductorReminderTests(HookCase):
                                                             "lastUserInput": "go"})))
 
 
+class BusSizeTests(HookCase):
+    """A run of several weeks piled up more than a megabyte in the files every successor reads. A conductor or Solo session
+    gets one warning per session once they reach a threshold, from the file sizes alone."""
+    KB = 1024
+    MARK = {"en": "[LARGE BUS:", "de": "[BUS GROSS:"}
+
+    def fill(self, **sizes):
+        """Writes brief.md, board.md, decisions.md (or another <name>.md) with exactly this many bytes."""
+        for name, size in sizes.items():
+            self.write(os.path.join(self.bus, f"{name}.md"), "x" * size)
+
+    def solo(self, agent="claude"):
+        os.environ.update(AH01_SOLO="1", BUS_DIR=self.bus, AH01_AGENT=agent)
+
+    def ask(self, text="go", session="s1", client="claude", **extra):
+        return context(hook.run_client(self.prompt(text, session=session, **extra), client))
+
+    @staticmethod
+    def agy(invocation=0, conv="c1", **extra):
+        return message(hook.run_agy(dict({"conversationId": conv, "rootConversationId": conv,
+                                          "invocationNum": invocation, "initialNumSteps": 10 + invocation,
+                                          "lastUserInput": "go"}, **extra)))
+
+    def test_thresholds(self):
+        self.assertEqual((hook.BUS_WARN_TOTAL_BYTES, hook.BUS_WARN_FILE_BYTES), (150 * self.KB, 80 * self.KB))
+        info = {"role": "conductor", "bus_dir": self.bus}
+        self.assertEqual(hook.bus_size_notice(info, {}), "", "missing files count as 0")
+        for sizes, expected in (
+                ((80 * self.KB - 1, 0, 0), None),
+                ((50 * self.KB, 50 * self.KB, 50 * self.KB - 1), None),
+                ((80 * self.KB, 0, 0), (80, "brief.md", 80)),
+                ((0, 0, 80 * self.KB), (80, "decisions.md", 80)),
+                ((50 * self.KB, 40 * self.KB, 60 * self.KB), (150, "decisions.md", 60)),
+                ((10 * self.KB, 300 * self.KB, 20 * self.KB), (330, "board.md", 300))):
+            self.fill(**dict(zip(("brief", "board", "decisions"), sizes)))
+            with self.subTest(sizes=sizes):
+                state = {}
+                notice = hook.bus_size_notice(info, state)
+                self.assertEqual(notice, cards.bus_size_warning("en", *expected) if expected else "")
+                self.assertEqual(state, {"bus_size_warned": True} if expected else {})
+                self.assertEqual(hook.bus_size_notice(info, {"bus_size_warned": True}), "")
+
+    def test_only_the_three_files_count_and_none_is_read(self):
+        self.fill(brief=70 * self.KB, gallery=500 * self.KB, handover=500 * self.KB)
+        os.mkdir(os.path.join(self.bus, "board.md"))
+        info = {"role": "conductor", "bus_dir": self.bus}
+        self.assertEqual(hook.bus_size_notice(info, {}), "")
+        self.fill(decisions=80 * self.KB)
+        with mock.patch("builtins.open", side_effect=AssertionError("read a file")):
+            self.assertEqual(hook.bus_size_notice(info, {}), cards.bus_size_warning("en", 150, "decisions.md", 80))
+
+    def test_a_run_with_german_file_names_is_measured_by_the_file_it_has(self):
+        self.write(os.path.join(self.bus, "steckbrief.md"), "x" * 90 * self.KB)
+        self.assertIn("steckbrief.md at 90 KB", hook.bus_size_notice({"role": "conductor", "bus_dir": self.bus}, {}))
+
+    def test_a_broken_role_never_raises(self):
+        for info in (None, {}, {"role": "conductor"}, {"role": "conductor", "bus_dir": None},
+                     {"role": "solo", "bus_dir": "\0"}):
+            with self.subTest(info=info):
+                self.assertEqual(hook.bus_size_notice(info, {}), "")
+
+    def test_claude_and_codex_warn_once_per_session_in_both_languages(self):
+        self.fill(brief=90 * self.KB)
+        for client, lang, start in (("claude", "en", self.conductor), ("codex", "de", self.conductor),
+                                    ("claude", "de", self.solo), ("codex", "en", self.solo)):
+            os.environ["AH01_LANG"] = lang
+            start()
+            session = f"{client}-{lang}"
+            with self.subTest(client=client, lang=lang):
+                first = self.ask(session=session, client=client)
+                self.assertTrue(first.startswith("[AH01"), "the card stays in front")
+                self.assertEqual(first.count(cards.bus_size_warning(lang, 90, "brief.md", 90)), 1)
+                for text in ("next", "and on"):
+                    self.assertNotIn(self.MARK[lang], self.ask(text, session=session, client=client))
+                self.assertIn(self.MARK[lang], self.ask(session=session + "-successor", client=client))
+
+    def test_session_start_delivers_it_and_the_prompt_does_not_repeat_it(self):
+        self.conductor()
+        self.fill(brief=90 * self.KB)
+        self.assertIn(self.MARK["en"], self.ask("", event="SessionStart"))
+        self.assertNotIn(self.MARK["en"], self.ask())
+
+    def test_a_running_session_is_warned_when_the_bus_grows(self):
+        self.conductor()
+        self.fill(brief=1 * self.KB)
+        self.assertNotIn(self.MARK["en"], self.ask())
+        self.fill(brief=90 * self.KB)
+        self.assertEqual(self.ask("next"), cards.language_reminder("en") + "\n\n"
+                         + cards.bus_size_warning("en", 90, "brief.md", 90))
+        self.assertEqual(self.ask("then"), cards.language_reminder("en"))
+
+    def test_agy_warns_once_per_session_and_independent_of_the_card(self):
+        for lang, start in (("en", self.conductor), ("de", lambda: self.solo("agy"))):
+            os.environ["AH01_LANG"] = lang
+            start()
+            conv = f"conv-{lang}"
+            with self.subTest(lang=lang):
+                self.fill(brief=1 * self.KB)
+                self.assertNotIn(self.MARK[lang], self.agy(0, conv))
+                self.fill(brief=90 * self.KB)
+                self.assertEqual(self.agy(1, conv), cards.bus_size_warning(lang, 90, "brief.md", 90),
+                                 "in the middle of a turn, without a card")
+                for invocation in (2, 0, 1):
+                    self.assertNotIn(self.MARK[lang], self.agy(invocation, conv))
+                first = self.agy(0, conv + "-successor")
+                self.assertTrue(first.startswith("[AH01"))
+                self.assertIn(self.MARK[lang], first)
+
+    def test_it_joins_the_other_notices(self):
+        self.conductor()
+        self.fill(brief=90 * self.KB)
+        self.ctx("conductor", "", 82)
+        runs.write_previous_conductor(self.bus, {"conductor_block_id": "block:old", "session_id": "session:1"})
+        self.write(self.config_file, '[conductor_models]\nclaude = "claude-opus-9"\n')
+        config._cache.clear()
+        path = self.write(os.path.join(self.tmp, "claude.jsonl"), json.dumps(
+            {"type": "assistant", "message": {"role": "assistant", "model": "claude-sonnet-9", "content": []}}) + "\n")
+        text = self.ask(transcript_path=path)
+        for part in ("MODEL MISMATCH", "You are the conductor", "AH01 HANDOVER AT ~82%", "block:old", self.MARK["en"]):
+            with self.subTest(part=part):
+                self.assertIn(part, text)
+        self.assertTrue(text.startswith("[MODEL MISMATCH"))
+
+    def test_never_for_workers_subagents_or_isolated_sessions(self):
+        self.fill(brief=90 * self.KB, board=90 * self.KB, decisions=90 * self.KB)
+        self.conductor()
+        self.assertEqual(self.ask(agent_id="a1"), "")
+        self.assertNotIn(self.MARK["en"], self.agy(0, "child", rootConversationId="root", parentConversationId="root"))
+        with mock.patch.dict(os.environ, AH01_ISOLATED="1"):
+            self.assertEqual(hook.bus_size_notice({"role": "conductor", "bus_dir": self.bus}, {}), "")
+            self.assertNotIn(self.MARK["en"], self.ask(session="iso"))
+            self.assertNotIn(self.MARK["en"], self.agy(0, "iso"))
+        self.worker()
+        self.assertIn("[WORKER builder", self.ask(session="w"))
+        self.assertNotIn(self.MARK["en"], self.ask("next", session="w"))
+        self.assertNotIn(self.MARK["en"], self.agy(0, "w"))
+
+
 class ThresholdTests(HookCase):
     def handover_command(self):
         def argument(path):
