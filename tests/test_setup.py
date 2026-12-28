@@ -578,7 +578,7 @@ class InitTest(NoSystemAgents):
             "    code:                claude (large structured code, components, refactoring, build pipelines)",
             "    backend_and_infra:   codex (backend, shell, servers, DNS, infrastructure)",
             "    review_and_security: codex (cross-model code, tech & security review only; not design/copy; claude or agy when codex built)",
-            "    design_and_copy:     agy (design, UX, image & content review, art direction, layout, natural writing, editing)",
+            "    design_and_copy:     agy, claude, codex (design, UX, image & content review, art direction, layout, natural writing, editing; mix vendors instead of always the same model)",
             "    images:              agy, codex (claude does not generate images)",
             "    research:            any enabled agent with free quota"])
         german = self.cli("--lang", "de", "--config").stdout.splitlines()

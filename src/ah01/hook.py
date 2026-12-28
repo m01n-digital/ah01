@@ -115,8 +115,8 @@ PANE_ACTIVE_WINDOW_SEC = 10 * 60
 WARN_LOW = 75
 WARN_HIGH = 90
 # Size of brief.md, board.md and decisions.md from which on a conductor or Solo session is warned (bus_size_notice).
-BUS_WARN_TOTAL_BYTES = 150 * 1024
-BUS_WARN_FILE_BYTES = 80 * 1024
+BUS_WARN_TOTAL_BYTES = 120 * 1024
+BUS_WARN_FILE_BYTES = 60 * 1024
 
 
 # ---------------------------------------------------------------------------

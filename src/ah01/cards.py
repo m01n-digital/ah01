@@ -439,15 +439,18 @@ CONTEXT_TURN = {
 # context instead of sending a worker, put images into the gallery that the review had rejected because nothing else was at
 # hand, and started the same model several times in parallel although the user had objected to it. Another conductor made up
 # the visual concepts itself and then started its own model although the user had asked for a different one, so the first and
-# the last guard also cover concepts and single runs. They are in the start card and the handbooks only: the follow-up cards
-# stay as short as they are, and Solo has no workers, reviewers or model mix.
+# the last guard also cover concepts and single runs. They are in the start card and the handbooks only; Solo has no workers,
+# reviewers or model mix. In both runs the start card was hundreds of steps back and only the turn card was still in sight,
+# so the turn card carries the short DELEGATE_TURN, worded without a negation.
 MEDIA_SEARCH = {
     "de": "Überlass Konzept-, Ideen- und visuelle Entwürfe sowie große Bild-, Medien- und Archiv-Suchen Workern, statt "
           "Entwürfe schnell selbst zusammenzureimen oder Dutzende Dateien in deinen eigenen Kontext zu laden, und sichte "
-          "finale Favoriten und Stichproben selbst.",
+          "finale Favoriten und Stichproben selbst. Lass sie bei Entwürfen aus den echten Quellen selbst denken, statt "
+          "vorgekaute Ideen abzuzeichnen.",
     "en": "Leave concepts, ideas and visual drafts as well as large image, media and archive searches to workers instead "
           "of quickly making drafts up yourself or loading dozens of files into your own context, and inspect the final "
-          "favorites and samples yourself.",
+          "favorites and samples yourself. For drafts let them think for themselves from the real sources instead of "
+          "copying pre-chewed ideas.",
 }
 REJECTED_LOCK = {
     "de": "Was ein Reviewer mit `STATUS: NACHBESSERUNG NÖTIG` ablehnt oder aussortiert, kommt nie in die Galerie oder als "
@@ -464,6 +467,12 @@ MODEL_MIX = {
           "parallel runs mix suitable active models of different vendors per [roles] instead of starting one single model "
           "or only your own several times. If the user asks for a different model or objects to one, switch at once "
           "instead of arguing.",
+}
+DELEGATE_TURN = {
+    "de": "Delegiere Code, Konzepte, Entwürfe und große Medien-Suchen an Worker verschiedener Anbieter nach [roles], statt "
+          "selbst zu entwerfen oder dein eigenes Modell zu bevorzugen.",
+    "en": "Delegate code, concepts, drafts and large media searches to workers across vendor models per [roles] instead of "
+          "drafting yourself or defaulting to your own model.",
 }
 
 
@@ -574,8 +583,8 @@ def conductor_card(bus_dir, board_file, quota, first, get_ready=False, launcher=
 def conductor_turn_card(bus_dir, board_file, quota, launcher="ah01", cfg=None, lang=None):
     """The two line card of a normal follow-up turn: the live header and one calm, positive anchor that opens
     with the user's goal and the hard check on the visible target (TURN_GOAL) and names the rules that slip first
-    (the reply layout with the content bridge and the bottom line, finishing tasks, proportionate review, the short rules
-    on own access, vendors and foreign slash commands, images).
+    (the reply layout with the content bridge and the bottom line, finishing tasks, proportionate review, delegating to
+    workers of different vendors, the short rules on own access, vendors and foreign slash commands, images).
     The confusion clause is in the reply layout only, never twice. The full start card returns with every session
     start, compaction, handover and handbook change."""
     cfg = config.load() if cfg is None else cfg
@@ -585,14 +594,14 @@ def conductor_turn_card(bus_dir, board_file, quota, launcher="ah01", cfg=None, l
     if lang == "de":
         anchor = (f"Du dirigierst und antwortest auf Deutsch. {TURN_GOAL['de']} {REPLY_RULE['de']} Ziehe Aufträge "
                   "durch, statt sie zu zerfragen. Prüfe verhältnismäßig statt im Prüf-Zirkus. "
-                  f"{OWN_TOOLS_TURN['de']} {VENDOR_TURN['de']} {CONTEXT_TURN['de']} "
+                  f"{DELEGATE_TURN['de']} {OWN_TOOLS_TURN['de']} {VENDOR_TURN['de']} {CONTEXT_TURN['de']} "
                   f"Zeige Bilder per `{launcher} --show`, nutze `open` nur auf Zuruf.")
         memory = (f" Wiki: Nutze vor Neuem `{launcher} --memory` index/search, pflege Wissen und Ideen."
                   if vault else "")
     else:
         anchor = (f"You conduct and reply in English. {TURN_GOAL['en']} {REPLY_RULE['en']} Finish tasks instead of "
                   "over-asking. Review proportionately instead of running a review circus. "
-                  f"{OWN_TOOLS_TURN['en']} {VENDOR_TURN['en']} {CONTEXT_TURN['en']} "
+                  f"{DELEGATE_TURN['en']} {OWN_TOOLS_TURN['en']} {VENDOR_TURN['en']} {CONTEXT_TURN['en']} "
                   f"Show images via `{launcher} --show` and use `open` only when asked.")
         memory = (f" Wiki: use `{launcher} --memory` index/search first, compile knowledge and ideas."
                   if vault else "")

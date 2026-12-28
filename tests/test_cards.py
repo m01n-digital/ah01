@@ -39,7 +39,11 @@ from ah01 import cards, config, runs
 # The three guards of the team start card (ConductorGuardsTest) have budgets of their own: 190 characters for large media
 # searches, 230 for rejected results, 290 for the model mix. They stand in no follow-up card and in no Solo card, so every
 # other budget, both factors and the limit on negations are unchanged. Concepts and drafts for workers raised the first from
-# 190 to 260, single runs and the user's wish for a different model the last from 290 to 380.
+# 190 to 260, single runs and the user's wish for a different model the last from 290 to 380. Workers who think from the
+# real sources raised the first once more, from 260 to 360.
+# The short anchor on delegating (DelegateTurnTest) is the one new duty of the follow-up turn: in two failed runs the start
+# card was hundreds of steps back. It stands in the turn card of the team conductor only, so the turn card and the anchor
+# grew by exactly its length and a space; the Solo budgets, the rests, both factors and the limit on negations did not move.
 TARGET_CHECK_MAX = 440          # characters of the hard check on the visible target, in every card and the reminder
 MAIN_JOB_MAX = 820              # characters of the main job line, with brief.md and board.md and the check
 TURN_GOAL_MAX = 600             # characters of the goal sentences in the turn anchor, with the check
@@ -56,14 +60,16 @@ REPLY_EXAMPLE_MAX = 200         # characters of the example question, in the sta
 VENDOR_CHECK_MAX, CONTEXT_LOCK_MAX = 550, 330   # characters of the two full rules, in the start cards only
 VENDOR_TURN_MAX, CONTEXT_TURN_MAX = 190, 120    # characters of their short forms, in the turn cards and the reminder
 OWN_TOOLS_MAX, OWN_TOOLS_TURN_MAX = 350, 110    # characters of the rule on own access, full and short
-MEDIA_SEARCH_MAX, REJECTED_LOCK_MAX, MODEL_MIX_MAX = 260, 230, 380   # characters of the guards, team start card only
+MEDIA_SEARCH_MAX, REJECTED_LOCK_MAX, MODEL_MIX_MAX = 360, 230, 380   # characters of the guards, team start card only
+DELEGATE_TURN_MAX = 171         # characters of the anchor on delegating, team turn card only: the length of the German one
 GUARDS_MAX = MEDIA_SEARCH_MAX + 1 + REJECTED_LOCK_MAX + 1 + MODEL_MIX_MAX + 1
 START_RULES_MAX = VENDOR_CHECK_MAX + 1 + CONTEXT_LOCK_MAX + 1 + OWN_TOOLS_MAX + 1
 TURN_RULES_MAX = VENDOR_TURN_MAX + 1 + CONTEXT_TURN_MAX + 1 + OWN_TOOLS_TURN_MAX + 1
 START_CARD_MAX = (REST_START_CARD_MAX + MAIN_JOB_MAX + 1 + REPLY_SHAPE_MAX + 1
                   + REPLY_EXAMPLE_MAX + 1 + START_RULES_MAX + GUARDS_MAX)        # no memory/handover
-TURN_CARD_MAX = REST_TURN_CARD_MAX + TURN_GOAL_MAX + 1 + REPLY_SHAPE_MAX + 1 + TURN_RULES_MAX    # no memory note
-TURN_CARD_WITH_MEMORY_MAX = REST_TURN_CARD_WITH_MEMORY_MAX + TURN_GOAL_MAX + 1 + REPLY_SHAPE_MAX + 1 + TURN_RULES_MAX
+TURN_CARD_MAX = (REST_TURN_CARD_MAX + TURN_GOAL_MAX + 1 + REPLY_SHAPE_MAX + 1 + TURN_RULES_MAX
+                 + DELEGATE_TURN_MAX + 1)                                         # no memory note
+TURN_CARD_WITH_MEMORY_MAX = TURN_CARD_MAX - REST_TURN_CARD_MAX + REST_TURN_CARD_WITH_MEMORY_MAX
 SOLO_CLAUSES_MAX = REPLY_SHAPE_MAX + 1 + TARGET_CHECK_MAX + 1   # the layout and the check, in both Solo cards
 SOLO_CARD_MAX = 1900 + SOLO_CLAUSES_MAX + START_RULES_MAX      # Solo start card without memory
 SOLO_TURN_MAX = 550 + SOLO_CLAUSES_MAX + TURN_RULES_MAX
@@ -74,8 +80,8 @@ SOLO_TURN_WITH_MEMORY_MAX = 660 + SOLO_CLAUSES_MAX + TURN_RULES_MAX
 # up from 1660 to 1940 with the plain verdict, by the growth of the reply rule only (PlainVerdictTest), and to 2100 with
 # the lock on early target links, by the growth of the check (TargetLinkTest). The selection brake brought it down to 2040.
 # The short rules on vendors and client commands raised it by their own budget and nothing else (VendorAndContextTest),
-# and so did the one on own access (OwnToolsTest).
-TURN_ANCHOR_MAX = 2040 + TURN_RULES_MAX
+# and so did the one on own access (OwnToolsTest) and the anchor on delegating (DelegateTurnTest).
+TURN_ANCHOR_MAX = 2040 + TURN_RULES_MAX + DELEGATE_TURN_MAX + 1
 ANCHOR_NEGATIONS_MAX = 4
 NEGATIONS = {"de": r"\b(nie|niemals|nicht|nichts|kein|keine|keinen|keiner|null|ohne)\b",
              "en": r"\b(no|never|not|nothing|without|don't|zero)\b"}
@@ -380,10 +386,10 @@ def guards():
 def later_clauses(lang, start=False):
     """Length of the clauses with budgets of their own that a card carries: the reply layout (REPLY_SHAPE_MAX) in
     the start card and the turn anchor, the example question (REPLY_EXAMPLE_MAX) in the start card only, and the rules
-    on vendors, client commands and own access, full in the start card and short in the turn anchor, and the three guards
-    of the start card."""
+    on vendors, client commands and own access, full in the start card and short in the turn anchor, the three guards of
+    the start card and the anchor on delegating in the turn card."""
     rules = ((cards.VENDOR_CHECK, cards.CONTEXT_LOCK, cards.OWN_TOOLS, *guards()) if start
-             else (cards.VENDOR_TURN, cards.CONTEXT_TURN, cards.OWN_TOOLS_TURN))
+             else (cards.VENDOR_TURN, cards.CONTEXT_TURN, cards.OWN_TOOLS_TURN, cards.DELEGATE_TURN))
     return (len(cards.REPLY_SHAPE[lang]) + 1 + (len(cards.REPLY_EXAMPLE[lang]) + 1 if start else 0)
             + sum(len(rule[lang]) + 1 for rule in rules))
 
@@ -605,19 +611,21 @@ THREE_AGENTS = ("agy", "claude", "codex")
 # a short bottom line (PlainVerdictTest), the target URL only after the visual check (TargetLinkTest) and only the essentials
 # in the chat (EssentialsTest), a single action in the example (ContentBridgeTest) and the natural wording
 # (NaturalReplyTest), the rules on vendors and client commands (VendorAndContextTest), own access first (OwnToolsTest) and
-# the guards on media searches, rejected results and the model mix (ConductorGuardsTest):
+# the guards on media searches, rejected results and the model mix (ConductorGuardsTest) with their short anchor in the turn
+# card (DelegateTurnTest):
 # card_digest of every case of CardsWithoutMemoryTest.
 CARD_SHA256_WITHOUT_PI = {
-    ("en", "default"): "a93aca55e2029f35a513f7897772d8fc208a283466e44c7cdf1f819ff3fb0a1a",
-    ("en", "three"): "a93aca55e2029f35a513f7897772d8fc208a283466e44c7cdf1f819ff3fb0a1a",
-    ("en", "two"): "b57d23a81ea0b314b474ca88e9c0f299d4983ce2f211f7efff2c2dc7c1564373",
-    ("en", "pi table only"): "a93aca55e2029f35a513f7897772d8fc208a283466e44c7cdf1f819ff3fb0a1a",
-    ("de", "default"): "ab10d37ed6c70594b6f3ca7f5addb632aba803cdc06c375bced2284cd45cec47",
-    ("de", "three"): "ab10d37ed6c70594b6f3ca7f5addb632aba803cdc06c375bced2284cd45cec47",
-    ("de", "two"): "38205856ea55ba728893a54d808d5e2e60b6c172200c1911da0c8b3d827560d3",
-    ("de", "pi table only"): "ab10d37ed6c70594b6f3ca7f5addb632aba803cdc06c375bced2284cd45cec47",
+    ("en", "default"): "0525ae9a23772738dca57c0e03b9349569d80d9396fdfa8c483d77e8f42d66f4",
+    ("en", "three"): "0525ae9a23772738dca57c0e03b9349569d80d9396fdfa8c483d77e8f42d66f4",
+    ("en", "two"): "e1d29db63b961b150c34a7d265bc221e42993bfe32899ee78b181eede8952ef3",
+    ("en", "pi table only"): "0525ae9a23772738dca57c0e03b9349569d80d9396fdfa8c483d77e8f42d66f4",
+    ("de", "default"): "71f8fcbda59d840a8aadd29cc6235571bb73729f218772352384b5d7abf814a3",
+    ("de", "three"): "71f8fcbda59d840a8aadd29cc6235571bb73729f218772352384b5d7abf814a3",
+    ("de", "two"): "004d89f383315eb83332f9614e9fe7987c2dfb88ffc3f2889baed81cce5f6950",
+    ("de", "pi table only"): "71f8fcbda59d840a8aadd29cc6235571bb73729f218772352384b5d7abf814a3",
 }
-# The same cards before the three guards (eb6d8d9, ConductorGuardsTest): only these rules were added to the start card.
+# The same cards before the three guards (eb6d8d9, ConductorGuardsTest): only these rules were added to the start card and
+# their short anchor to the turn card.
 CARD_SHA256_BEFORE_GUARDS = {
     ("en", "default"): "17dec6a6fc334bb9a81e4add466ef9ddf87a16f2be07d372d9ff7a0b8333ead4",
     ("en", "three"): "17dec6a6fc334bb9a81e4add466ef9ddf87a16f2be07d372d9ff7a0b8333ead4",
@@ -1664,8 +1672,8 @@ BEFORE_TARGET_LINK = {
 
 
 def before_guards(card, lang):
-    """A conductor card without the three guards of the start card, as in eb6d8d9."""
-    for rule in guards():
+    """A conductor card without the three guards of the start card and the anchor of the turn card, as in eb6d8d9."""
+    for rule in (*guards(), cards.DELEGATE_TURN):
         card = card.replace(" " + rule[lang], "")
     return card
 
@@ -2423,13 +2431,14 @@ class ConductorGuardsTest(IsolatedCase):
     """In a long production run a conductor loaded dozens of images into its own context instead of sending a worker, put
     images the review had rejected into the gallery because nothing else was at hand, and started the same model three
     times in parallel although the user had objected to it. Another one made up the visual concepts itself and started its
-    own model although the user had asked for a different one. The team start card names all of it; the follow-up cards stay
-    as short as they were, and Solo has no workers, reviewers or model mix."""
+    own model although the user had asked for a different one. The team start card names all of it, the follow-up card only
+    the short anchor (DelegateTurnTest), and Solo has no workers, reviewers or model mix."""
     NEEDS = {
         "de": {"3. ": ("Überlass Konzept-, Ideen- und visuelle Entwürfe sowie große Bild-, Medien- und Archiv-Suchen Workern",
                        "statt Entwürfe schnell selbst zusammenzureimen",
                        "oder Dutzende Dateien in deinen eigenen Kontext zu laden",
-                       "sichte finale Favoriten und Stichproben selbst"),
+                       "sichte finale Favoriten und Stichproben selbst",
+                       "bei Entwürfen aus den echten Quellen selbst denken, statt vorgekaute Ideen abzuzeichnen"),
                "4. ": ("auch für einen einzelnen Entwurf, Such-, Auswahl- oder Prüflauf nicht reflexartig dein eigenes Modell",
                        "Mische bei mehreren parallelen Läufen",
                        "passende aktive Modelle verschiedener Anbieter nach [roles]",
@@ -2440,7 +2449,8 @@ class ConductorGuardsTest(IsolatedCase):
                        "lass erst nachbessern oder neu suchen")},
         "en": {"3. ": ("Leave concepts, ideas and visual drafts as well as large image, media and archive searches to workers",
                        "instead of quickly making drafts up yourself", "or loading dozens of files into your own context",
-                       "inspect the final favorites and samples yourself"),
+                       "inspect the final favorites and samples yourself",
+                       "think for themselves from the real sources instead of copying pre-chewed ideas"),
                "4. ": ("Even for a single draft, search, selection or review run do not start your own model by reflex",
                        "For several parallel runs mix",
                        "suitable active models of different vendors per [roles]",
@@ -2485,6 +2495,31 @@ class ConductorGuardsTest(IsolatedCase):
             for label, cfg in three_agent_configs().items():
                 with self.subTest(lang=lang, cfg=label):
                     self.assertEqual(card_digest(old, self.tmp, lang, cfg, quota), CARD_SHA256_BEFORE_GUARDS[lang, label])
+
+
+class DelegateTurnTest(IsolatedCase):
+    """In both failed runs the start card with its guards was hundreds of steps back and the conductor only saw the card of
+    the follow-up turn, which did not mention delegating. The team turn card now carries one short, positive anchor."""
+    WORDING = {
+        "de": "Delegiere Code, Konzepte, Entwürfe und große Medien-Suchen an Worker verschiedener Anbieter nach [roles], "
+              "statt selbst zu entwerfen oder dein eigenes Modell zu bevorzugen.",
+        "en": "Delegate code, concepts, drafts and large media searches to workers across vendor models per [roles] instead "
+              "of drafting yourself or defaulting to your own model.",
+    }
+
+    def test_only_the_team_turn_card_carries_it(self):
+        for lang, wording in self.WORDING.items():
+            self.assertEqual(cards.DELEGATE_TURN[lang], wording)
+            for name, text in CalmSentencesTest.rendered(self, lang).items():
+                with self.subTest(lang=lang, card=name):
+                    self.assertEqual(text.count(wording), 1 if name == "conductor turn" else 0)
+
+    def test_it_is_positive_and_sets_its_budget_exactly(self):
+        self.assertEqual(max(len(text) for text in cards.DELEGATE_TURN.values()), DELEGATE_TURN_MAX)
+        for lang, text in cards.DELEGATE_TURN.items():
+            with self.subTest(lang=lang):
+                self.assertEqual(re.findall(NEGATIONS[lang], text, re.IGNORECASE), [])
+                self.assertNotRegex(text, "[()–—]")
 
 
 class BusSizeWarningTest(IsolatedCase):

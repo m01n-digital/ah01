@@ -865,15 +865,16 @@ class BusSizeTests(HookCase):
                                           "lastUserInput": "go"}, **extra)))
 
     def test_thresholds(self):
-        self.assertEqual((hook.BUS_WARN_TOTAL_BYTES, hook.BUS_WARN_FILE_BYTES), (150 * self.KB, 80 * self.KB))
+        self.assertEqual((hook.BUS_WARN_TOTAL_BYTES, hook.BUS_WARN_FILE_BYTES), (120 * self.KB, 60 * self.KB))
         info = {"role": "conductor", "bus_dir": self.bus}
         self.assertEqual(hook.bus_size_notice(info, {}), "", "missing files count as 0")
         for sizes, expected in (
-                ((80 * self.KB - 1, 0, 0), None),
-                ((50 * self.KB, 50 * self.KB, 50 * self.KB - 1), None),
-                ((80 * self.KB, 0, 0), (80, "brief.md", 80)),
-                ((0, 0, 80 * self.KB), (80, "decisions.md", 80)),
-                ((50 * self.KB, 40 * self.KB, 60 * self.KB), (150, "decisions.md", 60)),
+                ((60 * self.KB - 1, 0, 0), None),
+                ((40 * self.KB, 40 * self.KB, 40 * self.KB - 1), None),
+                ((60 * self.KB, 0, 0), (60, "brief.md", 60)),
+                ((0, 0, 60 * self.KB), (60, "decisions.md", 60)),
+                ((40 * self.KB, 30 * self.KB, 50 * self.KB), (120, "decisions.md", 50)),
+                ((16 * self.KB, 40 * self.KB, 73 * self.KB), (129, "decisions.md", 73)),   # a real run, once missed
                 ((10 * self.KB, 300 * self.KB, 20 * self.KB), (330, "board.md", 300))):
             self.fill(**dict(zip(("brief", "board", "decisions"), sizes)))
             with self.subTest(sizes=sizes):
@@ -884,13 +885,13 @@ class BusSizeTests(HookCase):
                 self.assertEqual(hook.bus_size_notice(info, {"bus_size_warned": True}), "")
 
     def test_only_the_three_files_count_and_none_is_read(self):
-        self.fill(brief=70 * self.KB, gallery=500 * self.KB, handover=500 * self.KB)
+        self.fill(brief=50 * self.KB, gallery=500 * self.KB, handover=500 * self.KB)
         os.mkdir(os.path.join(self.bus, "board.md"))
         info = {"role": "conductor", "bus_dir": self.bus}
         self.assertEqual(hook.bus_size_notice(info, {}), "")
-        self.fill(decisions=80 * self.KB)
+        self.fill(decisions=70 * self.KB)
         with mock.patch("builtins.open", side_effect=AssertionError("read a file")):
-            self.assertEqual(hook.bus_size_notice(info, {}), cards.bus_size_warning("en", 150, "decisions.md", 80))
+            self.assertEqual(hook.bus_size_notice(info, {}), cards.bus_size_warning("en", 120, "decisions.md", 70))
 
     def test_a_run_with_german_file_names_is_measured_by_the_file_it_has(self):
         self.write(os.path.join(self.bus, "steckbrief.md"), "x" * 90 * self.KB)

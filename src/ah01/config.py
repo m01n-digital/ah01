@@ -33,7 +33,9 @@ DEFAULT_ROLES = {
     "code": "claude (large structured code, components, refactoring, build pipelines)",
     "backend_and_infra": "codex (backend, shell, servers, DNS, infrastructure)",
     "review_and_security": "codex (cross-model code, tech & security review only; not design/copy; claude or agy when codex built)",
-    "design_and_copy": "agy (design, UX, image & content review, art direction, layout, natural writing, editing)",
+    # Several vendors on purpose: with one agent alone a conductor of that kind sent all design work to itself.
+    "design_and_copy": "agy, claude, codex (design, UX, image & content review, art direction, layout, natural writing, "
+                       "editing; mix vendors instead of always the same model)",
     "images": "agy, codex (claude does not generate images)",
     "research": "any enabled agent with free quota",
 }
@@ -42,8 +44,8 @@ DEFAULT_ROLES_DE = {
     "backend_and_infra": "codex (Backend, Shell, Server, DNS und Infrastruktur)",
     "review_and_security": "codex (unabhängige Code-, Technik- und Sicherheitsprüfung, nicht Gestaltung/Text; bei Code von codex prüfen claude oder agy)",
     # German copy is written and edited by claude: agy writes English well, German less so.
-    "design_and_copy": "agy (Design-, UX-, Bild- und Sichtprüfung, Art Direction, Layout, englische Texte); "
-                       "deutsche Texte & Lektorat: claude",
+    "design_and_copy": "agy, claude, codex (Design-, UX-, Bild- und Sichtprüfung, Art Direction, Layout; Anbieter mischen "
+                       "statt immer dasselbe Modell); englische Texte: agy; deutsche Texte & Lektorat: claude",
     "images": "agy, codex (claude erzeugt keine Bilder)",
     "research": "jeder aktivierte Agent mit freier Quota",
 }
@@ -54,6 +56,14 @@ _PREVIOUS_DEFAULT_ROLES = {
             "backend_and_infra": "codex (backend, shell, servers, DNS, infrastructure)",
             "review_and_security": "codex (cross-model code & security review; claude or agy when codex built)",
             "design_and_copy": "agy (visual review, art direction, layout, natural writing, editing)",
+            "images": "agy, codex (claude does not generate images)",
+            "research": "any enabled agent with free quota",
+        },
+        {   # until 0.5.2
+            "code": "claude (large structured code, components, refactoring, build pipelines)",
+            "backend_and_infra": "codex (backend, shell, servers, DNS, infrastructure)",
+            "review_and_security": "codex (cross-model code, tech & security review only; not design/copy; claude or agy when codex built)",
+            "design_and_copy": "agy (design, UX, image & content review, art direction, layout, natural writing, editing)",
             "images": "agy, codex (claude does not generate images)",
             "research": "any enabled agent with free quota",
         },
@@ -72,6 +82,15 @@ _PREVIOUS_DEFAULT_ROLES = {
             "backend_and_infra": "codex (Backend, Shell, Server, DNS und Infrastruktur)",
             "review_and_security": "codex (unabhängige Code-, Technik- und Sicherheitsprüfung, nicht Gestaltung/Text; bei Code von codex prüfen claude oder agy)",
             "design_and_copy": "agy (Gestaltungs-, UX-, Bild- und Inhaltsprüfung, Art Direction, Layout, Schreiben und Lektorat)",
+            "images": "agy, codex (claude erzeugt keine Bilder)",
+            "research": "jeder aktivierte Agent mit freier Quota",
+        },
+        {   # until 0.5.2
+            "code": "claude (größere Programmieraufgaben, Komponenten, Refactoring und Build-Pipelines)",
+            "backend_and_infra": "codex (Backend, Shell, Server, DNS und Infrastruktur)",
+            "review_and_security": "codex (unabhängige Code-, Technik- und Sicherheitsprüfung, nicht Gestaltung/Text; bei Code von codex prüfen claude oder agy)",
+            "design_and_copy": "agy (Design-, UX-, Bild- und Sichtprüfung, Art Direction, Layout, englische Texte); "
+                               "deutsche Texte & Lektorat: claude",
             "images": "agy, codex (claude erzeugt keine Bilder)",
             "research": "jeder aktivierte Agent mit freier Quota",
         },

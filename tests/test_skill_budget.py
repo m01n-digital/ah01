@@ -21,9 +21,9 @@ SKILLS_DIR = os.path.join(SRC, "ah01", "skills")
 # gallery, parallel runs mix models) are new duties too. The handbook had 38 bytes left and went up from 7800 to 8320, the
 # design guide had 5 and went up from 4200 to 4410 for the gallery lock; every pinned phrase stayed.
 # Concepts and drafts for workers, single runs without the own-model reflex and roles by ability (RolesByAbilityTest) took
-# the handbook from 8320 to 8530; it had 9 bytes left.
+# the handbook from 8320 to 8530; it had 9 bytes left. Workers who think from the real sources took it to 8600.
 BUDGETS = {
-    "SKILL": 8530,
+    "SKILL": 8600,
     "REVIEW_PROFILES": 8100,
     "DESIGN_AND_CONTENT": 4410,
     "SYSTEM_AND_OPS": 3800,
@@ -919,6 +919,7 @@ class ConductorGuardsTest(unittest.TestCase):
     HANDBOOK = {
         "SKILL.de.md": {
             "## 1.": ("Konzept-, Ideen-, visuelle Entwürfe: an Worker, nie selbst zusammenreimen",
+                      "sie denken aus echten Quellen selbst, statt Vorgekautes abzuzeichnen",
                       "Große Bild-, Medien-, Archiv-Suchen: an Worker statt Dutzende Dateien in den eigenen Kontext",
                       "finale Favoriten, Stichproben selbst sichten"),
             "## 4.": ("**Modellvielfalt:** parallele Such-, Auswahl-, Prüfläufe",
@@ -929,6 +930,7 @@ class ConductorGuardsTest(unittest.TestCase):
                       "auch nicht bei leeren Händen", "erst nachbessern oder neu suchen lassen")},
         "SKILL.md": {
             "## 1.": ("Concepts, ideas, visual drafts: to workers, never made up yourself",
+                      "they think from the real sources instead of copying pre-chewed ideas",
                       "Large image, media, archive searches: to workers, not dozens of files into your own context",
                       "inspect final favorites, samples yourself"),
             "## 4.": ("**Model mix:** parallel search, selection, review runs",
@@ -979,7 +981,7 @@ class RolesByAbilityTest(unittest.TestCase):
                         "codex": ("Backend", "Infra", "Code-/Sicherheits-Review", "Bilderzeugung", "Konzepte",
                                   "kein Dirigent (nur Pi-Harness)")},
         "SKILL.md": {"agy": ("image generation", "design/UX/content review", "English"),
-                     "claude": ("code", "builds", "concepts", "prose/German", "no image generation"),
+                     "claude": ("code", "builds", "concepts", "prose", "no image generation"),
                      "codex": ("backend", "infra", "code/security review", "image generation", "concepts",
                                "not conductor (Pi harness only)")},
     }

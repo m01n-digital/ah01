@@ -399,17 +399,17 @@ class RolesTest(IsolatedCase):
         self.assertIn("Design-, UX-, Bild- und Sichtprüfung", config.DEFAULT_ROLES_DE["design_and_copy"])
 
     def test_german_copy_belongs_to_claude_in_the_german_default(self):
-        """German: agy for design, UX, images, visual review and English copy; claude writes and edits German
-        copy. The English default keeps agy for all copy."""
+        """German: agy for English copy, claude writes and edits German copy. Design, UX and visual review name three
+        vendors in both languages: with agy alone, a conductor of that kind sent all design work to itself."""
         role = config.DEFAULT_ROLES_DE["design_and_copy"]
-        self.assertEqual(role, "agy (Design-, UX-, Bild- und Sichtprüfung, Art Direction, Layout, englische Texte); "
-                               "deutsche Texte & Lektorat: claude")
-        self.assertTrue(role.startswith("agy ("))
+        self.assertEqual(role, "agy, claude, codex (Design-, UX-, Bild- und Sichtprüfung, Art Direction, Layout; Anbieter "
+                               "mischen statt immer dasselbe Modell); englische Texte: agy; deutsche Texte & Lektorat: claude")
         self.assertNotIn("Schreiben und Lektorat", role)
         self.assertEqual(config.default_roles("de")["design_and_copy"], role)
         self.assertEqual(config.DEFAULT_ROLES["design_and_copy"],
-                         "agy (design, UX, image & content review, art direction, layout, natural writing, editing)")
-        # A fresh German config.toml carries the new split, an English one stays as it was.
+                         "agy, claude, codex (design, UX, image & content review, art direction, layout, natural writing, "
+                         "editing; mix vendors instead of always the same model)")
+        # A fresh config.toml carries the split of its language.
         config.init(language="de")
         self.assertEqual(config.load().roles["design_and_copy"], role)
         with open(self.config_file, encoding="utf-8") as handle:
@@ -426,6 +426,19 @@ class RolesTest(IsolatedCase):
         self.write(self.config_file, config.render(cfg))
         config._cache.clear()
         self.assertEqual(config.init(language="en")["config"].roles, config.DEFAULT_ROLES)
+
+    def test_the_defaults_of_0_5_2_still_count_as_untouched(self):
+        for lang, other, copy in (
+                ("en", "de", "agy (design, UX, image & content review, art direction, layout, natural writing, editing)"),
+                ("de", "en", "agy (Design-, UX-, Bild- und Sichtprüfung, Art Direction, Layout, englische Texte); "
+                             "deutsche Texte & Lektorat: claude")):
+            with self.subTest(lang=lang):
+                old = dict(config.default_roles(lang), design_and_copy=copy)
+                self.assertIn(old, config._PREVIOUS_DEFAULT_ROLES[lang])
+                cfg = config.Config(path=self.config_file, exists=True, language=lang, roles=old)
+                self.write(self.config_file, config.render(cfg))
+                config._cache.clear()
+                self.assertEqual(config.init(language=other)["config"].roles, config.default_roles(other))
 
     def test_user_roles_replace_the_proposal_with_any_names(self):
         text = ('[roles]\ncode = "codex"\nmobile = "claude (Swift, Kotlin)"\ndocs = ["agy", "claude"]\n'
@@ -803,8 +816,8 @@ if __name__ == "__main__":
 class PiConfigTest(IsolatedCase):
     """Pi is optional: off by default, never a conductor, and invisible in the file until it is used."""
     # render() of v0.2.15 plus the commented [conductor_models] and [conductor_efforts] tables and the
-    # commented asd_ste100 = false
-    DEFAULT_SHA256 = "facaf2db0ec27d4be97e63a638f2a01737dd666affae9efe2a72e17186a61195"
+    # commented asd_ste100 = false, and design_and_copy with three vendors instead of one
+    DEFAULT_SHA256 = "777810dce43fd86bef8c1f03bcace8d00a4eb59f8758454ee587c22efff1a45a"
 
     def parsers(self):
         return BrokenFileTest.parsers(self)
