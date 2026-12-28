@@ -435,15 +435,19 @@ CONTEXT_TURN = {
           "off limits.",
 }
 
-# Three guards of the team start card, all from one long production run. The conductor loaded dozens of images into its own
+# Three guards of the team start card, from real production runs. One conductor loaded dozens of images into its own
 # context instead of sending a worker, put images into the gallery that the review had rejected because nothing else was at
-# hand, and started the same model several times in parallel although the user had objected to it. They are in the start card
-# and the handbooks only: the follow-up cards stay as short as they are, and Solo has no workers, reviewers or model mix.
+# hand, and started the same model several times in parallel although the user had objected to it. Another conductor made up
+# the visual concepts itself and then started its own model although the user had asked for a different one, so the first and
+# the last guard also cover concepts and single runs. They are in the start card and the handbooks only: the follow-up cards
+# stay as short as they are, and Solo has no workers, reviewers or model mix.
 MEDIA_SEARCH = {
-    "de": "Überlass große Bild-, Medien- und Archiv-Suchen Workern, statt Dutzende Dateien in deinen eigenen Kontext zu "
-          "laden, und sichte finale Favoriten und Stichproben selbst.",
-    "en": "Leave large image, media and archive searches to workers instead of loading dozens of files into your own "
-          "context, and inspect the final favorites and samples yourself.",
+    "de": "Überlass Konzept-, Ideen- und visuelle Entwürfe sowie große Bild-, Medien- und Archiv-Suchen Workern, statt "
+          "Entwürfe schnell selbst zusammenzureimen oder Dutzende Dateien in deinen eigenen Kontext zu laden, und sichte "
+          "finale Favoriten und Stichproben selbst.",
+    "en": "Leave concepts, ideas and visual drafts as well as large image, media and archive searches to workers instead "
+          "of quickly making drafts up yourself or loading dozens of files into your own context, and inspect the final "
+          "favorites and samples yourself.",
 }
 REJECTED_LOCK = {
     "de": "Was ein Reviewer mit `STATUS: NACHBESSERUNG NÖTIG` ablehnt oder aussortiert, kommt nie in die Galerie oder als "
@@ -452,12 +456,14 @@ REJECTED_LOCK = {
           "user as a proposal, even if you would be left empty-handed; have it fixed or searched anew first.",
 }
 MODEL_MIX = {
-    "de": "Mische bei mehreren parallelen Such-, Auswahl- oder Prüfläufen passende aktive Modelle verschiedener Anbieter "
-          "nach [roles], statt ein einziges Modell oder nur dein eigenes mehrfach zu starten. Lehnt der Nutzer ein Modell "
-          "ab, wechsle sofort, statt zu diskutieren.",
-    "en": "For several parallel search, selection or review runs mix suitable active models of different vendors per "
-          "[roles] instead of starting one single model or only your own several times. If the user objects to a model, "
-          "switch it at once instead of arguing.",
+    "de": "Starte auch für einen einzelnen Entwurf, Such-, Auswahl- oder Prüflauf nicht reflexartig dein eigenes Modell. "
+          "Mische bei mehreren parallelen Läufen passende aktive Modelle verschiedener Anbieter nach [roles], statt ein "
+          "einziges Modell oder nur dein eigenes mehrfach zu starten. Verlangt der Nutzer ein anderes Modell oder lehnt "
+          "er eines ab, wechsle sofort, statt zu diskutieren.",
+    "en": "Even for a single draft, search, selection or review run do not start your own model by reflex. For several "
+          "parallel runs mix suitable active models of different vendors per [roles] instead of starting one single model "
+          "or only your own several times. If the user asks for a different model or objects to one, switch at once "
+          "instead of arguing.",
 }
 
 

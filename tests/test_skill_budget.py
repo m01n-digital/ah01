@@ -20,8 +20,10 @@ SKILLS_DIR = os.path.join(SRC, "ah01", "skills")
 # The three conductor guards (ConductorGuardsTest: large media searches go to workers, rejected results stay out of the
 # gallery, parallel runs mix models) are new duties too. The handbook had 38 bytes left and went up from 7800 to 8320, the
 # design guide had 5 and went up from 4200 to 4410 for the gallery lock; every pinned phrase stayed.
+# Concepts and drafts for workers, single runs without the own-model reflex and roles by ability (RolesByAbilityTest) took
+# the handbook from 8320 to 8530; it had 9 bytes left.
 BUDGETS = {
-    "SKILL": 8320,
+    "SKILL": 8530,
     "REVIEW_PROFILES": 8100,
     "DESIGN_AND_CONTENT": 4410,
     "SYSTEM_AND_OPS": 3800,
@@ -911,23 +913,28 @@ class OwnMeansTest(unittest.TestCase):
 
 class ConductorGuardsTest(unittest.TestCase):
     """A conductor viewed dozens of images itself, showed the user images the review had rejected and ran one model several
-    times in parallel. The handbook names all three in the chapters on core rules, roles and gallery, the design guide
-    repeats the gallery lock where the gallery is explained."""
+    times in parallel; another made up visual concepts itself and started its own model against the user's wish. The handbook
+    names all of it in the chapters on core rules, roles and gallery, the design guide repeats the gallery lock where the
+    gallery is explained."""
     HANDBOOK = {
         "SKILL.de.md": {
-            "## 1.": ("Große Bild-, Medien-, Archiv-Suchen: an Worker statt Dutzende Dateien in den eigenen Kontext",
+            "## 1.": ("Konzept-, Ideen-, visuelle Entwürfe: an Worker, nie selbst zusammenreimen",
+                      "Große Bild-, Medien-, Archiv-Suchen: an Worker statt Dutzende Dateien in den eigenen Kontext",
                       "finale Favoriten, Stichproben selbst sichten"),
             "## 4.": ("**Modellvielfalt:** parallele Such-, Auswahl-, Prüfläufe",
                       "passende aktive Modelle nach `[roles]` über Anbieter mischen", "nie nur eines oder das eigene mehrfach",
-                      "Nutzer-Einwand gegen ein Modell: sofort wechseln, nicht diskutieren"),
+                      "auch einzelne Entwürfe, Suchen nie reflexartig ans eigene Modell",
+                      "Nutzer will ein anderes Modell oder lehnt eines ab: sofort wechseln, nicht diskutieren"),
             "## 5.": ("**Galerie-Sperre:** Abgelehntes/Aussortiertes nie per `--show` zeigen oder als Vorschlag durchwinken",
                       "auch nicht bei leeren Händen", "erst nachbessern oder neu suchen lassen")},
         "SKILL.md": {
-            "## 1.": ("Large image, media, archive searches: to workers, not dozens of files into your own context",
+            "## 1.": ("Concepts, ideas, visual drafts: to workers, never made up yourself",
+                      "Large image, media, archive searches: to workers, not dozens of files into your own context",
                       "inspect final favorites, samples yourself"),
             "## 4.": ("**Model mix:** parallel search, selection, review runs",
                       "mix suitable active models per `[roles]` across vendors", "never just one or your own several times",
-                      "user objects to a model: switch at once, no arguing"),
+                      "single drafts, searches never to your own model by reflex either",
+                      "user wants a different model or objects to one: switch at once, no arguing"),
             "## 5.": ("**Gallery lock:** never `--show` rejected/sorted-out results or wave them through as a proposal",
                       "even when empty-handed", "have them fixed or searched anew first")},
     }
@@ -949,17 +956,49 @@ class ConductorGuardsTest(unittest.TestCase):
                         self.assertIn(phrase, section(text, chapter))
                         self.assertEqual(text.count(phrase), 1)
 
-    def test_media_searches_stand_with_the_rule_on_delegation(self):
+    def test_drafts_and_media_searches_stand_with_the_rule_on_delegation(self):
         for name, chapters in self.HANDBOOK.items():
             r2 = [line for line in read_skill(name).splitlines() if line.startswith("- **R2 ")]
-            with self.subTest(file=name):
-                self.assertIn(chapters["## 1."][0], r2[0])
+            for phrase in chapters["## 1."]:
+                with self.subTest(file=name, phrase=phrase):
+                    self.assertIn(phrase, r2[0])
 
     def test_design_guide_locks_the_gallery(self):
         for name, phrases in self.GUIDE.items():
             for phrase in phrases:
                 with self.subTest(file=name, phrase=phrase):
                     self.assertIn(phrase, section(read_skill(name), "## 7."))
+
+
+class RolesByAbilityTest(unittest.TestCase):
+    """One agent stood first with "no quota" and everything visual, so a conductor of that kind sent all design work to
+    itself. The chapter on roles lists abilities only, and concepts and image generation have more than one agent."""
+    ROLES = {
+        "SKILL.de.md": {"agy": ("Bilderzeugung", "Design-/UX-/Inhalts-Review", "Englisch"),
+                        "claude": ("Code", "Builds", "Konzepte", "Prosa/Deutsch", "keine Bilderzeugung"),
+                        "codex": ("Backend", "Infra", "Code-/Sicherheits-Review", "Bilderzeugung", "Konzepte",
+                                  "kein Dirigent (nur Pi-Harness)")},
+        "SKILL.md": {"agy": ("image generation", "design/UX/content review", "English"),
+                     "claude": ("code", "builds", "concepts", "prose/German", "no image generation"),
+                     "codex": ("backend", "infra", "code/security review", "image generation", "concepts",
+                               "not conductor (Pi harness only)")},
+    }
+
+    def test_each_agent_is_listed_by_its_abilities(self):
+        for name, agents in self.ROLES.items():
+            chapter = section(read_skill(name), "## 4.")
+            for agent, abilities in agents.items():
+                entry = re.findall(rf"\*\*`{agent}`\*\*: ([^\n]*?)(?=; \*\*`|\.\n)", chapter)
+                with self.subTest(file=name, agent=agent):
+                    self.assertEqual(len(entry), 1, "one entry, without a remark between name and abilities")
+                    listed = re.split(r"[,;] ", entry[0])
+                    for ability in abilities:
+                        self.assertIn(ability, listed)
+
+    def test_no_agent_is_favoured_by_its_quota(self):
+        for name, remark in (("SKILL.de.md", "ohne Quota"), ("SKILL.md", "no quota")):
+            with self.subTest(file=name):
+                self.assertNotIn(remark, read_skill(name))
 
 
 class DesignGuideTest(unittest.TestCase):

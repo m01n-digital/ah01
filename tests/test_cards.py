@@ -38,7 +38,8 @@ from ah01 import cards, config, runs
 # and start card, the limit on negations and every older budget stayed; factor 4 is what keeps the short one this short.
 # The three guards of the team start card (ConductorGuardsTest) have budgets of their own: 190 characters for large media
 # searches, 230 for rejected results, 290 for the model mix. They stand in no follow-up card and in no Solo card, so every
-# other budget, both factors and the limit on negations are unchanged.
+# other budget, both factors and the limit on negations are unchanged. Concepts and drafts for workers raised the first from
+# 190 to 260, single runs and the user's wish for a different model the last from 290 to 380.
 TARGET_CHECK_MAX = 440          # characters of the hard check on the visible target, in every card and the reminder
 MAIN_JOB_MAX = 820              # characters of the main job line, with brief.md and board.md and the check
 TURN_GOAL_MAX = 600             # characters of the goal sentences in the turn anchor, with the check
@@ -55,7 +56,7 @@ REPLY_EXAMPLE_MAX = 200         # characters of the example question, in the sta
 VENDOR_CHECK_MAX, CONTEXT_LOCK_MAX = 550, 330   # characters of the two full rules, in the start cards only
 VENDOR_TURN_MAX, CONTEXT_TURN_MAX = 190, 120    # characters of their short forms, in the turn cards and the reminder
 OWN_TOOLS_MAX, OWN_TOOLS_TURN_MAX = 350, 110    # characters of the rule on own access, full and short
-MEDIA_SEARCH_MAX, REJECTED_LOCK_MAX, MODEL_MIX_MAX = 190, 230, 290   # characters of the guards, team start card only
+MEDIA_SEARCH_MAX, REJECTED_LOCK_MAX, MODEL_MIX_MAX = 260, 230, 380   # characters of the guards, team start card only
 GUARDS_MAX = MEDIA_SEARCH_MAX + 1 + REJECTED_LOCK_MAX + 1 + MODEL_MIX_MAX + 1
 START_RULES_MAX = VENDOR_CHECK_MAX + 1 + CONTEXT_LOCK_MAX + 1 + OWN_TOOLS_MAX + 1
 TURN_RULES_MAX = VENDOR_TURN_MAX + 1 + CONTEXT_TURN_MAX + 1 + OWN_TOOLS_TURN_MAX + 1
@@ -607,14 +608,14 @@ THREE_AGENTS = ("agy", "claude", "codex")
 # the guards on media searches, rejected results and the model mix (ConductorGuardsTest):
 # card_digest of every case of CardsWithoutMemoryTest.
 CARD_SHA256_WITHOUT_PI = {
-    ("en", "default"): "a03da367f8eb03213573b45e25a9c6c1c36bb215bacb53ccb2959b4d00f966fb",
-    ("en", "three"): "a03da367f8eb03213573b45e25a9c6c1c36bb215bacb53ccb2959b4d00f966fb",
-    ("en", "two"): "39c6325dca0dba2b0a50eddb48fe70bb619daf12d71f7f299c80d51acd123560",
-    ("en", "pi table only"): "a03da367f8eb03213573b45e25a9c6c1c36bb215bacb53ccb2959b4d00f966fb",
-    ("de", "default"): "7db5db793bc331ddd0dd2e0d09bddadfa78584f81e778368aea5722a7e49eeb4",
-    ("de", "three"): "7db5db793bc331ddd0dd2e0d09bddadfa78584f81e778368aea5722a7e49eeb4",
-    ("de", "two"): "52039afee6095e7e3c2ccc2814659288ddfe0e8919bbf72cadd03f779b809645",
-    ("de", "pi table only"): "7db5db793bc331ddd0dd2e0d09bddadfa78584f81e778368aea5722a7e49eeb4",
+    ("en", "default"): "a93aca55e2029f35a513f7897772d8fc208a283466e44c7cdf1f819ff3fb0a1a",
+    ("en", "three"): "a93aca55e2029f35a513f7897772d8fc208a283466e44c7cdf1f819ff3fb0a1a",
+    ("en", "two"): "b57d23a81ea0b314b474ca88e9c0f299d4983ce2f211f7efff2c2dc7c1564373",
+    ("en", "pi table only"): "a93aca55e2029f35a513f7897772d8fc208a283466e44c7cdf1f819ff3fb0a1a",
+    ("de", "default"): "ab10d37ed6c70594b6f3ca7f5addb632aba803cdc06c375bced2284cd45cec47",
+    ("de", "three"): "ab10d37ed6c70594b6f3ca7f5addb632aba803cdc06c375bced2284cd45cec47",
+    ("de", "two"): "38205856ea55ba728893a54d808d5e2e60b6c172200c1911da0c8b3d827560d3",
+    ("de", "pi table only"): "ab10d37ed6c70594b6f3ca7f5addb632aba803cdc06c375bced2284cd45cec47",
 }
 # The same cards before the three guards (eb6d8d9, ConductorGuardsTest): only these rules were added to the start card.
 CARD_SHA256_BEFORE_GUARDS = {
@@ -2421,24 +2422,30 @@ class OwnToolsTest(IsolatedCase):
 class ConductorGuardsTest(IsolatedCase):
     """In a long production run a conductor loaded dozens of images into its own context instead of sending a worker, put
     images the review had rejected into the gallery because nothing else was at hand, and started the same model three
-    times in parallel although the user had objected to it. The team start card names all three; the follow-up cards stay
+    times in parallel although the user had objected to it. Another one made up the visual concepts itself and started its
+    own model although the user had asked for a different one. The team start card names all of it; the follow-up cards stay
     as short as they were, and Solo has no workers, reviewers or model mix."""
     NEEDS = {
-        "de": {"3. ": ("große Bild-, Medien- und Archiv-Suchen Workern", "statt Dutzende Dateien in deinen eigenen Kontext",
+        "de": {"3. ": ("Überlass Konzept-, Ideen- und visuelle Entwürfe sowie große Bild-, Medien- und Archiv-Suchen Workern",
+                       "statt Entwürfe schnell selbst zusammenzureimen",
+                       "oder Dutzende Dateien in deinen eigenen Kontext zu laden",
                        "sichte finale Favoriten und Stichproben selbst"),
-               "4. ": ("bei mehreren parallelen Such-, Auswahl- oder Prüfläufen",
+               "4. ": ("auch für einen einzelnen Entwurf, Such-, Auswahl- oder Prüflauf nicht reflexartig dein eigenes Modell",
+                       "Mische bei mehreren parallelen Läufen",
                        "passende aktive Modelle verschiedener Anbieter nach [roles]",
                        "statt ein einziges Modell oder nur dein eigenes mehrfach zu starten",
-                       "Lehnt der Nutzer ein Modell ab, wechsle sofort, statt zu diskutieren"),
+                       "Verlangt der Nutzer ein anderes Modell oder lehnt er eines ab, wechsle sofort, statt zu diskutieren"),
                "5. ": ("mit `STATUS: NACHBESSERUNG NÖTIG` ablehnt oder aussortiert",
                        "kommt nie in die Galerie oder als Vorschlag zum Nutzer", "mit leeren Händen",
                        "lass erst nachbessern oder neu suchen")},
-        "en": {"3. ": ("large image, media and archive searches to workers", "instead of loading dozens of files into your own",
+        "en": {"3. ": ("Leave concepts, ideas and visual drafts as well as large image, media and archive searches to workers",
+                       "instead of quickly making drafts up yourself", "or loading dozens of files into your own context",
                        "inspect the final favorites and samples yourself"),
-               "4. ": ("For several parallel search, selection or review runs",
+               "4. ": ("Even for a single draft, search, selection or review run do not start your own model by reflex",
+                       "For several parallel runs mix",
                        "suitable active models of different vendors per [roles]",
                        "instead of starting one single model or only your own several times",
-                       "If the user objects to a model, switch it at once instead of arguing"),
+                       "If the user asks for a different model or objects to one, switch at once instead of arguing"),
                "5. ": ("rejects with `STATUS: REVISION NEEDED` or sorts out",
                        "never goes into the gallery or to the user as a proposal", "left empty-handed",
                        "have it fixed or searched anew first")},
