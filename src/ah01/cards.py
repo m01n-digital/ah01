@@ -201,13 +201,14 @@ def ste100_notice(on, role, lang=None):
 
 def language_reminder(lang=None, cfg=None):
     """The reminder of every follow-up turn of a claude or codex conductor: the language, the reply layout
-    (REPLY_SHAPE), the hard check on the visible target (TARGET_CHECK), the short rules on own access, on vendors and on
-    foreign slash commands (OWN_TOOLS_TURN, VENDOR_TURN, CONTEXT_TURN) and, with asd_ste100 on, the style rule as well.
-    These conductors never get the turn card, so without it the rules would only be in their start card."""
+    (REPLY_SHAPE), the hard check on the visible target (TARGET_CHECK), delegating to workers of different vendors
+    (DELEGATE_TURN), the short rules on own access, on vendors and on foreign slash commands (OWN_TOOLS_TURN, VENDOR_TURN,
+    CONTEXT_TURN) and, with asd_ste100 on, the style rule as well. These conductors never get the turn card, so without it
+    the rules would only be in their start card. For team conductors only: Solo gets solo_turn_card, a worker nothing."""
     lang = _lang(lang)
     rule = f" {STE100_RULE[lang]}" if ste100(cfg) else ""
-    duties = (f"{REPLY_SHAPE[lang]} {TARGET_CHECK[lang]} {OWN_TOOLS_TURN[lang]} {VENDOR_TURN[lang]} "
-              f"{CONTEXT_TURN[lang]}{rule}")
+    duties = (f"{REPLY_SHAPE[lang]} {TARGET_CHECK[lang]} {DELEGATE_TURN[lang]} {OWN_TOOLS_TURN[lang]} "
+              f"{VENDOR_TURN[lang]} {CONTEXT_TURN[lang]}{rule}")
     if lang == "de":
         return f"[AH01 | Sprache: Antworte dem Nutzer auf Deutsch. {duties}]"
     return f"[AH01 | Language: Reply to the user in English. {duties}]"
@@ -441,7 +442,8 @@ CONTEXT_TURN = {
 # the visual concepts itself and then started its own model although the user had asked for a different one, so the first and
 # the last guard also cover concepts and single runs. They are in the start card and the handbooks only; Solo has no workers,
 # reviewers or model mix. In both runs the start card was hundreds of steps back and only the turn card was still in sight,
-# so the turn card carries the short DELEGATE_TURN, worded without a negation.
+# so every follow-up turn carries the short DELEGATE_TURN, worded without a negation: the turn card of agy and the reminder
+# of claude and codex (language_reminder).
 MEDIA_SEARCH = {
     "de": "Überlass Konzept-, Ideen- und visuelle Entwürfe sowie große Bild-, Medien- und Archiv-Suchen Workern, statt "
           "Entwürfe schnell selbst zusammenzureimen oder Dutzende Dateien in deinen eigenen Kontext zu laden, und sichte "
