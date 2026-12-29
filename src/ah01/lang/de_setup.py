@@ -42,6 +42,7 @@ MESSAGES = {
     "  quota limits (%):        {value}": "  Quota-Grenzen (%):       {value}",
     "  5h session limits (%):   {value}": "  5h-Grenzen (%):          {value}",
     "  conductor models:        {value}": "  Dirigenten-Modelle:      {value}",
+    "  blocked models:          {value}": "  Gesperrte Modelle:       {value}",
     "  conductor efforts:       {value}": "  Dirigenten-Denkstufen:   {value}",
     "  handover threshold:      {value}%": "  Handover-Schwelle:       {value}%",
     "--agy-window-tokens expects a whole number of at least 1000, got {value!r}.":

@@ -1462,6 +1462,45 @@ def require_installed(kind):
                           "agent (check with `ah01 --doctor`).", agent=kind))
 
 
+def blocked_model(kind, model, effort=None, cfg=None, aliases=None, models=None):
+    """(entry of [blocked_models], model it resolves to or None) if `model` is blocked for this agent,
+    otherwise None. A Claude alias counts as the model it stands for today (aliases, otherwise the catalog
+    of Claude Code; without a catalog only its own name counts), an agy name as the one it starts with at
+    this effort (models, otherwise the cache of the run), a Pi model with and without its provider."""
+    cfg = config.load() if cfg is None else cfg
+    if not isinstance(model, str) or not model.strip() or not cfg.blocked_for(kind):
+        return None
+    target = None
+    if kind == "claude":
+        alias = agents.model_key(model)
+        if alias in CLAUDE_ALIASES:
+            target = ((claude_catalog() or ([], {}))[1] if aliases is None else aliases).get(alias)
+    elif kind == "agy":
+        target = started_model(kind, model, effort, models)
+    elif kind == "pi":
+        target = model.strip().partition("/")[2]
+    entry = cfg.is_model_blocked(kind, model, target)
+    return (entry, target or None) if entry else None
+
+
+def require_model_allowed(kind, model, effort=None, cfg=None, bus_dir=None):
+    """UsageError if the model is blocked in [blocked_models] of config.toml (see blocked_model). Called
+    before anything is split, written or started. Without a model there is nothing to check: the client
+    then starts with its own default."""
+    cfg = config.load() if cfg is None else cfg
+    found = blocked_model(kind, model, effort, cfg,
+                          models=agy_cached_models(bus_dir) if kind == "agy" and cfg.blocked_for(kind) else None)
+    if not found:
+        return
+    entry, target = found
+    shown = model.strip()
+    if kind != "pi" and target and target != shown:
+        shown = f"{shown} ({target})"
+    raise UsageError(t("Error: the model {model} is blocked for {agent}: [blocked_models] in {path} lists {entry}. "
+                       "Choose another one with --model (usable models: `ah01 --models`).", model=shown,
+                       agent=kind, path=cfg.path, entry=entry), 2)
+
+
 MODEL_DESCRIPTION_MAX = 140   # characters of a model description passed through by --models
 
 
@@ -1930,15 +1969,16 @@ def agy_models_live():
     return models or None
 
 
-def agy_models(bus_dir=None, live=True):
-    """agy models: fresh cache, otherwise live, otherwise the old cache, otherwise the known families."""
+def agy_models(bus_dir=None, live=True, store=True):
+    """agy models: fresh cache, otherwise live, otherwise the old cache, otherwise the known families.
+    A live answer goes into the cache of the run, unless store is False."""
     cache_path = runtime(bus_dir, "models-cache.json") if bus_dir else None
     cached = _read_agy_models_cache(bus_dir) if bus_dir else None
     if cached is not None and 0 <= time.time() - cached[0] < MODELS_CACHE_TTL_S:
         return cached[1], "cache"
     found = agy_models_live() if live else None
     if found:
-        if cache_path and os.path.isdir(bus_dir) and run_open(bus_dir):
+        if store and cache_path and os.path.isdir(bus_dir) and run_open(bus_dir):
             try:
                 write_atomic(cache_path, json.dumps({"fetched_at": time.time(), "models": found}, ensure_ascii=False))
             except OSError:
@@ -2022,8 +2062,13 @@ def _claude_models(catalog):
 
 def claude_catalog(config_dir=None):
     """Active models and alias targets from the newest usable Claude Code catalog."""
+    return claude_catalog_file(config_dir)[0]
+
+
+def claude_catalog_file(config_dir=None):
+    """(what claude_catalog returns, the raw data of that catalog file), or (None, {}) without one."""
     config_dir = config_dir or claude_home()
-    best = result = None
+    best, result = None, (None, {})
     try:
         with contextlib.ExitStack() as stack:
             folder = None
@@ -2047,7 +2092,7 @@ def claude_catalog(config_dir=None):
                 if best is None or rank > best:
                     parsed = _claude_models(data.get("catalog"))
                     if parsed:
-                        best, result = rank, parsed
+                        best, result = rank, (parsed, data)
     except OSError:
         pass
     return result
@@ -2084,10 +2129,32 @@ def _claude_report(cfg):
 
 
 def models_report(bus_dir=None):
+    """What `ah01 --models` shows: the catalogs of the agents without the models of [blocked_models]. An
+    alias goes with the model it stands for and is back once it stands for another one. An agent with
+    blocked models names them under "blocked"."""
     cfg = config.load()
+    report = model_catalogs(cfg, bus_dir)
+    for kind, block in report.items():
+        if not cfg.blocked_for(kind):
+            continue
+        aliases = block.get("aliases")
+        block["models"] = [model for model in block["models"]
+                           if not blocked_model(kind, model["slug"], cfg=cfg, aliases=aliases, models=block["models"])]
+        if aliases is not None:
+            block["aliases"] = {alias: target for alias, target in aliases.items()
+                                if not cfg.is_model_blocked(kind, alias, target)}
+        if "families" in block:
+            block["families"] = {family: list(levels) for family, levels in agy_families(block["models"]).items()
+                                 } if block["models"] else {}
+        block["blocked"] = list(cfg.blocked_for(kind))
+    return report
+
+
+def model_catalogs(cfg, bus_dir=None, store=True):
+    """The catalogs of the agents as the clients offer them, blocked models included."""
     codex = codex_catalog()
     codex_model, codex_effort = codex_config_defaults()
-    agy, agy_source = agy_models(bus_dir, live=cfg.is_enabled("agy"))
+    agy, agy_source = agy_models(bus_dir, live=cfg.is_enabled("agy"), store=store)
     report = {
         "agy": {
             "enabled": cfg.is_enabled("agy"), "default_model": None, "efforts": list(AGY_EFFORTS),
@@ -2110,7 +2177,11 @@ def models_report(bus_dir=None):
     return report
 
 
-def cmd_models(bus_dir=None):
+def cmd_models(prog, argv, bus_dir=None):
+    """`--models` prints models_report as JSON, `--models --check` compares the catalogs (models_check.py)."""
+    if argv and argv != ["--json"]:
+        from . import models_check
+        return models_check.main(prog, argv, bus_dir)
     print(json.dumps(models_report(bus_dir), ensure_ascii=False, indent=2))
     return 0
 
@@ -3424,6 +3495,7 @@ def cmd_spawn(adapter, prog, argv):
         if pi_prompt_problem(prompt):
             raise UsageError(pi_prompt_problem(prompt), 2)
     effort = normalize_effort(effort)
+    require_model_allowed(kind, model, effort, bus_dir=ctx.get("bus_dir"))
     effective = effective_effort(kind, effort, model)
     # Asked fresh: the run has to be known before the first look at the window (lock, registry), so a
     # place that is out of date after a tab move cannot be corrected on the way.
@@ -5927,6 +5999,7 @@ def cmd_successor(adapter, prog, argv):
     model, effort, model_source, effort_source = successor_settings(
         kind, current_kind, model, effort, explicit_effort, env_agent, manifest_agent, manifest, entry,
         bus_dir=ctx["bus_dir"])
+    require_model_allowed(kind, model, effort, bus_dir=ctx["bus_dir"])
 
     handover = handover or os.path.join(ctx["bus_dir"], protocol.HANDOVER_FILE)
     options = dict(kind=kind, handover_file=handover, launcher=launcher_path(), model=model,
@@ -6801,6 +6874,9 @@ def start(adapter, prog, opts):
         # [conductor_models] and [conductor_efforts] of its client: never the client's changing default.
         model, effort = conductor_settings(kind, opts["model"], opts["effort"], cfg)
         opts = dict(opts, model=model, effort=effort)
+    # Before the run is claimed or written: given, inherited or configured, a blocked model never starts.
+    if kind != "pi":   # Pi: below, once its provider is known
+        require_model_allowed(kind, opts["model"], opts["effort"], cfg, bus_dir)
     if solo and not new:
         mode = claim_solo(adapter, bus_dir, ctx, kind, opts, dry)
         solo = mode == "solo"
@@ -6812,6 +6888,7 @@ def start(adapter, prog, opts):
         if pi_prompt_problem(" ".join(opts["prompt"])):
             raise UsageError(pi_prompt_problem(" ".join(opts["prompt"])), 1)
         provider, model_id, pi_window = pi_model(opts["model"], cfg)
+        require_model_allowed(kind, f"{provider}/{model_id}", cfg=cfg)
         opts = dict(opts, model=f"{provider}/{model_id}",
                     effort=opts["effort"] or normalize_effort(cfg.pi_default_effort or None), fresh=True)
     lang = i18n.language()
@@ -7186,7 +7263,7 @@ def usage_text(prog):
        {prog} --events [--since SEQ] [--open] [--json]
        {prog} --successor [--team] [--agent agy|claude|codex] [--model M] [--effort E] [--handover PATH]
        {prog} --handover-check [--json]
-       {prog} --quota | --models
+       {prog} --quota | --models [--check [--json] [--save] [--exit-on-changes]]
        {prog} --archive [RUN_ID|DIR] [--force]
        {prog} --park [--no-stop] [--force] [--dry-run] [--file PATH] [--json]
        {prog} --resume-all [--file PATH] [--session LABEL|ID] [--dry-run] [--json]
@@ -7353,6 +7430,9 @@ Sessions and runs:
   --quota, --status          Weekly and 5 hour usage, the configured limits and a recommendation per agent
                              (JSON). An agent at one of its limits is spared until that window resets.
   --models                   Models and effort levels of the agents (JSON; Pi only once enabled or configured).
+                             Models of [blocked_models] in config.toml are left out and cannot be started.
+  --models --check           What changed: new and removed models since the last --save, successors of blocked
+                             models, older generations, conflicts in config.toml. Help: {prog} --models --help
 
 Setup:
   --doctor [--json]          Checks Rex, Python, the agent CLIs, config, skill and hooks.
@@ -7443,7 +7523,7 @@ def _main(argv, prog, adapter=None):
     if verb == "quota":
         return cmd_quota()
     if verb == "models":
-        return cmd_models(resolve_bus_dir())
+        return cmd_models(prog, rest, resolve_bus_dir())
     if verb == "resume-all" and os.environ.get("AH01_SOLO") == "1" and rest not in (["--help"], ["-h"]):
         raise UsageError(t("Error: --resume-all cannot run from an AH01 Solo agent."))
     if verb in ("list", "spawn", "prompt", "send-key", "read", "close") and rest in (["--help"], ["-h"]):

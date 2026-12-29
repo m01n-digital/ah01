@@ -594,6 +594,19 @@ claude = "high"
 
 Explicit `--model` and `--effort` flags take priority. On handover, a successor using the same client inherits the last model recorded in the transcript when available. These settings do not apply to workers.
 
+### Blocked models and the model check
+
+To take a model out of use that its vendor still offers, name it in the optional `[blocked_models]` table, per agent, as a list of exact names:
+
+```toml
+[blocked_models]
+claude = ["model-name-1-0"]
+```
+
+`ah01 --models` then leaves it out, together with every alias that stands for it today, and `--spawn`, `--successor` and a conductor or Solo start refuse it with exit code 2, also when it comes from `[conductor_models]` or a predecessor. Only the exact version is blocked: a successor with a new number is usable at once, and the alias comes back when it points to it. For agy a name without its level blocks all levels. A start without any model is not checked: the client then uses its own default. Nothing is blocked by default.
+
+`ah01 --models --check` shows the current models of each family, older generations, successors of blocked models, blocks that match nothing any more, and `[conductor_models]` or `[roles]` entries that name a blocked, missing or older model. `--save` stores the models of today in `models-snapshot.json` in the state directory; later checks then also name new and removed models. With `--exit-on-changes` the exit code is 3 if there are new or removed models, a successor of a blocked model or a conflict in `config.toml`, otherwise 0, for cron and scripts; `--json` prints the full report. A successor counts until you remove the old block. A catalog that cannot be read is reported as such and never counts as removed models.
+
 ### Style rule after ASD-STE100
 
 `asd_ste100 = true` (or `ah01 --init --asd-ste100 on`) adds a style rule after ASD-STE100 (Simplified Technical English) to the cards of conductor, Solo and workers: short active sentences, one idea per sentence, the same word for the same thing, no filler and no unasked paths, hashes or tech dumps, in natural prose, never telegraphic. A worker keeps its SELF-CHECK complete with commands, paths and evidence. It is off by default; then every card stays as it was. The hook reads `config.toml` at every call, so switching it (`ah01 --init --asd-ste100 off`) counts from the next turn on, also in running sessions, without a restart. `ah01 --config` shows the setting.
@@ -712,7 +725,8 @@ To require a check before a worker reports completion, put a plain line such as 
 | `ah01 --no-memory` | Start a run with the shared wiki disabled. |
 | `ah01 --web [--host HOST] [--port PORT] [--state-dir PATH]...` | Serve the local mobile-first web chat and gallery PWA (default `127.0.0.1:8787`, port `0` picks a free port). See [Mobile web interface](#mobile-web-interface). |
 | `ah01 --quota` | Weekly and 5-hour usage with the configured limits per agent, and a recommendation. |
-| `ah01 --models` | Models and effort levels of the agents (Pi only once it is enabled or configured). |
+| `ah01 --models` | Models and effort levels of the agents (Pi only once it is enabled or configured), without [blocked models](#blocked-models-and-the-model-check). |
+| `ah01 --models --check [--json] [--save] [--exit-on-changes] [--snapshot PATH]` | New, removed and older models, successors of blocked models and conflicts in `config.toml`. |
 | `ah01 --successor [--handover FILE]` | Start a successor in the same run and mode. Aliases: `--nachfolger`, and `--handoff` for `--handover`. |
 | `ah01 --successor --team` | Switch from [Solo mode](#solo-mode) to a team on explicit request. |
 | `ah01 --handover-check [--json]` | Reports whether the old pane can close (`ready_to_close`) and whether input still needs to be taken over (`needs_takeover`). A pane that no longer exists gives `already_closed: true` (exit code 0) with its late messages, then clears the stored predecessor (only the successor may; a Solo record only after its target took over the run). Alias: `--handoff-check`. |
@@ -748,6 +762,7 @@ src/ah01/
   cards.py      the text of every card and notice, English and German
   config.py     config.toml
   updater.py    agent CLI updates: --update-agents and the optional update before a start
+  models_check.py --models --check: model families, snapshot, successors of blocked models
   pi_agent.py   the optional Pi worker: its models.json (without keys) and an explicit provider per model
   installer.py  skill and hook installation
   events.py     append-only run journal (events.jsonl)

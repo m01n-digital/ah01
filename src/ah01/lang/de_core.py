@@ -1,6 +1,10 @@
 """German texts of core.py. Keys are the English source strings, see ah01.i18n."""
 
 MESSAGES = {
+    "Error: the model {model} is blocked for {agent}: [blocked_models] in {path} lists {entry}. "
+    "Choose another one with --model (usable models: `ah01 --models`).":
+        "Fehler: Das Modell {model} ist für {agent} gesperrt: [blocked_models] in {path} nennt {entry}. "
+        "Wähle mit --model ein anderes (nutzbare Modelle: `ah01 --models`).",
     "--body-file cannot be read: {error}":
         "--body-file ist nicht lesbar: {error}",
     "--body-file is larger than {limit} bytes.":
@@ -586,7 +590,7 @@ MESSAGES = {
        {prog} --events [--since SEQ] [--open] [--json]
        {prog} --successor [--team] [--agent agy|claude|codex] [--model M] [--effort E] [--handover PATH]
        {prog} --handover-check [--json]
-       {prog} --quota | --models
+       {prog} --quota | --models [--check [--json] [--save] [--exit-on-changes]]
        {prog} --archive [RUN_ID|DIR] [--force]
        {prog} --park [--no-stop] [--force] [--dry-run] [--file PATH] [--json]
        {prog} --resume-all [--file PATH] [--session LABEL|ID] [--dry-run] [--json]
@@ -753,6 +757,9 @@ Sessions and runs:
   --quota, --status          Weekly and 5 hour usage, the configured limits and a recommendation per agent
                              (JSON). An agent at one of its limits is spared until that window resets.
   --models                   Models and effort levels of the agents (JSON; Pi only once enabled or configured).
+                             Models of [blocked_models] in config.toml are left out and cannot be started.
+  --models --check           What changed: new and removed models since the last --save, successors of blocked
+                             models, older generations, conflicts in config.toml. Help: {prog} --models --help
 
 Setup:
   --doctor [--json]          Checks Rex, Python, the agent CLIs, config, skill and hooks.
@@ -823,7 +830,7 @@ Examples:
        {prog} --events [--since SEQ] [--open] [--json]
        {prog} --successor [--team] [--agent agy|claude|codex] [--model M] [--effort E] [--handover PFAD]
        {prog} --handover-check [--json]
-       {prog} --quota | --models
+       {prog} --quota | --models [--check [--json] [--save] [--exit-on-changes]]
        {prog} --archive [LAUF_ID|ORDNER] [--force]
        {prog} --park [--no-stop] [--force] [--dry-run] [--file PFAD] [--json]
        {prog} --resume-all [--file PFAD] [--session LABEL|ID] [--dry-run] [--json]
@@ -997,6 +1004,10 @@ Sessions und Läufe:
                              je Agent (JSON). Ein Agent an einer seiner Grenzen wird geschont, bis das
                              Fenster zurückgesetzt ist.
   --models                   Modelle und Effort-Stufen der Agenten (JSON; Pi erst, wenn aktiviert oder konfiguriert).
+                             Modelle aus [blocked_models] in config.toml fehlen hier und lassen sich nicht starten.
+  --models --check           Was sich geändert hat: neue und entfernte Modelle seit dem letzten --save, Nachfolger
+                             gesperrter Modelle, ältere Generationen, Widersprüche in config.toml.
+                             Hilfe: {prog} --models --help
 
 Einrichtung:
   --doctor [--json]          Prüft Rex, Python, die Agenten-CLIs, Config, Skill und Hooks.

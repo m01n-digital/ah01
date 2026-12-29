@@ -293,6 +293,8 @@ def _config_text(cfg, conductor):
 
     mode = "auto" if cfg.conductor == "auto" else "config"
     width = max(len(name) for name in cfg.roles) + 1
+    blocked = "; ".join(f"{kind} {', '.join(cfg.blocked_for(kind))}" for kind in agents.VALID_AGENTS
+                        if cfg.blocked_for(kind))
     pi = [] if not cfg.shows_pi() else [
         t("  pi worker:               model {model}, effort {effort}, offline {offline}, "
           "max parallel {parallel}, extra args {extra}",
@@ -307,6 +309,7 @@ def _config_text(cfg, conductor):
         t("  5h session limits (%):   {value}", value=shown(cfg.session_limit)),
         t("  conductor models:        {value}", value=conducting(cfg.conductor_model)),
         t("  conductor efforts:       {value}", value=conducting(cfg.conductor_effort)),
+        *([t("  blocked models:          {value}", value=blocked)] if blocked else []),
         t("  handover threshold:      {value}%", value=cfg.handover_percent),
         t("  worker rotation:         {value}%", value=cfg.worker_rotation_percent),
         t("  agy context window:      {value} tokens", value=cfg.agy_window_tokens),

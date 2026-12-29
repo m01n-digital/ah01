@@ -1101,6 +1101,89 @@ class PiExtraArgsTest(unittest.TestCase):
         self.assertNotIn("FAKE-SECRET-MARKER", json.dumps(cfg.as_dict()))
 
 
+class BlockedModelsConfigTest(IsolatedCase):
+    """[blocked_models]: models ah01 neither lists nor starts."""
+
+    TEXT = ('[blocked_models]\nagy = "Bar-1-0"\nclaude = [" Foo-5-2 ", "foo-5-2", "", "foo-4-0"]\n'
+            'codex = []\npi = ["local/qux:8b"]\n')
+
+    def parsers(self):
+        return BrokenFileTest.parsers(self)
+
+    def load_with(self, switch, text):
+        return BrokenFileTest.load_with(self, switch, text)
+
+    def test_empty_by_default_and_the_file_stays_as_it_was(self):
+        cfg = config.load()
+        self.assertEqual(cfg.blocked_models, {kind: () for kind in ("agy", "claude", "codex", "pi")})
+        self.assertFalse(cfg.blocked_models_configured)
+        self.assertNotIn("blocked_models", config.render(cfg))
+        self.assertNotIn("blocked_models", cfg.as_dict())
+        self.assertNotIn("locked models", self.cli("--config").stdout)
+
+    def test_values_are_normalized_with_both_parsers_and_round_trip(self):
+        for name, switch in self.parsers():
+            with self.subTest(parser=name):
+                cfg = self.load_with(switch, self.TEXT)
+                self.assertEqual(cfg.warnings, ())
+                self.assertEqual(cfg.blocked_models, {"agy": ("bar-1-0",), "claude": ("foo-5-2", "foo-4-0"),
+                                                      "codex": (), "pi": ("local/qux:8b",)})
+                self.assertTrue(cfg.blocked_models_configured)
+                again = self.load_with(switch, config.render(cfg))
+                self.assertEqual((again.blocked_models, again.warnings), (cfg.blocked_models, ()))
+
+    def test_bad_values_are_reported_and_ignored(self):
+        for text, warning in (
+                ("blocked_models = 5\n", "blocked_models = 5 is not a table"),
+                ("[blocked_models]\nclaude = 3\n", "blocked_models.claude = 3 is not a model name"),
+                ("[blocked_models]\nclaude = [true]\n", "blocked_models.claude: True is not a model name"),
+                ('[blocked_models]\nclaude = ["a\\u0007b"]\n', "blocked_models.claude: 'a\\x07b' is not a model name"),
+                ('[blocked_models]\nclaude = "foo 5"\n', "blocked_models.claude: 'foo 5' is not a model name"),
+                ('[blocked_models]\nother = "foo-5-2"\n', "blocked_models.other is no agent")):
+            for name, switch in self.parsers():
+                with self.subTest(text=text, parser=name):
+                    cfg = self.load_with(switch, text)
+                    self.assertEqual(len(cfg.warnings), 1, cfg.warnings)
+                    self.assertIn(warning, cfg.warnings[0])
+                    self.assertFalse(any(cfg.blocked_models.values()))
+        cfg = self.load_with(self.parsers()[0][1], '[blocked_models]\nclaude = [7, "foo-5-2"]\n')
+        self.assertEqual(cfg.blocked_for("claude"), ("foo-5-2",), "a bad entry does not drop the good ones")
+
+    def test_init_keeps_the_table(self):
+        for text, expected in ((self.TEXT, ("foo-5-2", "foo-4-0")), ("[blocked_models]\n", ())):
+            with self.subTest(text=text):
+                self.write(self.config_file, text)
+                config._cache.clear()
+                kept = config.init(handover=70)["config"]
+                self.assertEqual((kept.blocked_for("claude"), kept.blocked_models_configured, kept.handover_percent),
+                                 (expected, True, 70))
+
+    def test_only_the_exact_version_is_blocked(self):
+        cfg = config.Config(path="", blocked_models={"claude": ("foo-5-2",), "agy": ("bar-1-0", "baz-2-high")})
+        for kind, model, resolved, entry in (
+                ("claude", "foo-5-2", None, "foo-5-2"), ("claude", " FOO-5-2 ", None, "foo-5-2"),
+                ("claude", "foo-5-2[1m]", None, "foo-5-2"), ("claude", "opus", "foo-5-2", "foo-5-2"),
+                ("claude", "opus", "foo-5-3", None), ("claude", "foo-5-3", None, None), ("claude", "foo-6", None, None),
+                ("claude", "foo-5-20", None, None), ("claude", "foo-5-2-high", None, None),
+                ("claude", "", None, None), ("claude", None, None, None), ("codex", "foo-5-2", None, None),
+                ("agy", "bar-1-0", None, "bar-1-0"), ("agy", "bar-1-0-high", None, "bar-1-0"),
+                ("agy", "bar-1-0-xhigh", None, "bar-1-0"), ("agy", "bar-1-1-high", None, None),
+                ("agy", "bar-1-00", None, None), ("agy", "bar-1-0-pro", None, None),
+                ("agy", "baz-2-high", None, "baz-2-high"), ("agy", "baz-2-low", None, None), ("agy", "baz-2", None, None),
+                ("agy", "baz-2", "baz-2-high", "baz-2-high")):
+            with self.subTest(kind=kind, model=model, resolved=resolved):
+                self.assertEqual(cfg.is_model_blocked(kind, model, resolved), entry)
+
+    def test_config_command_shows_the_blocks(self):
+        self.write(self.config_file, self.TEXT)
+        shown = "agy bar-1-0; claude foo-5-2, foo-4-0; pi local/qux:8b\n"
+        self.assertIn("  blocked models:          " + shown, self.cli("--config").stdout)
+        self.assertIn("  Gesperrte Modelle:       " + shown, self.cli("--config", env={"AH01_LANG": "de"}).stdout)
+        data = json.loads(self.cli("--config", "--json").stdout)
+        self.assertEqual(data["blocked_models"], {"agy": ["bar-1-0"], "claude": ["foo-5-2", "foo-4-0"], "codex": [],
+                                                  "pi": ["local/qux:8b"]})
+
+
 class ConductorModelsConfigTest(IsolatedCase):
     """[conductor_models] and [conductor_efforts]: the fixed model and effort of a conductor per client."""
 

@@ -1,7 +1,7 @@
 """config.toml: which agents are used, who conducts, weekly and 5 hour quota limits, roles, context
 thresholds, language, the fixed model and effort of a conductor per client ([conductor_models],
-[conductor_efforts]), the optional style rule after ASD-STE100 (asd_ste100), agent CLI updates
-([updates]), and the optional Pi worker ([pi]).
+[conductor_efforts]), models that must not be used ([blocked_models]), the optional style rule after
+ASD-STE100 (asd_ste100), agent CLI updates ([updates]), and the optional Pi worker ([pi]).
 
 Location: $AH01_CONFIG, otherwise $XDG_CONFIG_HOME/ah01/config.toml, otherwise ~/.config/ah01/config.toml.
 A missing file means defaults. A broken file never stops ah01: the defaults apply and the problem is
@@ -102,6 +102,9 @@ _PREVIOUS_DEFAULT_ROLES = {
 # example after the default model of the client was changed in another chat.
 DEFAULT_CONDUCTOR_MODELS = {kind: "" for kind in agents.CONDUCTOR_AGENTS}
 DEFAULT_CONDUCTOR_EFFORTS = {kind: "" for kind in agents.CONDUCTOR_AGENTS}
+# [blocked_models]: models ah01 neither lists nor starts, per agent. Empty by default: which model is out is
+# the choice of the user, never of ah01. An entry names one version, so its successor stays usable.
+DEFAULT_BLOCKED_MODELS = {kind: () for kind in agents.VALID_AGENTS}
 DEFAULT_HANDOVER_PERCENT = 80
 DEFAULT_WORKER_ROTATION_PERCENT = 75
 DEFAULT_AGY_WINDOW_TOKENS = 512000
@@ -150,6 +153,8 @@ class Config:
     roles: dict = field(default_factory=default_roles)  # role name -> preferred agent(s)
     conductor_models: dict = field(default_factory=lambda: dict(DEFAULT_CONDUCTOR_MODELS))
     conductor_efforts: dict = field(default_factory=lambda: dict(DEFAULT_CONDUCTOR_EFFORTS))
+    blocked_models: dict = field(default_factory=lambda: dict(DEFAULT_BLOCKED_MODELS))  # agent -> model ids
+    blocked_models_configured: bool = False    # the file has a [blocked_models] table
     handover_percent: int = DEFAULT_HANDOVER_PERCENT
     worker_rotation_percent: int = DEFAULT_WORKER_ROTATION_PERCENT
     agy_window_tokens: int = DEFAULT_AGY_WINDOW_TOKENS
@@ -194,6 +199,33 @@ class Config:
         value = (self.conductor_efforts or {}).get(kind)
         return value if isinstance(value, str) else ""
 
+    def blocked_for(self, kind):
+        """The model ids [blocked_models] lists for this agent, in lower case."""
+        return tuple((self.blocked_models or {}).get(kind) or ())
+
+    def is_model_blocked(self, kind, model, resolved=None):
+        """The entry of [blocked_models] that blocks `model` or the model it resolves to (an alias, a name
+        with its level), or None. Only the exact name counts, without a context suffix such as "[1m]":
+        "alpha-1-0" never blocks "alpha-1-1". For agy an entry without a level blocks all levels of that
+        model ("alpha-1-0" also blocks "alpha-1-0-high")."""
+        entries = self.blocked_for(kind)
+        if not entries:
+            return None
+        for name in (model, resolved):
+            if not isinstance(name, str) or not name.strip():
+                continue
+            names = {name.strip().lower(), agents.model_key(name)}
+            if kind == "agy":
+                names.add(agents.agy_level(name)[0])
+            for entry in entries:
+                if entry.lower() in names:
+                    return entry
+        return None
+
+    def shows_blocked_models(self):
+        """[blocked_models] is written and reported once it is there: a file without it stays as it was."""
+        return self.blocked_models_configured or any(self.blocked_for(kind) for kind in agents.VALID_AGENTS)
+
     def shows_pi(self):
         """Pi appears in the file, in --config and in reports only once it is enabled or configured."""
         return "pi" in self.enabled_agents or self.pi_configured
@@ -234,6 +266,9 @@ class Config:
                "board_viewer_command": list(self.board_viewer), "memory_vault": self.memory_vault,
                "asd_ste100": self.asd_ste100,
                "updates": self.update_settings(), "warnings": list(self.warnings)}
+        if self.shows_blocked_models():
+            out["blocked_models"] = {kind: list(self.blocked_for(kind)) for kind in agents.VALID_AGENTS
+                                     if kind in listed or self.blocked_for(kind)}
         if self.shows_pi():
             out["pi"] = self.pi_settings()
         return out
@@ -726,6 +761,30 @@ def _conductor_settings(data, warnings):
     return {"conductor_models": models, "conductor_efforts": efforts}
 
 
+def _blocked_models(data, warnings):
+    """[blocked_models]: {agent: model ids} as a list of names or a single name, in lower case and without
+    repetitions. An empty name is skipped; an unknown agent and anything that is no model name (one word
+    without spaces or control characters) is reported and ignored."""
+    found = dict(DEFAULT_BLOCKED_MODELS)
+    for key, value in _table(data, "blocked_models", warnings).items():
+        kind = key.strip().lower() if isinstance(key, str) else ""
+        if kind not in agents.VALID_AGENTS:
+            warnings.append(f"blocked_models.{key} is no agent ({', '.join(agents.VALID_AGENTS)}), ignored.")
+            continue
+        if not isinstance(value, (str, list, tuple)):
+            warnings.append(f"blocked_models.{kind} = {value!r} is not a model name or a list of them, ignored.")
+            continue
+        names = list(found[kind])
+        for entry in [value] if isinstance(value, str) else value:
+            text = _pi_text(entry)
+            if text:
+                names.append(text.lower())
+            elif text is None:
+                warnings.append(f"blocked_models.{kind}: {entry!r} is not a model name, ignored.")
+        found[kind] = tuple(dict.fromkeys(names))
+    return {"blocked_models": found, "blocked_models_configured": isinstance(data.get("blocked_models"), dict)}
+
+
 def _whole(value, default, low, high, name, warnings):
     """A whole number from low to high, otherwise the default (reported unless the value is missing)."""
     if type(value) is int and low <= value <= high:
@@ -810,6 +869,7 @@ def from_data(data, path, exists=True):
 
     roles = _roles(data.get("roles"), warnings, language)
     conducting = _conductor_settings(data, warnings)
+    blocked = _blocked_models(data, warnings)
 
     layout = _table(data, "layout", warnings)
     raw_prefix = layout.get("conductor_prefix", DEFAULT_CONDUCTOR_PREFIX)
@@ -869,7 +929,7 @@ def from_data(data, path, exists=True):
                   worker_rotation_percent=rotation, agy_window_tokens=window, fetch_claude_usage=fetch,
                   board_auto_open=auto_open, board_editor=editor, board_viewer=viewer,
                   conductor_prefix=prefix, warnings=tuple(warnings), max_workers_in_window=workers,
-                  memory_vault=vault, asd_ste100=asd, **conducting, **pi, **updates)
+                  memory_vault=vault, asd_ste100=asd, **conducting, **blocked, **pi, **updates)
 
 
 _cache = {}
@@ -987,6 +1047,16 @@ def render(cfg):
         "",
     ]
 
+    blocked = [] if not cfg.shows_blocked_models() else [
+        "# Models ah01 neither lists (`ah01 --models`) nor starts, per agent, as a list of exact names. A",
+        "# successor with a new version number is not blocked, and an alias is free again once it points to one.",
+        "# For agy a name without its level blocks all levels. Check for successors: `ah01 --models --check`.",
+        "[blocked_models]",
+        *(f"{kind} = [" + ", ".join(_toml_string(name) for name in cfg.blocked_for(kind)) + "]"
+          for kind in agents.VALID_AGENTS if kind in listed or cfg.blocked_for(kind)),
+        "",
+    ]
+
     updates = [] if not cfg.shows_updates() else [
         "[updates]",
         "# Update the agent CLIs (agy, claude, codex) with their own update command before ah01 starts them.",
@@ -1047,6 +1117,7 @@ def render(cfg):
         "[conductor_efforts]",
         *(f"{kind} = {_toml_string(cfg.conductor_effort(kind))}" for kind in agents.CONDUCTOR_AGENTS),
         "",
+        *blocked,
         "# Which agent is preferred for which kind of task. This list is yours: change the entries, remove",
         "# them or add roles of your own (for example docs or mobile). A value is free text or a list of",
         "# agents. The conductor reads the list with `ah01 --config` and follows it. Model size and effort",
@@ -1176,6 +1247,8 @@ def init(env=None, language=None, enabled=None, conductor=None, quota_limits=Non
                  max_workers_in_window=max_workers_in_window,
                  quota_limits=limits, session_limits=session, roles=roles,
                  conductor_models=dict(current.conductor_models), conductor_efforts=dict(current.conductor_efforts),
+                 blocked_models=dict(current.blocked_models),
+                 blocked_models_configured=current.blocked_models_configured,
                  handover_percent=current.handover_percent if handover is None else int(handover),
                  worker_rotation_percent=current.worker_rotation_percent if rotation is None else int(rotation),
                  agy_window_tokens=agy_window_tokens, fetch_claude_usage=current.fetch_claude_usage,

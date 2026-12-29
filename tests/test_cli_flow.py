@@ -680,6 +680,20 @@ class ConductorModelLockTest(FlowCase):
         self.assertEqual(command[1:5], ["--agent", "agy", "--model", "gemini-4-neon-xhigh"])
         self.assertNotIn("--effort", command)
 
+    def test_a_blocked_model_never_starts_by_name_or_alias(self):
+        bus = self.make_run()
+        self.write(os.path.join(bus, "handover.md"), "# handover\n")
+        self.write(os.path.join(os.environ["CLAUDE_CONFIG_DIR"], "cache", "model-catalog", "a-cc.json"), json.dumps(
+            {"fetchedAt": 1, "catalog": {"config": {"models": [{"id": "alpha-1-0"}, {"id": "beta-2-0"}],
+             "provider_alias_targets": {"opus": {"default": "alpha-1-0"}, "sonnet": {"default": "beta-2-0"}}}}}))
+        self.write(self.config_file, '[quota]\nfetch_claude_usage = false\n[blocked_models]\nclaude = "alpha-1-0"\n')
+        for args in (["--spawn", "scout", "--claude"], ["--successor", "--claude"], ["--claude"], ["--solo", "--claude"]):
+            for model, code in (("alpha-1-0", 2), ("opus", 2), ("sonnet", 0), ("alpha-1-1", 0)):
+                with self.subTest(args=args, model=model):
+                    result = self.cli(*args, "--model", model, env=self.rex_env(AH01_DRY_RUN="1"))
+                    self.assertEqual(result.returncode, code, result.stderr)
+                    self.assertEqual("[blocked_models]" in result.stderr, code == 2, result.stderr)
+
     @unittest.skipIf(sys.platform == "win32", "requires the executable /bin/sh Rex stub and its process output")
     def test_fresh_conductor_gets_the_configured_model_and_a_worker_does_not(self):
         self.write(self.config_file, 'enabled_agents = ["agy", "claude", "codex"]\n[quota]\nfetch_claude_usage = false\n'

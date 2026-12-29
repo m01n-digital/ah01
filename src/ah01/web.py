@@ -1306,6 +1306,10 @@ def start_conductor(server, body):
         effort = core.normalize_effort(start_field(body, "effort"))
     except core.UsageError:
         raise Failure(400, t("Invalid start option: {field}.", field="effort")) from None
+    try:   # the start in the new pane refuses a blocked model as well, but nobody would see its message
+        core.require_model_allowed(agent, *core.conductor_settings(agent, model, effort))
+    except core.UsageError as exc:
+        raise Failure(400, str(exc)) from None
     command = [server.launcher or core.launcher_path(), "--agent", agent]
     if model:
         command.extend(["--model", model])

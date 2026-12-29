@@ -590,6 +590,15 @@ class WebTest(IsolatedCase):
         self.json_post("/api/conductors", {}, 400)
         self.assertFalse(self.rex.sent("new", "-c"))
 
+    def test_start_rejects_a_blocked_model_before_launch(self):
+        self.start_fixture()
+        self.write(self.config_file, '[blocked_models]\nclaude = "alpha-1-0"\n[conductor_models]\nclaude = "alpha-1-0"\n')
+        for body in (dict(agent="claude", model="alpha-1-0"), dict(agent="claude")):
+            with self.subTest(body=body):
+                self.json_post("/api/conductors", body, 400)
+        self.assertFalse(self.rex.sent("new", "-c"))
+        self.json_post("/api/conductors", dict(agent="claude", model="alpha-1-1"), 201)
+
     def theme(self):
         result, headers = self.request("/api/theme")
         self.assertEqual(headers.get_content_type(), "application/json")
