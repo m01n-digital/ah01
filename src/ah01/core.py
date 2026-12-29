@@ -136,8 +136,9 @@ def run_open(bus_dir):
     return bool(bus_dir) and (runs.read_manifest(bus_dir) or {}).get("status") != "archived"
 
 
-def write_atomic(path, text):
-    """Writes through a temp file in the same directory and os.replace. Does nothing in a dry run."""
+def write_atomic(path, text, before_replace=None):
+    """Writes through a temp file in the same directory and os.replace. Does nothing in a dry run.
+    `before_replace` is called when only the replace is left to do: if it raises, `path` stays as it is."""
     if dry_run():
         return False
     folder = os.path.dirname(path) or "."
@@ -146,6 +147,8 @@ def write_atomic(path, text):
     try:
         with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
             handle.write(text)
+        if before_replace:
+            before_replace()
         _platform.replace_atomic(tmp, path)
     except BaseException:
         try:

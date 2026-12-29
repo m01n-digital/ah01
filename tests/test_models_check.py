@@ -327,6 +327,18 @@ class ModelsCheck(ModelCase):
                 self.assertEqual([(item["setting"].split(".")[0], item["issue"]) for item in issues],
                                  [("conductor_models", issue)] if issue else [])
 
+    def test_the_effort_of_a_conductor_counts_as_at_the_start(self):
+        self.agy("alpha-1-0-low", "alpha-1-0-high", "alpha-1-0-xhigh")
+        for model, effort, issue in (("alpha-1-0-xhigh", "high", None), ("alpha-1-0-low", "high", None),
+                                     ("alpha-1-0-high", "low", "blocked"), ("alpha-1-0", "high", "blocked"),
+                                     ("alpha-1-0", "low", None)):
+            with self.subTest(model=model, effort=effort):
+                self.configure(f'[blocked_models]\nagy = ["alpha-1-0-high"]\n[conductor_models]\nagy = "{model}"\n'
+                               f'[conductor_efforts]\nagy = "{effort}"\n')
+                issues = self.check("--exit-on-changes", code=3 if issue else 0)["config_issues"]
+                self.assertEqual(issues, [{"setting": "conductor_models.agy", "agent": "agy", "model": model,
+                                           "issue": issue}] if issue else [])
+
     def role_issues(self, text):
         self.configure('[blocked_models]\nclaude = "alpha-1-0"\nagy = "beta-2-0"\n[roles]\ncode = ' + json.dumps(text) + "\n")
         return [(item["setting"], item["agent"], item["model"], item["issue"]) for item in self.check()["config_issues"]]
@@ -387,6 +399,136 @@ class ModelsCheck(ModelCase):
         with mock.patch.dict(os.environ, AH01_DRY_RUN="1"):
             self.assertFalse(self.check("--save")["snapshot_saved"])
         self.assertFalse(os.path.exists(self.snapshot))
+
+    def refused(self, *argv, message="no readable model snapshot"):
+        code, out, err = self.main("--models", "--check", *argv)
+        self.assertEqual((code, out), (2, ""), err)
+        self.assertIn(message, err)
+
+    def text(self, path):
+        with open(path, encoding="utf-8") as handle:
+            return handle.read()
+
+    def while_reading(self, action):
+        """The catalogs are read as always, and `action` happens in the meantime."""
+        real = core.model_catalogs
+
+        def catalogs(*args, **kwargs):
+            blocks = real(*args, **kwargs)
+            action()
+            return blocks
+        return mock.patch.object(core, "model_catalogs", catalogs)
+
+    def test_a_file_that_appears_during_the_check_is_kept(self):
+        path = os.path.join(self.tmp, "new.json")
+        for text in ("review notes\n", ""):
+            with self.subTest(text=text), self.while_reading(lambda text=text: self.write(path, text)):
+                self.refused("--save", "--snapshot", path, message="changed in the meantime")
+                self.assertEqual(self.text(path), text)
+            os.unlink(path)
+        target = self.write(os.path.join(self.tmp, "target"), "review notes\n")
+        with self.while_reading(lambda: os.symlink(target, path)):
+            self.refused("--save", "--snapshot", path, message="changed in the meantime")
+        self.assertTrue(os.path.islink(path))
+        self.assertEqual(self.text(target), "review notes\n")
+        self.assertFalse([name for name in os.listdir(self.tmp) if name.endswith(".tmp")])
+
+    def test_a_snapshot_that_changes_during_the_check_is_kept(self):
+        path = os.path.join(self.tmp, "own.json")
+        target = self.write(os.path.join(self.tmp, "target"), "review notes\n")
+
+        def replace():
+            os.unlink(path)
+            self.write(path, "review notes\n")
+
+        def link():
+            os.unlink(path)
+            os.symlink(target, path)
+
+        for before in ("", None):   # an empty file, a real snapshot
+            for name, action in (("written", lambda: self.write(path, "review notes\n")), ("replaced", replace),
+                                 ("link", link)):
+                with self.subTest(before=before, action=name):
+                    if os.path.lexists(path):
+                        os.unlink(path)
+                    if before is None:
+                        self.check("--save", "--snapshot", path)
+                    else:
+                        self.write(path, before)
+                    with self.while_reading(action):
+                        self.refused("--save", "--snapshot", path, message="changed in the meantime")
+                    self.assertEqual(self.text(path), "review notes\n")
+                    self.assertEqual(os.path.islink(path), name == "link")
+        os.unlink(path)
+        self.check("--save", "--snapshot", path)
+        with self.while_reading(lambda: os.unlink(path)):
+            self.refused("--save", "--snapshot", path, message="changed in the meantime")
+        self.assertFalse(os.path.lexists(path))
+        self.assertFalse([name for name in os.listdir(self.tmp) if name.endswith(".tmp")])
+
+    def test_a_change_right_before_the_replace_is_noticed(self):
+        path = self.write(os.path.join(self.tmp, "own.json"), "")
+        real = core.tempfile.mkstemp
+
+        def mkstemp(*args, **kwargs):
+            if kwargs.get("prefix") == "own.json.":
+                self.write(path, "review notes\n")
+            return real(*args, **kwargs)
+        with mock.patch.object(core.tempfile, "mkstemp", mkstemp):
+            self.refused("--save", "--snapshot", path, message="changed in the meantime")
+        self.assertEqual(self.text(path), "review notes\n")
+        self.assertFalse([name for name in os.listdir(self.tmp) if name.endswith(".tmp")])
+
+    def test_a_link_is_no_snapshot_file(self):
+        saved = os.path.join(self.tmp, "saved.json")
+        self.check("--save", "--snapshot", saved)
+        link = os.path.join(self.tmp, "link.json")
+        for name, text in (("extra key", '{"format": 1, "saved_at": "x", "agents": {}, "notes": "keep me"}'),
+                           ("no time", '{"format": 1, "agents": {}}'), ("empty", ""), ("own", self.text(saved)),
+                           ("dangling", None)):
+            target = os.path.join(self.tmp, "target.json")
+            if text is None:
+                os.unlink(target)
+            else:
+                self.write(target, text)
+            os.symlink(target, link)
+            for save in ([], ["--save"]):
+                with self.subTest(name=name, save=save):
+                    self.refused("--snapshot", link, *save)
+                    self.assertTrue(os.path.islink(link))
+                    self.assertEqual(self.text(target) if os.path.exists(target) else None, text)
+            os.unlink(link)
+        folder = os.path.join(self.tmp, "folder")   # only the file itself must be no link
+        os.symlink(self.tmp, folder)
+        self.assertTrue(self.check("--save", "--snapshot", os.path.join(folder, "saved.json"))["snapshot_saved"])
+
+    def test_only_the_exact_format_is_an_own_snapshot(self):
+        foreign = os.path.join(self.tmp, "foreign.json")
+        for text in ('{"format": 1, "agents": {}, "notes": "keep me"}', '{"format": 1, "agents": {}}',
+                     '{"format": 1, "saved_at": "x", "agents": {}, "notes": "keep me"}',
+                     '{"format": 1, "saved_at": "", "agents": {}}', '{"format": 1, "saved_at": 5, "agents": {}}',
+                     '{"format": 2, "saved_at": "x", "agents": {}}', '{"format": true, "saved_at": "x", "agents": {}}',
+                     '{"format": 1, "saved_at": "x", "agents": []}', "[]", " \n"):
+            self.write(foreign, text)
+            for save in ([], ["--save"]):
+                with self.subTest(text=text, save=save):
+                    self.refused("--snapshot", foreign, *save)
+                    self.assertEqual(self.text(foreign), text)
+
+    def test_a_missing_snapshot_path_swallows_no_option(self):
+        folder = os.path.join(self.tmp, "folder")
+        os.mkdir(folder)
+        before = os.getcwd()
+        self.addCleanup(os.chdir, before)
+        os.chdir(folder)
+        for argv in (["--save", "--snapshot", "--exit-on-changes"], ["--snapshot", "--save"], ["--snapshot", "-h"],
+                     ["--save", "--snapshot", "-my-snap.json"]):
+            with self.subTest(argv=argv):
+                self.refused(*argv, message="--snapshot expects the path of a file")
+                self.assertEqual(os.listdir(folder), [])
+        self.assertTrue(self.check("--save", "--snapshot=-my-snap.json")["snapshot_saved"])
+        self.assertTrue(self.check("--save", "--snapshot", "./-my-snap.json")["snapshot_exists"])
+        self.assertEqual(os.listdir(folder), ["-my-snap.json"])
 
     def test_options_and_help(self):
         for argv, message in ((["--chekc"], "--chekc"), (["--save"], "--check"), (["--json", "--exit-on-changes"], "--check"),

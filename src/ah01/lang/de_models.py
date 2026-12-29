@@ -3,6 +3,8 @@
 MESSAGES = {
     "Error: {path} is no readable model snapshot. Remove it or name another file with --snapshot.":
         "Fehler: {path} ist kein lesbarer Modell-Schnappschuss. Entferne die Datei oder nenne mit --snapshot eine andere.",
+    "Error: {path} changed in the meantime. The model snapshot was not written.":
+        "Fehler: {path} wurde zwischenzeitlich verändert. Der Modell-Schnappschuss wurde nicht geschrieben.",
     "Error: the model snapshot {path} was not written: {error}":
         "Fehler: Der Modell-Schnappschuss {path} wurde nicht geschrieben: {error}",
     "{setting} names {model}, which is blocked for {agent}": "{setting} nennt {model}, das für {agent} gesperrt ist",

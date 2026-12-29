@@ -16,7 +16,7 @@ import os
 import re
 import time
 
-from . import agents, config, core, pi_agent, runs
+from . import _platform, agents, config, core, pi_agent, runs
 from .i18n import t
 
 SNAPSHOT_FILE = "models-snapshot.json"
@@ -223,11 +223,11 @@ def _only(cfg, kind, entry):
 
 
 def _conductor_issues(kind, catalog, cfg):
-    model = cfg.conductor_model(kind)
+    model, effort = core.conductor_settings(kind, None, None, cfg=cfg)   # what a start really uses
     if not model:
         return []
     setting = {"setting": f"conductor_models.{kind}", "agent": kind, "model": model}
-    if core.blocked_model(kind, model, cfg.conductor_effort(kind), cfg, catalog["aliases"], catalog["models"]):
+    if core.blocked_model(kind, model, effort, cfg, catalog["aliases"], catalog["models"]):
         return [dict(setting, issue="blocked")]
     if not catalog["available"] or (kind == "claude" and not re.search(r"\d", model)):
         return []   # nothing to compare with, or an alias of Claude Code, which its catalog need not list
@@ -312,35 +312,71 @@ def snapshot_path(explicit=None):
     return os.path.abspath(os.path.expanduser(explicit)) if explicit else os.path.join(runs.state_dir(), SNAPSHOT_FILE)
 
 
+def _snapshot_file(path):
+    """(content, identity) of the file at this path, (None, None) without one. The content is None for
+    anything that is no plain readable file: a link is never followed, neither here nor when saving."""
+    try:
+        info = os.lstat(path)
+    except OSError:
+        return None, None
+    raw = None if _platform.is_link_stat(info) else runs.read_regular(path, SNAPSHOT_MAX_BYTES)
+    return raw, (info.st_dev, info.st_ino, info.st_mtime_ns, info.st_size)
+
+
+def _is_snapshot(data):
+    """True only for exactly what _save writes: a file with anything else in it belongs to someone else."""
+    return (isinstance(data, dict) and set(data) == {"format", "saved_at", "agents"}
+            and type(data["format"]) is int and data["format"] == SNAPSHOT_FORMAT
+            and isinstance(data["saved_at"], str) and bool(data["saved_at"].strip())
+            and isinstance(data["agents"], dict)
+            and all(isinstance(names, list) and all(isinstance(name, str) for name in names)
+                    for names in data["agents"].values()))
+
+
 def read_snapshot(path):
-    """The saved snapshot, or None without one (an empty file counts as none). UsageError for anything else
-    at this path: such a file is never compared with and never overwritten."""
-    if not os.path.lexists(path):
-        return None
-    raw = runs.read_regular(os.path.realpath(path), SNAPSHOT_MAX_BYTES)
-    if raw is not None and not raw.strip():
-        return None
+    """(snapshot, file): the saved snapshot, or None without one (an empty file, as mktemp leaves it, counts
+    as none), and what _save needs to notice a change of the file. UsageError for anything else at this
+    path: such a file is never compared with and never overwritten."""
+    file = raw, identity = _snapshot_file(path)
+    if identity is None or raw == b"":
+        return None, file
     try:
         data = json.loads(raw.decode("utf-8")) if raw is not None else None
     except (ValueError, RecursionError):
         data = None
-    saved = data.get("agents") if isinstance(data, dict) and data.get("format") == SNAPSHOT_FORMAT else None
-    if not isinstance(saved, dict) or not all(
-            isinstance(names, list) and all(isinstance(name, str) for name in names) for names in saved.values()):
+    if not _is_snapshot(data):
         raise core.UsageError(t("Error: {path} is no readable model snapshot. Remove it or name another file with "
                                 "--snapshot.", path=path), 2)
-    return data
+    return data, file
 
 
-def _save(path, previous, catalogs):
-    """Writes the snapshot atomically. An agent without a real catalog now keeps its saved models."""
+def _save(path, previous, file, catalogs):
+    """Writes the snapshot atomically, but only over the very file read_snapshot saw: reading the catalogs
+    takes a moment, and what appeared or changed at this path since then stays (UsageError). An agent
+    without a real catalog now keeps its saved models."""
+    if core.dry_run():
+        return False
     saved = dict(previous["agents"]) if previous else {}
     saved.update({kind: sorted(model["slug"] for model in catalog["models"])
                   for kind, catalog in catalogs.items() if catalog["available"]})
     text = json.dumps({"format": SNAPSHOT_FORMAT, "saved_at": runs.iso(time.time()), "agents": saved},
                       ensure_ascii=False, indent=2) + "\n"
+    changed = core.UsageError(t("Error: {path} changed in the meantime. The model snapshot was not written.",
+                                path=path), 2)
+
+    def unchanged():
+        if _snapshot_file(path) != file:
+            raise changed
+
     try:
-        return core.write_atomic(os.path.realpath(path), text) is not False   # nothing in a dry run
+        if file[1] is not None:
+            return core.write_atomic(path, text, before_replace=unchanged)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        try:
+            core.write_exclusive(path, text)
+        except FileExistsError:
+            raise changed from None
+        return True
     except OSError as exc:
         raise core.UsageError(t("Error: the model snapshot {path} was not written: {error}", path=path, error=exc),
                               1) from None
@@ -354,7 +390,7 @@ def check(bus_dir=None, path=None, save=False):
     """The whole report as a dict (the output of --json)."""
     cfg = config.load()
     path = snapshot_path(path)
-    snapshot = read_snapshot(path)
+    snapshot, file = read_snapshot(path)
     blocks = core.model_catalogs(cfg, bus_dir, store=False)
     catalogs = {kind: _catalog(kind, blocks[kind], bus_dir) for kind in cfg.enabled_agents}
     report, found, issues = {}, {}, []
@@ -380,7 +416,7 @@ def check(bus_dir=None, path=None, save=False):
                                   for block in report.values())
     return {"snapshot_exists": snapshot is not None, "snapshot_path": path,
             "snapshot_saved_at": snapshot.get("saved_at") if snapshot else None,
-            "snapshot_saved": _save(path, snapshot, catalogs) if save else False,
+            "snapshot_saved": _save(path, snapshot, file, catalogs) if save else False,
             "changes_detected": changed, "agents": report, "config_issues": issues}
 
 
@@ -463,6 +499,9 @@ def main(prog, argv, bus_dir=None):
             print(help_text(prog), end="")
             return 0
         if core.is_option(arg, "--snapshot"):
+            if arg == "--snapshot" and argv[index + 1:index + 2] and argv[index + 1].startswith("-"):
+                # The path is missing (an empty variable in a script). --snapshot=-name still names such a file.
+                raise core.UsageError(t("--snapshot expects the path of a file."), 2)
             path, index = core.option_value(argv, index, "--snapshot")
         elif arg in ("--check", "--json", "--save", "--exit-on-changes"):
             flags.add(arg)
