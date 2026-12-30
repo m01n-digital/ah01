@@ -239,6 +239,11 @@ def pending_acks(bus_dir):
     return _pending_acks(read_events(bus_dir))
 
 
+def pending_corrections(records, worker):
+    """Unconfirmed corrections for this worker, oldest first, in the caller's journal snapshot."""
+    return [e for e in _pending_acks(records) if e["type"] == "correction" and e["target"] == worker]
+
+
 def _binding(event):
     data = event["data"]
     task = event["task"]

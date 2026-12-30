@@ -620,8 +620,49 @@ class Correction(JournalCase):
         code, out, _ = self.main_json("--correction", "Use", "EUR", "--json")
         self.assertEqual(code, 0)
         self.assertEqual([(c["target"], c["id"]) for c in out["corrections"]], [("builder", "C1"), ("api-check", "C2")])
-        self.assertEqual(self.adapter.prompts, [], "recorded only, nothing delivered")
+        self.assertEqual([c["delivered"] for c in out["corrections"]], [True, True])
+        self.assertEqual([block for block, _ in self.adapter.prompts], ["block:builder", "block:api-check"])
+        self.assertEqual(self.adapter.forced, [False, False])
         self.assertEqual({e["data"]["text"] for e in self.journal("correction")}, {"Use EUR"})
+
+    def test_positional_worker_and_explicit_targets(self):
+        code, out, err = self.main("--correction", "builder", "Use", "EUR")
+        self.assertEqual((code, out.strip(), err), (0, "Correction C1 delivered to builder.", ""))
+        block, prompt = self.adapter.prompts[0]
+        self.assertEqual(block, "block:builder")
+        self.assertIn("C1: Use EUR", prompt)
+        i18n.set_language("de")
+        code, out, err = self.main("--correction", "builder", "Use EUR", "--targets", "api-check")
+        self.assertEqual((code, out.strip(), err), (0, "Korrektur C2 an api-check zugestellt.", ""))
+        self.assertEqual([(e["target"], e["data"]["text"]) for e in self.journal("correction")],
+                         [("builder", "Use EUR"), ("api-check", "builder Use EUR")])
+
+    def test_record_only(self):
+        code, out, err = self.main_json("--correction", "builder", "x", "--no-deliver", "--json")
+        self.assertEqual(code, 0, err)
+        item, = out["corrections"]
+        self.assertIs(item["delivered"], False)
+        for lang, phrase in (("en", "recorded only, not delivered"), ("de", "nur protokolliert, nicht zugestellt")):
+            i18n.set_language(lang)
+            code, out, err = self.main("--correction", "builder", "x", "--no-deliver")
+            self.assertEqual((code, err), (0, ""))
+            self.assertIn(phrase, out)
+        self.assertEqual(len(self.journal("correction")), 3)
+        self.assertEqual(self.adapter.prompts, [])
+
+    def test_invalid_or_empty_input_has_no_effect(self):
+        for args in (("builder", ""), ("x", "--deliver", "--no-deliver"), ("x", "--targets", "")):
+            self.assertEqual(self.main("--correction", *args)[0], 2, args)
+        self.assertEqual(self.journal(), [])
+        self.assertEqual(self.adapter.prompts, [])
+
+    def test_dry_run_shows_targets_and_delivery_plan(self):
+        for args in ((), ("--no-deliver",)):
+            code, out, err = self.main_json("--correction", "builder", "x", "--dry-run", "--json", *args)
+            self.assertEqual(code, 0, err)
+            self.assertEqual((out["dry_run"], out["targets"], out["would_deliver"]), (True, ["builder"], not args))
+        self.assertEqual(self.journal(), [])
+        self.assertEqual(self.adapter.prompts, [])
 
     def test_deliver_uses_the_input_field_guard(self):
         code, out, _ = self.main_json("--correction", "Stop the refactor", "--targets", "builder", "--deliver", "--json")
@@ -637,12 +678,39 @@ class Correction(JournalCase):
     def test_busy_pane_keeps_the_record(self):
         from ah01.host_rex import ComposerBusyError
         self.adapter.busy = ComposerBusyError("block:builder", "typing")
-        code, out, err = self.main_json("--correction", "x", "--targets", "builder", "--deliver", "--json")
+        code, out, err = self.main_json("--correction", "builder", "Check tax", "--json")
         self.assertEqual(code, 3)
+        self.assertFalse(out["ok"])
+        self.assertIs(out["corrections"][0]["delivered"], False)
         self.assertEqual((out["corrections"][0]["reason"], out["corrections"][0]["pending_input"]),
                          ("composer_busy", "typing"))
         self.assertEqual(len(self.journal("correction")), 1)
         self.assertIn("not delivered", err)
+        self.assertIn("journal", err)
+        code, _, err = self.main("--report", "--summary", "Done", worker_name="builder")
+        self.assertEqual(code, 2)
+        self.assertIn("C1: Check tax", err)
+        self.assertFalse(os.path.exists(self.result_path("builder")))
+        self.assertEqual(self.journal("report"), [])
+        self.assertEqual(self.main("--ack", "C1", worker_name="builder")[0], 0)
+        self.assertEqual(self.main("--report", "--summary", "Done", worker_name="builder")[0], 0)
+
+    def test_partial_delivery(self):
+        i18n.set_language("de")
+        code, out, err = self.main_json("--correction", "x", "--targets", "missing,builder", "--json")
+        self.assertEqual(code, 3)
+        self.assertEqual([c["delivered"] for c in out["corrections"]], [False, True])
+        for part in ("C1", "Journal", "nicht zugestellt", "missing", "no_block"):
+            self.assertIn(part, err)
+
+    def test_unavailable_host_after_recording(self):
+        with mock.patch.object(self.adapter, "context", side_effect=core.HostError("Offline")):
+            code, out, err = self.main_json("--correction", "Use EUR", "--json")
+        self.assertEqual(code, 3)
+        self.assertEqual([c["delivered"] for c in out["corrections"]], [False, False])
+        self.assertEqual([e["id"] for e in self.journal("correction")], ["C1", "C2"])
+        for part in ("C1", "C2", "Offline", "not delivered"):
+            self.assertIn(part, err)
 
     def test_errors(self):
         core.registry_update(self.bus, lambda reg: reg.clear())
@@ -650,6 +718,67 @@ class Correction(JournalCase):
         self.assertEqual(self.main("--correction", "x", "--targets", "a b")[0], 2)
         self.assertEqual(self.main("--correction")[0], 2)
         self.assertEqual(self.main("--correction", "x", "--targets", "a", worker_name="a")[0], 2)
+
+
+class CorrectionReport(JournalCase):
+    def test_cli_record_only_still_requires_ack(self):
+        env = {"BUS_DIR": self.bus, "AH01_ISOLATED": "1"}
+        result = self.cli("--correction", "builder", "Use EUR", "--no-deliver", env=env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("recorded only, not delivered", result.stdout)
+        env["AH01_WORKER"] = "builder"
+        report = ("--report", "--status", "done", "--summary", "Updated")
+        refused = self.cli(*report, env=env)
+        self.assertEqual(refused.returncode, 2)
+        self.assertIn("C1: Use EUR", refused.stderr)
+        self.assertFalse(os.path.exists(self.result_path("builder")))
+        self.assertEqual(self.journal("report"), [])
+        self.assertEqual(self.cli("--ack", "C1", env=env).returncode, 0)
+        self.assertEqual(self.cli(*report, env=env).returncode, 0)
+        self.assertEqual(protocol.read_report(self.result_path("builder"))["status_key"], "done")
+        self.assertEqual([e["type"] for e in self.journal()], ["correction", "ack", "report"])
+
+    def test_every_final_status_lists_all_open_corrections_without_replacing_report(self):
+        long_text = "read this " * 60 + "to the end"
+        for text in ("First", "Second", long_text):
+            events.append_event(self.bus, "correction", target="builder", data={"text": text})
+        self.assertEqual(self.main("--ack", "C2", worker_name="builder")[0], 0)
+        path = self.write(self.result_path("builder"), "old report")
+        before = self.journal()
+        for lang, phrase in (("de", "Offene Korrekturen"), ("en", "Pending corrections")):
+            i18n.set_language(lang)
+            for status in ("done", "approved", "revision"):
+                with self.subTest(lang=lang, status=status):
+                    code, out, err = self.main("--report", "--status", status, "--summary", "New", "--json",
+                                               worker_name="builder")
+                    self.assertEqual((code, out), (2, ""))
+                    for part in (phrase, "C1: First", long_text, "ah01 --ack C1", "ah01 --ack C3", "--report"):
+                        self.assertIn(part, err)
+                    self.assertNotIn("C2", err)
+                    self.assertLess(err.index("First"), err.index(long_text))
+        with open(path, encoding="utf-8") as handle:
+            self.assertEqual(handle.read(), "old report")
+        self.assertEqual(self.journal(), before)
+
+    def test_questions_and_splits_allowed_other_worker_and_task_ack_do_not_block(self):
+        self.task("api-check")
+        core.bind_task(self.bus, "api-check", "task-api-check.md", "test")
+        self.assertEqual(self.main("--correction", "builder", "x", "--no-deliver")[0], 0)
+        for name, status in (("builder", "question"), ("builder", "split"), ("api-check", "done")):
+            code, _, err = self.main("--report", "--status", status, "--summary", "Update", worker_name=name)
+            self.assertEqual(code, 0, err)
+        self.assertEqual([e["data"]["status"] for e in self.journal("report")], ["question", "split", "done"])
+        self.assertEqual(self.main("--report", "--summary", "Done", worker_name="builder")[0], 2)
+
+    def test_dry_run_refuses_open_correction_without_writing(self):
+        events.append_event(self.bus, "correction", target="builder", data={"text": "Read me"})
+        for args in (("--dry-run",), ()):
+            with mock.patch.dict(os.environ, {"AH01_DRY_RUN": "0" if args else "1"}):
+                code, _, err = self.main("--report", "--summary", "Done", *args, worker_name="builder")
+                self.assertEqual(code, 2)
+                self.assertIn("C1: Read me", err)
+        self.assertFalse(os.path.exists(self.result_path("builder")))
+        self.assertEqual(self.journal("report"), [])
 
 
 class Verdict(JournalCase):
@@ -1691,6 +1820,24 @@ class CheckGate(JournalCase):
         self.assertIn("changed while the check gate ran", err)
         self.assert_nothing_written()
         self.assertFalse(os.path.exists(self.state_file))
+
+    def test_correction_during_check_blocks_write_and_retry_skips_check(self):
+        self.bind(self.counting(0))
+        real = core.run_check_gate
+
+        def correct(cmd):
+            result = real(cmd)
+            events.append_event(self.bus, "correction", target="builder", data={"text": "Use EUR"})
+            return result
+
+        with mock.patch.object(core, "run_check_gate", correct):
+            code, _, err = self.done()
+        self.assertEqual(code, 2)
+        self.assertIn("C1: Use EUR", err)
+        self.assertEqual(self.done()[0], 2)
+        self.assertEqual(self.runs_seen(), 1)
+        self.assertFalse(os.path.exists(self.state_file))
+        self.assert_nothing_written()
 
     def test_a_new_binding_during_the_check_writes_nothing(self):
         self.bind("exit 0")

@@ -33,8 +33,26 @@ MESSAGES = {
         "Bestätigt: {ref}.",
     "Correction not recorded: {error}":
         "Korrektur nicht festgehalten: {error}",
-    "Correction {id} recorded for {name}.":
-        "Korrektur {id} für {name} festgehalten.",
+    "Correction {id} delivered to {name}.":
+        "Korrektur {id} an {name} zugestellt.",
+    "Correction {id} for {name} recorded only, not delivered.":
+        "Korrektur {id} für {name} nur protokolliert, nicht zugestellt.",
+    "Delivers directly to a running worker named first, to --targets or to all running workers. "
+    "Use --no-deliver to record only.":
+        "Stellt direkt an den zuerst genannten laufenden Worker, an --targets oder an alle laufenden Worker zu. "
+        "Mit --no-deliver wird die Korrektur nur protokolliert.",
+    "Use either --deliver or --no-deliver, not both.":
+        "Verwende entweder --deliver oder --no-deliver. Beides zusammen ist nicht möglich.",
+    "Dry run: would record and try to deliver to {names}.":
+        "Trockenlauf: Die Korrektur würde protokolliert und die Zustellung an {names} versucht.",
+    "Dry run: would record only for {names}, without delivery.":
+        "Trockenlauf: Die Korrektur für {names} würde nur protokolliert, nicht zugestellt.",
+    "Confirm pending corrections with --ack before done, approved or revision. You can still report question or split.":
+        "Bestätige offene Korrekturen vor done, approved oder revision mit --ack. Frage (question) und "
+        "Aufteilung (split) bleiben möglich.",
+    "Pending corrections for {name}. Review and apply each one, confirm it with the command shown, then retry --report.\n{details}":
+        "Offene Korrekturen für {name}. Prüfe jede Korrektur, arbeite sie ein und bestätige sie mit dem "
+        "angegebenen Befehl. Sende erst danach erneut --report.\n{details}",
     "Dry run: nothing recorded.":
         "Trockenlauf: nichts festgehalten.",
     "Dry run: the question would be recorded.":
@@ -148,12 +166,12 @@ MESSAGES = {
         "Aufruf: {prog} --answer <QID> <TEXT...> [--json]",
     "Usage: {prog} --ask \"QUESTION\" [--option TEXT ...] [--to conductor|user] [--name NAME] [--timeout SECONDS] [--no-wait] [--json]":
         "Aufruf: {prog} --ask \"FRAGE\" [--option TEXT ...] [--to conductor|user] [--name NAME] [--timeout SEKUNDEN] [--no-wait] [--json]",
-    "Usage: {prog} --correction \"TEXT\" [--targets NAME,...] [--deliver] [--json]":
-        "Aufruf: {prog} --correction \"TEXT\" [--targets NAME,...] [--deliver] [--json]",
+    "Usage: {prog} --correction [NAME] \"TEXT\" [--targets NAME,...] [--no-deliver] [--dry-run] [--json]":
+        "Aufruf: {prog} --correction [NAME] \"TEXT\" [--targets NAME,...] [--no-deliver] [--dry-run] [--json]",
     "Usage: {prog} --events [--since SEQ] [--open] [--json]":
         "Aufruf: {prog} --events [--since SEQ] [--open] [--json]",
-    "Usage: {prog} --report [--status done|approved|revision|split|question] [--name NAME] [--task ID@REV] [--summary TEXT] [--file PATH ...] [--check CMD::EXIT::NOTE ...] [--gap TEXT ...] [--assumption TEXT ...] [--question TEXT ...] [--body TEXT | --body-file PATH | --stdin] [--profile P] [--json]":
-        "Aufruf: {prog} --report [--status done|approved|revision|split|question] [--name NAME] [--task ID@REV] [--summary TEXT] [--file PFAD ...] [--check BEFEHL::EXIT::NOTIZ ...] [--gap TEXT ...] [--assumption TEXT ...] [--question TEXT ...] [--body TEXT | --body-file PFAD | --stdin] [--profile P] [--json]",
+    "Usage: {prog} --report [--status done|approved|revision|split|question] [--name NAME] [--task ID@REV] [--summary TEXT] [--file PATH ...] [--check CMD::EXIT::NOTE ...] [--gap TEXT ...] [--assumption TEXT ...] [--question TEXT ...] [--body TEXT | --body-file PATH | --stdin] [--profile P] [--dry-run] [--json]":
+        "Aufruf: {prog} --report [--status done|approved|revision|split|question] [--name NAME] [--task ID@REV] [--summary TEXT] [--file PFAD ...] [--check BEFEHL::EXIT::NOTIZ ...] [--gap TEXT ...] [--assumption TEXT ...] [--question TEXT ...] [--body TEXT | --body-file PFAD | --stdin] [--profile P] [--dry-run] [--json]",
     "Usage: {prog} --verdict <BUILDER> --status approved|revision [--finding TEXT ...] [--name NAME] [--summary TEXT] [--file PATH ...] [--check CMD::EXIT::NOTE ...] [--gap TEXT ...] [--body TEXT | --body-file PATH | --stdin] [--deliver] [--json]":
         "Aufruf: {prog} --verdict <BUILDER> --status approved|revision [--finding TEXT ...] [--name NAME] [--summary TEXT] [--file PFAD ...] [--check BEFEHL::EXIT::NOTIZ ...] [--gap TEXT ...] [--body TEXT | --body-file PFAD | --stdin] [--deliver] [--json]",
     "Use only one of --body, --body-file and --stdin.":
@@ -178,8 +196,9 @@ MESSAGES = {
         "{file} geschrieben, aber das Journal-Ereignis ist fehlgeschlagen: {error}",
     "{prog} --ask: question {id} is open. The conductor answers with `{prog} --answer {id} <text>`; look again with `{prog} --events --open`. Do not guess meanwhile.":
         "{prog} --ask: Frage {id} ist offen. Der Dirigent antwortet mit `{prog} --answer {id} <Text>`; erneut nachsehen mit `{prog} --events --open`. Bis dahin nicht raten.",
-    "{prog} --correction: {id} recorded but not delivered to {name} ({reason}). Deliver it once the pane is free.":
-        "{prog} --correction: {id} festgehalten, aber nicht an {name} zugestellt ({reason}). Zustellen, sobald das Pane frei ist.",
+    "{prog} --correction: {id} recorded in the journal but not delivered to {name} ({reason}). Deliver it once the pane is free.":
+        "{prog} --correction: {id} für {name} steht im Journal, wurde aber nicht zugestellt ({reason}). "
+        "Zustellen, sobald das Pane frei ist.",
     "{prog} --prompt: not sent, the input field of {target} already holds unsent text. Read it with `{prog} --read {target}` and wait until it is sent or empty; send anyway only with --force.":
         "{prog} --prompt: nicht gesendet, im Eingabefeld von {target} steht bereits ungesendeter Text. Lies ihn mit `{prog} --read {target}` und warte, bis er gesendet oder leer ist; trotzdem senden nur mit --force.",
     "{prog} --verdict: not delivered to {builder} ({reason}). The conductor decides the next step.":
@@ -590,7 +609,7 @@ MESSAGES = {
        {prog} --worktree list|check <NAME> [--base REF]|remove <NAME...>|prune [--force] [--json] | --worktree --help
        {prog} --report [--status done|approved|revision|split|question] [--summary TEXT] [--check CMD::EXIT::NOTE ...]
        {prog} --ask "QUESTION" [--option TEXT ...] [--no-wait] | --answer <QID> <TEXT> | --ack [TASK@REV|C-ID]
-       {prog} --correction "TEXT" [--targets NAME,...] [--deliver] | --verdict <BUILDER> --status approved|revision
+       {prog} --correction [NAME] "TEXT" [--targets NAME,...] [--no-deliver] | --verdict <BUILDER> --status approved|revision
        {prog} --events [--since SEQ] [--open] [--json]
        {prog} --successor [--team] [--agent agy|claude|codex] [--model M] [--effort E] [--handover PATH]
        {prog} --handover-check [--json]
@@ -680,8 +699,9 @@ Run journal (events.jsonl in the bus, append only):
                              default 120): exit 0 with the answer, exit 3 while it is open (--no-wait).
   --answer <QID> <TEXT>      Conductor only: answers an open question; a waiting --ask wakes up at once.
   --ack [TASK@REV|C-ID]      A worker confirms that it took over its task version or a correction.
-  --correction "TEXT"        Conductor only: a correction (C1, ...) for --targets or all workers of the run;
-                             --deliver also sends it, never into unsent input.
+  --correction [NAME] "TEXT" Conductor only. Delivers directly to a running worker named first, to --targets
+                             or to all running workers, never over unsent input. --no-deliver records only.
+                             Confirm corrections with --ack before --report --status done, approved or revision.
   --verdict <BUILDER> --status approved|revision [--finding TEXT ...]
                              A reviewer's report and verdict. --deliver hands a revision of review round 1
                              to the builder as task-<BUILDER>-fix-r1.md; later rounds or open questions
@@ -831,7 +851,7 @@ Examples:
        {prog} --worktree list|check <NAME> [--base REF]|remove <NAME...>|prune [--force] [--json] | --worktree --help
        {prog} --report [--status done|approved|revision|split|question] [--summary TEXT] [--check BEFEHL::EXIT::NOTIZ ...]
        {prog} --ask "FRAGE" [--option TEXT ...] [--no-wait] | --answer <QID> <TEXT> | --ack [AUFTRAG@REV|C-ID]
-       {prog} --correction "TEXT" [--targets NAME,...] [--deliver] | --verdict <BUILDER> --status approved|revision
+       {prog} --correction [NAME] "TEXT" [--targets NAME,...] [--no-deliver] | --verdict <BUILDER> --status approved|revision
        {prog} --events [--since SEQ] [--open] [--json]
        {prog} --successor [--team] [--agent agy|claude|codex] [--model M] [--effort E] [--handover PFAD]
        {prog} --handover-check [--json]
@@ -923,8 +943,9 @@ Lauf-Journal (events.jsonl im Bus, nur anhängend):
                              Standard 120): Exit 0 mit der Antwort, Exit 3, solange sie offen ist (--no-wait).
   --answer <QID> <TEXT>      Nur Dirigent: beantwortet eine offene Frage; ein wartendes --ask wacht sofort auf.
   --ack [AUFTRAG@REV|C-ID]   Ein Worker bestätigt, dass er seine Auftragsfassung oder eine Korrektur übernommen hat.
-  --correction "TEXT"        Nur Dirigent: eine Korrektur (C1, ...) für --targets oder alle Worker des Laufs;
-                             --deliver stellt sie auch zu, nie in ungesendete Eingaben hinein.
+  --correction [NAME] "TEXT" Nur Dirigent. Stellt direkt an den zuerst genannten laufenden Worker, an --targets
+                             oder alle laufenden Worker zu. Schützt ungesendete Eingaben. --no-deliver protokolliert nur.
+                             Vor --report --status done, approved oder revision Korrekturen mit --ack bestätigen.
   --verdict <BUILDER> --status approved|revision [--finding TEXT ...]
                              Bericht und Urteil eines Reviewers. --deliver gibt eine Nachbesserung der Review-Runde 1
                              als task-<BUILDER>-fix-r1.md direkt an den Builder; spätere Runden oder offene

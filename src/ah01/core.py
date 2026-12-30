@@ -4524,22 +4524,33 @@ def emit(as_json, data, text):
 
 
 
+def check_report_corrections(records, name):
+    pending = events.pending_corrections(records, name)
+    if pending:
+        launcher = cards.worker_launcher()
+        details = "\n".join(f"{e['id']}: {e['data'].get('text', '')}\n  {launcher} --ack {e['id']}" for e in pending)
+        raise UsageError(t("Pending corrections for {name}. Review and apply each one, confirm it with the "
+                           "command shown, then retry --report.\n{details}", name=name, details=details), 2)
+
+
 def cmd_report(prog, argv):
     """Writes result-<name>.md with the status line, the structured head and the body, atomically, and a
     report event in the journal. A report that fails the check or holds a secret is not written (exit 2)."""
     usage = t("Usage: {prog} --report [--status done|approved|revision|split|question] [--name NAME] [--task ID@REV] "
                 "[--summary TEXT] [--file PATH ...] [--check CMD::EXIT::NOTE ...] [--gap TEXT ...] "
                 "[--assumption TEXT ...] [--question TEXT ...] [--body TEXT | --body-file PATH | --stdin] "
-                "[--profile P] [--json]", prog=prog)
+                "[--profile P] [--dry-run] [--json]", prog=prog)
     if argv[:1] in (["--help"], ["-h"]):
         print(usage)
+        print(t("Confirm pending corrections with --ack before done, approved or revision. "
+                "You can still report question or split."))
         print(t("Check gate: when the head of the bound task file has a line CHECK_CMD: <command> (German "
                 "PRÜFBEFEHL:), --status done first runs that command in the current directory (at most {seconds} "
                 "s). Only exit 0 writes the report, with the command under checks; after {max_attempts} failed "
                 "attempts report the blocker with --ask or --status question.", seconds=CHECK_GATE_TIMEOUT_S,
                 max_attempts=CHECK_GATE_MAX_TRIES))
         return 0
-    opts, words = parse_options(argv, usage, flags=("--json", "--stdin"),
+    opts, words = parse_options(argv, usage, flags=("--json", "--stdin", "--dry-run"),
                                 valued=("--status", "--name", "--task", "--summary", "--body", "--body-file",
                                         "--profile", "--bus"),
                                 repeated=("--file", "--check", "--gap", "--assumption", "--question"))
@@ -4551,6 +4562,8 @@ def cmd_report(prog, argv):
                            status=status), 2)
     bus_dir = journal_bus(opts)
     name = journal_name(opts)
+    preview = dry_run() or "--dry-run" in opts
+    final = status in ("done", "approved", "revision")
     profile = checked_profile(opts.get("--profile"))
     given_body = report_body(opts)
     path = os.path.join(bus_dir, f"result-{name}.md")
@@ -4562,11 +4575,17 @@ def cmd_report(prog, argv):
         early = own_binding(bus_dir, name)
         gate_task = checked_task_ref(opts.get("--task"), early) or early.get("task") or ""
         gate_cmd = own_check_cmd(bus_dir, name, early)
-        if gate_cmd:
-            build_report(bus_dir, name, status, opts, body, gate_task, profile or own_profile(bus_dir, name, early),
-                         extra_checks=(gate_check(gate_cmd),))
-            if not dry_run():
-                gate = run_check_gate(gate_cmd)
+    # Preview must not create a journal. Skip even the check command for a known pending correction.
+    if final and (preview or gate_cmd):
+        try:
+            check_report_corrections(events.read_events(bus_dir), name)
+        except (OSError, ValueError) as exc:
+            raise HostError(t("Report not written: {error}", error=exc))
+    if gate_cmd:
+        build_report(bus_dir, name, status, opts, body, gate_task, profile or own_profile(bus_dir, name, early),
+                     extra_checks=(gate_check(gate_cmd),))
+        if not preview:
+            gate = run_check_gate(gate_cmd)
     # The run lock that --verdict holds while it reads this report and decides on a fix: a report (above
     # all a question) lands either completely before that decision or after it, never in between. The
     # bound version is read again under the lock, so an older --task never replaces the current report.
@@ -4595,7 +4614,7 @@ def cmd_report(prog, argv):
             out["preserved_body"] = True
         if gate_cmd:
             out.update(check_gate=redact_secrets(gate_cmd)[0], check_gate_ran=gate is not None)
-        if dry_run():
+        if preview:
             out.update(ok=True, dry_run=True)
             emit(opts.get("--json"), out, t("Dry run: {file} would be written ({line}).", file=path,
                                              line=parsed["first_line"]) + ("\n" + t(
@@ -4609,6 +4628,8 @@ def cmd_report(prog, argv):
                 if opts.get("--task") and bound and bound["task"] and not same_task_ref(task, bound["task"]):
                     raise UsageError(t("--task {value} does not match the bound task {bound}. Nothing was "
                                        "written.", value=task, bound=bound["task"]), 2)
+                if final:
+                    check_report_corrections(journal.records, name)
                 written = write_atomic(path, text) is not False
                 event = journal.append("report", actor=name, target="conductor", task=task, data={
                     "status": status, "file": os.path.basename(path), "summary": header["summary"],
@@ -4822,25 +4843,39 @@ def running_workers(bus_dir):
 
 
 def cmd_correction(adapter, prog, argv):
-    """Records a correction (C<n>) for each target worker (default: every worker of the run) and with
-    --deliver sends it as a short prompt behind the input-field guard. A worker confirms it with --ack."""
-    usage = t("Usage: {prog} --correction \"TEXT\" [--targets NAME,...] [--deliver] [--json]", prog=prog)
+    """Record each correction before attempting guarded delivery. --no-deliver skips only delivery."""
+    usage = t('Usage: {prog} --correction [NAME] "TEXT" [--targets NAME,...] [--no-deliver] [--dry-run] [--json]',
+              prog=prog)
     if argv[:1] in (["--help"], ["-h"]):
         print(usage)
+        print(t("Delivers directly to a running worker named first, to --targets or to all running workers. "
+                "Use --no-deliver to record only."))
         return 0
-    opts, words = parse_options(argv, usage, flags=("--json", "--deliver"), valued=("--targets", "--bus"))
+    opts, words = parse_options(argv, usage, flags=("--json", "--deliver", "--no-deliver", "--dry-run"),
+                                valued=("--targets", "--bus"))
+    if opts.get("--deliver") and opts.get("--no-deliver"):
+        raise UsageError(t("Use either --deliver or --no-deliver, not both."), 2)
+    send = not opts.get("--no-deliver")
+    bus_dir = journal_bus(opts)
+    if "--targets" in opts:
+        targets = [n.strip() for n in opts["--targets"].split(",") if n.strip()]
+    else:
+        targets = running_workers(bus_dir)
+        if len(words) >= 2 and words[0] in targets:
+            targets = [words.pop(0)]
     text = " ".join(words).strip()
     if not text:
         raise UsageError(usage, 2)
-    bus_dir = journal_bus(opts)
-    targets = [n.strip() for n in (opts.get("--targets") or "").split(",") if n.strip()] or running_workers(bus_dir)
     if not targets:
         raise UsageError(t("No worker to correct: name them with --targets."), 2)
     bad = [n for n in targets if not SAFE_NAME.match(n)]
     if bad:
         raise UsageError(t("Invalid worker name(s): {names}", names=", ".join(bad)), 2)
-    if dry_run():
-        emit(opts.get("--json"), {"ok": True, "dry_run": True, "targets": targets}, t("Dry run: nothing recorded."))
+    if dry_run() or opts.get("--dry-run"):
+        names = ", ".join(targets)
+        emit(opts.get("--json"), {"ok": True, "dry_run": True, "targets": targets, "would_deliver": send},
+             t("Dry run: would record and try to deliver to {names}.", names=names) if send else
+             t("Dry run: would record only for {names}, without delivery.", names=names))
         return 0
     results = []
     for name in targets:
@@ -4851,23 +4886,31 @@ def cmd_correction(adapter, prog, argv):
             raise UsageError(t("Correction not recorded: {error}", error=exc), 2)
         except OSError as exc:
             raise HostError(t("Correction not recorded: {error}", error=exc))
-        results.append({"target": name, "id": event["id"], "seq": event["seq"]})
+        results.append({"target": name, "id": event["id"], "seq": event["seq"], "delivered": False})
     code = 0
-    if opts.get("--deliver"):
-        ctx = worker_context(adapter)
-        launcher = cards.worker_launcher()
+    if send:
+        try:
+            ctx = worker_context(adapter)
+        except (HostError, UsageError) as exc:
+            for item in results:
+                item.update(reason="error", error=str(exc))
+        else:
+            launcher = cards.worker_launcher()
+            for item in results:
+                prompt = t("▶ Correction {id}: {text}\nConfirm with `{launcher} --ack {id}`.",
+                           id=item["id"], text=text, launcher=launcher)
+                item.update(deliver(adapter, ctx, bus_dir, item["target"], prompt))
         for item in results:
-            prompt = t("▶ Correction {id}: {text}\nConfirm with `{launcher} --ack {id}`.", id=item["id"], text=text,
-                       launcher=launcher)
-            item.update(deliver(adapter, ctx, bus_dir, item["target"], prompt))
             if not item["delivered"]:
                 code = 3
-                print(t("{prog} --correction: {id} recorded but not delivered to {name} ({reason}). Deliver it "
-                        "once the pane is free.", prog=prog, id=item["id"], name=item["target"],
-                        reason=item["reason"]), file=sys.stderr)
+                print(t("{prog} --correction: {id} recorded in the journal but not delivered to {name} ({reason}). "
+                        "Deliver it once the pane is free.", prog=prog, id=item["id"], name=item["target"],
+                        reason=item.get("error") or item["reason"]), file=sys.stderr)
     runs.record_activity(bus_dir)
-    emit(opts.get("--json"), {"ok": True, "corrections": results},
-         "\n".join(t("Correction {id} recorded for {name}.", id=i["id"], name=i["target"]) for i in results))
+    emit(opts.get("--json"), {"ok": code == 0, "corrections": results},
+         "\n".join(t("Correction {id} delivered to {name}.", id=i["id"], name=i["target"]) if i["delivered"] else
+                   t("Correction {id} for {name} recorded only, not delivered.", id=i["id"], name=i["target"])
+                   for i in results))
     return code
 
 
@@ -7272,7 +7315,7 @@ def usage_text(prog):
        {prog} --worktree list|check <NAME> [--base REF]|remove <NAME...>|prune [--force] [--json] | --worktree --help
        {prog} --report [--status done|approved|revision|split|question] [--summary TEXT] [--check CMD::EXIT::NOTE ...]
        {prog} --ask "QUESTION" [--option TEXT ...] [--no-wait] | --answer <QID> <TEXT> | --ack [TASK@REV|C-ID]
-       {prog} --correction "TEXT" [--targets NAME,...] [--deliver] | --verdict <BUILDER> --status approved|revision
+       {prog} --correction [NAME] "TEXT" [--targets NAME,...] [--no-deliver] | --verdict <BUILDER> --status approved|revision
        {prog} --events [--since SEQ] [--open] [--json]
        {prog} --successor [--team] [--agent agy|claude|codex] [--model M] [--effort E] [--handover PATH]
        {prog} --handover-check [--json]
@@ -7362,8 +7405,9 @@ Run journal (events.jsonl in the bus, append only):
                              default 120): exit 0 with the answer, exit 3 while it is open (--no-wait).
   --answer <QID> <TEXT>      Conductor only: answers an open question; a waiting --ask wakes up at once.
   --ack [TASK@REV|C-ID]      A worker confirms that it took over its task version or a correction.
-  --correction "TEXT"        Conductor only: a correction (C1, ...) for --targets or all workers of the run;
-                             --deliver also sends it, never into unsent input.
+  --correction [NAME] "TEXT" Conductor only. Delivers directly to a running worker named first, to --targets
+                             or to all running workers, never over unsent input. --no-deliver records only.
+                             Confirm corrections with --ack before --report --status done, approved or revision.
   --verdict <BUILDER> --status approved|revision [--finding TEXT ...]
                              A reviewer's report and verdict. --deliver hands a revision of review round 1
                              to the builder as task-<BUILDER>-fix-r1.md; later rounds or open questions
