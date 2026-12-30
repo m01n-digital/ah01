@@ -44,6 +44,9 @@ from ah01 import cards, config, runs
 # The short anchor on delegating (DelegateTurnTest) is the one new duty of the follow-up turn: in two failed runs the start
 # card was hundreds of steps back. It stands in the turn card and the reminder of the team conductor only, so the turn card
 # and the anchor grew by exactly its length and a space; the Solo budgets, the rests, both factors and the limit on negations did not move.
+# Staying on the task (StayOnTaskTest) is one more duty of the team conductor, in full in the start card and short in every
+# follow-up turn. Each card grew by exactly the longer language and a space. The full sentence in the turn as well would have
+# broken factor 4, so the turn has a form of its own; both factors, the rests and the limit on negations did not move.
 TARGET_CHECK_MAX = 440          # characters of the hard check on the visible target, in every card and the reminder
 MAIN_JOB_MAX = 820              # characters of the main job line, with brief.md and board.md and the check
 TURN_GOAL_MAX = 600             # characters of the goal sentences in the turn anchor, with the check
@@ -62,13 +65,14 @@ VENDOR_TURN_MAX, CONTEXT_TURN_MAX = 190, 120    # characters of their short form
 OWN_TOOLS_MAX, OWN_TOOLS_TURN_MAX = 350, 110    # characters of the rule on own access, full and short
 MEDIA_SEARCH_MAX, REJECTED_LOCK_MAX, MODEL_MIX_MAX = 360, 230, 380   # characters of the guards, team start card only
 DELEGATE_TURN_MAX = 171         # characters of the anchor on delegating, team turns only: the length of the German one
+STAY_ON_TASK_MAX, STAY_ON_TASK_TURN_MAX = 143, 82   # characters of the rule on staying on the task, start card and team turns
 GUARDS_MAX = MEDIA_SEARCH_MAX + 1 + REJECTED_LOCK_MAX + 1 + MODEL_MIX_MAX + 1
 START_RULES_MAX = VENDOR_CHECK_MAX + 1 + CONTEXT_LOCK_MAX + 1 + OWN_TOOLS_MAX + 1
 TURN_RULES_MAX = VENDOR_TURN_MAX + 1 + CONTEXT_TURN_MAX + 1 + OWN_TOOLS_TURN_MAX + 1
 START_CARD_MAX = (REST_START_CARD_MAX + MAIN_JOB_MAX + 1 + REPLY_SHAPE_MAX + 1
-                  + REPLY_EXAMPLE_MAX + 1 + START_RULES_MAX + GUARDS_MAX)        # no memory/handover
+                  + REPLY_EXAMPLE_MAX + 1 + START_RULES_MAX + GUARDS_MAX + STAY_ON_TASK_MAX + 1)   # no memory/handover
 TURN_CARD_MAX = (REST_TURN_CARD_MAX + TURN_GOAL_MAX + 1 + REPLY_SHAPE_MAX + 1 + TURN_RULES_MAX
-                 + DELEGATE_TURN_MAX + 1)                                         # no memory note
+                 + DELEGATE_TURN_MAX + 1 + STAY_ON_TASK_TURN_MAX + 1)             # no memory note
 TURN_CARD_WITH_MEMORY_MAX = TURN_CARD_MAX - REST_TURN_CARD_MAX + REST_TURN_CARD_WITH_MEMORY_MAX
 SOLO_CLAUSES_MAX = REPLY_SHAPE_MAX + 1 + TARGET_CHECK_MAX + 1   # the layout and the check, in both Solo cards
 SOLO_CARD_MAX = 1900 + SOLO_CLAUSES_MAX + START_RULES_MAX      # Solo start card without memory
@@ -80,8 +84,9 @@ SOLO_TURN_WITH_MEMORY_MAX = 660 + SOLO_CLAUSES_MAX + TURN_RULES_MAX
 # up from 1660 to 1940 with the plain verdict, by the growth of the reply rule only (PlainVerdictTest), and to 2100 with
 # the lock on early target links, by the growth of the check (TargetLinkTest). The selection brake brought it down to 2040.
 # The short rules on vendors and client commands raised it by their own budget and nothing else (VendorAndContextTest),
-# and so did the one on own access (OwnToolsTest) and the anchor on delegating (DelegateTurnTest).
-TURN_ANCHOR_MAX = 2040 + TURN_RULES_MAX + DELEGATE_TURN_MAX + 1
+# and so did the one on own access (OwnToolsTest), the anchor on delegating (DelegateTurnTest) and the short form of the
+# rule on staying on the task (StayOnTaskTest).
+TURN_ANCHOR_MAX = 2040 + TURN_RULES_MAX + DELEGATE_TURN_MAX + 1 + STAY_ON_TASK_TURN_MAX + 1
 ANCHOR_NEGATIONS_MAX = 4
 NEGATIONS = {"de": r"\b(nie|niemals|nicht|nichts|kein|keine|keinen|keiner|null|ohne)\b",
              "en": r"\b(no|never|not|nothing|without|don't|zero)\b"}
@@ -387,9 +392,10 @@ def later_clauses(lang, start=False):
     """Length of the clauses with budgets of their own that a card carries: the reply layout (REPLY_SHAPE_MAX) in
     the start card and the turn anchor, the example question (REPLY_EXAMPLE_MAX) in the start card only, and the rules
     on vendors, client commands and own access, full in the start card and short in the turn anchor, the three guards of
-    the start card and the anchor on delegating in the turn card."""
-    rules = ((cards.VENDOR_CHECK, cards.CONTEXT_LOCK, cards.OWN_TOOLS, *guards()) if start
-             else (cards.VENDOR_TURN, cards.CONTEXT_TURN, cards.OWN_TOOLS_TURN, cards.DELEGATE_TURN))
+    the start card, the anchor on delegating in the turn card and the rule on staying on the task in both."""
+    rules = ((cards.VENDOR_CHECK, cards.CONTEXT_LOCK, cards.OWN_TOOLS, *guards(), cards.STAY_ON_TASK) if start
+             else (cards.VENDOR_TURN, cards.CONTEXT_TURN, cards.OWN_TOOLS_TURN, cards.DELEGATE_TURN,
+                   cards.STAY_ON_TASK_TURN))
     return (len(cards.REPLY_SHAPE[lang]) + 1 + (len(cards.REPLY_EXAMPLE[lang]) + 1 if start else 0)
             + sum(len(rule[lang]) + 1 for rule in rules))
 
@@ -612,9 +618,20 @@ THREE_AGENTS = ("agy", "claude", "codex")
 # in the chat (EssentialsTest), a single action in the example (ContentBridgeTest) and the natural wording
 # (NaturalReplyTest), the rules on vendors and client commands (VendorAndContextTest), own access first (OwnToolsTest) and
 # the guards on media searches, rejected results and the model mix (ConductorGuardsTest) with their short anchor in the turn
-# card (DelegateTurnTest):
+# card (DelegateTurnTest) and staying on the task (StayOnTaskTest):
 # card_digest of every case of CardsWithoutMemoryTest.
 CARD_SHA256_WITHOUT_PI = {
+    ("en", "default"): "282ed9e3550f579973b214519017c65747603af2f5ca089b0d3e6f31d8e92fb5",
+    ("en", "three"): "282ed9e3550f579973b214519017c65747603af2f5ca089b0d3e6f31d8e92fb5",
+    ("en", "two"): "2f40154f4bf70119c6e635b71577dfbce3ce1ff3cbc9be2baaeb2c047252392d",
+    ("en", "pi table only"): "282ed9e3550f579973b214519017c65747603af2f5ca089b0d3e6f31d8e92fb5",
+    ("de", "default"): "ccbf5f1baff75c41e2d134dd8a834e0ab800395183e60cb766f756b9baa04d86",
+    ("de", "three"): "ccbf5f1baff75c41e2d134dd8a834e0ab800395183e60cb766f756b9baa04d86",
+    ("de", "two"): "ab438fcf3b2c0621c0adcf90855d7a49d8f9be03b06ff8191e18f3e34fb403f4",
+    ("de", "pi table only"): "ccbf5f1baff75c41e2d134dd8a834e0ab800395183e60cb766f756b9baa04d86",
+}
+# The same cards before the rule on staying on the task (afd6591, StayOnTaskTest): only this rule was added.
+CARD_SHA256_BEFORE_STAY_ON_TASK = {
     ("en", "default"): "0525ae9a23772738dca57c0e03b9349569d80d9396fdfa8c483d77e8f42d66f4",
     ("en", "three"): "0525ae9a23772738dca57c0e03b9349569d80d9396fdfa8c483d77e8f42d66f4",
     ("en", "two"): "e1d29db63b961b150c34a7d265bc221e42993bfe32899ee78b181eede8952ef3",
@@ -1459,8 +1476,8 @@ class Ste100CardsTest(IsolatedCase):
                     self.assertNotIn("ASD-STE100", text)
             lead = "Sprache: Antworte dem Nutzer auf Deutsch." if lang == "de" else "Language: Reply to the user in English."
             self.assertEqual(off["reminder"], f"[AH01 | {lead} {REPLY_SHAPE[lang]} {TARGET_CHECK[lang]} "
-                             f"{cards.DELEGATE_TURN[lang]} {cards.OWN_TOOLS_TURN[lang]} {cards.VENDOR_TURN[lang]} "
-                             f"{cards.CONTEXT_TURN[lang]}]")
+                             f"{cards.STAY_ON_TASK_TURN[lang]} {cards.DELEGATE_TURN[lang]} {cards.OWN_TOOLS_TURN[lang]} "
+                             f"{cards.VENDOR_TURN[lang]} {cards.CONTEXT_TURN[lang]}]")
 
     def test_on_in_every_conductor_solo_and_worker_card(self):
         for lang in ("de", "en"):
@@ -1672,8 +1689,16 @@ BEFORE_TARGET_LINK = {
 }
 
 
+def before_stay_on_task(card, lang):
+    """A conductor card without the rule on staying on the task, as in afd6591."""
+    for rule in (cards.STAY_ON_TASK, cards.STAY_ON_TASK_TURN):
+        card = card.replace(" " + rule[lang], "")
+    return card
+
+
 def before_guards(card, lang):
     """A conductor card without the three guards of the start card and the anchor of the turn card, as in eb6d8d9."""
+    card = before_stay_on_task(card, lang)
     for rule in (*guards(), cards.DELEGATE_TURN):
         card = card.replace(" " + rule[lang], "")
     return card
@@ -2522,6 +2547,52 @@ class DelegateTurnTest(IsolatedCase):
             with self.subTest(lang=lang):
                 self.assertEqual(re.findall(NEGATIONS[lang], text, re.IGNORECASE), [])
                 self.assertNotRegex(text, "[()–—]")
+
+
+class StayOnTaskTest(IsolatedCase):
+    """In a real run the user was angry about weak results, and three times the conductor offered to stop or to go on the next
+    day instead of fixing them. The team start card says to stay on the task and fix the flaw, every follow-up turn
+    repeats it in short: the turn card for agy, the reminder for claude and codex."""
+    START = {
+        "de": "Bei Ärger oder Kritik an Ergebnissen am laufenden Ziel dranbleiben und den Fehler beheben, statt Ausstieg, "
+              "Pause oder Themenwechsel anzubieten.",
+        "en": "When the user is frustrated with results, stay on the active task and fix the flaw instead of offering to "
+              "stop, pause or switch topics.",
+    }
+    TURN = {
+        "de": "Behebe bei Kritik den Fehler, statt Ausstieg, Pause oder Themenwechsel anzubieten.",
+        "en": "On criticism fix the flaw instead of offering to stop, pause or switch topics.",
+    }
+
+    def test_start_card_carries_it_in_rule_two_and_every_team_turn_in_short(self):
+        for lang in ("de", "en"):
+            self.assertEqual((cards.STAY_ON_TASK[lang], cards.STAY_ON_TASK_TURN[lang]), (self.START[lang], self.TURN[lang]))
+            rule = [row for row in start_card(lang).splitlines() if row.startswith("2. ")]
+            self.assertEqual(len(rule), 1)
+            self.assertIn(self.START[lang], rule[0])
+            for name, text in CalmSentencesTest.rendered(self, lang).items():
+                with self.subTest(lang=lang, card=name):
+                    self.assertEqual(text.count(self.START[lang]), 1 if name == "conductor start" else 0)
+                    self.assertEqual(text.count(self.TURN[lang]), 1 if name in ("conductor turn", "reminder") else 0)
+
+    def test_it_is_positive_generic_and_sets_its_budgets_exactly(self):
+        for rule, budget in ((cards.STAY_ON_TASK, STAY_ON_TASK_MAX), (cards.STAY_ON_TASK_TURN, STAY_ON_TASK_TURN_MAX)):
+            self.assertEqual(max(len(text) for text in rule.values()), budget)
+            for lang, text in rule.items():
+                with self.subTest(lang=lang, rule=text):
+                    self.assertEqual(re.findall(NEGATIONS[lang], text, re.IGNORECASE), [])
+                    self.assertNotRegex(text, "[()–—]")
+
+    def test_only_this_rule_was_added_to_the_cards(self):
+        """Without it every snapshot card is byte for byte the one of afd6591."""
+        for lang in ("en", "de"):
+            quota = QuotaWarningTest.warned_quota(self, lang)
+            old = types.SimpleNamespace(quota_line=cards.quota_line, conductor_card=lambda *args, **kwargs:
+                                        before_stay_on_task(cards.conductor_card(*args, **kwargs), kwargs["lang"]))
+            for label, cfg in three_agent_configs().items():
+                with self.subTest(lang=lang, cfg=label):
+                    self.assertEqual(card_digest(old, self.tmp, lang, cfg, quota),
+                                     CARD_SHA256_BEFORE_STAY_ON_TASK[lang, label])
 
 
 class BusSizeWarningTest(IsolatedCase):

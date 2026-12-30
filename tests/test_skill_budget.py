@@ -24,10 +24,13 @@ SKILLS_DIR = os.path.join(SRC, "ah01", "skills")
 # the handbook from 8320 to 8530; it had 9 bytes left. Workers who think from the real sources took it to 8600.
 # Worker names (WorkerNamesTest): `<name>` instead of `N`/`<n>` in ten places and the rule against numbers. The handbook had
 # 9 bytes left and went up from 8600 to 8730; every pinned phrase stayed.
+# The gate for copy (CopyGateTest) is a new duty in three files: one core field first and lean tasks in the design guide
+# (4410 to 5040, it had 3 bytes left), tone, weight and the picture of the person or company as real defects in the review
+# profiles (8100 to 8540, 2 left), the core field and the direct --correction in the handbook (8730 to 8820, 6 left).
 BUDGETS = {
-    "SKILL": 8730,
-    "REVIEW_PROFILES": 8100,
-    "DESIGN_AND_CONTENT": 4410,
+    "SKILL": 8820,
+    "REVIEW_PROFILES": 8540,
+    "DESIGN_AND_CONTENT": 5040,
     "SYSTEM_AND_OPS": 3800,
 }
 MIN_BYTES = 2000                # a guide that shrinks below this lost content, not ballast
@@ -494,6 +497,101 @@ class PublicTextReviewTest(unittest.TestCase):
             for lang in ("en", "de"):
                 text = read_skill(skill_name(base, lang)).lower()
                 for word in ("datenschutz", "claude", "codex", "gpt-"):
+                    with self.subTest(file=skill_name(base, lang), word=word):
+                        self.assertNotIn(word, text)
+
+
+class CopyGateTest(unittest.TestCase):
+    """A short profile text took six versions: every criticism became a longer task with required content, bans and finished
+    sentences for all fields at once, and reviewers filed tone and weight under style. Copy now starts with one core
+    field, its tasks stay lean, and tone, weight and the picture of the person or company are real defects."""
+    RULE_ONE = {
+        "REVIEW_PROFILES.de.md": ("unverständliche oder kontextlose Sätze öffentlicher Seiten sind Mangel",
+                                  "in Profil-, Über-uns- und Werbetexten (Profil `text`) auch ein falsches Bild der "
+                                  "Person/Firma, falsche Gewichtung oder schiefer Ton (`STATUS: NACHBESSERUNG NÖTIG`, "
+                                  "kein Stil-`HINWEIS`)"),
+        "REVIEW_PROFILES.md": ("unclear or context-free sentences on public pages are a defect",
+                               "in profile, about-us and promotional copy (profile `text`) so are a false picture of the "
+                               "person/company, wrong weight or an off tone (`STATUS: REVISION NEEDED`, not a style `NOTE`)"),
+    }
+    READER = {
+        "REVIEW_PROFILES.de.md": ("Stimmt das Bild der Person oder Firma, die Gewichtung und der Ton?",
+                                  "Würde ein echter Leser das ernst nehmen?", "Doppelte Einstiege, überladene Absätze",
+                                  "auch gegen den Auftrag", "`STATUS: NACHBESSERUNG NÖTIG`"),
+        "REVIEW_PROFILES.md": ("Are the picture of the person or company, the weight and the tone right?",
+                               "Would a real reader take it seriously?", "Duplicate openings, overloaded paragraphs",
+                               "even against the task", "`STATUS: REVISION NEEDED`"),
+    }
+    GUIDE = {
+        "DESIGN_AND_CONTENT.de.md": {
+            "- **Erst ein Kernfeld bei Texten:**": (
+                "Profil-, Über-uns- oder Werbetexten", "zuerst genau **1 zentrales Textfeld** in einer Sprache zeigen und "
+                "freigeben lassen", "erst danach weitere Felder, Übersetzungen, Vorschaukarten"),
+            "- **Schlanke Textaufträge statt Checklisten-Diktat:**": (
+                "Nutzerziel, Leser, Fakten- und Stimmquelle, echte Tabus",
+                "ohne vorformulierte Sätze, Absatz-Korsette, lange Verbotslisten",
+                "Kritik am freigegebenen Text: kleinste Korrektur statt Neuschrieb",
+                "Nach zwei abgelehnten Fassungen derselben Sache erst mit dem Nutzer Richtung und Beispielabsatz klären",
+                "statt die nächste längere Verbotsliste zu schreiben"),
+        },
+        "DESIGN_AND_CONTENT.md": {
+            "- **One core field first for copy:**": (
+                "profile, about-us or promotional copy", "show exactly **1 central text field** in one language and get it "
+                "approved first", "only then further fields, translations, preview cards"),
+            "- **Lean copy tasks, no checklist dictation:**": (
+                "user goal, reader, source for facts and voice, real taboos",
+                "without pre-written sentences, paragraph corsets, long lists of bans",
+                "Criticism of approved copy: smallest fix, no rewrite",
+                "After two rejected versions of the same thing first settle direction and a sample paragraph with the user",
+                "instead of writing the next, longer list of bans"),
+        },
+    }
+    HANDBOOK = {
+        "SKILL.de.md": ("bei Texten erst 1 Kernfeld in 1 Sprache",
+                        "dann `--correction` (stellt direkt zu, Worker quittiert per `--ack`)"),
+        "SKILL.md": ("for copy 1 core field in 1 language first",
+                     "then `--correction` (delivers at once, the worker confirms with `--ack`)"),
+    }
+
+    def test_rule_one_makes_picture_weight_and_tone_of_copy_a_defect(self):
+        for name, (public, copy) in self.RULE_ONE.items():
+            rule = paragraph(preamble(name), "**Regel 1:" if name.endswith(".de.md") else "**Rule 1:")
+            with self.subTest(file=name):
+                self.assertIn(copy, rule)
+                self.assertLess(rule.index(public), rule.index(copy), "it extends the exception for public pages")
+
+    def test_text_profile_reads_as_a_real_reader(self):
+        for name, phrases in self.READER.items():
+            bullet = [line for line in profile(name, "text").splitlines() if phrases[0] in line]
+            self.assertEqual(len(bullet), 1, name)
+            for phrase in phrases[1:]:
+                with self.subTest(file=name, phrase=phrase):
+                    self.assertIn(phrase, bullet[0])
+
+    def test_design_guide_starts_copy_with_one_field_and_lean_tasks(self):
+        for name, rules in self.GUIDE.items():
+            gate = section(read_skill(name), "## 1.")
+            for lead, phrases in rules.items():
+                bullet = [line for line in gate.splitlines() if line.startswith(lead)]
+                self.assertEqual(len(bullet), 1, (name, lead))
+                for phrase in phrases:
+                    with self.subTest(file=name, phrase=phrase):
+                        self.assertIn(phrase, bullet[0])
+
+    def test_handbook_names_the_core_field_and_the_direct_correction(self):
+        for name, (field, correction) in self.HANDBOOK.items():
+            text = read_skill(name)
+            for lead, phrase in (("5. **", field), ("- **R6 ", correction)):
+                line = [row for row in text.splitlines() if row.startswith(lead)]
+                with self.subTest(file=name, phrase=phrase):
+                    self.assertEqual(len(line), 1)
+                    self.assertIn(phrase, line[0])
+
+    def test_the_rules_stay_generic(self):
+        for base in BUDGETS:
+            for lang in ("en", "de"):
+                text = read_skill(skill_name(base, lang)).lower()
+                for word in ("linkedin", "m01n", "business", "forensi"):
                     with self.subTest(file=skill_name(base, lang), word=word):
                         self.assertNotIn(word, text)
 

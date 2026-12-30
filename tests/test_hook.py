@@ -283,12 +283,12 @@ class ClientRoleTests(HookCase):
         for lang, rule, reminder in (
                 ("de", "Antworte immer Deutsch.",
                  f"[AH01 | Sprache: Antworte dem Nutzer auf Deutsch. {cards.REPLY_SHAPE['de']} "
-                 f"{cards.TARGET_CHECK['de']} {cards.DELEGATE_TURN['de']} {cards.OWN_TOOLS_TURN['de']} "
-                 f"{cards.VENDOR_TURN['de']} {cards.CONTEXT_TURN['de']}]"),
+                 f"{cards.TARGET_CHECK['de']} {cards.STAY_ON_TASK_TURN['de']} {cards.DELEGATE_TURN['de']} "
+                 f"{cards.OWN_TOOLS_TURN['de']} {cards.VENDOR_TURN['de']} {cards.CONTEXT_TURN['de']}]"),
                 ("en", "Always reply in English.",
                  f"[AH01 | Language: Reply to the user in English. {cards.REPLY_SHAPE['en']} "
-                 f"{cards.TARGET_CHECK['en']} {cards.DELEGATE_TURN['en']} {cards.OWN_TOOLS_TURN['en']} "
-                 f"{cards.VENDOR_TURN['en']} {cards.CONTEXT_TURN['en']}]")):
+                 f"{cards.TARGET_CHECK['en']} {cards.STAY_ON_TASK_TURN['en']} {cards.DELEGATE_TURN['en']} "
+                 f"{cards.OWN_TOOLS_TURN['en']} {cards.VENDOR_TURN['en']} {cards.CONTEXT_TURN['en']}]")):
             os.environ["AH01_LANG"] = lang
             for client in ("claude", "codex"):
                 with self.subTest(lang=lang, client=client):
@@ -1754,9 +1754,10 @@ if __name__ == "__main__":
 
 
 class DelegateTurnTests(HookCase):
-    """The anchor on delegating through the hook itself: in every follow-up turn of a team conductor, whatever the client,
-    and never in Solo, which has no workers, nor in a worker, a subagent or an isolated session."""
+    """The anchors on delegating and on staying on the task through the hook itself: in every follow-up turn of a team
+    conductor, whatever the client, and never in Solo, which has no workers, nor in a worker, a subagent or an isolated session."""
     CLIENTS = ("claude", "codex", "agy")
+    ANCHORS = (cards.DELEGATE_TURN, cards.STAY_ON_TASK_TURN)
 
     def turns(self, client, session, **extra):
         """The start of a session and two follow-up turns, as the client gets them."""
@@ -1771,9 +1772,11 @@ class DelegateTurnTests(HookCase):
         for lang, client in itertools.product(("de", "en"), self.CLIENTS):
             os.environ.update(AH01_LANG=lang, AH01_AGENT=client)
             start, *later = self.turns(client, f"team-{client}-{lang}")
-            with self.subTest(lang=lang, client=client):
-                self.assertNotIn(cards.DELEGATE_TURN[lang], start, "the start card has the full guards")
-                self.assertEqual([text.count(cards.DELEGATE_TURN[lang]) for text in later], [1, 1])
+            for anchor in self.ANCHORS:
+                with self.subTest(lang=lang, client=client, anchor=anchor[lang]):
+                    self.assertNotIn(anchor[lang], start, "the start card has the full rules")
+                    self.assertEqual([text.count(anchor[lang]) for text in later], [1, 1])
+            self.assertIn(cards.STAY_ON_TASK[lang], start)
 
     def test_solo_never_gets_it(self):
         for lang, client in itertools.product(("de", "en"), self.CLIENTS):
@@ -1781,7 +1784,8 @@ class DelegateTurnTests(HookCase):
             for number, text in enumerate(self.turns(client, f"solo-{client}-{lang}")):
                 with self.subTest(lang=lang, client=client, turn=number):
                     self.assertIn("[AH01 Solo |", text)
-                    self.assertNotIn(cards.DELEGATE_TURN[lang], text)
+                    for rule in (*self.ANCHORS, cards.STAY_ON_TASK):
+                        self.assertNotIn(rule[lang], text)
 
     def test_workers_subagents_and_isolated_sessions_never_get_it(self):
         self.conductor()
@@ -1790,13 +1794,15 @@ class DelegateTurnTests(HookCase):
             self.assertEqual(texts, ["", "", ""], client)
             with mock.patch.dict(os.environ, AH01_ISOLATED="1"):
                 texts += self.turns(client, f"isolated-{client}")
-            self.assertNotIn(cards.DELEGATE_TURN["en"], "\n".join(texts), client)
+            for anchor in self.ANCHORS:
+                self.assertNotIn(anchor["en"], "\n".join(texts), client)
         self.worker()
         for client in self.CLIENTS:
             start, *later = self.turns(client, f"worker-{client}")
             with self.subTest(client=client):
                 self.assertIn("[WORKER builder", start)
-                self.assertNotIn(cards.DELEGATE_TURN["en"], "\n".join((start, *later)))
+                for rule in (*self.ANCHORS, cards.STAY_ON_TASK):
+                    self.assertNotIn(rule["en"], "\n".join((start, *later)))
 
 
 class SoloRulesUpdateTests(HookCase):

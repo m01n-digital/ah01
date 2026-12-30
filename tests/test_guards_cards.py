@@ -321,6 +321,39 @@ class WorkerCardTest(IsolatedCase):
             self.assertTrue(text.startswith(needs[0]))
 
 
+    def test_reviewer_treats_tone_weight_and_effect_of_copy_as_defects(self):
+        """Four versions of a profile text were approved and then rejected by the user: the reviewer had filed tone, weight
+        and overloaded paragraphs under style. For copy they are the product; for code style stays a NOTE."""
+        for lang, style, needs in (
+                ("de", "Stilfragen sind höchstens ein kurzer HINWEIS",
+                 ("Im Profil `text` und bei öffentlichen, Profil- oder Werbetexten",
+                  "gehören Ton, Gewichtung und Leserwirkung zum Produkt selbst",
+                  "Schiefer Ton, falsche Gewichtung, ein falsches Bild der Person oder Firma, doppelte Einstiege und "
+                  "überladene Absätze sind dort immer STATUS: NACHBESSERUNG NÖTIG",
+                  "auch wenn der Builder-Auftrag sie vorgegeben hat")),
+                ("en", "style questions are at most a short NOTE",
+                 ("In profile `text` and for public, profile or promotional copy",
+                  "tone, weight and effect on the reader are part of the product itself",
+                  "An off tone, wrong weight, a false picture of the person or company, duplicate openings and overloaded "
+                  "paragraphs always mean STATUS: REVISION NEEDED there", "even if the builder task asked for them"))):
+            text = cards.reviewer_addendum("task-copy.md", "/b/result-copy-check.md", lang)
+            point = [line for line in text.splitlines() if line.startswith("2. ")][0]
+            for phrase in needs:
+                with self.subTest(lang=lang, phrase=phrase):
+                    self.assertIn(phrase, point)
+                    self.assertLess(point.index(style), point.index(phrase), "the exception follows the style brake")
+            self.assertNotRegex(text, "[–—]")
+
+    def test_every_reviewer_card_carries_the_copy_exception(self):
+        """Whatever profile the task names: a code or web-ui review can touch public copy as well."""
+        for profile in ("text", "code", "web-ui", ""):
+            task = os.path.join(self.tmp, "task-copy-check.md")
+            self.write(task, "# Review\nROLE: reviewer\n" + (f"REVIEW PROFILE: {profile}\n" if profile else ""))
+            card = cards.task_worker_card("copy-check", self.tmp, task, "en")
+            with self.subTest(profile=profile):
+                self.assertEqual(card.count("duplicate openings and overloaded paragraphs always mean"), 1)
+
+
 class SkillAndProfileTest(IsolatedCase):
     @staticmethod
     def read(name):

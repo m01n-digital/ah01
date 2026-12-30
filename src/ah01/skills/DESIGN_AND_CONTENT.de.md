@@ -7,6 +7,8 @@ Für Fall 5 in `SKILL.md` und öffentliche Texte; bindend für alle Rollen. Prü
 - **Vorlagen zuerst ganz erfassen:** Kern-Dateien von Nutzerarbeiten ganz lesen (nie aus Dateiköpfen raten; Großes per Read-Only-Scout), Visuelles, Laufendes oder Animiertes echt ansehen oder rendern.
 - **Kein paralleler Fan-out auf ungeprüfter Auslegung:** Rahmen und Richtung knapp spiegeln, ein kurzes Go (`$BUS_DIR/decisions.md`) holen, bevor parallele Builder loslaufen.
 - Neue Navigation, Layouts, Stile oder Serien erst nach Freigabe von knappem Konzept oder **1 echte Referenzseite** (Screenshots Desktop/Mobil per `ah01 --show`). Präferenzen wörtlich in `decisions.md`.
+- **Erst ein Kernfeld bei Texten:** Bei Profil-, Über-uns- oder Werbetexten zuerst genau **1 zentrales Textfeld** in einer Sprache zeigen und freigeben lassen, erst danach weitere Felder, Übersetzungen, Vorschaukarten.
+- **Schlanke Textaufträge statt Checklisten-Diktat:** kurz Nutzerziel, Leser, Fakten- und Stimmquelle, echte Tabus, ohne vorformulierte Sätze, Absatz-Korsette, lange Verbotslisten. Kritik am freigegebenen Text: kleinste Korrektur statt Neuschrieb. Nach zwei abgelehnten Fassungen derselben Sache erst mit dem Nutzer Richtung und Beispielabsatz klären, statt die nächste längere Verbotsliste zu schreiben.
 
 ## 2. Vorlagen-Treue
 

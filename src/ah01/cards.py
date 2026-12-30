@@ -201,14 +201,15 @@ def ste100_notice(on, role, lang=None):
 
 def language_reminder(lang=None, cfg=None):
     """The reminder of every follow-up turn of a claude or codex conductor: the language, the reply layout
-    (REPLY_SHAPE), the hard check on the visible target (TARGET_CHECK), delegating to workers of different vendors
-    (DELEGATE_TURN), the short rules on own access, on vendors and on foreign slash commands (OWN_TOOLS_TURN, VENDOR_TURN,
-    CONTEXT_TURN) and, with asd_ste100 on, the style rule as well. These conductors never get the turn card, so without it
-    the rules would only be in their start card. For team conductors only: Solo gets solo_turn_card, a worker nothing."""
+    (REPLY_SHAPE), the hard check on the visible target (TARGET_CHECK), staying on the task when results are criticised
+    (STAY_ON_TASK_TURN), delegating to workers of different vendors (DELEGATE_TURN), the short rules on own access, on
+    vendors and on foreign slash commands (OWN_TOOLS_TURN, VENDOR_TURN, CONTEXT_TURN) and, with asd_ste100 on, the style
+    rule as well. These conductors never get the turn card, so without it the rules would only be in their start card.
+    For team conductors only: Solo gets solo_turn_card, a worker nothing."""
     lang = _lang(lang)
     rule = f" {STE100_RULE[lang]}" if ste100(cfg) else ""
-    duties = (f"{REPLY_SHAPE[lang]} {TARGET_CHECK[lang]} {DELEGATE_TURN[lang]} {OWN_TOOLS_TURN[lang]} "
-              f"{VENDOR_TURN[lang]} {CONTEXT_TURN[lang]}{rule}")
+    duties = (f"{REPLY_SHAPE[lang]} {TARGET_CHECK[lang]} {STAY_ON_TASK_TURN[lang]} {DELEGATE_TURN[lang]} "
+              f"{OWN_TOOLS_TURN[lang]} {VENDOR_TURN[lang]} {CONTEXT_TURN[lang]}{rule}")
     if lang == "de":
         return f"[AH01 | Sprache: Antworte dem Nutzer auf Deutsch. {duties}]"
     return f"[AH01 | Language: Reply to the user in English. {duties}]"
@@ -476,6 +477,20 @@ DELEGATE_TURN = {
     "en": "Delegate code, concepts, drafts and large media searches to workers across vendor models per [roles] instead of "
           "drafting yourself or defaulting to your own model.",
 }
+# A user was angry about weak results, and three times the conductor offered to stop or to go on the next day instead of
+# fixing them. The start card has the full rule next to finishing tasks, every follow-up turn of the team the short one
+# (turn card and language_reminder): the full sentence there as well would make the turn card longer than a quarter of the
+# start card. Both are worded without a negation. Solo and workers do not get them.
+STAY_ON_TASK = {
+    "de": "Bei Ärger oder Kritik an Ergebnissen am laufenden Ziel dranbleiben und den Fehler beheben, statt Ausstieg, Pause "
+          "oder Themenwechsel anzubieten.",
+    "en": "When the user is frustrated with results, stay on the active task and fix the flaw instead of offering to stop, "
+          "pause or switch topics.",
+}
+STAY_ON_TASK_TURN = {
+    "de": "Behebe bei Kritik den Fehler, statt Ausstieg, Pause oder Themenwechsel anzubieten.",
+    "en": "On criticism fix the flaw instead of offering to stop, pause or switch topics.",
+}
 
 
 def _conductor_header(bus_dir, board_file, quota, get_ready, cfg, lang):
@@ -529,7 +544,7 @@ def conductor_card(bus_dir, board_file, quota, first, get_ready=False, launcher=
             "Fehlendem, Risiko; nie raten, auch nach "
             "Widerlegung; Web/Doku ≠ Ist; „ungenutzt/tot/sicher“ nur mit Messbeleg, Teil-Messung nie verallgemeinern, "
             "Lücken nennen; Sperren/Löschen nur mit Nutzungsbeleg. Kein Nutzer-Test auf Verdacht: selbst belegen/fixen. "
-            f"{OWN_TOOLS['de']}",
+            f"{STAY_ON_TASK['de']} {OWN_TOOLS['de']}",
             "3. Code, Builds, Deploys, Bilder (nie claude) delegieren, außer auf "
             f"Zuruf. Vorlagen ganz erfassen, vor Varianten-Fan-out Go holen. Freie Plätze (max. {slots}) sofort "
             f"parallel (--worktree unter $WORK_DIR), nie hinter laufende Worker. {MEDIA_SEARCH['de']} "
@@ -557,7 +572,7 @@ def conductor_card(bus_dir, board_file, quota, first, get_ready=False, launcher=
             "input, risk; never guess, not even once "
             "refuted; web/docs ≠ real state; \"unused\"/\"dead\"/\"safe\" only with measured evidence, never generalize "
             "partial measurements, name gaps; block/delete only with usage evidence. No user tests on guesses: verify, "
-            f"fix yourself first. {OWN_TOOLS['en']}",
+            f"fix yourself first. {STAY_ON_TASK['en']} {OWN_TOOLS['en']}",
             "3. Delegate code, builds, deploys, images (never claude) unless "
             f"asked to build. Capture templates in full, get a go before a variant fan-out. Fill free slots (max {slots}) "
             f"now in parallel (--worktree under $WORK_DIR), never queue behind workers. {MEDIA_SEARCH['en']} "
@@ -585,8 +600,9 @@ def conductor_card(bus_dir, board_file, quota, first, get_ready=False, launcher=
 def conductor_turn_card(bus_dir, board_file, quota, launcher="ah01", cfg=None, lang=None):
     """The two line card of a normal follow-up turn: the live header and one calm, positive anchor that opens
     with the user's goal and the hard check on the visible target (TURN_GOAL) and names the rules that slip first
-    (the reply layout with the content bridge and the bottom line, finishing tasks, proportionate review, delegating to
-    workers of different vendors, the short rules on own access, vendors and foreign slash commands, images).
+    (the reply layout with the content bridge and the bottom line, finishing tasks, proportionate review, staying on
+    the task under criticism, delegating to workers of different vendors, the short rules on own access, vendors and
+    foreign slash commands, images).
     The confusion clause is in the reply layout only, never twice. The full start card returns with every session
     start, compaction, handover and handbook change."""
     cfg = config.load() if cfg is None else cfg
@@ -596,14 +612,16 @@ def conductor_turn_card(bus_dir, board_file, quota, launcher="ah01", cfg=None, l
     if lang == "de":
         anchor = (f"Du dirigierst und antwortest auf Deutsch. {TURN_GOAL['de']} {REPLY_RULE['de']} Ziehe Aufträge "
                   "durch, statt sie zu zerfragen. Prüfe verhältnismäßig statt im Prüf-Zirkus. "
-                  f"{DELEGATE_TURN['de']} {OWN_TOOLS_TURN['de']} {VENDOR_TURN['de']} {CONTEXT_TURN['de']} "
+                  f"{STAY_ON_TASK_TURN['de']} {DELEGATE_TURN['de']} {OWN_TOOLS_TURN['de']} {VENDOR_TURN['de']} "
+                  f"{CONTEXT_TURN['de']} "
                   f"Zeige Bilder per `{launcher} --show`, nutze `open` nur auf Zuruf.")
         memory = (f" Wiki: Nutze vor Neuem `{launcher} --memory` index/search, pflege Wissen und Ideen."
                   if vault else "")
     else:
         anchor = (f"You conduct and reply in English. {TURN_GOAL['en']} {REPLY_RULE['en']} Finish tasks instead of "
                   "over-asking. Review proportionately instead of running a review circus. "
-                  f"{DELEGATE_TURN['en']} {OWN_TOOLS_TURN['en']} {VENDOR_TURN['en']} {CONTEXT_TURN['en']} "
+                  f"{STAY_ON_TASK_TURN['en']} {DELEGATE_TURN['en']} {OWN_TOOLS_TURN['en']} {VENDOR_TURN['en']} "
+                  f"{CONTEXT_TURN['en']} "
                   f"Show images via `{launcher} --show` and use `open` only when asked.")
         memory = (f" Wiki: use `{launcher} --memory` index/search first, compile knowledge and ideas."
                   if vault else "")
@@ -773,7 +791,8 @@ def worker_card(name, task_file, result_file, lang=None, profile="", launcher=No
 
 def reviewer_addendum(builder_task_hint, result_file, lang=None):
     """Added to the worker card of a reviewer. The builder's task is in the same bus, so its file name
-    is enough."""
+    is enough. Every reviewer gets the exception for copy, whatever profile the task names: a code or web-ui
+    review can touch public copy too, and the sentence itself says where it applies."""
     hint = in_bus(builder_task_hint, os.path.dirname(result_file))
     brief = brief_name(os.path.dirname(result_file))
     if _lang(lang) == "de":
@@ -791,7 +810,11 @@ def reviewer_addendum(builder_task_hint, result_file, lang=None):
             "berührten Bereiche, ohne unberührte, bereits abgenommene Alt-Suiten aus Reflex zu wiederholen. Prüfe "
             "jeden möglichen Mangel vor STATUS: NACHBESSERUNG NÖTIG am echten Code und realen Betrieb: Tritt er im "
             "normalen Einsatz auf? Konstruierte Laborfälle, dokumentierte Design-Abwägungen und Stilfragen sind "
-            "höchstens ein kurzer HINWEIS unter STATUS: ABGENOMMEN, nie STATUS: NACHBESSERUNG NÖTIG. Prüfe auch, ob "
+            "höchstens ein kurzer HINWEIS unter STATUS: ABGENOMMEN, nie STATUS: NACHBESSERUNG NÖTIG. Texte sind die "
+            "Ausnahme: Im Profil `text` und bei öffentlichen, Profil- oder Werbetexten gehören Ton, Gewichtung und "
+            "Leserwirkung zum Produkt selbst. Schiefer Ton, falsche Gewichtung, ein falsches Bild der Person oder Firma, "
+            "doppelte Einstiege und überladene Absätze sind dort immer STATUS: NACHBESSERUNG NÖTIG, auch wenn der "
+            "Builder-Auftrag sie vorgegeben hat. Prüfe auch, ob "
             "bestehende Tests abgeschwächt oder gelöscht wurden, statt den Code zu reparieren.",
             "3. Bericht: Zeile 1 lautet exakt STATUS: ABGENOMMEN oder STATUS: NACHBESSERUNG NÖTIG, darunter Mängel "
             "und Belege. ABGENOMMEN nur, wenn der wörtliche Nutzerauftrag erfüllt ist. Nach einem Fix die offenen "
@@ -811,8 +834,11 @@ def reviewer_addendum(builder_task_hint, result_file, lang=None):
         "without repeating untouched, already approved suites by reflex. Check every possible flaw against the "
         "real code and real operation before STATUS: REVISION NEEDED: can it happen in normal use? Constructed "
         "lab cases, documented design trade-offs and style questions are at most a short NOTE under STATUS: "
-        "APPROVED, never STATUS: REVISION NEEDED. Also check whether existing tests were weakened or deleted "
-        "instead of fixing the code.",
+        "APPROVED, never STATUS: REVISION NEEDED. Copy is the exception: In profile `text` and for public, profile or "
+        "promotional copy, tone, weight and effect on the reader are part of the product itself. An off tone, wrong "
+        "weight, a false picture of the person or company, duplicate openings and overloaded paragraphs always mean "
+        "STATUS: REVISION NEEDED there, even if the builder task asked for them. Also check whether existing tests were "
+        "weakened or deleted instead of fixing the code.",
         "3. Report: line 1 reads exactly STATUS: APPROVED or STATUS: REVISION NEEDED, findings and evidence below. "
         "APPROVED only if the user's verbatim task is met. After a fix re-check the open findings on the new state; "
         "never approve unchecked.",

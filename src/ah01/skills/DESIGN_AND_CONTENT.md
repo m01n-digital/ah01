@@ -7,6 +7,8 @@ Applies to branch 5 of `SKILL.md` and public copy; binds all roles. Review scope
 - **Capture templates in full first:** read the core files of user work in full (never guess from file heads; large bodies via read-only scout), actually view or render visual, running or animated templates.
 - **No parallel fan-out on an unchecked reading:** mirror frame and direction briefly and get a short go (`$BUS_DIR/decisions.md`) before parallel builders start.
 - New navigation, layouts, styles or series only after approval of a brief concept or **1 real reference page** (desktop and mobile screenshots via `ah01 --show`). Preferences verbatim in `decisions.md`.
+- **One core field first for copy:** for profile, about-us or promotional copy show exactly **1 central text field** in one language and get it approved first, only then further fields, translations, preview cards.
+- **Lean copy tasks, no checklist dictation:** briefly user goal, reader, source for facts and voice, real taboos, without pre-written sentences, paragraph corsets, long lists of bans. Criticism of approved copy: smallest fix, no rewrite. After two rejected versions of the same thing first settle direction and a sample paragraph with the user instead of writing the next, longer list of bans.
 
 ## 2. Template fidelity
 
