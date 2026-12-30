@@ -364,6 +364,23 @@ class CoreWorktreeBase(CoreCase, GitCase):
 class CoreWorktree(CoreWorktreeBase):
     """--spawn --worktree, --list, --close and --worktree through core with a FakeAdapter."""
 
+    def test_a_number_as_name_leaves_no_worktree_and_no_branch(self):
+        for dry in ("", "1"):
+            os.environ["AH01_DRY_RUN"] = dry
+            with self.subTest(dry=dry), self.assertRaises(core.UsageError) as caught:
+                core.cmd_spawn(self.adapter, "ah01", ["1", "--claude", "--cwd", self.repo, "--worktree"])
+            self.assertEqual(caught.exception.code, 2)
+        self.assertEqual((self.adapter.spawned, wt.load(self.bus)), ([], {}))
+        self.assertFalse(os.path.lexists(os.path.join(self.work, "wt-1")))
+        self.assertIsNone(wt._branch_head(self.repo, "ah01/1"))
+
+    def test_the_worktree_of_an_earlier_numbered_worker_can_be_removed(self):
+        rec = wt.create(self.bus, "1", self.repo)
+        self.assertTrue(os.path.isdir(rec["path"]))
+        code, out, err = self.run_json(core.main, ["--worktree", "remove", "1", "--json"], adapter=self.adapter)
+        self.assertEqual(code, 0, err)
+        self.assertFalse(os.path.exists(rec["path"]))
+
     def test_spawn_starts_the_worker_in_its_worktree_and_lists_it(self):
         code, out, _ = self.spawn("--worktree")
         self.assertEqual(code, 0)

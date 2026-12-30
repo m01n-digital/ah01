@@ -20,7 +20,7 @@ from unittest import mock
 
 from tests.helpers import IsolatedCase, worker_grid
 
-from ah01 import config, core, protocol, runs
+from ah01 import config, core, i18n, protocol, runs
 from ah01.host_rex import RexHost
 
 
@@ -4105,6 +4105,33 @@ class Spawn(CoreCase):
         self.assertEqual(self.adapter.spawned, [], "nothing is split when the CLI is missing")
         with self.assertRaises(core.HostError):
             core.cmd_spawn(FakeAdapter(None), "ah01", ["scout", "--kind", "claude"])
+
+    def test_a_number_is_no_name_for_a_new_worker(self):
+        self.fake_bin("claude")
+        previous = i18n.language()
+        self.addCleanup(i18n.set_language, previous)
+        for dry in ("", "1"):
+            os.environ["AH01_DRY_RUN"] = dry
+            for name in ("1", "2", "007", "42", " 3 ", "1.", "1-2", "#4", "\u0663", "\uff12"):
+                with self.subTest(name=name, dry=dry), self.assertRaises(core.UsageError) as caught:
+                    core.cmd_spawn(self.adapter, "ah01", [name, "--claude", "--prompt", "▶ build"])
+                self.assertEqual(caught.exception.code, 2)
+                self.assertIn(repr(name), str(caught.exception))
+                self.assertIn("audit-web", str(caught.exception))
+        i18n.set_language("de")
+        with self.assertRaises(core.UsageError) as caught:
+            core.cmd_spawn(self.adapter, "ah01", ["1", "--claude"])
+        self.assertIn("ist nur eine Nummer", str(caught.exception))
+        self.assertIn("audit-web", str(caught.exception))
+        self.assertEqual((self.adapter.spawned, core.registry_load(self.bus)), ([], {}))
+
+    def test_a_name_with_digits_in_it_is_fine(self):
+        os.environ["AH01_DRY_RUN"] = "1"
+        names = ["audit-web", "fix-v2", "review-r2", "step1-check", "2fa-login", "prüfung-1"]
+        for name in names:
+            with self.subTest(name=name):
+                self.assertEqual(self.run_json(core.cmd_spawn, self.adapter, "ah01", [name, "--claude"])[0], 0)
+        self.assertEqual([sent["name"] for sent in self.adapter.spawned], names)
 
     def test_registry_notes_the_worker_folder_and_worktree_options_need_worktree(self):
         self.fake_bin("claude")

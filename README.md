@@ -699,7 +699,7 @@ To require a check before a worker reports completion, put a plain line such as 
 |---|---|
 | `ah01 [--agy\|--claude\|--codex] [--model M] [--effort E] [--name TEXT] [PROMPT]` | Start a conductor in the current Rex block. Creates a new run. `--name` gives the run a name you can find again (see [Architecture](#architecture)). |
 | `ah01 --solo [--agy\|--claude\|--codex] [--model M] [--effort E] [PROMPT]` | Start a [Solo run](#solo-mode) with one visible agent. |
-| `ah01 --spawn NAME --kind AGENT [--model M] [--effort E] --prompt "▶ title"` | Open a visible worker pane without taking focus. The worker reads `task-NAME.md`. |
+| `ah01 --spawn NAME --kind AGENT [--model M] [--effort E] --prompt "▶ title"` | Open a visible worker pane without taking focus. The worker reads `task-NAME.md`. `NAME` is short and descriptive, such as `audit-web`; a bare number is refused. |
 | `ah01 --spawn NAME --worktree [--base REF] [--branch NAME] [--cwd DIR] ...` | Start the worker in its own Git worktree `$WORK_DIR/wt-NAME` on a new branch `ah01/NAME` from `HEAD` (or `--base`) of the repository around `--cwd`, in the same subfolder. Existing branches, folders and Git worktree entries are never overwritten; if the start clearly fails, the new worktree is taken back, after an unclear start it stays, marked, until `--force` removes it. |
 | `ah01 --events [--since SEQ] [--open] [--json]` | Read the run journal. Use `--open` for pending questions and acknowledgements. |
 | `ah01 --ack [TASK@REV\|C-ID]` | Confirm a task or correction as a worker. |

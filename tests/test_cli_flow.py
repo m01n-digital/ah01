@@ -371,6 +371,21 @@ class WorkerVerbTest(FlowCase):
         reserved = self.cli("--spawn", "board", "--kind", "codex", env=self.rex_env(AH01_DRY_RUN="1"))
         self.assertEqual(reserved.returncode, 2)
 
+    def test_spawn_refuses_a_number_as_name_before_it_asks_rex_for_a_split(self):
+        self.make_run()
+        for lang, name, extra, dry, phrase in (
+                ("en", "1", (), {}, "is just a number"),
+                ("en", "42", ("--worktree",), {"AH01_DRY_RUN": "1"}, "is just a number"),
+                ("de", "007", ("--worktree",), {}, "ist nur eine Nummer"),
+                ("de", "2", ("--prompt", "▶ Build the cart"), {"AH01_DRY_RUN": "1"}, "ist nur eine Nummer")):
+            with self.subTest(lang=lang, name=name, extra=extra, dry=dry):
+                result = self.cli("--lang", lang, "--spawn", name, "--kind", "codex", *extra, env=self.rex_env(**dry))
+                self.assertEqual((result.returncode, result.stdout), (2, ""), result.stderr)
+                self.assertIn(phrase, result.stderr)
+                self.assertIn("audit-web", result.stderr)
+                self.assertNotIn("Traceback", result.stderr)
+        self.assertEqual([call for call in self.calls() if "split" in call], [])
+
     @unittest.skipIf(sys.platform == "win32", "requires the executable /bin/sh Rex stub and its process output")
     def test_list_read_and_watch_see_a_registered_worker(self):
         bus = self.make_run()

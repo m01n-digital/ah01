@@ -22,8 +22,10 @@ SKILLS_DIR = os.path.join(SRC, "ah01", "skills")
 # design guide had 5 and went up from 4200 to 4410 for the gallery lock; every pinned phrase stayed.
 # Concepts and drafts for workers, single runs without the own-model reflex and roles by ability (RolesByAbilityTest) took
 # the handbook from 8320 to 8530; it had 9 bytes left. Workers who think from the real sources took it to 8600.
+# Worker names (WorkerNamesTest): `<name>` instead of `N`/`<n>` in ten places and the rule against numbers. The handbook had
+# 9 bytes left and went up from 8600 to 8730; every pinned phrase stayed.
 BUDGETS = {
-    "SKILL": 8600,
+    "SKILL": 8730,
     "REVIEW_PROFILES": 8100,
     "DESIGN_AND_CONTENT": 4410,
     "SYSTEM_AND_OPS": 3800,
@@ -221,9 +223,9 @@ class ProportionalityBrakeTest(unittest.TestCase):
 
     def test_task_template_is_short(self):
         for name, head in (("SKILL.de.md", "## 1. Ziel (berührte Bereiche, gezielte Checks)\n## 2. Grenzen\n"
-                                           "## 3. Abschluss ($BUS_DIR/result-<n>.md; SELBST-CHECK)\n```"),
+                                           "## 3. Abschluss ($BUS_DIR/result-<name>.md; SELBST-CHECK)\n```"),
                            ("SKILL.md", "## 1. Goal (touched areas, targeted checks)\n## 2. Boundaries\n"
-                                        "## 3. Completion ($BUS_DIR/result-<n>.md; SELF-CHECK)\n```")):
+                                        "## 3. Completion ($BUS_DIR/result-<name>.md; SELF-CHECK)\n```")):
             self.assertIn(head, read_skill(name))
 
     def test_ops_guide_keeps_deploys_proportionate(self):
@@ -571,10 +573,10 @@ class HandbookTest(unittest.TestCase):
         for name, watch, read, stop in (
                 ("SKILL.de.md", "`ah01 --watch` im Hintergrund",
                  "vor jedem Eingriff aktuelle Ausgabe des Ziel-Panes lesen",
-                 "belegter Irrweg: `--send-key <n> esc` stoppen"),
+                 "belegter Irrweg: `--send-key <name> esc` stoppen"),
                 ("SKILL.md", "Background `ah01 --watch`",
                  "before every intervention read the target pane's current output",
-                 "proven off track: stop with `--send-key <n> esc`")):
+                 "proven off track: stop with `--send-key <name> esc`")):
             text = read_skill(name)
             line = [row for row in text.splitlines() if row.startswith("- **R6 ")]
             with self.subTest(file=name):
@@ -583,14 +585,14 @@ class HandbookTest(unittest.TestCase):
                     self.assertIn(phrase, line[0])
                 self.assertLess(line[0].index(watch), line[0].index(read))
                 self.assertLess(line[0].index(read), line[0].index(stop), "read first, then stop")
-                self.assertIn("`--read <n> --lines 40`", section(text, "## 6."))
+                self.assertIn("`--read <name> --lines 40`", section(text, "## 6."))
 
     def test_handbooks_use_the_built_in_worktree_commands(self):
         for name in ("SKILL.md", "SKILL.de.md"):
             text = read_skill(name)
             with self.subTest(file=name):
-                self.assertIn("`--spawn <n> --worktree`", text)
-                self.assertIn("`--worktree remove <n>`", text)
+                self.assertIn("`--spawn <name> --worktree`", text)
+                self.assertIn("`--worktree remove <name>`", text)
                 self.assertNotIn("git worktree add", text, "the manual chain is replaced by --worktree")
 
     def test_handbooks_encode_the_core_gates(self):
@@ -1001,6 +1003,53 @@ class RolesByAbilityTest(unittest.TestCase):
         for name, remark in (("SKILL.de.md", "ohne Quota"), ("SKILL.md", "no quota")):
             with self.subTest(file=name):
                 self.assertNotIn(remark, read_skill(name))
+
+
+class WorkerNamesTest(unittest.TestCase):
+    """The handbook had shortened the worker name to `N` and `<n>`, so conductors numbered their panes 1, 2, 3. The
+    placeholder is `<name>` everywhere, and the step that writes the task file says what such a name looks like."""
+    RULE = {
+        "SKILL.de.md": ("2. **Beauftragen.** ",
+                        "`<name>` immer kurz und sprechend (`audit-web`, `review-api`), nie eine Nummer wie `1` oder `2`"),
+        "SKILL.md": ("2. **Brief.** ",
+                     "`<name>` is always short and descriptive (`audit-web`, `review-api`), never a number like `1` or `2`"),
+    }
+    COMMANDS = ("--send-key <name> esc", "task-<name>.md", "--spawn <name> --worktree", "--worktree check <name>",
+                "--worktree remove <name>", "--read <name> --lines 40", "result-<name>.md", "ah01 --spawn <name> --kind",
+                "ah01 --prompt <name> --wait", "ah01 --close <name>")
+    # A bare N after a command that takes a worker, or <n> anywhere but in the id of a correction (C<n>).
+    NUMBERED = re.compile(r"(?<!C)<[nN]>|--(?:spawn|close|prompt|read|send-key|worktree (?:check|remove)) N\b"
+                          r"|\b(?:task|result|wt)-N\b")
+
+    def test_the_rule_on_names_stands_where_the_task_is_written(self):
+        for name, (lead, rule) in self.RULE.items():
+            text = read_skill(name)
+            step = [line for line in section(text, "## 2.").splitlines() if line.startswith(lead)]
+            with self.subTest(file=name):
+                self.assertEqual(len(step), 1)
+                self.assertIn(rule, step[0])
+                self.assertEqual(text.count(rule), 1)
+
+    def test_every_command_names_the_worker(self):
+        for name in self.RULE:
+            text = read_skill(name)
+            for command in self.COMMANDS:
+                with self.subTest(file=name, command=command):
+                    self.assertIn(command, text)
+
+    def test_no_guide_and_no_help_shortens_the_worker_name_to_a_number(self):
+        for sample in ("--spawn N --kind", "task-<n>.md", "--worktree check N"):
+            self.assertRegex(sample, self.NUMBERED)
+        self.assertNotRegex("a correction (C<n>), --read <name> --lines N", self.NUMBERED)
+        texts = {f"{base}{suffix}": read_skill(f"{base}{suffix}") for base in BUDGETS for suffix in (".md", ".de.md")}
+        previous = i18n.language()
+        self.addCleanup(i18n.set_language, previous)
+        for lang in ("en", "de"):
+            i18n.set_language(lang)
+            texts[f"--help ({lang})"] = core.usage_text("ah01")
+        for name, text in texts.items():
+            with self.subTest(source=name):
+                self.assertNotRegex(text, self.NUMBERED)
 
 
 class DesignGuideTest(unittest.TestCase):

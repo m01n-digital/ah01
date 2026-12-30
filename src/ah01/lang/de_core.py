@@ -351,6 +351,10 @@ MESSAGES = {
         "Ungültiger Agent {agent!r} (erlaubt: agy, claude, codex).",
     "The name {name!r} is reserved by ah01 and is not available for workers.":
         "Der Name {name!r} ist für ah01 reserviert und ist für Worker gesperrt.",
+    "The worker name {name!r} is just a number. Choose a short descriptive name such as audit-web or review-api: "
+    "it labels the pane and names the task and result files.":
+        "Der Worker-Name {name!r} ist nur eine Nummer. Nimm einen kurzen, sprechenden Namen wie audit-web oder "
+        "review-api: Er beschriftet das Fenster und benennt Auftrags- und Berichtsdatei.",
     "There is no run for this window (no BUS_DIR, no binding in bindings/). Start `{prog}` as conductor first "
     "or pass the bus through the environment.":
         "Für dieses Fenster gibt es keinen Lauf (kein BUS_DIR, keine Zuordnung in bindings/). Erst `{prog}` als "
@@ -632,6 +636,7 @@ Workers:
                              enters it in the registry of the run. The conductor keeps at least 60 % width.
                              By default six workers form a 2x3 grid below the board. Beyond the configured
                              limit, workers go to a tab "<topic> workers".
+                             NAME is short and descriptive (audit-web, review-api); a bare number is refused.
                              --worktree starts it in its own Git worktree $WORK_DIR/wt-<NAME> on the new
                              branch ah01/<NAME> (or --branch) from HEAD (or --base) of the repository
                              around --cwd. Existing branches and folders are never overwritten.
@@ -872,6 +877,7 @@ Worker:
                              und trägt ihn in die Registry des Laufs ein. Der Dirigent behält mindestens 60 %
                              Breite. Standardmäßig bilden sechs Worker ein 2×3-Raster unter dem Board. Weitere
                              Worker öffnen sich ab der eingestellten Grenze im Tab "<Thema> workers".
+                             NAME ist kurz und sprechend (audit-web, review-api); eine bloße Nummer wird abgelehnt.
                              --worktree startet ihn in einem eigenen Git-Worktree $WORK_DIR/wt-<NAME> auf
                              dem neuen Branch ah01/<NAME> (oder --branch) ab HEAD (oder --base) des
                              Repositorys um --cwd. Bestehende Branches und Ordner werden nie überschrieben.

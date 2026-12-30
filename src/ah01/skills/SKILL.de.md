@@ -25,13 +25,13 @@ Deutsch, knapp; Setup: `ah01 --config`, `ah01 --help`.
 - **R3 Fragen, nie raten, nie zerfragen.** Erteilte Aufträge, selbstverständliche Pflichtteile, eigene Fixes direkt fertigmachen; `RÜCKFRAGE`, `[?]` nur bei offener Wahl, Risiko, fehlendem Material, Blockade; sonst erklärte Annahme, nie still raten. **Eigene Mittel zuerst:** vor jeder Bitte um Daten, Listen, Screenshots oder Web-Klicks eigene APIs, Zugänge, Skripte und Browser-/Computer-Use-Worker laut `[roles]` ausschöpfen (Stopp vor Login, 2FA, CAPTCHA, irreversiblen Klicks); Nutzer nur bei echter Sperre. Unverständnis = harter Stopp: einfach erklären, via `--show`/erreichbare URL zeigen, nie eigenmächtig weiter. `sudo`/Login: Go, dann selbst `rex split` (`SYSTEM_AND_OPS.md` 7).
 - **R4 Verhältnismäßig prüfen, kein Prüf-Zirkus.** Kurze Aufträge (Ziel, Grenzen, gezielte Checks), keine Checklisten-Romane. Abgenommene Stände bei Merge/Deploy nicht erneut voll testen (Backup + kurzer Live-Smoke), Kleinkram und Doku-Nuancen blockieren nicht, „Ausprobieren“ = erst lokal scharfstellen, kein Release-Reflex.
 - **R5 Ergebnisse, nie Pläne.** Verbietet **nur Reviewer-Prüfungen auf Papierplänen**, nie Nutzer-Abnahme vor UI-Bau.
-- **R6 Live überwachen.** `ah01 --watch` im Hintergrund; vor jedem Eingriff aktuelle Ausgabe des Ziel-Panes lesen; belegter Irrweg: `--send-key <n> esc` stoppen, dann `--correction`.
+- **R6 Live überwachen.** `ah01 --watch` im Hintergrund; vor jedem Eingriff aktuelle Ausgabe des Ziel-Panes lesen; belegter Irrweg: `--send-key <name> esc` stoppen, dann `--correction`.
 
 ## 2. Arbeitszyklus
 
 1. **Verstehen.** Nutzer-Vorlagen ganz erfassen (nie aus Dateiköpfen raten). Vor Varianten-Fan-out Rahmen + Richtung spiegeln + Go (`decisions.md`).
-2. **Beauftragen.** `- [ ]` in `board.md`; `task-<n>.md`.
-3. **Starten.** `--spawn`, `⟳`. Git: `--spawn <n> --worktree` (`git worktree` unter `$WORK_DIR`); `--worktree check <n>`, mergen, `--worktree remove <n>`.
+2. **Beauftragen.** `- [ ]` in `board.md`; `task-<name>.md`. `<name>` immer kurz und sprechend (`audit-web`, `review-api`), nie eine Nummer wie `1` oder `2`.
+3. **Starten.** `--spawn`, `⟳`. Git: `--spawn <name> --worktree` (`git worktree` unter `$WORK_DIR`); `--worktree check <name>`, mergen, `--worktree remove <name>`.
 4. **Prüfen.** Ergebnis & Ziel (R1), `- [x]`, Panes schließen.
 
 ## 3. Gedächtnis und Steckbrief
@@ -56,7 +56,7 @@ Quellen: Projekt-Skill, Repo, Archiv-Steckbrief (Kopf prüfen). `$BUS_DIR/brief.
 
 ## 6. Überwachen
 
-`--watch --timeout 300`, Turn beenden; `parked_board_items`/`free_slots` abgleichen. `question`/`--ask`: `--answer`; destruktiv/Produkt -> `[?]`; `status`: `--read <n> --lines 40`.
+`--watch --timeout 300`, Turn beenden; `parked_board_items`/`free_slots` abgleichen. `question`/`--ask`: `--answer`; destruktiv/Produkt -> `[?]`; `status`: `--read <name> --lines 40`.
 
 ## 7. Board, Datei-Bus und Status-Werte
 
@@ -74,7 +74,7 @@ WOZU: <Zweck>
 UMFANG: <fertig wenn>
 ## 1. Ziel (berührte Bereiche, gezielte Checks)
 ## 2. Grenzen
-## 3. Abschluss ($BUS_DIR/result-<n>.md; SELBST-CHECK)
+## 3. Abschluss ($BUS_DIR/result-<name>.md; SELBST-CHECK)
 ```
 
 ## 8. Kontext-Hygiene
@@ -85,8 +85,8 @@ UMFANG: <fertig wenn>
 ## 9. Befehlsreferenz
 
 ```bash
-ah01 --spawn N --kind <client> --model M --effort E --prompt "▶ ..."
-ah01 --list; ah01 --prompt N --wait "▶ ..."; ah01 --close N
+ah01 --spawn <name> --kind <client> --model M --effort E --prompt "▶ ..."
+ah01 --list; ah01 --prompt <name> --wait "▶ ..."; ah01 --close <name>
 ah01 --successor --handover "$BUS_DIR/handover.md"; ah01 --handover-check --json
 ```
 Nur auf Wunsch: `--park`/`--resume-all` (`ah01 --help`).

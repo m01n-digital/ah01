@@ -1367,6 +1367,34 @@ class SkillTest(IsolatedCase):
                 self.assertEqual(self.raw(os.path.join(folder, "SKILL.md.bak")), user_skill)
                 self.assertEqual(self.raw(os.path.join(folder, "REVIEW_PROFILES.md.bak")), user_profiles)
 
+    RELEASE_V052 = {      # the handbooks of v0.5.2, before the rule on worker names
+        "en": "23c3b25e1f52cc4fbb8f2ba73531bdacbc4a3c6443db603c7ac8ce6e57836438",
+        "de": "ce6ffc279c93f9eb9e419212202af9511cd6cb53244723d8123ecf2a4ca62db4",
+    }
+
+    def test_upgrade_from_v052_brings_the_current_handbook_and_keeps_user_backups(self):
+        """An unmodified handbook of v0.5.2 is replaced without a copy next to the user's own <name>.bak."""
+        repo = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        mine = b"my own notes\n"
+        for lang, digest in self.RELEASE_V052.items():
+            suffix = ".de.md" if lang == "de" else ".md"
+            with self.subTest(lang=lang):
+                self.assertIn(digest, installer._PREVIOUS_PACKAGED_SHA256["SKILL.md"])
+                current = self.packaged("SKILL.md", lang=lang)
+                self.assertNotEqual(hashlib.sha256(current).hexdigest(), digest)
+                proc = subprocess.run(["git", "-C", repo, "show", f"eb6d8d9:src/ah01/skills/SKILL{suffix}"],
+                                      capture_output=True, check=False)
+                if proc.returncode != 0 or not proc.stdout:
+                    continue            # no history available (for example an unpacked sdist)
+                self.assertEqual(hashlib.sha256(proc.stdout).hexdigest(), digest)
+                folder = os.path.join(self.tmp, f"upgrade-v052-{lang}")
+                self.raw(os.path.join(folder, "SKILL.md"), proc.stdout)
+                self.raw(os.path.join(folder, "SKILL.md.bak"), mine)
+                self.assertEqual(installer.install_skill_to(folder, lang=lang)["status"], "updated")
+                self.assertEqual(self.raw(os.path.join(folder, "SKILL.md")), current)
+                self.assertEqual(self.raw(os.path.join(folder, "SKILL.md.bak")), mine)
+                self.assertFalse(os.path.lexists(os.path.join(folder, "SKILL.md.bak.1")))
+
     def test_legacy_previous_release_uninstall_removes_unmodified_and_keeps_edited(self):
         prev = self._previous_release_files("en")
         use_cli = prev is not None

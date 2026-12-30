@@ -80,6 +80,12 @@ def is_reserved(label):
             or is_retired_conductor_label(text) or is_conductor_label(text))
 
 
+def is_just_a_number(name):
+    """True for a name of digits without any letter ("1", "007", "1-2"). It says nothing about the task, so --spawn
+    refuses it for a new worker. Only there: workers of older runs that carry one stay usable."""
+    return any(c.isnumeric() for c in name) and not any(c.isalpha() for c in name)
+
+
 class HostError(RuntimeError):
     """A query or action on Rex failed (timeout, exit != 0, invalid JSON)."""
 
@@ -3488,6 +3494,10 @@ def cmd_spawn(adapter, prog, argv):
     if is_reserved(name):
         raise UsageError(t("The name {name!r} is reserved by ah01 and is not available "
                            "for workers.", name=name), 2)
+    if is_just_a_number(name):
+        raise UsageError(t("The worker name {name!r} is just a number. Choose a short descriptive name such as "
+                           "audit-web or review-api: it labels the pane and names the task and result files.",
+                           name=name), 2)
     if kind == "pi":
         # Resolved before anything is split: a Pi worker always starts with an explicit provider, and a
         # model that names none unambiguously stops here, not in the new block.
@@ -7308,6 +7318,7 @@ Workers:
                              enters it in the registry of the run. The conductor keeps at least 60 % width.
                              By default six workers form a 2x3 grid below the board. Beyond the configured
                              limit, workers go to a tab "<topic> workers".
+                             NAME is short and descriptive (audit-web, review-api); a bare number is refused.
                              --worktree starts it in its own Git worktree $WORK_DIR/wt-<NAME> on the new
                              branch ah01/<NAME> (or --branch) from HEAD (or --base) of the repository
                              around --cwd. Existing branches and folders are never overwritten.

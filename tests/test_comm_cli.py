@@ -103,6 +103,44 @@ class RoleLock(JournalCase):
         self.assertEqual(code, 0, err)
 
 
+class NumberedWorkers(JournalCase):
+    """--spawn refuses a number as the name of a new worker. A worker that already runs as `1` stays usable."""
+
+    def setUp(self):
+        super().setUp()
+        self.adapter.workers = [worker("1", status="idle")]
+        self.adapter.tails["block:1"] = ["still here"]
+        core.registry_update(self.bus, lambda reg: reg.update({
+            "block:1": {"name": "1", "block_id": "block:1", "created_at": time.time() - 20}}))
+
+    def test_a_running_worker_with_a_number_stays_usable(self):
+        self.task("1")
+        code, out, err = self.main("--list")
+        self.assertEqual((code, json.loads(out)["result"]["agents"][0]["name"]), (0, "1"), err)
+        code, out, err = self.main("--read", "1")
+        self.assertEqual((code, out.strip()), (0, "still here"), err)
+        code, _, err = self.main("--prompt", "1", "go on")
+        self.assertEqual((code, self.adapter.prompts), (0, [("block:1", "go on")]), err)
+        code, _, err = self.main("--send-key", "1", "esc")
+        self.assertEqual((code, len(self.adapter.keys)), (0, 1), err)
+        code, _, err = self.main("--ack", "--name", "1", worker_name="1")
+        self.assertEqual(code, 0, err)
+        code, _, err = self.main("--report", "--name", "1", "--status", "done", "--summary", "Finished", worker_name="1")
+        self.assertEqual(code, 0, err)
+        self.assertTrue(os.path.isfile(self.result_path("1")))
+        self.adapter.workers[0]["agent_status"] = "blocked"
+        code, out, err = self.main("--watch", "1", "--timeout", "5")
+        self.assertEqual(code, 0, err)
+        self.assertIn('"name": "1"', out)
+        code, out, err = self.main("--close", "1")
+        self.assertEqual((code, json.loads(out)["closed"]), (0, ["block:1"]), err)
+
+    def test_a_second_worker_with_a_number_is_refused(self):
+        code, out, err = self.main("--spawn", "2", "--kind", "claude")
+        self.assertEqual((code, out, self.adapter.spawned), (2, "", []))
+        self.assertIn("is just a number", err)
+
+
 class PromptGuard(JournalCase):
     def busy(self):
         from ah01.host_rex import ComposerBusyError

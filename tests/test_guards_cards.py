@@ -343,7 +343,7 @@ class SkillAndProfileTest(IsolatedCase):
                            ("SKILL.md", "else a stated assumption, no silent guessing")):
             text = self.read(name)
             for command in ("`--report`", "`--ask`", "`--answer`", "`--ack`", "`--verdict`", "`--correction`",
-                            "`--worktree check <n>`"):
+                            "`--worktree check <name>`"):
                 with self.subTest(file=name, command=command):
                     self.assertIn(command, text)
             r3 = [line for line in text.splitlines() if line.startswith("- **R3 ")][0]
