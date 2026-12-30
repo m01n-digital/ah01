@@ -1395,6 +1395,52 @@ class SkillTest(IsolatedCase):
                 self.assertEqual(self.raw(os.path.join(folder, "SKILL.md.bak")), mine)
                 self.assertFalse(os.path.lexists(os.path.join(folder, "SKILL.md.bak.1")))
 
+    def test_v052_review_profiles_are_replaced_without_a_copy_and_removed_on_uninstall(self):
+        """The untouched REVIEW_PROFILES of v0.5.2 count as shipped by ah01: an upgrade makes no numbered copy
+        next to the user's own <name>.bak, and --uninstall-skill leaves nothing of that release behind."""
+        repo = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        mine = b"my own notes\n"
+        for lang, suffix, digest in (
+                ("en", ".md", "39cc86a3be531eb0b6ecd682742e90e3b05e6676df22269ca66807c1bc9601fa"),
+                ("de", ".de.md", "e115b022d90f5ed8f21a8bf7327ba558dd3f88e3df22346a5bd17b35af9b4186")):
+            with self.subTest(lang=lang, step="digest"):
+                self.assertIn(digest, installer._PREVIOUS_PACKAGED_SHA256["REVIEW_PROFILES.md"])
+            release = {}
+            for name in installer.INSTALLED_FILES:
+                source = f"eb6d8d9:src/ah01/skills/{name[:-len('.md')]}{suffix}"
+                proc = subprocess.run(["git", "-C", repo, "show", source], capture_output=True, check=False)
+                if proc.returncode == 0 and proc.stdout:
+                    release[name] = proc.stdout
+            if len(release) != len(installer.INSTALLED_FILES):
+                continue            # no history available (for example an unpacked sdist)
+            old = release["REVIEW_PROFILES.md"]
+            current = self.packaged("REVIEW_PROFILES.md", lang=lang)
+            with self.subTest(lang=lang, step="recognised"):
+                self.assertEqual(hashlib.sha256(old).hexdigest(), digest)
+                self.assertNotEqual(old, current)
+                self.assertTrue(installer._is_shipped_file("REVIEW_PROFILES.md", old, ()))
+                self.assertFalse(installer._is_shipped_file("REVIEW_PROFILES.md", old + b" ", ()))
+            with self.subTest(lang=lang, step="upgrade"):
+                folder = os.path.join(self.tmp, f"profiles-v052-{lang}")
+                for name, data in release.items():
+                    self.raw(os.path.join(folder, name), data)
+                    self.raw(os.path.join(folder, name + ".bak"), mine)
+                updated = installer.install_skill_to(folder, lang=lang)
+                self.assertEqual((updated["status"], updated["backups"]), ("updated", {}))
+                self.assertEqual(self.raw(os.path.join(folder, "REVIEW_PROFILES.md")), current)
+                for name in release:
+                    self.assertEqual(self.raw(os.path.join(folder, name + ".bak")), mine)
+                    self.assertFalse(os.path.lexists(os.path.join(folder, name + ".bak.1")))
+            with self.subTest(lang=lang, step="uninstall"):
+                folder = installer.skill_dir("codex")
+                for name, data in release.items():
+                    self.raw(os.path.join(folder, name), data)
+                installer._write_receipt({folder: "codex"})
+                removed = json.loads(self.cli("--uninstall-skill", "--json").stdout)["skills"]["codex"]
+                self.assertEqual((removed["status"], removed["files"], removed["kept"]),
+                                 ("removed", list(installer.INSTALLED_FILES), []))
+                self.assertFalse(os.path.exists(folder))
+
     def test_legacy_previous_release_uninstall_removes_unmodified_and_keeps_edited(self):
         prev = self._previous_release_files("en")
         use_cli = prev is not None
