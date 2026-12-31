@@ -705,6 +705,8 @@ class ConductorModelLockTest(FlowCase):
         for args in (["--spawn", "scout", "--claude"], ["--successor", "--claude"], ["--claude"], ["--solo", "--claude"]):
             for model, code in (("alpha-1-0", 2), ("opus", 2), ("sonnet", 0), ("alpha-1-1", 0)):
                 with self.subTest(args=args, model=model):
+                    if sys.platform == "win32" and args[0] == "--spawn" and code == 0:
+                        self.skipTest("requires the executable /bin/sh Rex stub and its process output")
                     result = self.cli(*args, "--model", model, env=self.rex_env(AH01_DRY_RUN="1"))
                     self.assertEqual(result.returncode, code, result.stderr)
                     self.assertEqual("[blocked_models]" in result.stderr, code == 2, result.stderr)
