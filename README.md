@@ -695,6 +695,8 @@ Turn on the shared memory with `ah01 --init --memory-vault PATH` (alias `--vault
 
 To require a check before a worker reports completion, put a plain line such as `CHECK_CMD: python -m unittest` in the first 15 lines of the task file, before the first `##` heading. The German label is `PRÜFBEFEHL:`. The worker’s `ah01 --report --status done` runs it in the current directory with a 120-second timeout. Exit 0 records the check and writes the report. Failure returns exit 2 with shortened, redacted output and leaves the report unchanged. After three failures for the same task and command, use `ah01 --ask` or `--status question`. Dry runs skip the command.
 
+Workers must acknowledge pending corrections with `ah01 --ack C-ID` before reporting `done`, `approved`, or `revision`. With a correction pending, the report exits with code 2 and leaves the existing report unchanged. The `question` and `split` statuses remain available.
+
 | Command | What it does |
 |---|---|
 | `ah01 [--agy\|--claude\|--codex] [--model M] [--effort E] [--name TEXT] [PROMPT]` | Start a conductor in the current Rex block. Creates a new run. `--name` gives the run a name you can find again (see [Architecture](#architecture)). |
@@ -704,7 +706,7 @@ To require a check before a worker reports completion, put a plain line such as 
 | `ah01 --events [--since SEQ] [--open] [--json]` | Read the run journal. Use `--open` for pending questions and acknowledgements. |
 | `ah01 --ack [TASK@REV\|C-ID]` | Confirm a task or correction as a worker. |
 | `ah01 --ask "QUESTION"` / `ah01 --answer QID "TEXT"` | A worker asks a question. The conductor answers by ID. |
-| `ah01 --correction "TEXT" [--targets NAME,...] [--deliver]` | Record a correction as conductor and optionally send it to the workers. |
+| `ah01 --correction [NAME] "TEXT" [--targets NAME,...] [--no-deliver]` | Record a correction as conductor and try to deliver it to the named running worker, the workers in `--targets`, or all running workers by default. Use `--no-deliver` to record it only. |
 | `ah01 --report --status done --summary TEXT --check CMD::EXIT::NOTE` | Write a structured worker report. Omit body options to keep the existing report text. |
 | `ah01 --verdict BUILDER --status approved\|revision` | Record the reviewer’s decision for a builder. |
 | `ah01 --watch [NAME ...] [--timeout S]` | Wait for the next event: question, result, status change, context level, a worker stopped by its rate limit. Exit 124 on timeout. |
