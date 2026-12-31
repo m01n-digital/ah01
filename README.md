@@ -706,7 +706,7 @@ Workers must acknowledge pending corrections with `ah01 --ack C-ID` before repor
 | `ah01 --events [--since SEQ] [--open] [--json]` | Read the run journal. Use `--open` for pending questions and acknowledgements. |
 | `ah01 --ack [TASK@REV\|C-ID]` | Confirm a task or correction as a worker. |
 | `ah01 --ask "QUESTION"` / `ah01 --answer QID "TEXT"` | A worker asks a question. The conductor answers by ID. |
-| `ah01 --correction [NAME] "TEXT" [--targets NAME,...] [--no-deliver]` | Record a correction as conductor and try to deliver it to the named running worker, the workers in `--targets`, or all running workers by default. Use `--no-deliver` to record it only. |
+| `ah01 --correction [NAME] "TEXT" [--targets NAME,...] [--no-deliver]` | Record a correction as conductor and try to deliver it to the running worker named first, the workers in `--targets`, or, with `"TEXT"` as the only argument, all running workers. If the worker named first is not running or the text is missing, nothing is recorded or sent (exit code 2). Use `--no-deliver` to record it only. |
 | `ah01 --report --status done --summary TEXT --check CMD::EXIT::NOTE` | Write a structured worker report. Omit body options to keep the existing report text. |
 | `ah01 --verdict BUILDER --status approved\|revision` | Record the reviewer’s decision for a builder. |
 | `ah01 --watch [NAME ...] [--timeout S]` | Wait for the next event: question, result, status change, context level, a worker stopped by its rate limit. Exit 124 on timeout. |

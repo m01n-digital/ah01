@@ -617,7 +617,7 @@ class Ack(JournalCase):
 
 class Correction(JournalCase):
     def test_default_targets_are_the_workers_of_the_run(self):
-        code, out, _ = self.main_json("--correction", "Use", "EUR", "--json")
+        code, out, _ = self.main_json("--correction", "Use EUR", "--json")
         self.assertEqual(code, 0)
         self.assertEqual([(c["target"], c["id"]) for c in out["corrections"]], [("builder", "C1"), ("api-check", "C2")])
         self.assertEqual([c["delivered"] for c in out["corrections"]], [True, True])
@@ -636,6 +636,44 @@ class Correction(JournalCase):
         self.assertEqual((code, out.strip(), err), (0, "Korrektur C2 an api-check zugestellt.", ""))
         self.assertEqual([(e["target"], e["data"]["text"]) for e in self.journal("correction")],
                          [("builder", "Use EUR"), ("api-check", "builder Use EUR")])
+
+    def test_first_of_several_arguments_must_be_a_running_worker(self):
+        phrases = {"en": ("not a running worker", "nothing was recorded or sent", "in quotes as one argument"),
+                   "de": ("kein laufender Worker", "nichts protokolliert oder zugestellt", "in Anführungszeichen")}
+        for lang, parts in phrases.items():
+            i18n.set_language(lang)
+            for args in (("biulder", "Use EUR"), ("Use", "EUR"), ("biulder", "Use EUR", "--no-deliver"),
+                         ("biulder", "Use EUR", "--dry-run"), ("biulder", "Use EUR", "--json")):
+                with self.subTest(lang=lang, args=args):
+                    code, out, err = self.main("--correction", *args)
+                    self.assertEqual((code, out), (2, ""))
+                    for part in (args[0], "builder, api-check", *parts):
+                        self.assertIn(part, err)
+        self.assertEqual(self.journal("correction"), [])
+        self.assertEqual(self.adapter.prompts, [])
+
+    def test_worker_name_without_text_is_refused(self):
+        for lang, parts in {"en": ("text for builder is missing", "nothing was recorded or sent"),
+                            "de": ("Text für builder fehlt", "nichts protokolliert oder zugestellt")}.items():
+            i18n.set_language(lang)
+            for args in (("builder",), (" builder ",), ("builder", "--no-deliver"), ("builder", "--dry-run"),
+                         ("builder", "--json")):
+                with self.subTest(lang=lang, args=args):
+                    code, out, err = self.main("--correction", *args)
+                    self.assertEqual((code, out), (2, ""))
+                    for part in parts:
+                        self.assertIn(part, err)
+        self.assertEqual(self.journal("correction"), [])
+        self.assertEqual(self.adapter.prompts, [])
+        self.assertEqual(self.main("--correction", "builder", "--targets", "api-check")[0], 0, "plain text here")
+
+    def test_closed_worker_does_not_turn_into_text_for_the_others(self):
+        core.registry_update(self.bus, lambda reg: [reg.pop(k) for k, e in list(reg.items()) if e["name"] == "builder"])
+        code, _, err = self.main("--correction", "builder", "Use EUR")
+        self.assertEqual(code, 2)
+        self.assertIn("Running workers: api-check.", err)
+        self.assertEqual(self.journal("correction"), [])
+        self.assertEqual(self.adapter.prompts, [])
 
     def test_record_only(self):
         code, out, err = self.main_json("--correction", "builder", "x", "--no-deliver", "--json")

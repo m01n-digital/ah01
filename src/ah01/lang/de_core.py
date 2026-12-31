@@ -37,10 +37,17 @@ MESSAGES = {
         "Korrektur {id} an {name} zugestellt.",
     "Correction {id} for {name} recorded only, not delivered.":
         "Korrektur {id} für {name} nur protokolliert, nicht zugestellt.",
-    "Delivers directly to a running worker named first, to --targets or to all running workers. "
-    "Use --no-deliver to record only.":
-        "Stellt direkt an den zuerst genannten laufenden Worker, an --targets oder an alle laufenden Worker zu. "
-        "Mit --no-deliver wird die Korrektur nur protokolliert.",
+    "Delivers directly to the running worker named first, to --targets or, with the text as one quoted "
+    "argument, to all running workers. Use --no-deliver to record only.":
+        "Stellt direkt an den zuerst genannten laufenden Worker, an --targets oder, mit dem Text als einem Argument "
+        "in Anführungszeichen, an alle laufenden Worker zu. Mit --no-deliver wird die Korrektur nur protokolliert.",
+    'The text for {name} is missing, nothing was recorded or sent. Usage: {prog} --correction {name} "TEXT"':
+        'Der Text für {name} fehlt, es wurde nichts protokolliert oder zugestellt. '
+        'Aufruf: {prog} --correction {name} "TEXT"',
+    "{name} is not a running worker, nothing was recorded or sent. Running workers: {names}. "
+    "To reach all of them, put the whole text in quotes as one argument.":
+        "{name} ist kein laufender Worker, es wurde nichts protokolliert oder zugestellt. Laufende Worker: {names}. "
+        "Soll der Text an alle gehen, setze ihn als ein einziges Argument in Anführungszeichen.",
     "Use either --deliver or --no-deliver, not both.":
         "Verwende entweder --deliver oder --no-deliver. Beides zusammen ist nicht möglich.",
     "Dry run: would record and try to deliver to {names}.":
@@ -699,8 +706,9 @@ Run journal (events.jsonl in the bus, append only):
                              default 120): exit 0 with the answer, exit 3 while it is open (--no-wait).
   --answer <QID> <TEXT>      Conductor only: answers an open question; a waiting --ask wakes up at once.
   --ack [TASK@REV|C-ID]      A worker confirms that it took over its task version or a correction.
-  --correction [NAME] "TEXT" Conductor only. Delivers directly to a running worker named first, to --targets
-                             or to all running workers, never over unsent input. --no-deliver records only.
+  --correction [NAME] "TEXT" Conductor only. Delivers directly to the running worker named first, to --targets
+                             or, with "TEXT" as the only argument, to all running workers, never over unsent
+                             input. A NAME that is not running is refused (exit 2). --no-deliver records only.
                              Confirm corrections with --ack before --report --status done, approved or revision.
   --verdict <BUILDER> --status approved|revision [--finding TEXT ...]
                              A reviewer's report and verdict. --deliver hands a revision of review round 1
@@ -944,7 +952,9 @@ Lauf-Journal (events.jsonl im Bus, nur anhängend):
   --answer <QID> <TEXT>      Nur Dirigent: beantwortet eine offene Frage; ein wartendes --ask wacht sofort auf.
   --ack [AUFTRAG@REV|C-ID]   Ein Worker bestätigt, dass er seine Auftragsfassung oder eine Korrektur übernommen hat.
   --correction [NAME] "TEXT" Nur Dirigent. Stellt direkt an den zuerst genannten laufenden Worker, an --targets
-                             oder alle laufenden Worker zu. Schützt ungesendete Eingaben. --no-deliver protokolliert nur.
+                             oder, mit "TEXT" als einzigem Argument, an alle laufenden Worker zu. Schützt
+                             ungesendete Eingaben. Läuft NAME nicht, bricht der Befehl ab (Exit 2).
+                             --no-deliver protokolliert nur.
                              Vor --report --status done, approved oder revision Korrekturen mit --ack bestätigen.
   --verdict <BUILDER> --status approved|revision [--finding TEXT ...]
                              Bericht und Urteil eines Reviewers. --deliver gibt eine Nachbesserung der Review-Runde 1

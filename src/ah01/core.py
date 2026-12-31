@@ -4848,8 +4848,8 @@ def cmd_correction(adapter, prog, argv):
               prog=prog)
     if argv[:1] in (["--help"], ["-h"]):
         print(usage)
-        print(t("Delivers directly to a running worker named first, to --targets or to all running workers. "
-                "Use --no-deliver to record only."))
+        print(t("Delivers directly to the running worker named first, to --targets or, with the text as one quoted "
+                "argument, to all running workers. Use --no-deliver to record only."))
         return 0
     opts, words = parse_options(argv, usage, flags=("--json", "--deliver", "--no-deliver", "--dry-run"),
                                 valued=("--targets", "--bus"))
@@ -4861,7 +4861,14 @@ def cmd_correction(adapter, prog, argv):
         targets = [n.strip() for n in opts["--targets"].split(",") if n.strip()]
     else:
         targets = running_workers(bus_dir)
-        if len(words) >= 2 and words[0] in targets:
+        if len(words) == 1 and words[0].strip() in targets:
+            raise UsageError(t('The text for {name} is missing, nothing was recorded or sent. Usage: '
+                               '{prog} --correction {name} "TEXT"', name=words[0].strip(), prog=prog), 2)
+        if targets and len(words) >= 2:   # a mistyped or closed worker must not turn into text for all others
+            if words[0] not in targets:
+                raise UsageError(t("{name} is not a running worker, nothing was recorded or sent. Running workers: "
+                                   "{names}. To reach all of them, put the whole text in quotes as one argument.",
+                                   name=words[0], names=", ".join(targets)), 2)
             targets = [words.pop(0)]
     text = " ".join(words).strip()
     if not text:
@@ -7405,8 +7412,9 @@ Run journal (events.jsonl in the bus, append only):
                              default 120): exit 0 with the answer, exit 3 while it is open (--no-wait).
   --answer <QID> <TEXT>      Conductor only: answers an open question; a waiting --ask wakes up at once.
   --ack [TASK@REV|C-ID]      A worker confirms that it took over its task version or a correction.
-  --correction [NAME] "TEXT" Conductor only. Delivers directly to a running worker named first, to --targets
-                             or to all running workers, never over unsent input. --no-deliver records only.
+  --correction [NAME] "TEXT" Conductor only. Delivers directly to the running worker named first, to --targets
+                             or, with "TEXT" as the only argument, to all running workers, never over unsent
+                             input. A NAME that is not running is refused (exit 2). --no-deliver records only.
                              Confirm corrections with --ack before --report --status done, approved or revision.
   --verdict <BUILDER> --status approved|revision [--finding TEXT ...]
                              A reviewer's report and verdict. --deliver hands a revision of review round 1
